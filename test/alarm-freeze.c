@@ -36,12 +36,27 @@ static int pending_alarm(void) {
   return found;
 }
 
+static int extended_profile(void) {
+  char line[192];
+  FILE *f = fopen("/system/etc/init/bootanim.rc", "r");
+  if (!f) return 0;
+  int service = 0, timed = 0;
+  while (fgets(line, sizeof(line), f)) {
+    if (!strncmp(line, "service ", 8))
+      service = !strcmp(line, "service watchdogd /system/bin/watchdogd 5 25\n");
+    if (service && !strcmp(line, "    timeout_period 420\n")) timed = 1;
+  }
+  fclose(f);
+  return timed;
+}
+
 int main(int argc, char **argv) {
   struct utsname u;
+  long deadline = extended_profile() ? 302000 : 100000;
   setbuf(stdout, NULL);
   if (argc != 2 || strcmp(argv[1], "--short-chopin-trial") || getuid() ||
       uname(&u) || strncmp(u.release, "6.18.67-android17-6-", strlen("6.18.67-android17-6-")) ||
-      ms(CLOCK_BOOTTIME) < 40000 || ms(CLOCK_BOOTTIME) > 100000 ||
+      ms(CLOCK_BOOTTIME) < 40000 || ms(CLOCK_BOOTTIME) > deadline ||
       access("/proc/device-tree/toprgu@10007000/xiaomi,chopin-short-suspend", F_OK) ||
       access("/sys/class/rtc/rtc0/wakealarm", F_OK)) return 2;
   long before = count();
@@ -63,13 +78,13 @@ retry:
   long after = count();
   // An Android alarm less than two seconds away makes alarmtimer veto
   // suspend. Let it run, then re-arm our own timer once. Leave all others alone.
-  if (error == EBUSY && !retried && start < 88000 && after == before && pending_alarm()) {
+  if (error == EBUSY && !retried && start < deadline-12000 && after == before && pending_alarm()) {
     printf("alarmtimer busy, retry once after pending alarm\n");
     retried = 1;
     close(state);
     close(fd);
     usleep(2200000);
-    if (count() != before || ms(CLOCK_BOOTTIME) > 93000) return 7;
+    if (count() != before || ms(CLOCK_BOOTTIME) > deadline-7000) return 7;
     fd = timerfd_create(CLOCK_BOOTTIME_ALARM, TFD_NONBLOCK | TFD_CLOEXEC);
     state = open("/sys/power/state", O_WRONLY | O_CLOEXEC);
     if (fd < 0 || state < 0) return 8;

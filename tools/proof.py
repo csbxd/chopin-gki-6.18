@@ -222,6 +222,12 @@ if light := re.search(r'chopin light rev=([a-f0-9]{2}) config=([a-f0-9]{2})/([a-
                             level=int(light[4]), enable=light[5], bias=light[6])
     report['light_active'] = light[5] == '17' and 0 < int(light[4]) <= 2047
 if 'chopin /sys/firmware/chopin_scanout ' in text:
+    from scan_metrics import read_pipes
+    metrics = read_pipes(joined)
+    if metrics:
+        report['display_pipe_observations'] = metrics
+        report['both_pipes_in_range'] = ([p['pipe'] for p in metrics] == [0, 1] * 4 and
+                                          all(p['invalid'] == 0 for p in metrics))
     report['display_bus_masks'] = [dict(request=m[:3], ack=m[3:]) for m in re.findall(
         r'chopin disp request=([a-f0-9]+)/([a-f0-9]+)/([a-f0-9]+) '
         r'ack=([a-f0-9]+)/([a-f0-9]+)/([a-f0-9]+)', text)]

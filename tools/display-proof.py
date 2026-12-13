@@ -128,6 +128,7 @@ if files("ticks.log"):
         report['suspend_success_count'] = int(last[-1]) if last[-1].isdigit() else None
         report['usb_last_uptime_s'] = float(files('end.log')[0].splitlines()[-2].split()[0])
 if files('scan-*.log'):
+    from scan_metrics import read_pipes
     report['display_path_samples'] = []
     for capture in files('scan-*.log'):
         rows = capture.splitlines()
@@ -147,6 +148,9 @@ if files('scan-*.log'):
             suspend_count=int(rows[4]), reset_state=rows[5], pins=pins, dsi_en_bit=en,
             rdma_changes=[left, right], line_wraps=[lw, rw], video_samples=int(stream[1]),
             both_moving=moving))
+        details = read_pipes(capture)
+        if [x['pipe'] for x in details] == [0, 1]:
+            report['display_path_samples'][-1]['counters'] = details
     complete = [s for s in report['display_path_samples'] if s['boot_completed'] and s['both_moving']]
     report['lk_video_across_suspend'] = bool(len(complete) >= 2 and
         complete[0]['uptime_s'] < complete[-1]['uptime_s'] and
