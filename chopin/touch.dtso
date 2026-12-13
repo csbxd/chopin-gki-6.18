@@ -2,9 +2,14 @@
 /dts-v1/;
 /plugin/;
 
-/* MT6893 SPI0_B CLK, CS, MI, MO. Leave the touch IRQ to the EINT driver. */
+/* MT6893 SPI0_B CLK, CS, MI, MO. Configure IRQ input before volatile firmware startup. */
 &pio {
 	chopin_ts_bus: chopin-ts-bus {
+		irq-pins {
+			pinmux = <0x1300>;
+			input-enable;
+			bias-disable;
+		};
 		pins {
 			pinmux = <0xa802 0xa902 0xaa02 0xab02>;
 			input-enable;

@@ -16,6 +16,8 @@ struct chopin_touch {
 	struct spi_device *spi;
 	struct input_dev *input;
 	struct mutex lock;
+	atomic_t startup_irqs;
+	bool ready;
 	u8 tx[132] __aligned(4);
 	u8 rx[68] __aligned(4);
 };
@@ -230,11 +232,16 @@ static int nvt_start(struct chopin_touch *ts, const struct firmware *fw)
 static irqreturn_t nvt_irq(int irq, void *data)
 {
 	struct chopin_touch *ts = data;
-	struct input_dev *input = ts->input;
+	struct input_dev *input;
 	struct nvt_slot slots[NVT_SLOTS];
 	u8 frame[NVT_BYTES];
 	int i, active, ret;
 
+	if (!smp_load_acquire(&ts->ready)) {
+		atomic_inc(&ts->startup_irqs);
+		return IRQ_HANDLED;
+	}
+	input = ts->input;
 	mutex_lock(&ts->lock);
 	ret = nvt_read(ts, NVT_EVENT, frame, sizeof(frame));
 	mutex_unlock(&ts->lock);
@@ -315,14 +322,15 @@ static int chopin_ts_probe(struct spi_device *spi)
 		return dev_err_probe(dev, -EBADMSG, "chopin-ts unexpected firmware\n");
 	}
 	ret = nvt_identify(ts);
-	if (!ret)
-		ret = nvt_start(ts, fw);
-	release_firmware(fw);
-	if (ret)
-		return dev_err_probe(dev, ret, "chopin-ts initialization failed\n");
+	if (ret) {
+		release_firmware(fw);
+		return dev_err_probe(dev, ret, "chopin-ts identify failed\n");
+	}
 	input = devm_input_allocate_device(dev);
-	if (!input)
-		return -ENOMEM;
+	if (!input) {
+		ret = -ENOMEM;
+		goto release;
+	}
 	ts->input = input;
 	input->name = "NVTCapacitiveTouchScreen";
 	input->id.bustype = BUS_SPI;
@@ -332,14 +340,40 @@ static int chopin_ts_probe(struct spi_device *spi)
 	input_set_abs_params(input, ABS_MT_TOUCH_MAJOR, 0, 255, 0, 0);
 	ret = input_mt_init_slots(input, NVT_SLOTS, INPUT_MT_DIRECT | INPUT_MT_DROP_UNUSED);
 	if (ret)
-		return ret;
+		goto release;
 	ret = input_register_device(input);
 	if (ret)
-		return ret;
+		goto release;
 	ret = devm_request_threaded_irq(dev, spi->irq, NULL, nvt_irq,
 					IRQF_ONESHOT | IRQF_TRIGGER_RISING, "chopin-ts", ts);
+	if (!ret)
+		ret = nvt_start(ts, fw);
+	if (!ret) {
+		u8 pid[2], frame[NVT_BYTES], state;
+		struct nvt_slot slots[NVT_SLOTS];
+
+		/* Restore the event page as the vendor driver does after PID.
+		 * Drain one frame in case the boot edge preceded IRQ service.
+		 * Never log contact identifiers, positions or raw packets.
+		 */
+		ret = nvt_read(ts, NVT_EVENT + 0x9a, pid, sizeof(pid));
+		if (!ret)
+			ret = nvt_read(ts, NVT_EVENT, frame, sizeof(frame));
+		if (!ret) {
+			msleep(120);
+			ret = nvt_read(ts, NVT_EVENT + 0x60, &state, 1);
+		}
+		if (!ret)
+			dev_info(dev, "chopin-ts early=%d pid_ok=%d valid=%d blank=%d state=%02x\n",
+				 atomic_read(&ts->startup_irqs), pid[0] == 0x52 && pid[1] == 0x59,
+				 nvt_decode(frame, slots) >= 0, !memchr_inv(frame, 0, sizeof(frame)),
+				 state);
+	}
+release:
+	release_firmware(fw);
 	if (ret)
-		return dev_err_probe(dev, ret, "chopin-ts cannot request interrupt\n");
+		return dev_err_probe(dev, ret, "chopin-ts initialization failed\n");
+	smp_store_release(&ts->ready, true);
 	dev_info(dev, "chopin-ts ready slots=10 irq=%d\n", spi->irq);
 	return 0;
 }

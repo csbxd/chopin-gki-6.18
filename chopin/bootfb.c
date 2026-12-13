@@ -63,7 +63,7 @@ static int __init chopin_bootfb_init(void)
 arch_initcall(chopin_bootfb_init);
 
 /* Inspect the LK display only after checking MT6893 power and bus
- * isolation. The optional adoption happens at init, never in a sysfs read.
+ * isolation. Preserve the active video stream without touching DSI_EN.
  */
 #include <linux/delay.h>
 #include <linux/io.h>
@@ -130,7 +130,7 @@ static void chopin_layer(void __iomem *ovl, int layers, unsigned int pipe,
 	}
 }
 
-static ssize_t chopin_measure(char *buf, bool adopt)
+static ssize_t chopin_measure(char *buf, bool initial)
 {
 	static const phys_addr_t base[] = {
 		0x10006000, 0x10001000, 0x10005000, 0x14116000, 0x1400e000,
@@ -152,6 +152,10 @@ static ssize_t chopin_measure(char *buf, bool adopt)
 	}
 	pins = chopin_output(regs[2], 42) | (chopin_output(regs[2], 126) << 1) |
 	       (chopin_output(regs[2], 148) << 2);
+	pr_info_ratelimited("chopin eint19 input=%u output=%u mux=%u\n",
+			    (readl(regs[2] + 0x200) >> 19) & 1,
+			    (readl(regs[2]) >> 19) & 1,
+			    (readl(regs[2] + 0x320) >> 12) & 0xf);
 	power = chopin_disp_on(regs[0]);
 	isolated = chopin_disp_isolated(regs[1]);
 	pr_info_ratelimited("chopin disp request=%lx/%x/%lx ack=%lx/%x/%lx\n",
@@ -213,24 +217,9 @@ static ssize_t chopin_measure(char *buf, bool adopt)
 		}
 		done++;
 	}
-	/* Same mask as Xiaomi mtk_dsi_enable. Only adopt a live sync-pulse
-	 * stream. Keep LK's PHY, DSC, reset, video and layer configuration.
-	 */
-	if (adopt && done == 100 && pins == 3 && gates == 15 && !dsi &&
-	    mode == 1 && height == LK_HEIGHT && wc && wc <= 3240 &&
-	    p[0].changes > 10 && p[1].changes > 10 && p[0].wraps && p[1].wraps &&
-	    chopin_disp_on(regs[0]) && !chopin_disp_isolated(regs[1])) {
-		u32 ctrl = readl(regs[4] + 0x10);
-
-		if (!(ctrl & (BIT(0) | BIT(1) | BIT(2)))) {
-			writel(ctrl | BIT(1), regs[4] + 0x10);
-			pr_info("chopin DSI enable readback=%d\n",
-				!!(readl(regs[4] + 0x10) & BIT(1)));
-		}
-	}
 report:
 	pr_info_ratelimited("chopin stream initial=%u start=%u busy=%u hs=%u wc=%u states=%x video=%u\n",
-			    adopt, start, busy, hs, wc, states, video);
+			    initial, start, busy, hs, wc, states, video);
 	if (!buf) {
 		ret = 0;
 		goto out;
@@ -259,7 +248,7 @@ static int __init chopin_scan_init(void)
 
 	if (!scanout_ready || !of_property_read_bool(of_root, "xiaomi,chopin-scanout-check"))
 		return 0;
-	if (of_property_read_bool(of_root, "xiaomi,chopin-adopt-dsi") &&
+	if (of_property_read_bool(of_root, "xiaomi,chopin-scanout-check") &&
 	    !of_property_read_string(of_chosen, "bootargs", &args) &&
 	    strstr(args, "panel_name=dsi_k10a_42_02_0b_dsc_vdo") &&
 	    strstr(args, "mtk_drm.panel_opt=0x53,0x42,"))
