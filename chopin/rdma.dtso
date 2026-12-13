@@ -2,5 +2,5 @@
 /dts-v1/;
 /plugin/;
 &{/} {
-	xiaomi,chopin-ovl-qos;
+	xiaomi,chopin-rdma-qos;
 };

@@ -138,10 +138,39 @@ static u32 chopin_ovl_diff(void __iomem *ovl)
 	return bits;
 }
 
+/* MT6893 mtk_rdma_cal_golden_setting() for one 540x2400 path,
+ * 60 Hz, 8 bpc video, 16-byte FIFO units and a 35 KiB FIFO.
+ * Preserve FIFO underflow reporting. No SRAM routing or clock changes.
+ */
+#define CHOPIN_RATE (540ULL * 2400 * 60 * 3 / 1000 * 125 / 16000)
+#define CHOPIN_TH(x) ((u32)DIV_ROUND_UP(CHOPIN_RATE * (x), 1000))
+#define CHOPIN_PAIR(lo, hi) (CHOPIN_TH(lo) | (CHOPIN_TH(hi) << 16))
+static const struct chopin_field rdma_dl[] = {
+	{ 0x040, 0x3fff3fff, 2240U << 16 },
+	{ 0x030, 0xffff3fff, BIT(31) | CHOPIN_PAIR(245, 255) },
+	{ 0x034, 0xffff3fff, BIT(31) | CHOPIN_PAIR(230, 245) },
+	{ 0x03c, 0x00003fff, 256 },
+	{ 0x0e8, 0xffff3fff, CHOPIN_PAIR(113, 117) },
+};
+
+static u32 chopin_rdma_diff(void __iomem *rdma)
+{
+	u32 bits = 0;
+	int k;
+
+	for (k = 0; k < ARRAY_SIZE(rdma_dl); k++) {
+		const struct chopin_field *f = &rdma_dl[k];
+
+		if ((readl(rdma + f->offset) & f->mask) != f->value)
+			bits |= BIT(k);
+	}
+	return bits;
+}
+
 static void chopin_ovl_handoff(void __iomem **regs, bool initial)
 {
-	u32 saved[2][ARRAY_SIZE(ovl_dl)];
-	bool apply = initial && of_property_read_bool(of_root, "xiaomi,chopin-ovl-qos");
+	u32 saved[2][ARRAY_SIZE(rdma_dl)];
+	bool apply = initial && of_property_read_bool(of_root, "xiaomi,chopin-rdma-qos");
 	int j, k;
 
 	for (j = 0; j < 2; j++) {
@@ -159,16 +188,36 @@ static void chopin_ovl_handoff(void __iomem **regs, bool initial)
 		    (readl(ovl + 0x44) & 0xffff) != LK_PITCH)
 			return;
 	}
-	pr_info_ratelimited("chopin ovl initial=%u apply=%u diff=%x/%x\n",
-			    initial, apply, chopin_ovl_diff(regs[9]), chopin_ovl_diff(regs[10]));
-	if (!apply)
+	pr_info_ratelimited("chopin ovl initial=%u apply=0 diff=%x/%x\n",
+			    initial, chopin_ovl_diff(regs[9]), chopin_ovl_diff(regs[10]));
+	pr_info_ratelimited("chopin rdma initial=%u apply=%u diff=%x/%x\n",
+			    initial, apply, chopin_rdma_diff(regs[6]), chopin_rdma_diff(regs[8]));
+	if (initial) {
+		for (j = 0; j < 2; j++) {
+			void __iomem *rdma = regs[6 + 2 * j];
+
+			pr_info("chopin gmc pipe=%d size=%u,%u pre=%x ultra=%x req=%x urgent=%x\n",
+				j, readl(rdma + 0x14) & 0x1fff, readl(rdma + 0x18) & 0xfffff,
+				readl(rdma + 0x30), readl(rdma + 0x34), readl(rdma + 0x3c),
+				readl(rdma + 0xe8));
+		}
+	}
+	if (!apply || chopin_ovl_diff(regs[9]) || chopin_ovl_diff(regs[10]) ||
+	    readl(regs[6] + 0x40) != 0x88c00000 || readl(regs[8] + 0x40) != 0x80c00020)
 		return;
-	/* Configure both paths once from the init call, never on a sysfs read. */
-	for (k = 0; k < ARRAY_SIZE(ovl_dl); k++) {
-		const struct chopin_field *f = &ovl_dl[k];
+	for (j = 0; j < 2; j++) {
+		void __iomem *rdma = regs[6 + 2 * j];
+
+		if ((readl(rdma + 0x14) & 0x1fff) != 540 ||
+		    (readl(rdma + 0x18) & 0xfffff) != LK_HEIGHT)
+			return;
+	}
+	/* Only at initial handoff, not on sysfs reads. */
+	for (k = 0; k < ARRAY_SIZE(rdma_dl); k++) {
+		const struct chopin_field *f = &rdma_dl[k];
 
 		for (j = 0; j < 2; j++) {
-			void __iomem *addr = regs[9 + j] + f->offset;
+			void __iomem *addr = regs[6 + 2 * j] + f->offset;
 			u32 old = readl(addr);
 
 			saved[j][k] = old & f->mask;
@@ -177,19 +226,19 @@ static void chopin_ovl_handoff(void __iomem **regs, bool initial)
 		}
 	}
 	msleep(35);
-	if (chopin_ovl_diff(regs[9]) || chopin_ovl_diff(regs[10])) {
-		for (k = ARRAY_SIZE(ovl_dl) - 1; k >= 0; k--) {
-			const struct chopin_field *f = &ovl_dl[k];
+	if (chopin_rdma_diff(regs[6]) || chopin_rdma_diff(regs[8])) {
+		for (k = ARRAY_SIZE(rdma_dl) - 1; k >= 0; k--) {
+			const struct chopin_field *f = &rdma_dl[k];
 
 			for (j = 0; j < 2; j++) {
-				void __iomem *addr = regs[9 + j] + f->offset;
+				void __iomem *addr = regs[6 + 2 * j] + f->offset;
 
 				writel((readl(addr) & ~f->mask) | saved[j][k], addr);
 			}
 		}
-		pr_err("chopin ovl QoS readback mismatch, reverted\n");
+		pr_err("chopin rdma QoS readback mismatch, reverted\n");
 	} else {
-		pr_info("chopin ovl QoS verified\n");
+		pr_info("chopin rdma QoS verified\n");
 	}
 }
 
