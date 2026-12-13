@@ -239,6 +239,19 @@ if 'chopin /sys/firmware/chopin_scanout ' in text:
     report['scanout'] = scans
     report['scanout_samples_valid'] = len(scans) == 3 and all(
         x['power'] == 1 and x['isolated'] == 0 and x['samples'] == 100 for x in scans)
+    report['rdma_both_moving'] = report['scanout_samples_valid'] and all(
+        x[k]['changes'] > 10 and x[k]['wraps'] > 0 for x in scans for k in ('left', 'right'))
+    wire = re.findall(r'chopin stream initial=([01]) start=([01]) busy=([01]) hs=([01]) '
+                      r'wc=(\d+) states=([0-9a-f]+) video=(\d+)', text)
+    if wire:
+        report['dsi_stream'] = [dict(initial=int(a), start=int(b), busy=int(c), hs=int(d),
+                                     word_count=int(e), states=int(f,16), video_samples=int(g))
+                                for a,b,c,d,e,f,g in wire]
+        report['dsi_enable_write_observed'] = 'chopin DSI enable readback=' in text
+        report['dsi_enable_readback'] = 'chopin DSI enable readback=1' in text
+        video = [r for r in report['dsi_stream'] if not r['initial']]
+        report['dsi_video_state'] = len(video) == 3 and all(
+            r['start'] and r['busy'] and r['hs'] and r['video_samples'] > 0 for r in video)
     report['dual_scan_motion'] = len(scans) == 3 and all(
         x['power'] and not x['isolated'] and x['gates'] == 15 and x['dsi'] and
         x['mode'] in (1, 2, 3) and x['height'] == 2400 and x['samples'] == 100 and

@@ -182,6 +182,7 @@
   ],
   "post_pm_kvm": true,
   "power_key_wake_verified": false,
+  "rdma_both_moving": true,
   "release": "6.18.67-android17-6-maybe-dirty-4k",
   "requested_vcpus": 8,
   "rtc_alarm": true,

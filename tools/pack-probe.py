@@ -52,6 +52,7 @@ def main():
     p.add_argument("--idle-wfi", action="store_true", help="arm64 WFI and per-CPU tick freeze")
     p.add_argument("--scanout-check", action="store_true", help="sample the LK dual display path")
     p.add_argument("--light-check", action="store_true", help="read K10A backlight status over I2C6")
+    p.add_argument("--adopt-dsi", action="store_true", help="enable DSI on a live LK K10A stream")
     p.add_argument("--usb-detect", action="store_true", help="monitor the MT6359 external supply input")
     a = p.parse_args()
     require(not a.rpmb_readonly or a.mitee, "read-only profile requires MiTEE")
@@ -69,6 +70,9 @@ def main():
     require(get(live, "/reserved-memory/mblock-15-pstore", "reg", "x") ==
             "0 48090000 0 e0000", "pstore mismatch")
     raw = gzip.decompress(a.kernel.read_bytes())
+    if a.adopt_dsi:
+        require(a.light_check and b"xiaomi,chopin-adopt-dsi" in raw,
+                "DSI requires K10A light and scanout checks")
     if a.light_check:
         require(a.scanout_check and b"xiaomi,chopin-i2c6-observe" in raw and
                 b"xiaomi,chopin-iic-wrap-n" in raw, "missing K10A backlight support")
@@ -194,6 +198,10 @@ def main():
             merged_io = Path(td) / "io.dtb"
             run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", io, board / "io.dtso")
             overlays = [io]
+            if a.adopt_dsi:
+                adopt = Path(td) / "adopt.dtbo"
+                run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", adopt, board / "adopt.dtso")
+                overlays.append(adopt)
             if a.light_check:
                 light = Path(td) / "light.dtbo"
                 run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", light, board / "light.dtso")
@@ -270,6 +278,8 @@ def main():
         overlay.write_bytes(data[start:start+length])
         merged = Path(td) / "merged.dtb"
         run("fdtoverlay", "-i", dtb, "-o", merged, overlay)
+        require(("xiaomi,chopin-adopt-dsi" in run("fdtget", "-p", merged, "/").split())
+                == a.adopt_dsi, "incorrect DSI takeover policy")
         if a.light_check:
             bus6 = "/i2c6@11F01000"
             wrapper6 = "/imp_iic_wrap_n@11f02000"
@@ -290,6 +300,7 @@ def main():
                     "scanout flag missing")
             for tree in (live, merged):
                 for node in ("sleep@10006000", "infracfg_ao@10001000", "dispsys_config@14116000",
+                             "disp_ovl@14001000", "disp_ovl@14101000",
                              "dsi@1400e000", "disp_ovl@14000000", "disp_ovl@14100000",
                              "disp_rdma@14003000", "disp_rdma@14103000"):
                     require(get(tree, "/" + node, "reg", "x") ==
