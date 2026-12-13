@@ -5,6 +5,11 @@
 [ "$(getprop init.svc.watchdogd)" = running ] || exit 2
 case "$(uname -r)" in 6.18.67-android17-6-*) ;; *) exit 2 ;; esac
 grep -qw chopin-lab /sys/power/wake_lock || exit 2
+limit=132
+if [ "$1" = "--extended-trial" ]; then
+  grep -q '^[[:space:]]*timeout_period 420$' /system/etc/init/bootanim.rc || exit 2
+  limit=390
+fi
 stop_trial() {
   echo "stop $1"
   sync
@@ -13,7 +18,7 @@ stop_trial() {
 }
 echo "guard started"
 while read -r up rest </proc/uptime; do
-  [ "${up%.*}" -lt 132 ] || stop_trial timeout
+  [ "${up%.*}" -lt "$limit" ] || stop_trial timeout
   read -r cell </sys/class/power_supply/battery/temp || stop_trial battery
   [ "$cell" -gt 0 ] && [ "$cell" -lt 420 ] || stop_trial battery
   n=0

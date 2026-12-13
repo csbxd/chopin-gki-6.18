@@ -119,6 +119,11 @@ if "--awake-trial" in sys.argv[3:]:
     }
     LOG(INFO) << "chopin: 210s trial wake lock acquired";
 '''
+if "--extended-trial" in sys.argv[3:]:
+    if "--awake-trial" not in sys.argv[3:] or checkpoint.count('chopin-lab 210000000000') != 1:
+        sys.exit("Extended supervision needs the timed trial wake lock")
+    checkpoint = checkpoint.replace('chopin-lab 210000000000', 'chopin-lab 480000000000')
+    checkpoint = checkpoint.replace('210s trial wake lock acquired', '480s trial wake lock acquired')
 text = text.replace(marker, checkpoint + marker)
 (out/'init.cpp').write_text(text)
 def replace_arg(cmd, option, name):

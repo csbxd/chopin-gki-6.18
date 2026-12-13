@@ -106,6 +106,8 @@ if "--no-lineage-charge" in sys.argv[4:]:
     (root / rc).write_text("# No downstream charging extension in this kernel profile.\n")
     for file in (root / manifest, root / rc):
         file.chmod(0o644)
+if "--extended-trial" in sys.argv[4:] and "--watchdogd" not in sys.argv[4:]:
+    raise SystemExit("Extended trial requires watchdogd")
 if "--watchdogd" in sys.argv[4:]:
     if "--lvts" not in sys.argv[4:]:
         raise SystemExit("watchdog handoff requires on-die monitoring")
@@ -121,7 +123,12 @@ if "--watchdogd" in sys.argv[4:]:
     rc.parent.chmod(0o755)
     rc.parent.parent.chmod(0o755)
     snippet = Path(__file__).resolve().parents[1]/"chopin/watchdogd.rc"
-    rc.write_bytes(source + b"\n" + snippet.read_bytes())
+    block = snippet.read_bytes()
+    if "--extended-trial" in sys.argv[4:]:
+        if block.count(b"timeout_period 150\n") != 1 or "--battery-thermal" not in sys.argv[4:]:
+            raise SystemExit("Expected stock watchdog service and battery thermal monitor")
+        block = block.replace(b"timeout_period 150\n", b"timeout_period 420\n")
+    rc.write_bytes(source + b"\n" + block)
     rc.chmod(0o644)
     subprocess.run(["out/host/linux-x86/bin/host_init_verifier", rc], check=True)
 if "--software-display-only" in sys.argv[4:]:
