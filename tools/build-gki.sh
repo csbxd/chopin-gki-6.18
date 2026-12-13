@@ -34,5 +34,5 @@ tools/bazel run --jobs="${JOBS:-16}" "${opts[@]}" //common:kernel_aarch64_dist -
 cd "$dist"
 test -s Image
 test -s vmlinux
-test -s Module.symvers
-sha256sum Image vmlinux Module.symvers > core.sha256
+test -s kernel_aarch64_Module.symvers
+sha256sum Image Image.gz kernel_aarch64_dot_config vmlinux kernel_aarch64_Module.symvers > core.sha256
