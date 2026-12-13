@@ -52,7 +52,6 @@ def main():
     p.add_argument("--idle-wfi", action="store_true", help="arm64 WFI and per-CPU tick freeze")
     p.add_argument("--scanout-check", action="store_true", help="sample the LK dual display path")
     p.add_argument("--light-check", action="store_true", help="read K10A backlight status over I2C6")
-
     p.add_argument("--usb-detect", action="store_true", help="monitor the MT6359 external supply input")
     a = p.parse_args()
     require(not a.rpmb_readonly or a.mitee, "read-only profile requires MiTEE")

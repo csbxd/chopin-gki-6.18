@@ -127,6 +127,31 @@ if files("ticks.log"):
         report['cpu_wake_lock_seen_twice'] = all('chopin-lab' in v for v in (first, last))
         report['suspend_success_count'] = int(last[-1]) if last[-1].isdigit() else None
         report['usb_last_uptime_s'] = float(files('end.log')[0].splitlines()[-2].split()[0])
+if files('scan-*.log'):
+    report['display_path_samples'] = []
+    for capture in files('scan-*.log'):
+        rows = capture.splitlines()
+        if len(rows) < 7 or rows[:2] != [release, '_a']:
+            continue
+        scan = re.fullmatch(
+            r'power=1 isolated=0 pins=(\d+) gates=15 dsi=(\d+) mode=1 height=2400 samples=100 '
+            r'left=7,1,4352,(\d+),(\d+) right=7,1,4352,(\d+),(\d+)', rows[6])
+        stream = re.search(r'chopin stream initial=0 start=1 busy=1 hs=1 wc=1080 '
+                           r'states=[a-f0-9]+ video=(\d+)', capture)
+        if not scan or not stream or not rows[4].isdigit() or not re.fullmatch('[a-f0-9]{2}', rows[5]):
+            continue
+        pins, en, left, lw, right, rw = map(int, scan.groups())
+        if min(left, right) <= 10 or min(lw, rw, int(stream[1])) < 1:
+            continue
+        report['display_path_samples'].append(dict(
+            uptime_s=float(rows[3].split()[0]), boot_completed=rows[2] == '1',
+            suspend_count=int(rows[4]), reset_state=rows[5], pins=pins, dsi_en_bit=en,
+            rdma_changes=[left, right], line_wraps=[lw, rw], video_samples=int(stream[1])))
+    complete = [s for s in report['display_path_samples'] if s['boot_completed']]
+    report['lk_video_across_suspend'] = bool(len(complete) >= 2 and
+        complete[0]['uptime_s'] < complete[-1]['uptime_s'] and
+        complete[-1]['suspend_count'] > complete[0]['suspend_count'] and
+        report.get('suspend_success_count') == complete[-1]['suspend_count'])
 if files('pmu.log'):
     pmu = files('pmu.log')[0].splitlines()
     check(pmu[:4] == [release, '_a', 'Enforcing', '0-7'], 'wrong PMU environment')

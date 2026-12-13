@@ -64,6 +64,7 @@
   "droidspaces": true,
   "ds_checks": 35,
   "ds_failed_or_missing": [],
+  "dsi_enable_bit_with_rdma_motion": false,
   "dsi_enable_readback": false,
   "dsi_enable_write_observed": true,
   "dsi_stream": [
@@ -105,7 +106,6 @@
     }
   ],
   "dsi_video_state": true,
-  "dual_scan_motion": false,
   "end": true,
   "entry": "EL2",
   "every_vcpu": true,
@@ -197,6 +197,7 @@
   "light_active": true,
   "linux_guest": true,
   "lk_primary_selected": true,
+  "lk_video_active": true,
   "lm36273": {
     "bias": "9e",
     "config": [
@@ -217,6 +218,7 @@
   ],
   "online": "0-7",
   "panic": false,
+  "physical_panel_verified": false,
   "pkvm_iommu_error": false,
   "pm_device_test": false,
   "pmic_irq_wake": true,

@@ -252,7 +252,7 @@ if 'chopin /sys/firmware/chopin_scanout ' in text:
         video = [r for r in report['dsi_stream'] if not r['initial']]
         report['dsi_video_state'] = len(video) == 3 and all(
             r['start'] and r['busy'] and r['hs'] and r['video_samples'] > 0 for r in video)
-    report['dual_scan_motion'] = len(scans) == 3 and all(
+    report['dsi_enable_bit_with_rdma_motion'] = len(scans) == 3 and all(
         x['power'] and not x['isolated'] and x['gates'] == 15 and x['dsi'] and
         x['mode'] in (1, 2, 3) and x['height'] == 2400 and x['samples'] == 100 and
         all(x[k]['changes'] > 10 and x[k]['wraps'] > 0 for k in ('left', 'right'))
@@ -260,7 +260,20 @@ if 'chopin /sys/firmware/chopin_scanout ' in text:
     report['lk_primary_selected'] = len(scans) == 3 and all(
         x[k]['enable_bits'] == 7 and x[k]['source'] == 1 and x[k]['pitch'] == 4352
         for x in scans for k in ('left', 'right'))
+    report['lk_video_active'] = bool(report['lk_primary_selected'] and
+        report['rdma_both_moving'] and report.get('dsi_video_state') and
+        all(x['gates'] == 15 and x['mode'] == 1 and x['height'] == 2400 for x in scans))
+    report['physical_panel_verified'] = False
+    pins = re.findall(r'chopin eint19 input=([01]) output=([01]) mux=(\d+)', text)
+    if pins:
+        report['touch_line'] = [dict(high=int(v), output=int(d), mux=int(m)) for v,d,m in pins]
 if 'chopin-ts ' in text:
+    startup = re.findall(r'chopin-ts early=(\d+) pid_ok=([01]) valid=([01]) blank=([01]) '
+                         r'state=([a-f0-9]{2})', text)
+    if startup:
+        report['touch_startup'] = [dict(early_irqs=int(irq), expected_project=pid == '1',
+            packet_decoded=valid == '1', packet_all_zero=blank == '1', state=state)
+            for irq, pid, valid, blank, state in startup]
     retry = re.search(r'chopin touch retry uptime_ms=(\d+)', text)
     if retry:
         report['touch_reprobe_ms'] = int(retry[1])
