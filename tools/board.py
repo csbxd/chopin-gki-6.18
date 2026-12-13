@@ -21,7 +21,7 @@ def stage_board(common):
         if os.getenv("VARIANT") == "trial":
             target.write(b"\n")
             target.write((source.parent / "trial.c").read_bytes())
-    patches = [source.parents[1] / "patches" / name for name in ("bootfb.patch","phy-chopin.patch","chopin-udc-name.patch","mitee-static.patch")]
+    patches = [source.parents[1] / "patches" / name for name in ("mt6893-lvts.patch","bootfb.patch","phy-chopin.patch","chopin-udc-name.patch","mitee-static.patch")]
     if os.getenv("VARIANT") == "trial":
         patches.append(source.parents[1] / "patches/tee-progress.patch")
     bridge = common / "drivers/ufs/core/ufs-mitee-readonly.h"
@@ -47,7 +47,7 @@ def stage_board(common):
         with config.open('a') as f:
             print("""
 config COMMON_CLK_CHOPIN
-	bool "MT6893 UFS and USB gates for chopin"
+	bool "MT6893 UFS, USB and LVTS gates for chopin"
 	depends on ARCH_MEDIATEK
 	select COMMON_CLK_MEDIATEK""", file=f)
         with make.open('a') as f:
