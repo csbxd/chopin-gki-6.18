@@ -3,7 +3,17 @@
 static int check_environment(void) {
   int sensors = 0, peak = 0;
   long cell = pm_number("/sys/class/power_supply/battery/temp");
-  if (trial_wdt < 0 || cell <= 0 || cell >= 430) return -1;
+  if (trial_wdt < 0 || cell <= 0 || cell >= 500) return -1;
+  if (cell >= 450) {
+    if (pm_number("/sys/class/power_supply/usb/online") != 0 ||
+        pm_number("/sys/class/power_supply/usb/present") != 0) return -1;
+    FILE *s = fopen("/sys/class/power_supply/battery/status", "r");
+    char status[32];
+    if (!s) return -1;
+    int ok = fgets(status, sizeof(status), s) && !strcmp(status, "Discharging\n");
+    fclose(s);
+    if (!ok) return -1;
+  }
   for (int i=0; i<64; i++) {
     char path[128], type[64];
     snprintf(path,sizeof(path),"/sys/class/thermal/thermal_zone%d/type",i);

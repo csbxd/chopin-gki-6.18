@@ -5,7 +5,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'tools'))
-from chopin_thermal import hal_config, overlay
+from chopin_thermal import hal_config, overlay, verified_samples, SOURCE_LIMITS
 
 base, late = hal_config(), hal_config(late_warnings=True)
 if len({s['Name'] for s in base['Sensors']}) != 17:
@@ -35,15 +35,40 @@ with tempfile.TemporaryDirectory() as tmp:
     if 'reboot' in guard or 'stop_trial hot' not in guard:
         raise SystemExit('unexpected guard script')
     value('rc','    timeout_period 420')
-    cases = [(83999,429,389,0,''), (84000,429,389,1,'hot'),
-             (83999,430,389,1,'battery'), (42000,350,390,1,'timeout'),
-             (0,385,200,1,'sensor'), (45000,0,200,1,'battery')]
-    for chip, cell, up, rc, cause in cases:
+    usb = (1,1,'Charging')
+    off = (0,0,'Discharging')
+    cases = [(83999,449,389,usb,''), (84000,449,389,usb,'hot'),
+             (83999,450,389,usb,'powered'), (42000,350,390,usb,'timeout'),
+             (0,385,200,usb,'sensor'), (45000,0,200,usb,'battery'),
+             (83999,499,389,off,''), (83999,500,389,off,'battery'),
+             (60000,450,100,(1,1,'Discharging'),'powered'),
+             (60000,459,100,(0,0,'Full'),'powered'),
+             (60000,460,100,(0,1,'Discharging'),'powered'),
+             (60000,460,100,(0,0,'Charging'),'powered'),
+             (60000,460,100,('?',0,'Discharging'),'powered'),
+             (60000,460,100,(0,0,None),'powered')]
+    for chip, cell, up, supply, cause in cases:
+        for prop, n in zip(('usb/online','usb/present','battery/status'),supply):
+            name = 'sys/class/power_supply/'+prop
+            if n is None:
+                (root/name).unlink()
+            else:
+                value(name, n)
         value('sys/class/thermal/thermal_zone16/temp',chip)
         value('sys/class/power_supply/battery/temp',cell)
         value('uptime',f'{up}.70 0.00')
         proc = subprocess.run(['sh','-s','--','--extended-trial'], input=guard,
                               capture_output=True, text=True, timeout=3)
-        if proc.returncode != rc or (cause and f'stop {cause}' not in proc.stdout):
+        if proc.returncode != int(bool(cause)) or (cause and f'stop {cause}' not in proc.stdout):
             raise SystemExit(f'guard test failed: {chip}/{cell}/{up} {proc.stdout}')
+        if not cause:
+            assert verified_samples(proc.stdout)[0][3] == (500 if supply == off else 450)
+    log = SOURCE_LIMITS + '\n1.0 61000 491 500\n2.0 64000 449 450\n'
+    assert len(verified_samples(log)) == 2
+    for bad in ['450 450','500 500','499 501','449','0 450']:
+        try:
+            verified_samples(log.replace('449 450',bad))
+        except ValueError:
+            continue
+        raise SystemExit('accepted invalid log '+bad)
     print('guard boundaries OK',len(cases))

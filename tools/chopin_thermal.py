@@ -1,4 +1,29 @@
 """Generate the MT6893 LVTS overlay for the measured chopin boot DT."""
+import re
+
+SOURCE_LIMITS = 'limits lvts_mC=84000 battery_dC=500 powered_dC=450'
+
+
+def verified_samples(log):
+    """Check every per-sample battery limit, including a change during the run."""
+    samples = []
+    if SOURCE_LIMITS not in log.splitlines():
+        raise ValueError('missing battery policy record')
+    for line in log.splitlines():
+        if not line.strip() or line in ('guard started', SOURCE_LIMITS) or line.strip() == 'Terminated':
+            continue
+        match = re.fullmatch(r'(\d+\.\d+) (\d+) (\d+) (450|500)', line)
+        if not match:
+            raise ValueError('invalid or stopped guard capture')
+        chip, cell, cap = map(int, match.groups()[1:])
+        if not (0 < chip < 84000 and 0 < cell < cap):
+            raise ValueError('trial exceeded recorded temperature limit')
+        samples.append((float(match[1]), chip, cell, cap))
+    if not samples:
+        raise ValueError('empty guard capture')
+    return samples
+
+
 DOMAINS = {
     'ap': ('1100b000', 169, 'vpu0 vpu1 gpu0 gpu1 infra cam md0 md1 md2'.split()),
     'mcu': ('11278000', 170, 'big0 big1 big2 big3 little0 little1 little2 little3'.split()),

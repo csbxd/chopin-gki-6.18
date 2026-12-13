@@ -6,7 +6,7 @@ import json
 import re
 import struct
 from pathlib import Path
-from chopin_thermal import DOMAINS
+from chopin_thermal import DOMAINS, SOURCE_LIMITS, verified_samples
 
 ap = argparse.ArgumentParser()
 for name in ('capture', 'boot', 'image'):
@@ -455,7 +455,14 @@ if files('pm-return.log'):
                 hal_observations_65_to_below_71=sum(65 <= v < 71 for v, _ in live),
                 hal_status_zero_65_to_below_71=sum(65 <= v < 71 and not s for v, s in live))
     if guard := (files('guard-full.log') or files('guard-end.log')):
-        temps = re.findall(r'^(\d+\.\d+) (\d+) (\d+)$', guard[0], re.M)
+        if SOURCE_LIMITS in ''.join(files('guard-start.log')).splitlines():
+            rows = verified_samples(guard[0])
+            temps = [r[:3] for r in rows]
+            report.update(supervised_stop_mC=84000, battery_stop_dC=500, powered_stop_dC=450,
+                          discharge_limit_samples=sum(r[3] == 500 for r in rows),
+                          powered_limit_samples=sum(r[3] == 450 for r in rows))
+        else:
+            temps = re.findall(r'^(\d+\.\d+) (\d+) (\d+)$', guard[0], re.M)
         if temps:
             report['on_device_guard_samples'] = len(temps)
             report['guard_sample_source'] = 'full' if files('guard-full.log') else 'before_reboot'

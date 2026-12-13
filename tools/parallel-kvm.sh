@@ -15,7 +15,7 @@ phone() { timeout 12 adb -s "$ANDROID_SERIAL" shell -T "$@"; }
 [[ $(phone getprop init.svc.watchdogd) == running ]]
 [[ $(phone cat /sys/power/suspend_stats/success) == 1 ]]
 cell=$(phone cat /sys/class/power_supply/battery/temp)
-[[ $cell =~ ^[0-9]+$ && $cell -lt 420 && $cell -gt 0 ]]
+[[ $cell =~ ^[0-9]+$ && $cell -lt 440 && $cell -gt 0 ]]
 read -r vm birth < <(sed -n '2p' "$capture/stack/pm-ident-after.log")
 read -r ds born < <(sed -n '3p' "$capture/stack/pm-ident-after.log")
 for n in "$vm" "$ds" "$birth" "$born";do [[ $n =~ ^[1-9][0-9]*$ ]];done
