@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+/plugin/;
+
+// Leave creation of /firmware/android to the stock bootloader.
+&{/} {
+	mitee {
+		compatible = "xiaomi,chopin-mitee";
+		method = "smc";
+	};
+};
