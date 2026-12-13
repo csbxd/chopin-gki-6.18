@@ -46,6 +46,7 @@ def main():
     p.add_argument("--bootfb",action="store_true",help="use the measured LK scanout on 8 GiB units")
     p.add_argument("--lvts", action="store_true", help="enable MT6893 AP/MCU thermal zones")
     p.add_argument("--power-key", action="store_true", help="test firmware MT6359 key handoff")
+    p.add_argument("--gauge", action="store_true", help="enable read-only I2C0 fuel gauge")
     a = p.parse_args()
     require(not a.rpmb_readonly or a.mitee, "read-only profile requires MiTEE")
     require(not a.trial_watchdog or a.mitee, "watchdog experiment requires the trial profile")
@@ -62,6 +63,14 @@ def main():
     require(get(live, "/reserved-memory/mblock-15-pstore", "reg", "x") ==
             "0 48090000 0 e0000", "pstore mismatch")
     raw = gzip.decompress(a.kernel.read_bytes())
+    if a.gauge:
+        require(a.power_key and a.lvts, "gauge requires the supervised power-key profile")
+        iic = "/imp_iic_wrap_c@11008000"
+        bus = "/i2c0@11015000"
+        fg = bus + "/bq27z561@55"
+        require(b"xiaomi,chopin-gauge-pio" in raw and b"xiaomi,chopin-iic-wrap-c" in raw,
+                "gauge driver missing")
+        require(get(live, bus, "compatible") == "mediatek,i2c", "unknown I2C0")
     if a.power_key:
         require(a.lvts, "power key test needs the supervised LVTS profile")
         wrapper = "/pwrap@10026000"
@@ -139,6 +148,10 @@ def main():
             merged_io = Path(td) / "io.dtb"
             run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", io, board / "io.dtso")
             overlays = [io]
+            if a.gauge:
+                gauge = Path(td) / "gauge.dtbo"
+                run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", gauge, board / "gauge.dtso")
+                overlays.append(gauge)
             if a.power_key:
                 keys = Path(td) / "keys.dtbo"
                 run("dtc", "-@", "-Wno-reg_format", "-Wno-avoid_default_addr_size",
@@ -187,6 +200,18 @@ def main():
         overlay.write_bytes(data[start:start+length])
         merged = Path(td) / "merged.dtb"
         run("fdtoverlay", "-i", dtb, "-o", merged, overlay)
+        if a.gauge:
+            for tree in (live, merged):
+                require(get(tree, iic, "reg", "x") == "0 11008000 0 1000", "unexpected I2C gate")
+                require(get(tree, bus, "reg", "x") == "0 11015000 0 1000 0 11000080 0 80",
+                        "unexpected I2C0 resources")
+                require(get(tree, fg, "reg", "x") == "55" and
+                        get(tree, fg, "compatible") == "ti,bq27z561" and
+                        get(tree, fg, "bq,charge-full-design", "u") == "5000000", "gauge mismatch")
+            require(get(merged, bus, "compatible") == "xiaomi,chopin-gauge-pio", "lost gauge driver")
+            require(get(merged, bus, "clocks", "x") == get(merged, iic, "phandle", "x") + " 0",
+                    "unexpected I2C0 clock")
+            require(get(merged, bus, "clock-names") == "main", "unexpected I2C0 DMA clock")
         if a.power_key:
             for tree in (dtb, merged):
                 for path, name, expected in [

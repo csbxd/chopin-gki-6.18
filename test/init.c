@@ -40,7 +40,24 @@ static void report(const char *path) {
     printf("chopin %s %s", path, value);
   fclose(file);
 }
+static void battery_sample(int phase) {
+  if (access("/sys/class/power_supply/battery", F_OK)) return;
+  const char *fields[] = {"capacity", "temp", "voltage_now", "current_now",
+                          "current_avg", "charge_counter", "charge_full",
+                          "charge_full_design", "cycle_count", "present"};
+  for (size_t n = 0; n < sizeof(fields) / sizeof(fields[0]); n++) {
+    char path[144];
+    snprintf(path, sizeof(path), "/sys/class/power_supply/battery/%s", fields[n]);
+    FILE *f = fopen(path, "r");
+    int v;
+    if (f && fscanf(f, "%d", &v) == 1)
+      printf("chopin battery %d %s %d\n", phase, fields[n], v);
+    if (f) fclose(f);
+  }
+}
+
 static void temperatures(int phase) {
+  battery_sample(phase);
   for (int i = 0; i < 64; i++) {
     char path[128], name[48];
     snprintf(path, sizeof(path), "/sys/class/thermal/thermal_zone%d/type", i);

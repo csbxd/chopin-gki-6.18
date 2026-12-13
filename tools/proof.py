@@ -100,6 +100,24 @@ if key:
     report['pmic_power_key'] = key[1] == '1'
     report['pmic_key_irqs'] = int(key[2])
     report['power_key_wake_verified'] = False
+if 'chopin battery ' in text:
+    props = ('capacity', 'temp', 'voltage_now', 'current_now', 'current_avg', 'charge_counter',
+             'charge_full', 'charge_full_design', 'cycle_count', 'present')
+    readings = re.findall(r'chopin battery ([123]) ([a-z_]+) (-?[0-9]+)\b', text)
+    points = {(int(i), name): int(val) for i, name, val in readings if name in props}
+    fields = {(i, name) for i in range(1, 4) for name in props}
+    report['gauge_complete'] = len(readings) == len(fields) and set(points) == fields
+    if report['gauge_complete']:
+        report['gauge_active'] = 'chopin BQ27Z561 read-only measurements active' in text
+        samples = [{k: points[(i, k)] for k in props} for i in range(1,4)]
+        report['gauge_plausible'] = all(
+            x['present'] == 1 and 0 <= x['capacity'] <= 100 and 0 < x['temp'] < 500 and
+            2500000 < x['voltage_now'] < 4900000 and x['charge_full_design'] == 5000000 and
+            0 <= x['charge_counter'] <= x['charge_full'] * 1.1 and
+            0 < x['charge_full'] <= 5500000 and 0 <= x['cycle_count'] < 65535
+            for x in samples)
+        report['gauge_samples'] = [{k: v for k, v in x.items() if k != 'cycle_count'}
+                                   for x in samples]
 if 'chopin thermal ' in text:
     from chopin_thermal import DOMAINS
     names = sorted('lvts-' + n for _, _, sensors in DOMAINS.values() for n in sensors)

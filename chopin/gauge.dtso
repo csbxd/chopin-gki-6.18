@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+/plugin/;
+
+/* I2C0 only. No other device on this bus is probed in this profile. */
+&imp_iic_wrap_c {
+	compatible = "xiaomi,chopin-iic-wrap-c", "syscon";
+	#clock-cells = <1>;
+	status = "okay";
+};
+
+&i2c0 {
+	compatible = "xiaomi,chopin-gauge-pio";
+	clocks = <&imp_iic_wrap_c 0>;
+	clock-names = "main";
+	status = "okay";
+};
