@@ -133,6 +133,11 @@ if files('pmu.log'):
     report['guest_pmu_per_core'] = (pmu[4:] == [
         f'PMU cpu={i} advanced=1 stopped=1' for i in range(8)
     ] + ['PMU_PASS cpus=8', 'rc=0'])
+    if files('post/pmu.log') and files('pm-after.log'):
+        report['guest_pmu_after_pm'] = (report['guest_pmu_per_core'] and
+            files('post/pmu.log')[0].splitlines() == pmu and
+            (args.capture/'post/pmu.log').stat().st_mtime_ns >
+            (args.capture/'pm-after.log').stat().st_mtime_ns)
 if report['hot_stop'] and files('stack/kvm-fds.log'):
     fds = files('stack/kvm-fds.log')[0]
     cpus = sorted({int(v) for v in re.findall(r"anon_inode:kvm-vcpu:(\d+)", fds)})

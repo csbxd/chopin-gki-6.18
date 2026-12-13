@@ -18,8 +18,29 @@ snapshot() {
     grep -E "mt6358-irq.*64 |mt-eint +222 " /proc/interrupts
     pidof system_server;pidof surfaceflinger;pidof watchdogd'
 }
+guest_snapshot() {
+  local pid
+  pid=$(phone 'pidof crosvm')
+  [[ $pid =~ ^[0-9]+$ ]]
+  phone "readlink /proc/$pid/exe" | grep -Fqx "$runtime/usr/bin/crosvm"
+  phone "ls -l /proc/$pid/fd | grep -q 'anon_inode:kvm-vm'"
+  phone "$runtime/bin/droidvm status Alpine-KVM" |
+    python3 -c 'import json,sys; v=json.load(sys.stdin); sys.exit(0 if v.get("success") and v.get("state")=="running" else 1)'
+  local container
+  container=$(phone '/data/local/Droidspaces/bin/droidspaces show --json' |
+    python3 -c 'import json,sys; v,=json.load(sys.stdin)["running"]; assert v["name"]=="alpine-ds" and int(v["pid"])>0; print(int(v["pid"]))')
+  [[ $container =~ ^[1-9][0-9]*$ ]]
+  phone "cat /proc/uptime; for p in $pid $container;do awk '{print \$1, \$22}' /proc/\$p/stat; done"
+}
 grep -qx NEXT_B_VERIFIED "$dest/fallback.log"
-if [[ ${3:-} == --before-guests ]]; then
+runtime=''
+if [[ ${3:-} == --lab-guests ]]; then
+  runtime=$4
+  [[ $runtime =~ ^/data/local/tmp/chopin618\.[[:alnum:]]{8}$ ]]
+  grep -q 'kvm-check.bin: OK' "$dest/stack/vm-test.log"
+  grep -q 'ds-check.bin: OK' "$dest/stack/ds-concurrent.log"
+  guest_snapshot >"$dest/stack/pm-ident-before.log"
+elif [[ ${3:-} == --before-guests ]]; then
   phone '/data/local/Droidspaces/bin/droidspaces show --json' |
     python3 -c 'import json,sys; sys.exit(0 if not json.load(sys.stdin)["running"] else 1)'
   [[ ! -s $dest/stack/up.log ]]
@@ -31,7 +52,7 @@ fi
 [[ $(phone uname -r) == 6.18.67-android17-6-* && $(phone getenforce) == Enforcing ]]
 [[ $(phone getprop sys.boot_completed) == 1 && $(phone getprop init.svc.watchdogd) == running ]]
 [[ $(phone cat /sys/devices/system/cpu/cpuidle/current_driver) == chopin-wfi ]]
-[[ -z $(phone 'pidof crosvm || true') ]]
+[[ -n $runtime || -z $(phone 'pidof crosvm || true') ]]
 phone 'cat /sys/power/wake_lock | tr " " "\n"' | grep -Fx chopin-lab
 phone 'for f in /sys/class/thermal/thermal_zone*; do read t <"$f/type";case "$t" in lvts-*) cat "$f/temp";;esac;done' |
   awk 'NR==1 {ok=1} $1<=0 || $1>=70000 {ok=0} END {exit !(NR==17 && ok)}'
@@ -50,6 +71,9 @@ for i in {1..8}; do
   if [[ $(phone getprop ro.boot.slot_suffix 2>/dev/null || :) == _a ]]; then
     phone "cat $d/report" >"$dest/pm-return.log"
     snapshot >"$dest/pm-after.log"
+    if [[ -n $runtime ]]; then
+      guest_snapshot >"$dest/stack/pm-ident-after.log"
+    fi
     phone 'dmesg | grep -E "PM: (suspend entry|suspend exit|pm_system_irq_wakeup)|Freezing user space|Restarting tasks|[Mm]issing wakeup|chopin s2idle USB2|ip sleep failed|failed to suspend" | tail -20' >"$dest/pm-kernel.log"
     phone 'for f in last_failed_dev last_failed_errno last_failed_step;do echo "$f $(cat /sys/power/suspend_stats/$f)";done' >"$dest/pm-fail.log"
     phone "rm -f $d/check $d/report; rmdir $d"

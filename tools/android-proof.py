@@ -61,6 +61,31 @@ verify(host[0] in end, "missing end-of-run identity")
 verify(re.search(r'"state"\s*:\s*"stopped"',end) and "NONE" in end,"guest cleanup missing")
 verify("Container 'alpine-ds' stopped" in read("ds-stop.log"),"container cleanup missing")
 extended = {}
+if (args.capture/'pm-ident-after.log').is_file():
+    def identity(stage):
+        fields = read('pm-ident-' + stage + '.log').splitlines()
+        verify(len(fields) == 3 and all(re.fullmatch(r'[1-9]\d* \d+', x)
+               for x in fields[1:]), 'invalid process identifiers')
+        return float(fields[0].split()[0]), fields[1:]
+    start, held = identity('before')
+    stop, resumed = identity('after')
+    verify(held == resumed and stop > start and held[0] != held[1], 'process changed')
+    verify(int(held[1].split()[0]) == pair("status.log"), 'unexpected container')
+    verify(read('net-start.log').splitlines()[2] == held[0].split()[0] ==
+           read('net-end.log').splitlines()[2], 'unexpected crosvm')
+    verify(read('vm-after-pm.log').splitlines()[:2] == ['kvm-check.bin: OK', '42'] and
+           read('ds-after-pm.log').splitlines()[:2] == ['ds-check.bin: OK', '42'],
+           'guest workload did not recover')
+    def pm_log(name):
+        return (args.capture.parent / ('pm-' + name + '.log')).read_text().splitlines()
+    a, b = pm_log('before'), pm_log('after')
+    verify(a[:3] == b[:3] == [host[0], '_a', '1'], 'wrong Android suspend trial')
+    verify(start <= float(a[3].split()[0]) < float(b[3].split()[0]) <= stop,
+           'guest evidence does not bracket sleep')
+    verify(int(b[5]) == int(a[5]) + 1 and 'rc=0' in pm_log('return'),
+           'suspend did not complete')
+    extended['across_host_suspend'] = dict(same_crosvm=True, same_container=True,
+        checked_start_times=True, repeated_hashes=True, vm_python=42, ds_python=42)
 if (args.capture/'net.json').exists():
     runs = json.loads(read('net.json'))
     expected = [dict(initiator=a, receiver=b, tcp_bytes_each_way=262144, udp_bytes_each_way=1200,
