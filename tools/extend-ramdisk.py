@@ -8,6 +8,7 @@ import stat
 
 os.umask(0o077)
 p = argparse.ArgumentParser()
+p.add_argument('--vm-session', action='store_true')
 for name in ('original', 'init', 'erofs', 'output'):
     p.add_argument(name, type=Path)
 a = p.parse_args()
@@ -15,7 +16,15 @@ base = gzip.decompress(a.original.read_bytes())
 updates = {b'system/bin/init': a.init.read_bytes(), b'chopin-graphics.erofs': a.erofs.read_bytes()}
 if b'chopin-lab 480000000000' not in updates[b'system/bin/init']:
     raise SystemExit('Not a timed extended init')
-if b'timeout_period 420\n' not in updates[b'chopin-graphics.erofs']:
+session_guard = b'/sys/firmware/chopin_session' in updates[b'system/bin/init']
+service = updates[b'chopin-graphics.erofs']
+if session_guard != a.vm_session or (b'reboot_on_failure reboot,host-watchdog\n' in service) != a.vm_session:
+    raise SystemExit('Mismatched VM session init and watchdog')
+if a.vm_session:
+    if (b'service watchdogd /system/bin/watchdogd 5 25\n' not in service or
+            b'timeout_period 420\n' in service):
+        raise SystemExit('Unexpected session watchdog')
+elif b'timeout_period 420\n' not in service:
     raise SystemExit('Expected uncompressed supervised EROFS')
 expected = {
     b'system/bin/init': 'bfbbe7197446cecf925a3a38de0be19aface9c5c7dd226c90b42761a2a861024',

@@ -124,6 +124,18 @@ if "--extended-trial" in sys.argv[3:]:
         sys.exit("Extended supervision needs the timed trial wake lock")
     checkpoint = checkpoint.replace('chopin-lab 210000000000', 'chopin-lab 480000000000')
     checkpoint = checkpoint.replace('210s trial wake lock acquired', '480s trial wake lock acquired')
+if "--vm-session" in sys.argv[3:]:
+    if not trial or "--extended-trial" not in sys.argv[3:]:
+        sys.exit("A VM host requires the supervised Android handoff")
+    checkpoint += r'''
+    if (access("/sys/firmware/chopin_session", R_OK | W_OK) ||
+        access("/proc/device-tree/xiaomi,chopin-vm-session", F_OK)) {
+        PLOG(ERROR) << "chopin: session monitor not available";
+        sync();
+        reboot(RB_AUTOBOOT);
+        LOG(FATAL) << "chopin session reboot returned";
+    }
+'''
 text = text.replace(marker, checkpoint + marker)
 (out/'init.cpp').write_text(text)
 def replace_arg(cmd, option, name):

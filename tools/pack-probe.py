@@ -59,6 +59,7 @@ def main():
     p.add_argument("--io", action="store_true", help="Use the board build with UFS and USB gates")
     p.add_argument("--mitee", action="store_true", help="chopin static MiTEE test variant")
     p.add_argument("--trial-watchdog", action="store_true", help="bounded boot watchdog handoff")
+    p.add_argument("--vm-session", action="store_true", help="require guarded KVM host handoff")
     p.add_argument("--rpmb-readonly", action="store_true",
                    help="test the MiTEE supplicant read-only transport")
     p.add_argument("--bootfb",action="store_true",help="use the measured LK scanout on 8 GiB units")
@@ -96,6 +97,16 @@ def main():
     require(get(live, "/reserved-memory/mblock-15-pstore", "reg", "x") ==
             "0 48090000 0 e0000", "pstore mismatch")
     raw = gzip.decompress(a.kernel.read_bytes())
+    if a.io:
+        ram = gzip.decompress(a.ramdisk.read_bytes())
+        require((b"/sys/firmware/chopin_session" in ram) == a.vm_session and
+                (b"reboot_on_failure reboot,host-watchdog\n" in ram) == a.vm_session,
+                "session does not match init and watchdog")
+    if a.vm_session:
+        require(a.io and a.mitee and a.rpmb_readonly and a.corner_patterns and
+                a.light_control and a.trial_watchdog and a.slot == 'a' and
+                b"xiaomi,chopin-vm-session" in raw and b"chopin host active" in raw and
+                b"timeout_period 420\n" not in ram, "need a complete guarded session")
     patterns = {}
     if a.corner_patterns:
         require(a.links and not a.mask_relay and a.display_bus == "observe" and
@@ -258,6 +269,7 @@ def main():
                     str(bus_modes[a.display_bus]) + ">; " +
                     ''.join(f"{key} = [{value.hex(' ')}]; " for key,value in patterns.items()) +
                     ("xiaomi,chopin-links; " if a.links else "") +
+                    ("xiaomi,chopin-vm-session; " if a.vm_session else "") +
                     ("xiaomi,chopin-mask-relay; " if a.mask_relay else "") +
                     ("xiaomi,chopin-video-once; " if a.video_once else "") + "};\n")
                 run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", bus_file.with_suffix(".dtbo"),
@@ -354,6 +366,7 @@ def main():
                 == a.rdma_qos, "incorrect RDMA profile")
         bus_prop = "xiaomi,chopin-display-bus"
         names = run("fdtget", "-p", merged, "/").split()
+        require(("xiaomi,chopin-vm-session" in names) == a.vm_session, "session DT mismatch")
         require({k for k in names if k.startswith('xiaomi,chopin-corner-')} == set(patterns),
                 "wrong set of corner patterns")
         for prop_name,value in patterns.items():

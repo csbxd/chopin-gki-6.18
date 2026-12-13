@@ -6,7 +6,7 @@ import subprocess
 
 names, hwc, dest = (Path(a).resolve() for a in sys.argv[1:4])
 opts = set(sys.argv[4:])
-if opts & {"--late-warnings", "--camera-control"}:
+if opts & {"--late-warnings", "--camera-control", "--vm-session"}:
     if not {"--extended-trial", "--watchdogd", "--lvts", "--battery-thermal",
             "--software-display-only"} <= opts:
         raise SystemExit("This experiment requires the monitored extended display profile")
@@ -133,6 +133,11 @@ if "--watchdogd" in sys.argv[4:]:
         if block.count(b"timeout_period 150\n") != 1 or "--battery-thermal" not in sys.argv[4:]:
             raise SystemExit("Expected stock watchdog service and battery thermal monitor")
         block = block.replace(b"timeout_period 150\n", b"timeout_period 420\n")
+    if "--vm-session" in opts:
+        if block.count(b"    timeout_period 420\n") != 1 or "--camera-control" in opts:
+            raise SystemExit("Unexpected session profile")
+        block = block.replace(b"    timeout_period 420\n", b"")
+        block = block.replace(b"reboot,trial-timeout", b"reboot,host-watchdog")
     rc.write_bytes(source + b"\n" + block)
     rc.chmod(0o644)
     subprocess.run(["out/host/linux-x86/bin/host_init_verifier", rc], check=True)
