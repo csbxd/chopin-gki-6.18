@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// MT6893: retain EL2, the CPU and cluster. Only the timer policy changes.
+#include <linux/cpuidle.h>
+#include <linux/init.h>
+#include <linux/module.h>
+#include <linux/of.h>
+#include <asm/cpuidle.h>
+
+static __cpuidle int chopin_wfi(struct cpuidle_device *dev,
+			       struct cpuidle_driver *drv, int index)
+{
+	cpu_do_idle();
+	return index;
+}
+
+static struct cpuidle_driver chopin_idle = {
+	.name = "chopin-wfi",
+	.owner = THIS_MODULE,
+	.safe_state_index = 0,
+	.state_count = 2,
+	.states = {
+		{
+			.name = "WFI",
+			.desc = "ARM WFI, local timer",
+			.enter = chopin_wfi,
+			.exit_latency = 1,
+			.target_residency = 1,
+		}, {
+			/* The idle core switches to broadcast timekeeping or
+			 * falls back to state 0. In s2idle it freezes the tick
+			 * on each CPU and restores it on the first interrupt.
+			 */
+			.name = "WFI-TIMER",
+			.desc = "ARM WFI, local timer stopped",
+			.enter = chopin_wfi,
+			.enter_s2idle = chopin_wfi,
+			.flags = CPUIDLE_FLAG_TIMER_STOP,
+			.exit_latency = 50,
+			.target_residency = 1500,
+		}
+	},
+};
+
+static int __init chopin_idle_init(void)
+{
+	int ret;
+
+	if (!of_machine_is_compatible("mediatek,MT6893") ||
+	    !of_property_read_bool(of_root, "xiaomi,chopin-idle-wfi"))
+		return 0;
+	ret = cpuidle_register(&chopin_idle, NULL);
+	pr_info("chopin WFI timer profile registration=%d\n", ret);
+	return ret;
+}
+late_initcall(chopin_idle_init);

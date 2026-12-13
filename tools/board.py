@@ -12,6 +12,9 @@ def stage_board(common):
     fw_make = fw / "Makefile"
     battery = common / "drivers/power/supply/chopin-battery.c"
     touch = common / 'drivers/input/touchscreen/chopin-touch.c'
+    idle = common / 'drivers/cpuidle/chopin-idle.c'
+    idle_make = idle.parent / 'Makefile'
+    idle_created = False
     touch_make = touch.parent / 'Makefile'
     touch_created = False
     frame = touch.parent / 'chopin-touch-frame.h'
@@ -21,7 +24,7 @@ def stage_board(common):
     debug = common / 'drivers/interconnect/debugfs-client.c'
     config = clocks / 'Kconfig'
     make = clocks / 'Makefile'
-    pristine = {f: f.read_bytes() for f in (config, make, debug, fw_make, battery_make, touch_make)}
+    pristine = {f: f.read_bytes() for f in (config, make, debug, fw_make, battery_make, touch_make, idle_make)}
     source = Path(__file__).resolve().parents[1] / 'chopin/clk-chopin.c'
     with driver.open('xb') as target:
         target.write(source.read_bytes())
@@ -39,6 +42,11 @@ def stage_board(common):
     usb_created = False
     usb_detect = battery.parent / 'chopin-usb-detect.c'
     try:
+        with idle.open('xb') as target:
+            idle_created = True
+            target.write((source.parent / idle.name).read_bytes())
+        with idle_make.open('a') as target:
+            print("\nobj-$(CONFIG_COMMON_CLK_CHOPIN) += chopin-idle.o", file=target)
         with touch.open('xb') as target:
             touch_created = True
             target.write((source.parent / touch.name).read_bytes())
@@ -86,6 +94,8 @@ config COMMON_CLK_CHOPIN
         for f, data in pristine.items():
             f.write_bytes(data)
         driver.unlink()
+        if idle_created:
+            idle.unlink()
         if frame_created:
             frame.unlink()
         if touch_created:
