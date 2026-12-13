@@ -11,19 +11,22 @@ def stage_board(common):
     fb = fw / "chopin-bootfb.c"
     fw_make = fw / "Makefile"
     battery = common / "drivers/power/supply/chopin-battery.c"
+    touch = common / 'drivers/input/touchscreen/chopin-touch.c'
+    touch_make = touch.parent / 'Makefile'
+    touch_created = False
     battery_make = battery.parent / "Makefile"
     driver = clocks / 'clk-chopin.c'
     debug = common / 'drivers/interconnect/debugfs-client.c'
     config = clocks / 'Kconfig'
     make = clocks / 'Makefile'
-    pristine = {f: f.read_bytes() for f in (config, make, debug, fw_make, battery_make)}
+    pristine = {f: f.read_bytes() for f in (config, make, debug, fw_make, battery_make, touch_make)}
     source = Path(__file__).resolve().parents[1] / 'chopin/clk-chopin.c'
     with driver.open('xb') as target:
         target.write(source.read_bytes())
         if os.getenv("VARIANT") == "trial":
             target.write(b"\n")
             target.write((source.parent / "trial.c").read_bytes())
-    patches = [source.parents[1] / "patches" / name for name in ("chopin-keys.patch","f2fs-shutdown.patch","mt6893-lvts.patch","bootfb.patch","phy-chopin.patch","chopin-udc-name.patch","mitee-static.patch")]
+    patches = [source.parents[1] / "patches" / name for name in ("chopin-spi.patch","chopin-keys.patch","f2fs-shutdown.patch","mt6893-lvts.patch","bootfb.patch","phy-chopin.patch","chopin-udc-name.patch","mitee-static.patch")]
     if os.getenv("VARIANT") == "trial":
         patches.append(source.parents[1] / "patches/tee-progress.patch")
     bridge = common / "drivers/ufs/core/ufs-mitee-readonly.h"
@@ -34,6 +37,11 @@ def stage_board(common):
     usb_created = False
     usb_detect = battery.parent / 'chopin-usb-detect.c'
     try:
+        with touch.open('xb') as target:
+            touch_created = True
+            target.write((source.parent / touch.name).read_bytes())
+        with touch_make.open('a') as target:
+            print("\nobj-$(CONFIG_COMMON_CLK_CHOPIN) += chopin-touch.o", file=target)
         with battery.open('xb') as target:
             battery_created = True
             target.write((source.parent / "battery.c").read_bytes())
@@ -73,6 +81,8 @@ config COMMON_CLK_CHOPIN
         for f, data in pristine.items():
             f.write_bytes(data)
         driver.unlink()
+        if touch_created:
+            touch.unlink()
         if usb_created:
             usb_detect.unlink()
         if battery_created:

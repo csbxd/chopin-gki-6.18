@@ -1,0 +1,112 @@
+--- a/drivers/spi/spi-mt65xx.c
++++ b/drivers/spi/spi-mt65xx.c
+@@ -151,6 +151,7 @@
+  * @qos_request:	QoS request
+  * @spi_clk_hz:		Current SPI clock in Hz
+  * @spimem_done:	SPI-MEM operation completion
++ * @handoff:		chopin SPI0 firmware mux and FIFO only
+  * @use_spimem:		Enables SPI-MEM
+  * @dev:		Device pointer
+  * @tx_dma:		DMA start for SPI-MEM TX
+@@ -172,6 +173,7 @@
+ 	u32 spi_clk_hz;
+ 	struct completion spimem_done;
+ 	bool use_spimem;
++	bool handoff;
+ 	struct device *dev;
+ 	dma_addr_t tx_dma;
+ 	dma_addr_t rx_dma;
+@@ -676,9 +678,9 @@
+ 	mtk_spi_setup_packet(host);
+
+ 	if (xfer->tx_buf) {
+-		cnt = xfer->len / 4;
++		cnt = mdata->xfer_len / 4;
+ 		iowrite32_rep(mdata->base + SPI_TX_DATA_REG, xfer->tx_buf, cnt);
+-		remainder = xfer->len % 4;
++		remainder = mdata->xfer_len % 4;
+ 		if (remainder > 0) {
+ 			reg_val = 0;
+ 			memcpy(&reg_val, xfer->tx_buf + (cnt * 4), remainder);
+@@ -769,6 +771,11 @@
+ 			    struct spi_device *spi,
+ 			    struct spi_transfer *xfer)
+ {
++	struct mtk_spi *mdata = spi_controller_get_devdata(host);
++
++	if (mdata->handoff)
++		return false;
++
+ 	/* Buffers for DMA transactions must be 4-byte aligned */
+ 	return (xfer->len > MTK_SPI_MAX_FIFO_SIZE &&
+ 		(unsigned long)xfer->tx_buf % 4 == 0 &&
+@@ -1178,6 +1185,11 @@
+ 	struct spi_controller *host;
+ 	struct mtk_spi *mdata;
+ 	int i, irq, ret, addr_bits;
++	bool chopin = of_machine_is_compatible("mediatek,MT6893");
++
++	/* Leave other LK controllers (NFC, fingerprint, etc.) alone. */
++	if (chopin && !of_property_read_bool(dev->of_node, "xiaomi,chopin-touch-spi"))
++		return -ENODEV;
+
+ 	host = devm_spi_alloc_host(dev, sizeof(*mdata));
+ 	if (!host)
+@@ -1198,6 +1210,7 @@
+
+ 	mdata = spi_controller_get_devdata(host);
+ 	mdata->dev_comp = device_get_match_data(dev);
++	mdata->handoff = chopin;
+
+ 	if (mdata->dev_comp->enhance_timing)
+ 		host->mode_bits |= SPI_CS_HIGH;
+@@ -1255,14 +1268,16 @@
+ 	else
+ 		dma_set_max_seg_size(dev, SZ_256K);
+
+-	mdata->parent_clk = devm_clk_get(dev, "parent-clk");
+-	if (IS_ERR(mdata->parent_clk))
+-		return dev_err_probe(dev, PTR_ERR(mdata->parent_clk),
+-				     "failed to get parent-clk\n");
+-
+-	mdata->sel_clk = devm_clk_get(dev, "sel-clk");
+-	if (IS_ERR(mdata->sel_clk))
+-		return dev_err_probe(dev, PTR_ERR(mdata->sel_clk), "failed to get sel-clk\n");
++	if (!chopin) {
++		mdata->parent_clk = devm_clk_get(dev, "parent-clk");
++		if (IS_ERR(mdata->parent_clk))
++			return dev_err_probe(dev, PTR_ERR(mdata->parent_clk),
++					     "failed to get parent-clk\n");
++
++		mdata->sel_clk = devm_clk_get(dev, "sel-clk");
++		if (IS_ERR(mdata->sel_clk))
++			return dev_err_probe(dev, PTR_ERR(mdata->sel_clk), "failed to get sel-clk\n");
++	}
+
+ 	mdata->spi_clk = devm_clk_get(dev, "spi-clk");
+ 	if (IS_ERR(mdata->spi_clk))
+@@ -1272,9 +1287,11 @@
+ 	if (IS_ERR(mdata->spi_hclk))
+ 		return dev_err_probe(dev, PTR_ERR(mdata->spi_hclk), "failed to get hclk\n");
+
+-	ret = clk_set_parent(mdata->sel_clk, mdata->parent_clk);
+-	if (ret < 0)
+-		return dev_err_probe(dev, ret, "failed to clk_set_parent\n");
++	if (!chopin) {
++		ret = clk_set_parent(mdata->sel_clk, mdata->parent_clk);
++		if (ret < 0)
++			return dev_err_probe(dev, ret, "failed to clk_set_parent\n");
++	}
+
+ 	ret = clk_prepare_enable(mdata->spi_hclk);
+ 	if (ret < 0)
+@@ -1286,7 +1303,8 @@
+ 		return dev_err_probe(dev, ret, "failed to enable spi_clk\n");
+ 	}
+
+-	mdata->spi_clk_hz = clk_get_rate(mdata->spi_clk);
++	/* Bound all four MT6893 SPI mux parents without reprogramming PLLs. */
++	mdata->spi_clk_hz = chopin ? 208000000 : clk_get_rate(mdata->spi_clk);
+
+ 	if (mdata->dev_comp->no_need_unprepare) {
+ 		clk_disable(mdata->spi_clk);

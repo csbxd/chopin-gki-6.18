@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// MT6893 bring-up. Only own the gates used by UFS, USB, LVTS and battery telemetry.
+// MT6893 bring-up. Only own the gates used by UFS, USB, LVTS battery telemetry and SPI0.
 // Top-level muxes and PLL rates remain as set by the boot firmware.
 #include <linux/clk-provider.h>
 #include <linux/platform_device.h>
@@ -24,6 +24,10 @@ static const struct mtk_clk_desc wrap_c_desc = {
 	.num_clks = ARRAY_SIZE(wrap_c_gates),
 };
 
+static const struct mtk_gate_regs bank1 = {
+	.set_ofs = 0x88, .clr_ofs = 0x8c, .sta_ofs = 0x94,
+};
+
 static const struct mtk_gate_regs bank2 = {
 	.set_ofs = 0xa4, .clr_ofs = 0xa8, .sta_ofs = 0xac,
 };
@@ -37,6 +41,7 @@ static const struct mtk_gate gates[] = {
 	CHOPIN_GATE(2, "chopin_ufs_mp", 13),
 	CHOPIN_GATE(3, "chopin_ssusb", 1),
 	CHOPIN_GATE(4, "chopin_ssusb_xhci", 31),
+	GATE_MTK(7, "chopin_spi0", NULL, &bank1, 1, &mtk_clk_gate_ops_setclr),
 	GATE_MTK(6, "chopin_i2c0", NULL, &bank0, 11, &mtk_clk_gate_ops_setclr),
 	GATE_MTK(5, "chopin_therm", NULL, &bank0, 10, &mtk_clk_gate_ops_setclr),
 };
