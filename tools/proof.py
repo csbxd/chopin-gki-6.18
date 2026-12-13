@@ -42,6 +42,9 @@ for key, pattern in {
     "mitee_registered": "chopin: MiTEE static transport registered",
     "usb_enumerated": "/state configured",
     "end": "chopin diagnostic complete",
+    "simpledrm": "[drm] Initialized simpledrm ",
+    "fb_1080x2400": "chopin fb0 1080x2400 bpp=32 stride=4320",
+    "fb_roundtrip": "chopin fb0 stripe_readback=1 restored=1",
 }.items():
     report[key] = pattern in text
 report["ufs_gpt"] = bool(re.search(r'chopin UFS GPT sector=\d+ PASS',text))

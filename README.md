@@ -4,6 +4,16 @@
 
 **真机 Android 命令行已可运行并发虚拟化测试，尚无可日用镜像。** 自编译 PixelOS 17 启动到了 ADB，SELinux Enforcing，su 查询返回 0。保留的加密 F2FS 数据正常挂载。未完成桌面启动，图形合成与温控服务反复重启。不能把该内核用作日常主系统。原始日志、厂商固件、用户数据、签名文件和应用二进制不入库。
 
+### 实验分支的显示进展
+
+[第 24 次真机测试](results/24-chopin-fb.json) 在 8 GiB 样机用 simpledrm 注册了 1080 × 2400 的 fb0。测试程序向顶部 96 行写入色条，读回比对并恢复原内容。fb0 的影子缓冲区每行 4320 字节，LK 显示层每行 4352 字节。此次同时通过双核 KVM 客户机、DroidSpaces 35 项、Alpine 容器和 ksud 版本查询。内核报告显示内存已被保留，simpledrm 继续完成注册。读回成功仅证明缓冲区可写，面板是否显示、背光和触控都还需要独立验证。
+
+显示功能只在打包选项 `--bootfb` 下启用。打包前须在本机核对 LK 的显示层和 ramdisk 窗口。内核还会检查机型、DT 标记和预留内存范围。其他机型或内存布局不可直接套用。没有移植 Mali 或完整的 MTK 显示驱动。
+
+第 25 至 29 次试验逐步换用只读 EROFS、AOSP framebuffer HWC、legacy gralloc 和相应的 libui。SwiftShader 在 SELinux Enforcing 下无法执行其 JIT。第 29 次改用 Mesa softpipe，HWC 与分配服务启动，SurfaceFlinger 在创建 384 × 384 的 RGBA 纹理时退出。温控和相机服务仍报错。图形栈只在试验 ramdisk 中加载，未改写 vendor 分区。
+
+`tools/softpipe.sh` 使用 Android 构建树中的 Mesa 提交 875160ed32cc5bc32777fa04870a0a57ed38c987、NDK r27、Meson、Mako、Ninja 和 patchelf。仅为 arm64 的 gralloc.default 线性缓冲区实验准备，未启用 LLVM。需要先设置 ROM 指向已编译的 PixelOS 源码树，NDK 指向工具链根目录。该脚本的参数为独立的输出目录。
+
 [并发实测](results/22-chopin-concurrent.json) 在同一次 6.18.67 启动中运行了 DroidVM Alpine-KVM 和 DroidSpaces alpine-ds。DroidVM 运行原应用的守护进程及 crosvm，控制台客户端只改了隔离运行目录，测试盘是原 qcow2 的副本。记录到 /dev/kvm、VM 和两个独立 vCPU 的文件描述符。DroidSpaces 7.4.0 检查 35/35。两边的文件校验和 Python 运算均通过，执行前后确认同时运行，随后分别关机和停止。该轮运行试验内核。未从应用图形界面启动，未验证交互式 Root 授权。
 
 控制台测试依赖原有的已授权调试环境、已安装的管理器以及应用数据。设备原先即允许 ADB 以 UID 0 运行，su 命令的成功不单独证明普通应用可获授权。tools/android-proof.py 读取独立测试目录、实际打包的 boot.img 和 Image，校验内核载荷并输出允许公开的结果。工具不上传文件。
