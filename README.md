@@ -4,6 +4,8 @@
 
 **阶段为真机 initramfs 验证。没有可日用的 6.18 ROM。** 诊断程序是 PID 1，结束后自动重启。请勿用它覆盖日用启动镜像。刷写、槽位控制、原始日志、厂商固件、用户数据、签名密钥、管理器和第三方二进制均不入库。
 
+当前可复核的真机诊断基线是 [chopin-6.18.67-lab1](https://github.com/csbxd/chopin-gki-6.18/tree/chopin-6.18.67-lab1)，对应[第 8 份记录](results/08-chopin-udc.json)。该版本完成了 CPU、真实 KVM 来宾、DroidSpaces、BakaSU 接口、存储识别和 USB 枚举。**Android 应用授权、图形桌面、无线和电话功能尚未在 6.18 验证。**
+
 ## 实验记录
 
 | 环境 | 已观察结果 | 边界 |
@@ -21,6 +23,10 @@
 **隔离限制**　真机 protected hVHE 报告 IOMMU 驱动初始化失败，能运行普通来宾，不可用于机密工作负载。尚未验证设备直通和受保护来宾的隔离性。
 
 **PixelOS 17**　[第一阶段记录](results/07-chopin-mount.json) 确认五个文件系统均挂载成功，其中 vendor 使用 EROFS，其余为 ext4。实验机已有的顶层 vbmeta 关闭了哈希树验证，本项目没有修改该标记。这次 Android 测试在挂载后按设计重启。KVM 已初始化，/dev/kvm 在第一阶段尚未出现。[使用 Android 原控制器名称的 nVHE 复测](results/08-chopin-udc.json) 通过了来宾、容器、ksud、UFS 和 USB 枚举。
+
+**Android 第二阶段**　[60 秒实验内核的真机记录](results/09-chopin-stage2.json) 显示 init 已运行第二阶段，vold 与 keystore2 开始启动。tee-supplicant 退出，vold 等待 keystore2，未见 zygote。日志约 30 秒处中断，未观察到预定的 60 秒重启标记。设备自动返回 4.14。
+
+**暂勿刷入 experiments/mitee**　分支同时试用了通用 OP-TEE 客户端、MiTEE 设备树和看门狗驱动。实机未在规定时间内返回 USB，缺乏日志定位具体原因。main 恢复了第 8 份记录使用的板级配置和设备树。后续只应在有本地恢复手段时分别做单变量测试。没有修改可信固件、加密策略或密钥。
 
 JSON 中的布尔值表示有没有观察到相应的成功标记。未执行的探针也会显示 false。哈希来自本次打包使用的 Image。诊断 init 自身为 UID 0，不能据此推断 Android 应用能获得 Root。只有运行中的 Android 授权、su 及应用回归都通过，才算完成迁移。
 
@@ -80,6 +86,6 @@ python3 tools/proof.py local/nvhe.log "$work/kernel/out/chopin-board/Image" \
 
 ## 单次 Android 试验
 
-额外的 VARIANT=trial 为受控实验构建，启动约 60 秒后内核会主动重启。它不能用于日常开机。tools/stage-probe.py 从已编好的同版 Android 树中复用 recovery init 的 Soong 编译、链接和 strip 命令，输出目录和原系统产物分离。默认在完成第一阶段挂载后重启。--trial 仅适用于实验机的 A 槽，先检查 KVM sysfs 和 misc 分区名称，并将该分区临时设为只读，避免在测试中把试验槽确认为启动成功。它会影响正常的启动确认流程。任何单次试验均需要另一个可启动槽和可用的恢复手段。
+额外的 VARIANT=trial 为受控实验构建，调度一个 60 秒后执行的内核重启任务。早期初始化、硬件看门狗或关机回调可能使其无法按时执行。它不能用于日常开机。tools/stage-probe.py 从已编好的同版 Android 树中复用 recovery init 的 Soong 编译、链接和 strip 命令，输出目录和原系统产物分离。默认在完成第一阶段挂载后重启。--trial 仅适用于实验机的 A 槽，先检查 KVM sysfs 和 misc 分区名称，并将该分区临时设为只读，避免在测试中把试验槽确认为启动成功。它会影响正常的启动确认流程。任何单次试验均需要另一个可启动槽和可用的恢复手段。
 
 tools/audit.py 可比较 board 与 base 的输出目录。[配置检查](results/board-config.json) 同时校验 58 个版本和 83 项板级配置。重复使用缓存得到过相同哈希，重新编译 base 和 device 时配置及符号表相同，Image 与 vmlinux 哈希发生了变化。未实现逐位可复现构建。

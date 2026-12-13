@@ -84,8 +84,3 @@
 	vcc-supply = <&boot_ufs_vcc>;
 	status = "okay";
 };
-
-&toprgu {
-	compatible = "mediatek,mt6589-wdt";
-	status = "okay";
-};

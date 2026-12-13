@@ -39,10 +39,7 @@ def main():
     p.add_argument("--mode", choices=("nvhe", "protected"), default="nvhe")
     p.add_argument("--ramdisk", type=Path, default=Path("local/probe.cpio.gz"))
     p.add_argument("--io", action="store_true", help="Use the board build with UFS and USB gates")
-    p.add_argument("--tee", action="store_true", help="MiTEE board only, firmware-provided OP-TEE")
     a = p.parse_args()
-    require(not a.tee or a.io, "--tee requires --io")
-
     mk = a.host / "system/tools/mkbootimg"
     avb = (sys.executable, a.host / "external/avb/avbtool.py")
     key = a.host / "avb-test.pem"
@@ -78,14 +75,7 @@ def main():
             io = Path(td) / "io.dtbo"
             merged_io = Path(td) / "io.dtb"
             run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", io, "chopin/io.dtso")
-            overlays = [io]
-            if a.tee:
-                require("androidboot.tee_type=1" in get(live,"/chosen","bootargs").split(),
-                        "MiTEE not active in captured boot")
-                tee = Path(td) / "tee.dtbo"
-                run("dtc","-@", "-I","dts","-O","dtb","-o",tee,"chopin/tee.dtso")
-                overlays.append(tee)
-            run("fdtoverlay", "-i", dtb, "-o", merged_io, *overlays)
+            run("fdtoverlay", "-i", dtb, "-o", merged_io, io)
             run("fdtput", "-d", merged_io, "/mtu3_0@11200000", "extcon")
             args[args.index("--dtb")+1] = str(merged_io)
             dtb = merged_io
@@ -99,11 +89,8 @@ def main():
         overlay.write_bytes(data[start:start+length])
         merged = Path(td) / "merged.dtb"
         run("fdtoverlay", "-i", dtb, "-o", merged, overlay)
-        if a.tee:
-            require(get(merged,"/firmware/optee","method")=="smc","OP-TEE conduit")
         if a.io:
             for node, compatible in [
-                ("/toprgu@10007000","mediatek,mt6589-wdt"),
                 ("/ufshci@11270000","mediatek,mt8183-ufshci"),
                 ("/ufs_mphy@11fa0000","mediatek,mt8183-ufsphy"),
                 ("/mtu3_0@11200000","mediatek,mtu3")]:
