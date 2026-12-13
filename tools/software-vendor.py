@@ -47,6 +47,10 @@ edit("etc/vintf/manifest.xml", [
 edit("etc/init/android.hardware.graphics.allocator@4.0-service-mediatek.rc", [
     ("allocator@4.0::IAllocator","allocator@2.0::IAllocator"),
 ])
+# Match the Android vendor file contexts and AOSP's SwiftShader HAL label.
+contexts = dest/"file_contexts"
+contexts.write_text((vendor/"etc/selinux/vendor_file_contexts").read_text() + "\n" +
+    Path("device/google/cuttlefish/shared/swiftshader/sepolicy/file_contexts").read_text())
 subprocess.run(["out/host/linux-x86/bin/mkfs.erofs","--all-root",
-    "--file-contexts="+str(out/"obj/ETC/file_contexts.bin_intermediates/file_contexts.bin"),
+    "--file-contexts="+str(contexts),
     "--mount-point=/vendor","-T0",dest/"graphics.erofs",root],check=True)
