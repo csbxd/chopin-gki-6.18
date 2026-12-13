@@ -127,6 +127,64 @@ if files("ticks.log"):
         report['cpu_wake_lock_seen_twice'] = all('chopin-lab' in v for v in (first, last))
         report['suspend_success_count'] = int(last[-1]) if last[-1].isdigit() else None
         report['usb_last_uptime_s'] = float(files('end.log')[0].splitlines()[-2].split()[0])
+if report['hot_stop'] and files('stack/kvm-fds.log'):
+    fds = files('stack/kvm-fds.log')[0]
+    cpus = sorted({int(v) for v in re.findall(r"anon_inode:kvm-vcpu:(\d+)", fds)})
+    vm = ''.join(files('stack/vm-test.log')).splitlines()
+    container = ''.join(files('stack/ds-concurrent.log')).splitlines()
+    pause = ''.join(files('stack/pause.json')).strip()
+    report['before_thermal_stop'] = {
+        'kvm_fds': '/dev/kvm' in fds and 'anon_inode:kvm-vm' in fds and cpus == [0, 1],
+        'vm_workload': vm[1:3] == ['kvm-check.bin: OK', '42'],
+        'container_workload': container[:3] == [release, 'ds-check.bin: OK', '42'],
+        'network_receipt_present': bool(''.join(files('stack/net.json')).strip()),
+        'pm_attempted': bool(files('pm-before.log')),
+    }
+    if pause:
+        try:
+            state = json.loads(pause)
+        except json.JSONDecodeError:
+            state = {}
+        report['before_thermal_stop']['vm_pause_resume'] = (
+            all(state.get(k) is True for k in ('suspended', 'resumed', 'same_crosvm', 'container_hash'))
+            and state.get('container_compute') == 42)
+if files('pm-return.log'):
+    report['android_rtc_s2idle'] = False
+    result = files('pm-return.log')[0]
+    pm = '\n'.join(files('pm-kernel.log'))
+    pair = [files('pm-' + point + '.log')[0].splitlines() for point in ('before', 'after')]
+    check(all(x[:3] == [release, '_a', '1'] and x[6] == 'chopin-wfi' for x in pair),
+          'PM capture mismatch')
+    first_pm, last_pm = pair
+    delta = int(last_pm[5]) - int(first_pm[5])
+    pids_match = (all(x.isdigit() for x in first_pm[-3:]) and first_pm[-3:] == last_pm[-3:])
+    counters = [{int(k): int(v) for k, v in re.findall(r'^cpu([0-7]) (\d+)$',
+                 '\n'.join(sample), re.M)} for sample in pair]
+    check(all(len(x) == 8 for x in counters), 'need s2idle counters from all CPUs')
+    entries = [counters[1][cpu] - counters[0][cpu] for cpu in range(8)]
+    report.update(android_pm_service_pids_stable=pids_match, android_pm_delta=delta,
+                  android_pm_idle_entries=entries)
+    states = [x[7] for x in pair]
+    if all(re.fullmatch(r'[0-9a-f]{2}', s) for s in states):
+        report['touch_pm_states'] = states
+    rtc = [re.search(r'^\s*\d+:\s+([0-9 ]+)\s+mt6358-irq\s+64\s+\w+\s+mt6397-rtc\b',
+                     '\n'.join(x), re.M) for x in pair]
+    if all(rtc):
+        a, b = [sum(map(int, m[1].split())) for m in rtc]
+        report['android_pm_rtc_irq_delta'] = b - a
+    match = re.search(r'armed_ms=5000 uptime_ms=(\d+) before=(\d+)\n'
+                      r'freeze_bytes=6 errno=0 after=(\d+) elapsed_ms=(\d+) awake_ms=(\d+) fired=1\n'
+                      r'rc=0\b', result)
+    if match:
+        start, prev, new, elapsed, awake = map(int, match.groups())
+        report.update(android_pm_return_ms=elapsed, android_pm_awake_ms=awake)
+        report['android_rtc_s2idle'] = bool(
+            'PM: suspend entry (s2idle)' in pm and 'PM: suspend exit' in pm and
+            re.search(r'pm_system_irq_wakeup: \d+ triggered mt6358-irq', pm) and
+            int(first_pm[5]) == prev and new == int(last_pm[5]) and delta == 1 and
+            float(first_pm[3].split()[0])*1000 <= start < float(last_pm[3].split()[0])*1000 and
+            elapsed - awake > 3000 and elapsed < 6500 and pids_match and min(entries) > 0 and
+            report.get('android_pm_rtc_irq_delta', 0) > 0)
 if files("pmic.log"):
     def key_counts(log, irq):
         lines = [line.split("mt6358-irq", 1)[0] for line in log.splitlines()

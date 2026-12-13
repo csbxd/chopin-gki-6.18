@@ -1,0 +1,259 @@
+{
+  "alpine": true,
+  "alpine_stopped": true,
+  "dirty_logging": true,
+  "dirty_page_masks": [
+    0,
+    2,
+    0,
+    2,
+    0,
+    4,
+    0
+  ],
+  "droidspaces": true,
+  "ds_checks": 35,
+  "ds_failed_or_missing": [],
+  "end": true,
+  "entry": "EL2",
+  "every_vcpu": true,
+  "fb_1080x2400": true,
+  "fb_roundtrip": true,
+  "gauge_active": true,
+  "gauge_complete": true,
+  "gauge_plausible": true,
+  "gauge_samples": [
+    {
+      "capacity": 100,
+      "charge_counter": 3814000,
+      "charge_full": 3824000,
+      "charge_full_design": 5000000,
+      "current_avg": -120000,
+      "current_now": 0,
+      "present": 1,
+      "temp": 363,
+      "voltage_now": 4386000
+    },
+    {
+      "capacity": 100,
+      "charge_counter": 3814000,
+      "charge_full": 3824000,
+      "charge_full_design": 5000000,
+      "current_avg": -74000,
+      "current_now": 0,
+      "present": 1,
+      "temp": 363,
+      "voltage_now": 4387000
+    },
+    {
+      "capacity": 100,
+      "charge_counter": 3814000,
+      "charge_full": 3824000,
+      "charge_full_design": 5000000,
+      "current_avg": -46000,
+      "current_now": 0,
+      "present": 1,
+      "temp": 363,
+      "voltage_now": 4388000
+    }
+  ],
+  "guest_shutdown": true,
+  "held_vcpu": true,
+  "held_vcpu_across_freeze": true,
+  "host_vcpu_limit": 512,
+  "hybrid_limits": {
+    "memory_bytes": 67108864,
+    "period_us": 100000,
+    "pids": 32,
+    "quota_us": 50000,
+    "swap_bytes": 0
+  },
+  "hybrid_pass": true,
+  "idle_all_cpus": true,
+  "idle_s2idle_entries": [
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1
+  ],
+  "io_pass": true,
+  "ioeventfd": true,
+  "irqfd": true,
+  "kernel_sha256": "e102940e8566b0b6d0c49ca8e3e08a96526804ba91461f537df137aa97cb5b4d",
+  "ksud": "35308",
+  "ksud_timeout": false,
+  "kvm": true,
+  "kvm_capabilities": {
+    "ARM_EL2": 0,
+    "ARM_MTE": 0,
+    "ARM_PMU_V3": 1,
+    "ARM_PSCI_0_2": 1,
+    "ARM_SVE": 0,
+    "ARM_VM_IPA_SIZE": 40,
+    "IOEVENTFD": 1,
+    "IRQFD": 1,
+    "IRQFD_RESAMPLE": 1,
+    "IRQ_ROUTING": 4096,
+    "MAX_VCPUS": 512,
+    "NR_MEMSLOTS": 32767,
+    "USER_MEMORY": 1
+  },
+  "linux_guest": true,
+  "mitee_registered": true,
+  "mode": "Hyp nVHE",
+  "namespaces": true,
+  "native_chopin": true,
+  "nr_throttled": [
+    0,
+    5
+  ],
+  "online": "0-7",
+  "panic": false,
+  "pkvm_iommu_error": false,
+  "pm_device_test": false,
+  "pmic_irq_wake": true,
+  "pmic_key_irqs": 2,
+  "pmic_power_key": true,
+  "post_pm_kvm": true,
+  "power_key_wake_verified": false,
+  "release": "6.18.67-android17-6-maybe-dirty-4k",
+  "requested_vcpus": 8,
+  "rtc_alarm": true,
+  "rtc_elapsed_ms": [
+    1800,
+    4007
+  ],
+  "rtc_mt6359": true,
+  "rtc_pm_cycle": true,
+  "rtc_time_in_window": true,
+  "rtc_wake_enabled": true,
+  "rtc_watchdog_seconds": 31,
+  "s2idle_rtc": true,
+  "simpledrm": true,
+  "suspend_awake_ms": 26,
+  "suspend_return_ms": 4007,
+  "suspend_success_delta": 1,
+  "tee_version_ioctl": true,
+  "thermal_changing": 17,
+  "thermal_complete": true,
+  "thermal_count": 51,
+  "thermal_millidegrees": {
+    "lvts-big0": [
+      40387,
+      40294,
+      40079
+    ],
+    "lvts-big1": [
+      42190,
+      42282,
+      42205
+    ],
+    "lvts-big2": [
+      41635,
+      41342,
+      41250
+    ],
+    "lvts-big3": [
+      41743,
+      41265,
+      41234
+    ],
+    "lvts-cam": [
+      43022,
+      42853,
+      42806
+    ],
+    "lvts-gpu0": [
+      41358,
+      41604,
+      41805
+    ],
+    "lvts-gpu1": [
+      40818,
+      41080,
+      41111
+    ],
+    "lvts-infra": [
+      41496,
+      41604,
+      41651
+    ],
+    "lvts-little0": [
+      45257,
+      44502,
+      44085
+    ],
+    "lvts-little1": [
+      44779,
+      44764,
+      43916
+    ],
+    "lvts-little2": [
+      46767,
+      45657,
+      44563
+    ],
+    "lvts-little3": [
+      45704,
+      44764,
+      44055
+    ],
+    "lvts-md0": [
+      41928,
+      42067,
+      42174
+    ],
+    "lvts-md1": [
+      40603,
+      41019,
+      41096
+    ],
+    "lvts-md2": [
+      41835,
+      42128,
+      42159
+    ],
+    "lvts-vpu0": [
+      41820,
+      41866,
+      42067
+    ],
+    "lvts-vpu1": [
+      43901,
+      43438,
+      43284
+    ]
+  },
+  "thermal_missing": [],
+  "timekeeping_suspended_ms": 3981,
+  "timer_mask": "ff",
+  "touch_chip_match": true,
+  "touch_crc_done_no_errors": true,
+  "touch_crc_matches_original_dlm": false,
+  "touch_crc_matches_original_ilm": true,
+  "touch_firmware": true,
+  "touch_input_ready": true,
+  "touch_late_states": [
+    "a1",
+    "a1",
+    "a1"
+  ],
+  "touch_normal_run": false,
+  "touch_spi_all_high": false,
+  "touch_spi_attempts": 1,
+  "touch_sram_verified": true,
+  "touch_timeout": false,
+  "two_cpu_guest": false,
+  "ufs_gpt": true,
+  "usb_enumerated": true,
+  "usb_supply_active": true,
+  "usb_supply_connected": true,
+  "usb_supply_samples": 3,
+  "vhost_net_negotiated": true,
+  "vhost_vsock_negotiated": true,
+  "warnings": 0
+}
