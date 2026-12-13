@@ -8,6 +8,7 @@
 #include <linux/delay.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
+#include <linux/leds.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
@@ -65,12 +66,8 @@ struct chopin_gauge {
 	bool valid;
 };
 
-static int chopin_fifo_read(struct device *dev, void __iomem *b, u8 addr,
-			    u8 selector, bool wide, u16 *word)
+static int chopin_fifo_prepare(void __iomem *b)
 {
-	u16 status, low;
-	int ret;
-
 	if (readw(b + START) & 1)
 		return -EBUSY;
 
@@ -83,6 +80,17 @@ static int chopin_fifo_read(struct device *dev, void __iomem *b, u8 addr,
 	writew(3, b + IO_CONFIG);
 	writew(0x8001, b + EXT_CONF);
 	writew(2, b + DELAY_LEN);
+	return 0;
+}
+
+static int chopin_fifo_read(struct device *dev, void __iomem *b, u8 addr,
+			    u8 selector, bool wide, u16 *word)
+{
+	u16 status, low;
+	int ret = chopin_fifo_prepare(b);
+
+	if (ret)
+		return ret;
 	writew(CTRL_WRRD, b + CONTROL);
 	writew(addr << 1, b + SLAVE_ADDR);
 	writew(0x1ff, b + INTR_STAT);
@@ -329,6 +337,116 @@ static struct platform_driver gauge_driver = {
 };
 builtin_platform_driver(gauge_driver);
 
+struct chopin_light {
+	struct led_classdev led;
+	struct device *dev;
+	struct clk *clk;
+	void __iomem *base;
+	struct mutex lock;
+	u16 applied;
+};
+
+/* Keep the separate I2C0 gauge read-only. Only the I2C6 probe can call
+ * this helper. Never write bias, enable, boost, ramp or HBM settings.
+ */
+static int chopin_write_level(struct chopin_light *l, u8 reg, u8 val)
+{
+	void __iomem *b = l->base;
+	u16 status;
+	int ret;
+
+	if (reg != 4 && reg != 5)
+		return -EINVAL;
+	ret = chopin_fifo_prepare(b);
+	if (ret)
+		return ret;
+	writew(BIT(5) | BIT(3), b + CONTROL);
+	writew(0x11 << 1, b + SLAVE_ADDR);
+	writew(0x1ff, b + INTR_STAT);
+	writew(1, b + FIFO_CLR);
+	writew(2, b + TX_LEN);
+	writew(0, b + RX_LEN);
+	writew(1, b + TRANS_LEN);
+	writeb(reg, b + DATA_PORT);
+	writeb(val, b + DATA_PORT);
+	writew(1, b + START);
+	ret = readw_poll_timeout(b + INTR_STAT, status,
+				 status & (XFER_ERR | COMPLETE), 15, 30000);
+	if (ret || (status & XFER_ERR)) {
+		writew(1, b + SOFTRESET);
+		return ret ?: -EREMOTEIO;
+	}
+	writew(status, b + INTR_STAT);
+	return 0;
+}
+
+static int chopin_light_read(struct chopin_light *l, u16 *level)
+{
+	u16 low, high;
+	int ret = chopin_fifo_read(l->dev, l->base, 0x11, 4, false, &low);
+
+	if (!ret)
+		ret = chopin_fifo_read(l->dev, l->base, 0x11, 5, false, &high);
+	if (!ret)
+		*level = (high << 3) | (low & 7);
+	return ret;
+}
+
+static int chopin_light_set(struct led_classdev *led, enum led_brightness value)
+{
+	struct chopin_light *l = container_of(led, struct chopin_light, led);
+	u16 old, actual;
+	int ret;
+
+	if (value > 1266)
+		return -EINVAL;
+	guard(mutex)(&l->lock);
+	ret = clk_prepare_enable(l->clk);
+	if (ret)
+		return ret;
+	ret = chopin_light_read(l, &old);
+	if (ret || old > 1266) {
+		ret = ret ?: -ERANGE;
+		goto out;
+	}
+	if (old == value)
+		goto out;
+	ret = chopin_write_level(l, 4, value & 7);
+	if (!ret)
+		ret = chopin_write_level(l, 5, value >> 3);
+	if (!ret)
+		ret = chopin_light_read(l, &actual);
+	if (ret || actual != value) {
+		chopin_write_level(l, 4, old & 7);
+		chopin_write_level(l, 5, old >> 3);
+		ret = ret ?: -EIO;
+	} else {
+		l->applied = actual;
+		dev_info_ratelimited(l->dev, "chopin brightness requested=%u verified=%u\n",
+				     value, actual);
+	}
+out:
+	clk_disable_unprepare(l->clk);
+	return ret;
+}
+
+static enum led_brightness chopin_light_get(struct led_classdev *led)
+{
+	struct chopin_light *l = container_of(led, struct chopin_light, led);
+
+	guard(mutex)(&l->lock);
+	if (!clk_prepare_enable(l->clk)) {
+		chopin_light_read(l, &l->applied);
+		clk_disable_unprepare(l->clk);
+	}
+	return l->applied;
+}
+
+static void chopin_unregister_leds(void *data)
+{
+	platform_device_unregister(data);
+}
+
 /* A second, opt-in diagnostic on the independent I2C6 bus. Select only
  * LM36273 brightness/configuration registers, never fault latches, bias
  * voltages, other I2C6 clients or DMA. Leave LK's pin configuration intact.
@@ -336,6 +454,8 @@ builtin_platform_driver(gauge_driver);
 static int chopin_bl_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
+	struct platform_device *leds;
+	struct chopin_light *l;
 	static const u8 sel[] = { 1, 2, 3, 4, 5, 8, 9 };
 	struct device_node *child;
 	struct resource *res;
@@ -376,7 +496,33 @@ static int chopin_bl_probe(struct platform_device *pdev)
 	dev_info(dev, "chopin light rev=%02x config=%02x/%02x level=%u enable=%02x bias=%02x\n",
 		 bytes[0], bytes[1], bytes[2], (bytes[3] & 7) | (bytes[4] << 3),
 		 bytes[5], bytes[6]);
-	return 0;
+	if (!of_property_read_bool(dev->of_node, "xiaomi,chopin-light-control"))
+		return 0;
+	if (bytes[0] != 5 || bytes[1] != 0x60 || bytes[2] != 0xcd ||
+	    bytes[3] != 2 || bytes[4] != 158 || bytes[5] != 0x17 || bytes[6] != 0x9e)
+		return dev_err_probe(dev, -ENODEV, "unexpected LK backlight profile\n");
+	l = devm_kzalloc(dev, sizeof(*l), GFP_KERNEL);
+	if (!l)
+		return -ENOMEM;
+	l->dev = dev;
+	l->base = base;
+	l->clk = clk;
+	mutex_init(&l->lock);
+	l->applied = 1266;
+	l->led.name = "lcd-backlight";
+	l->led.max_brightness = 1266;
+	l->led.brightness = l->applied;
+	l->led.brightness_set_blocking = chopin_light_set;
+	l->led.brightness_get = chopin_light_get;
+	l->led.flags = LED_RETAIN_AT_SHUTDOWN;
+	/* Use the MTK LED class path used by the stock Lights HAL and policy. */
+	leds = platform_device_register_simple("mtk-leds", PLATFORM_DEVID_NONE, NULL, 0);
+	if (IS_ERR(leds))
+		return PTR_ERR(leds);
+	ret = devm_add_action_or_reset(dev, chopin_unregister_leds, leds);
+	if (ret)
+		return ret;
+	return devm_led_classdev_register(&leds->dev, &l->led);
 }
 
 static const struct of_device_id bl_match[] = {
