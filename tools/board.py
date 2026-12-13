@@ -10,11 +10,13 @@ def stage_board(common):
     fw = common / "drivers/firmware"
     fb = fw / "chopin-bootfb.c"
     fw_make = fw / "Makefile"
+    battery = common / "drivers/power/supply/chopin-battery.c"
+    battery_make = battery.parent / "Makefile"
     driver = clocks / 'clk-chopin.c'
     debug = common / 'drivers/interconnect/debugfs-client.c'
     config = clocks / 'Kconfig'
     make = clocks / 'Makefile'
-    pristine = {f: f.read_bytes() for f in (config, make, debug, fw_make)}
+    pristine = {f: f.read_bytes() for f in (config, make, debug, fw_make, battery_make)}
     source = Path(__file__).resolve().parents[1] / 'chopin/clk-chopin.c'
     with driver.open('xb') as target:
         target.write(source.read_bytes())
@@ -28,7 +30,13 @@ def stage_board(common):
     staged = False
     active = False
     fb_created = False
+    battery_created = False
     try:
+        with battery.open('xb') as target:
+            battery_created = True
+            target.write((source.parent / "battery.c").read_bytes())
+        with battery_make.open('a') as target:
+            print("\nobj-$(CONFIG_COMMON_CLK_CHOPIN) += chopin-battery.o", file=target)
         with fb.open('xb') as target:
             fb_created = True
             target.write((source.parent / "bootfb.c").read_bytes())
@@ -60,6 +68,8 @@ config COMMON_CLK_CHOPIN
         for f, data in pristine.items():
             f.write_bytes(data)
         driver.unlink()
+        if battery_created:
+            battery.unlink()
         if fb_created:
             fb.unlink()
         if staged:

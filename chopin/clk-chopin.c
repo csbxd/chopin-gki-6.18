@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// MT6893 bring-up. Only own the gates used by UFS, USB and thermal sensors.
+// MT6893 bring-up. Only own the gates used by UFS, USB, LVTS and battery telemetry.
 // Top-level muxes and PLL rates remain as set by the boot firmware.
 #include <linux/clk-provider.h>
 #include <linux/platform_device.h>
@@ -9,6 +9,19 @@
 
 static const struct mtk_gate_regs bank0 = {
 	.set_ofs = 0x80, .clr_ofs = 0x84, .sta_ofs = 0x90,
+};
+
+static const struct mtk_gate_regs wrap_c = {
+	.set_ofs = 0xe08, .clr_ofs = 0xe04, .sta_ofs = 0xe00,
+};
+
+static const struct mtk_gate wrap_c_gates[] = {
+	GATE_MTK(0, "chopin_i2c0_wrap", "chopin_i2c0", &wrap_c, 0, &mtk_clk_gate_ops_setclr),
+};
+
+static const struct mtk_clk_desc wrap_c_desc = {
+	.clks = wrap_c_gates,
+	.num_clks = ARRAY_SIZE(wrap_c_gates),
 };
 
 static const struct mtk_gate_regs bank2 = {
@@ -24,6 +37,7 @@ static const struct mtk_gate gates[] = {
 	CHOPIN_GATE(2, "chopin_ufs_mp", 13),
 	CHOPIN_GATE(3, "chopin_ssusb", 1),
 	CHOPIN_GATE(4, "chopin_ssusb_xhci", 31),
+	GATE_MTK(6, "chopin_i2c0", NULL, &bank0, 11, &mtk_clk_gate_ops_setclr),
 	GATE_MTK(5, "chopin_therm", NULL, &bank0, 10, &mtk_clk_gate_ops_setclr),
 };
 
@@ -33,6 +47,7 @@ static const struct mtk_clk_desc chopin_desc = {
 };
 
 static const struct of_device_id chopin_match[] = {
+	{ .compatible = "xiaomi,chopin-iic-wrap-c", .data = &wrap_c_desc },
 	{ .compatible = "xiaomi,chopin-infracfg-io", .data = &chopin_desc },
 	{}
 };

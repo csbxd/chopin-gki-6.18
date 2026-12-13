@@ -1,0 +1,310 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Read-only BQ27Z561 telemetry on chopin.  This optional profile owns I2C0
+ * exclusively.  Use short FIFO transactions, never point APDMA at memory.
+ * Register definitions follow i2c-mt65xx v2 and the board's bq27z561_fg.
+ */
+#include <linux/clk.h>
+#include <linux/delay.h>
+#include <linux/io.h>
+#include <linux/iopoll.h>
+#include <linux/mutex.h>
+#include <linux/of.h>
+#include <linux/platform_device.h>
+#include <linux/power_supply.h>
+#include <linux/workqueue.h>
+
+#define DATA_PORT	0x00
+#define SLAVE_ADDR	0x04
+#define INTR_MASK	0x08
+#define INTR_STAT	0x0c
+#define CONTROL		0x10
+#define TX_LEN		0x14
+#define TRANS_LEN	0x18
+#define DELAY_LEN	0x1c
+#define TIMING		0x20
+#define START		0x24
+#define EXT_CONF	0x28
+#define LTIMING		0x2c
+#define HIGH_SPEED	0x30
+#define IO_CONFIG	0x34
+#define FIFO_CLR	0x38
+#define RX_LEN		0x44
+#define CLOCK_DIV	0x48
+#define SOFTRESET	0x50
+#define FIFO_STAT	0xf4
+
+#define COMPLETE	BIT(0)
+#define XFER_ERR	(BIT(8) | BIT(5) | BIT(3) | BIT(2) | BIT(1))
+#define CTRL_WRRD	(BIT(5) | BIT(4) | BIT(3) | BIT(1))
+#define FG_ADDR		0x55
+#define FG_FULL		BIT(5)
+
+enum fg_field {
+	FG_TEMP, FG_VOLT, FG_STATUS, FG_CURRENT, FG_LEFT, FG_CAPACITY,
+	FG_AVERAGE, FG_CYCLES, FG_SOC, FG_COUNT
+};
+
+static const u8 fg_reg[FG_COUNT] = {
+	[FG_TEMP] = 0x06, [FG_VOLT] = 0x08, [FG_STATUS] = 0x0a,
+	[FG_CURRENT] = 0x0c, [FG_LEFT] = 0x10, [FG_CAPACITY] = 0x12,
+	[FG_AVERAGE] = 0x14, [FG_CYCLES] = 0x2a, [FG_SOC] = 0x2c,
+};
+
+struct chopin_gauge {
+	struct device *dev;
+	void __iomem *base;
+	struct clk *clk;
+	struct power_supply *psy;
+	struct delayed_work refresh;
+	struct mutex lock;
+	u16 words[FG_COUNT];
+	u32 design_uah;
+	bool valid;
+};
+
+static int read_measurement(struct chopin_gauge *fg, enum fg_field field, u16 *word)
+{
+	void __iomem *b = fg->base;
+	u16 status, low;
+	int ret;
+
+	if (readw(b + START) & 1)
+		return -EBUSY;
+
+	/* Divisor five, two samples of 64 steps per half cycle. Open drain. */
+	writew(0, b + INTR_MASK);
+	writew(0x0404, b + CLOCK_DIV);
+	writew(0x013f, b + TIMING);
+	writew(0x007f, b + LTIMING);
+	writew(0, b + HIGH_SPEED);
+	writew(3, b + IO_CONFIG);
+	writew(0x8001, b + EXT_CONF);
+	writew(2, b + DELAY_LEN);
+	writew(CTRL_WRRD, b + CONTROL);
+	writew(FG_ADDR << 1, b + SLAVE_ADDR);
+	writew(0x1ff, b + INTR_STAT);
+	writew(1, b + FIFO_CLR);
+	writew(1, b + TX_LEN);
+	writew(2, b + RX_LEN);
+	writew(2, b + TRANS_LEN);
+	/* The only transmitted byte is a standard measurement selector. */
+	writeb(fg_reg[field], b + DATA_PORT);
+	writew(1, b + START);
+	ret = readw_poll_timeout(b + INTR_STAT, status,
+				 status & (XFER_ERR | COMPLETE), 15, 30000);
+	if (ret || (status & XFER_ERR)) {
+		dev_err_ratelimited(fg->dev, "read %02x status=%x start=%x fifo=%x\n",
+				    fg_reg[field], status, readw(b + START),
+				    readw(b + FIFO_STAT));
+		writew(1, b + SOFTRESET);
+		return ret ?: -EREMOTEIO;
+	}
+	low = readb(b + DATA_PORT);
+	*word = low | (readb(b + DATA_PORT) << 8);
+	writew(status, b + INTR_STAT);
+	return 0;
+}
+
+static int sample_gauge(struct chopin_gauge *fg)
+{
+	u16 sample[FG_COUNT];
+	int i, ret;
+
+	ret = clk_prepare_enable(fg->clk);
+	if (ret)
+		return ret;
+	for (i = 0; i < FG_COUNT; i++) {
+		ret = read_measurement(fg, i, &sample[i]);
+		if (ret)
+			break;
+		usleep_range(120, 250);
+	}
+	clk_disable_unprepare(fg->clk);
+	if (ret)
+		return ret;
+	if (sample[FG_TEMP] < 2000 || sample[FG_TEMP] > 4000 ||
+	    sample[FG_VOLT] < 1500 || sample[FG_VOLT] > 5500 ||
+	    sample[FG_SOC] > 100 || !sample[FG_CAPACITY] ||
+	    sample[FG_CAPACITY] > 8000 || sample[FG_LEFT] > 8000 ||
+	    sample[FG_STATUS] == 0xffff) {
+		dev_warn_ratelimited(fg->dev, "invalid battery sample T=%u V=%u SOC=%u FCC=%u\n",
+				     sample[FG_TEMP], sample[FG_VOLT], sample[FG_SOC],
+				     sample[FG_CAPACITY]);
+		return -ERANGE;
+	}
+	memcpy(fg->words, sample, sizeof(sample));
+	return 0;
+}
+
+static void refresh_gauge(struct work_struct *work)
+{
+	struct chopin_gauge *fg = container_of(to_delayed_work(work),
+					       struct chopin_gauge, refresh);
+	bool notify, valid;
+	u16 prev[FG_COUNT];
+
+	mutex_lock(&fg->lock);
+	memcpy(prev, fg->words, sizeof(prev));
+	valid = !sample_gauge(fg);
+	notify = valid != fg->valid || (valid && memcmp(prev, fg->words, sizeof(prev)));
+	fg->valid = valid;
+	mutex_unlock(&fg->lock);
+	if (notify)
+		power_supply_changed(fg->psy);
+	queue_delayed_work(system_freezable_wq, &fg->refresh, 3 * HZ);
+}
+
+static enum power_supply_property fg_properties[] = {
+	POWER_SUPPLY_PROP_PRESENT, POWER_SUPPLY_PROP_STATUS, POWER_SUPPLY_PROP_HEALTH,
+	POWER_SUPPLY_PROP_TECHNOLOGY, POWER_SUPPLY_PROP_CAPACITY,
+	POWER_SUPPLY_PROP_VOLTAGE_NOW, POWER_SUPPLY_PROP_CURRENT_NOW,
+	POWER_SUPPLY_PROP_CURRENT_AVG, POWER_SUPPLY_PROP_TEMP,
+	POWER_SUPPLY_PROP_CHARGE_COUNTER, POWER_SUPPLY_PROP_CHARGE_FULL,
+	POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN, POWER_SUPPLY_PROP_CYCLE_COUNT,
+};
+
+static int gauge_get(struct power_supply *psy, enum power_supply_property prop,
+		     union power_supply_propval *val)
+{
+	struct chopin_gauge *fg = power_supply_get_drvdata(psy);
+	u16 w[FG_COUNT];
+
+	mutex_lock(&fg->lock);
+	if (!fg->valid) {
+		mutex_unlock(&fg->lock);
+		return -ENODATA;
+	}
+	memcpy(w, fg->words, sizeof(w));
+	mutex_unlock(&fg->lock);
+
+	switch (prop) {
+	case POWER_SUPPLY_PROP_PRESENT:
+		val->intval = 1;
+		break;
+	case POWER_SUPPLY_PROP_TECHNOLOGY:
+		val->intval = POWER_SUPPLY_TECHNOLOGY_LIPO;
+		break;
+	case POWER_SUPPLY_PROP_HEALTH:
+		val->intval = POWER_SUPPLY_HEALTH_UNKNOWN;
+		break;
+	case POWER_SUPPLY_PROP_STATUS:
+		if (w[FG_STATUS] & FG_FULL)
+			val->intval = POWER_SUPPLY_STATUS_FULL;
+		else if ((s16)w[FG_CURRENT] < 0)
+			val->intval = POWER_SUPPLY_STATUS_DISCHARGING;
+		else if ((s16)w[FG_CURRENT] > 0)
+			val->intval = POWER_SUPPLY_STATUS_CHARGING;
+		else
+			val->intval = POWER_SUPPLY_STATUS_NOT_CHARGING;
+		break;
+	case POWER_SUPPLY_PROP_TEMP:
+		val->intval = (int)w[FG_TEMP] - 2730;
+		break;
+	case POWER_SUPPLY_PROP_CAPACITY:
+		val->intval = w[FG_SOC];
+		break;
+	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
+		val->intval = w[FG_VOLT] * 1000;
+		break;
+	case POWER_SUPPLY_PROP_CURRENT_NOW:
+		val->intval = (s16)w[FG_CURRENT] * 1000;
+		break;
+	case POWER_SUPPLY_PROP_CURRENT_AVG:
+		val->intval = (s16)w[FG_AVERAGE] * 1000;
+		break;
+	case POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN:
+		val->intval = fg->design_uah;
+		break;
+	case POWER_SUPPLY_PROP_CHARGE_COUNTER:
+		val->intval = w[FG_LEFT] * 1000;
+		break;
+	case POWER_SUPPLY_PROP_CHARGE_FULL:
+		val->intval = w[FG_CAPACITY] * 1000;
+		break;
+	case POWER_SUPPLY_PROP_CYCLE_COUNT:
+		val->intval = w[FG_CYCLES];
+		break;
+	default:
+		return -EINVAL;
+	}
+	return 0;
+}
+
+static const struct power_supply_desc gauge_desc = {
+	.name = "battery",
+	.type = POWER_SUPPLY_TYPE_BATTERY,
+	.properties = fg_properties,
+	.num_properties = ARRAY_SIZE(fg_properties),
+	.get_property = gauge_get,
+};
+
+static void gauge_stop(void *data)
+{
+	struct chopin_gauge *fg = data;
+
+	cancel_delayed_work_sync(&fg->refresh);
+}
+
+static int gauge_probe(struct platform_device *pdev)
+{
+	struct device *dev = &pdev->dev;
+	struct power_supply_config cfg = {};
+	struct chopin_gauge *fg;
+	struct device_node *node;
+	struct resource *res;
+	u32 addr;
+	int ret;
+
+	fg = devm_kzalloc(dev, sizeof(*fg), GFP_KERNEL);
+	if (!fg)
+		return -ENOMEM;
+	fg->dev = dev;
+	mutex_init(&fg->lock);
+	fg->clk = devm_clk_get(dev, "main");
+	if (IS_ERR(fg->clk))
+		return dev_err_probe(dev, PTR_ERR(fg->clk), "I2C0 clock\n");
+	fg->base = devm_platform_get_and_ioremap_resource(pdev, 0, &res);
+	if (IS_ERR(fg->base))
+		return PTR_ERR(fg->base);
+	if (res->start != 0x11015000 || resource_size(res) != 0x1000)
+		return -ENODEV;
+	node = of_get_compatible_child(dev->of_node, "ti,bq27z561");
+	if (!node)
+		return -ENODEV;
+	ret = of_property_read_u32(node, "reg", &addr);
+	if (!ret)
+		ret = of_property_read_u32(node, "bq,charge-full-design", &fg->design_uah);
+	of_node_put(node);
+	if (ret || addr != FG_ADDR || fg->design_uah != 5000000)
+		return -EINVAL;
+	ret = sample_gauge(fg);
+	if (ret)
+		return dev_err_probe(dev, ret, "no valid BQ27Z561 sample\n");
+	fg->valid = true;
+	cfg.drv_data = fg;
+	fg->psy = devm_power_supply_register(dev, &gauge_desc, &cfg);
+	if (IS_ERR(fg->psy))
+		return PTR_ERR(fg->psy);
+	INIT_DELAYED_WORK(&fg->refresh, refresh_gauge);
+	ret = devm_add_action_or_reset(dev, gauge_stop, fg);
+	if (ret)
+		return ret;
+	queue_delayed_work(system_freezable_wq, &fg->refresh, 3 * HZ);
+	dev_info(dev, "chopin BQ27Z561 read-only measurements active\n");
+	return 0;
+}
+
+static const struct of_device_id gauge_match[] = {
+	{ .compatible = "xiaomi,chopin-gauge-pio" },
+	{}
+};
+
+static struct platform_driver gauge_driver = {
+	.probe = gauge_probe,
+	.driver = {
+		.name = "chopin-gauge",
+		.of_match_table = gauge_match,
+	},
+};
+builtin_platform_driver(gauge_driver);
