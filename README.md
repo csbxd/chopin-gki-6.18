@@ -2,6 +2,18 @@
 
 面向国行 Redmi Note 10 Pro 5G（M2104K10AC，MT6891Z/CZA，8 GiB）的宿主内核实验。基于 Google [android17-6.18-lts](https://android.googlesource.com/kernel/common/+/3a182c7628ca5d85d08438b5772e0033a5a6b35a/) 6.18.67，KMI generation 6，4 KiB 页。仓库保存固定清单、补丁、驱动、构建及测试程序。原版源码按清单从 Google 获取。
 
+### lab12 真机状态
+
+**在红米 6.18 上同时跑通 DroidVM 双 vCPU Alpine、独立八 vCPU Linux 客机和 DroidSpaces。锁屏亮灭时首次验证背光芯片的实际亮度变化。** 仍使用限时 A 槽镜像。日用启动、稳定显示、完整充电和无线外设仍在开发。
+
+| 验证 | 结果和限制 |
+|---|---|
+| [逐核中断回执](chopin/level.md) | 相同静态程序在 4.14 的中途退出场景中 8 核都没有收到回执。第 82、83 轮的 6.18 在待机前和三次唤醒后都通过了两条路径。第 84 轮有两项前置检查未完成，见[分开统计的复测](results/84-level.json)。 |
+| [进程与来宾](results/83-android-wrr.json) | 八核 Linux 客机在另一台虚拟机上启动后自行关机。已有的 DroidVM 和 DroidSpaces 进程保持连续，两者跨三次待机完成[网络和内存验证](results/83-dwell.json)。 |
+| [显示总线](chopin/display-bus.md) | 第 83 轮调整了两个图层读取端口的权重，启动时 31/31 组均无欠载。第 84 轮在相同权重下仍然卡住。没有将该设置作为默认修复。 |
+| [实体电源键和背光](results/84-android-luma.json) | Android 17 原灯光服务与 SELinux Enforcing 下的 LED 节点配合，背光寄存器按 0、511、0 变化，另有一次真实的电源键唤醒。此时图像扫描仍会失效。 |
+| [构建](results/luma-audit.json) | 10,394 个导出符号和 CRC 相对上一板级构建未变。保留相对原始 GKI 的 CRC 差异。两种 QEMU 模式完成回归，保护模式的 IOMMU 仍未通过。 |
+
 ### lab11 真机状态
 
 **第 80 轮在 Android 17 上实测了更晚触发的轻度和中度热响应，覆盖全部 17 个 LVTS 温区。** [五次系统回读与负载记录](results/80-android-rdma.json)确认前两档从 65、70 °C 调到 71、73 °C。重度及更高档位仍为 75、80、85、90 °C。六分钟监督脚本仍在片上 84 °C 或电池 43 °C 时中止。电池热响应、充电和内核保护均未改动。该配置只在选择 `--late-warnings` 的测试镜像上生效。

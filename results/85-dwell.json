@@ -1,0 +1,52 @@
+{
+  "all_timers_passed": false,
+  "trial_timer_passes": 2,
+  "image_sha256": "c64e6311778cc7cf50037d581ff0b91413ff16c92fb2bfcfee77d3d61100c025",
+  "boot_sha256": "c6995a4df4e6e4f1939966281401b8d64f77596f50b6d208dea8a8f14a556e92",
+  "uptime_s": 365.17,
+  "same_android_processes": true,
+  "cycles": [
+    {
+      "number": 1,
+      "start_ms": 107265,
+      "timekeeping_suspended_ms": 4293,
+      "elapsed_ms": 4344,
+      "rtc_wake": true,
+      "all_cpus": true,
+      "same_guest_processes": true,
+      "trial_timer_passed": true
+    },
+    {
+      "number": 2,
+      "start_ms": 190735,
+      "timekeeping_suspended_ms": 2826,
+      "elapsed_ms": 2875,
+      "rtc_wake": true,
+      "all_cpus": true,
+      "same_guest_processes": true,
+      "trial_timer_passed": false,
+      "saved_digest_pair_match": true,
+      "memory_bytes_per_guest": 33554432,
+      "digest_verified": true
+    },
+    {
+      "number": 3,
+      "start_ms": 285509,
+      "timekeeping_suspended_ms": 4050,
+      "elapsed_ms": 4100,
+      "rtc_wake": true,
+      "all_cpus": true,
+      "same_guest_processes": true,
+      "trial_timer_passed": true,
+      "saved_digest_pair_match": true,
+      "memory_bytes_per_guest": 33554432,
+      "digest_verified": true
+    }
+  ],
+  "guest_launches": 1,
+  "continuous_across_all_cycles": true,
+  "same_guests_last_two": true,
+  "verified_network_rounds": 3,
+  "on_device_temperature_samples": 319,
+  "maximum_temperature_gap_s": 5.33
+}
