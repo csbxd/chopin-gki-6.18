@@ -16,6 +16,10 @@
 
 [第 16 次试验](results/16-chopin-rpc.json) 查到可信应用加载请求成功，首次 [RPMB 请求](https://github.com/OP-TEE/optee_os/blob/master/core/include/optee_rpc_cmd.h) 返回 0xffff0006。[第 17 次试验](results/17-chopin-rpmb.json) 注册了只读的厂商接口，服务尚未发起有效读取。仅在 trial 中显式选择 --rpmb-readonly 才会绑定测试设备，使用系统原有的 SELinux 策略，仅允许原厂 tee-supplicant 进程查询传输上限、计数器和读响应。驱动没有密钥配置和数据写入功能，不打印数据包。
 
+[第 18 次试验](results/18-chopin-keystore.json) 补齐旧平台的两个启动介质与传输上限属性后，Keymaster 首次成功建立会话，但初始化后第一次计数器请求失败，vold 报 INVALID_KEY_BLOB。按原驱动的做法只对 SCSI UNIT ATTENTION 添加有限次重试。[第 19 次真机记录](results/19-chopin-fbe.json) 确认确实发生了该事件。重试后读取成功，加密数据卷的 F2FS 挂载、用户 0 初始化和 ksud post-fs-data 均通过。网络组件读到为 4.14 旧平台配置的 5.10.239，netd1shot 随后收到 SIGABRT。
+
+tools/stage-probe.py 的 --trial --native-bpf 试验在第一次切换到 Android 系统根后，使用只读的内存副本移除旧产品配置中的 ro.bpf.kver_override。磁盘上的 product 不变，Android 原有的网络自检保持生效。
+
 ## 实验记录
 
 | 环境 | 已观察结果 | 边界 |

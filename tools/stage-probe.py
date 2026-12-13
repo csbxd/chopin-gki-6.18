@@ -11,7 +11,10 @@ import subprocess
 import sys
 
 commands, out = map(lambda x: Path(x).resolve(), sys.argv[1:3])
-trial = sys.argv[3:] == ["--trial"]
+trial = "--trial" in sys.argv[3:]
+native_bpf = "--native-bpf" in sys.argv[3:]
+if native_bpf and not trial:
+    sys.exit("native BPF version detection is specific to the supervised trial")
 compile_cmd, link_cmd, strip_cmd = map(shlex.split, commands.read_text().splitlines())
 out.mkdir(parents=True,exist_ok=True)
 init_src = Path('system/core/init/first_stage_init.cpp')
@@ -60,6 +63,27 @@ if trial:
     close(trial_fd);
     unlink(tmp);
     LOG(INFO) << "chopin Android trial preflight passed, misc is read-only";
+'''
+if native_bpf:
+    checkpoint += r'''
+    // The PixelOS 4.14 product profile assumes a 5.10 network stack.
+    // Test the stock loader's uname path without rewriting either product image.
+    const char* product = "/product/etc/build.prop";
+    const char* shadow = "/mnt/chopin-trial-product.prop";
+    const std::string legacy = "ro.bpf.kver_override=5.10.239\n";
+    std::string properties;
+    struct utsname kernel_info = {};
+    CHECK(uname(&kernel_info) == 0 && strncmp(kernel_info.release, "6.18.", 5) == 0);
+    CHECK(android::base::ReadFileToString(product, &properties));
+    size_t pos = properties.find(legacy);
+    CHECK(pos != std::string::npos && (pos == 0 || properties[pos-1] == '\n'));
+    properties.erase(pos, legacy.size());
+    CHECK(properties.find("ro.bpf.kver_override=") == std::string::npos);
+    CHECK(android::base::WriteStringToFile(properties, shadow, 0600, 0, 0));
+    CHECK(mount(shadow, product, nullptr, MS_BIND, nullptr) == 0);
+    CHECK(mount(nullptr, product, nullptr, MS_BIND | MS_REMOUNT | MS_RDONLY |
+                 MS_NOEXEC | MS_NOSUID | MS_NODEV, nullptr) == 0);
+    LOG(INFO) << "chopin trial: network stack uses uname";
 '''
 text = text.replace(marker, checkpoint + marker)
 (out/'init.cpp').write_text(text)
