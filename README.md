@@ -26,9 +26,9 @@
 
 **Android 第二阶段**　[60 秒实验内核的真机记录](results/09-chopin-stage2.json) 显示 init 已运行第二阶段，vold 与 keystore2 开始启动。tee-supplicant 退出，vold 等待 keystore2，未见 zygote。日志约 30 秒处中断，未观察到预定的 60 秒重启标记。设备自动返回 4.14。
 
-**暂勿刷入 experiments/mitee**　分支同时试用了通用 OP-TEE 客户端、MiTEE 设备树和看门狗驱动。实机未在规定时间内返回 USB，缺乏日志定位具体原因。main 恢复了第 8 份记录使用的板级配置和设备树。后续只应在有本地恢复手段时分别做单变量测试。没有修改可信固件、加密策略或密钥。
+**暂勿刷入 experiments/mitee**　分支同时试用了通用 OP-TEE 客户端、MiTEE 设备树和看门狗驱动。实机未在规定时间内返回 USB。物理重启后，pstore 与之前的日志 SHA-256 相同，故没有把旧记录当成该轮结果。已恢复并校验 A 槽备份。main 恢复了第 8 份记录使用的板级配置和设备树。后续只应在有本地恢复手段时分别做单变量测试。没有修改可信固件、加密策略或密钥。
 
-**双核来宾**　用第 8 份记录的 Image 分别在 QEMU [nVHE](results/dual-qemu-nvhe.json) 和 [protected](results/dual-qemu-protected.json) 下创建两个 vCPU。来宾父进程固定在 CPU 0，子进程在 CPU 1 上完成定时唤醒，并将退出码 42 传给父进程。本机 ARM64 硬件 KVM 同样通过。红米真机的第 8 份记录仍为单 vCPU 结果。GUEST_VCPUS 默认为 1，设为 2 时请重新制作 initramfs。
+**双核来宾**　用第 8 份记录的 Image 分别在 QEMU [nVHE](results/dual-qemu-nvhe.json) 和 [protected](results/dual-qemu-protected.json) 下创建两个 vCPU。来宾父进程固定在 CPU 0，子进程在 CPU 1 上完成定时唤醒，并将退出码 42 传给父进程。[红米双核实测](results/11-chopin-dual.json) 在同一内核上完成了上述测试，DroidSpaces 35/35、Alpine 读写、ksud 查询、UFS 和 USB 也都通过。第 8 份记录为单 vCPU 对照。GUEST_VCPUS 默认为 1，设为 2 时请重新制作 initramfs。
 
 JSON 中的布尔值表示有没有观察到相应的成功标记。未执行的探针也会显示 false。哈希来自本次打包使用的 Image。诊断 init 自身为 UID 0，不能据此推断 Android 应用能获得 Root。只有运行中的 Android 授权、su 及应用回归都通过，才算完成迁移。
 
