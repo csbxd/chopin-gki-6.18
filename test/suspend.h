@@ -25,6 +25,18 @@ static long pm_ms(clockid_t clock) {
   return ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
+static void idle_counts(int phase) {
+  report("/sys/devices/system/cpu/cpuidle/current_driver");
+  for (int i = 0; i < 8; i++) {
+    char path[144];
+    snprintf(path, sizeof(path),
+             "/sys/devices/system/cpu/cpu%d/cpuidle/state1/s2idle/usage", i);
+    long count = pm_number(path);
+    if (count >= 0)
+      printf("chopin idle phase=%d cpu=%d count=%ld\n", phase, i, count);
+  }
+}
+
 static int test_alarm(int rtc, int sleep_now) {
   int delay = sleep_now ? 4 : 2;
   char seconds[12];
@@ -155,8 +167,10 @@ static void suspend_trial(void) {
     report(PM_STAT "last_failed_step");
     report(PM_STAT "last_failed_errno");
   } else if (SLEEP_TRIAL == 3) {
+    idle_counts(0);
     if (!attr("/sys/power/pm_test", "none") && !test_alarm(rtc, 1))
       puts("chopin freeze RTC PASS");
+    idle_counts(1);
   }
 out:
   if (wdt >= 0) ioctl(wdt, WDIOC_KEEPALIVE, 0);

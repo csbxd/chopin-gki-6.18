@@ -173,16 +173,31 @@ if 'chopin /sys/class/rtc/rtc0/name ' in text:
     sleep = re.search(r'chopin freeze write=(\d) before=(\d+) after=(\d+) '
                       r'returned_ms=(\d+) awake_ms=(\d+)', text)
     report['s2idle_rtc'] = False
+    report['rtc_pm_cycle'] = False
     if sleep:
         ok, before, after, elapsed, awake = map(int, sleep.groups())
         report.update(suspend_return_ms=elapsed, suspend_awake_ms=awake,
                       suspend_success_delta=after-before)
-        report['s2idle_rtc'] = bool(report['rtc_alarm'] and len(events) == 2 and
+        wake = re.search(r'PM: pm_system_irq_wakeup: (\d+) triggered mt6358-irq', text)
+        report['pmic_irq_wake'] = bool(wake and
+            f'chopin /sys/power/pm_wakeup_irq {wake[1]}\n' in text)
+        report['rtc_pm_cycle'] = bool(report['rtc_alarm'] and len(events) == 2 and
             events[1][:2] == (1, 1) and 4 <= events[1][2] <= 6 and ok and
-            after == before + 1 and 2500 <= elapsed <= 5500 and elapsed - awake > 2000 and
+            after == before + 1 and 2500 <= elapsed <= 5500 and report['pmic_irq_wake'] and
             'PM: suspend entry (s2idle)' in text and 'PM: suspend exit' in text and
             'chopin freeze RTC PASS' in text)
-    report['post_pm_kvm'] = ((report['s2idle_rtc'] or report['pm_device_test']) and
+        report['s2idle_rtc'] = report['rtc_pm_cycle'] and elapsed - awake > 2000
+        report['timekeeping_suspended_ms'] = elapsed - awake
+        samples = re.findall(r'chopin idle phase=([01]) cpu=([0-7]) count=(\d+)', text)
+        if samples:
+            values = {(int(phase), int(cpu)): int(n) for phase, cpu, n in samples}
+            if len(samples) == len(values) == 16:
+                delta = [values[1, cpu] - values[0, cpu] for cpu in range(8)]
+                report['idle_s2idle_entries'] = delta
+                report['idle_all_cpus'] = (min(delta) > 0 and
+                    'chopin WFI timer profile registration=0' in text and
+                    '/cpuidle/current_driver chopin-wfi' in text)
+    report['post_pm_kvm'] = ((report['rtc_pm_cycle'] or report['pm_device_test']) and
         text.find('chopin /kvm KVM guest exit=6 result=42 PASS') > max(
             text.find('chopin freeze RTC PASS'), text.find('chopin devices write='), 0))
 if 'chopin-ts ' in text:

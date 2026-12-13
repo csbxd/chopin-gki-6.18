@@ -49,6 +49,7 @@ def main():
     p.add_argument("--gauge", action="store_true", help="enable read-only I2C0 fuel gauge")
     p.add_argument("--touch", action="store_true", help="opt in to CSOT K10A SPI0 touch")
     p.add_argument("--rtc", action="store_true", help="MT6359 alarm with short suspend watchdog")
+    p.add_argument("--idle-wfi", action="store_true", help="arm64 WFI and per-CPU tick freeze")
     p.add_argument("--usb-detect", action="store_true", help="monitor the MT6359 external supply input")
     a = p.parse_args()
     require(not a.rpmb_readonly or a.mitee, "read-only profile requires MiTEE")
@@ -66,6 +67,9 @@ def main():
     require(get(live, "/reserved-memory/mblock-15-pstore", "reg", "x") ==
             "0 48090000 0 e0000", "pstore mismatch")
     raw = gzip.decompress(a.kernel.read_bytes())
+    if a.idle_wfi:
+        require(a.rtc and b"xiaomi,chopin-idle-wfi" in raw and
+                b"chopin-wfi" in raw, "need RTC and WFI profile")
     if a.rtc:
         require(a.usb_detect and a.trial_watchdog and a.slot == "a", "supervised RTC trial only")
         require(b"xiaomi,chopin-alarm-only" in raw and b"xiaomi,chopin-short-suspend" in raw,
@@ -181,6 +185,10 @@ def main():
             merged_io = Path(td) / "io.dtb"
             run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", io, board / "io.dtso")
             overlays = [io]
+            if a.idle_wfi:
+                idle = Path(td) / "idle.dtbo"
+                run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", idle, board / "idle.dtso")
+                overlays.append(idle)
             if a.rtc:
                 rtc_out = Path(td) / "rtc.dtbo"
                 run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", rtc_out, board / "rtc.dtso")
@@ -245,6 +253,14 @@ def main():
         overlay.write_bytes(data[start:start+length])
         merged = Path(td) / "merged.dtb"
         run("fdtoverlay", "-i", dtb, "-o", merged, overlay)
+        if a.idle_wfi:
+            require("xiaomi,chopin-idle-wfi" in run("fdtget", "-p", merged, "/").split(),
+                    "WFI opt-in missing")
+            for tree in (live, merged):
+                parent = "/cpus/idle-states"
+                for name in run("fdtget", "-l", tree, parent).split():
+                    require(get(tree, f"{parent}/{name}", "compatible") == "mediatek,idle-state",
+                            "do not mix with PSCI states")
         if a.rtc:
             for tree in (dtb, merged):
                 require(get(tree, rtc, "compatible") == "mediatek,mt6358-rtc" and
@@ -359,9 +375,12 @@ def main():
             require(get(merged, node, field)==value, node)
         args[args.index("--kernel")+1] = str(a.kernel)
         args[args.index("--ramdisk")+1] = str(a.ramdisk)
+        if a.idle_wfi:
+            require("cpuidle.off" not in prop(args, "cmdline"), "cpuidle disabled in template")
+        idle_option = "" if a.idle_wfi else " cpuidle.off=1"
         args[args.index("--cmdline")+1] += (
-            " panic=4 printk.devkmsg=on loglevel=7 cpuidle.off=1 pd_ignore_unused"
-            " clk_ignore_unused kvm-arm.mode=" + a.mode)
+            " panic=4 printk.devkmsg=on loglevel=7" + idle_option +
+            " pd_ignore_unused clk_ignore_unused kvm-arm.mode=" + a.mode)
         if a.trial_watchdog:
             args[args.index("--cmdline")+1] += " watchdog.open_timeout=90"
         run(sys.executable, mk/"mkbootimg.py", *args, "--output", img)
