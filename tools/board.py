@@ -1,6 +1,7 @@
 """Kleaf staging of the bring-up drivers. Requires a clean common/ tree."""
 from contextlib import contextmanager
 from pathlib import Path
+import subprocess
 
 @contextmanager
 def stage_board(common):
@@ -13,7 +14,11 @@ def stage_board(common):
     source = Path(__file__).resolve().parents[1] / 'chopin/clk-chopin.c'
     with driver.open('xb') as target:
         target.write(source.read_bytes())
+    patch = source.parents[1] / "patches/phy-chopin.patch"
+    active = False
     try:
+        subprocess.run(["git","apply",patch], cwd=common,check=True)
+        active = True
         with config.open('a') as f:
             print("""
 config COMMON_CLK_CHOPIN
@@ -30,3 +35,5 @@ config COMMON_CLK_CHOPIN
         for f, data in pristine.items():
             f.write_bytes(data)
         driver.unlink()
+        if active:
+            subprocess.run(["git","apply","-R",patch],cwd=common,check=True)

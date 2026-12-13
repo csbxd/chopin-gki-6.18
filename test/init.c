@@ -79,6 +79,7 @@ static void check(const char *name) {
     if (!strcmp(name, "namespaces"))
       _exit(namespace_test());
     if (!strcmp(name, "/ksud")) {
+      alarm(18);
       setenv("LD_LIBRARY_PATH", "/system/lib64", 1);
       execl(name, name, "debug", "version", NULL);
       _exit(127);
@@ -203,7 +204,8 @@ static void usb(void) {
       attr("strings/0x409/product", "chopin ACK diagnostics") ||
       attr("strings/0x409/manufacturer", "Linux") ||
       mkdir("configs/c.1", 0700) || mkdir("functions/acm.usb0", 0700) ||
-      symlink("../../functions/acm.usb0", "configs/c.1/acm.usb0") ||
+      symlink("/config/usb_gadget/probe/functions/acm.usb0",
+              "configs/c.1/acm.usb0") ||
       attr("UDC", name)) {
     perror("chopin USB setup");
     goto out;
