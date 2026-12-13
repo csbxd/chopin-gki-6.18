@@ -1,0 +1,90 @@
+--- a/drivers/rtc/rtc-mt6397.c
++++ b/drivers/rtc/rtc-mt6397.c
+@@ -37,6 +37,23 @@
+ 	return ret;
+ }
+
++/* The stock chopin PMIC has other users of RTC_IRQ_EN. Never copy
++ * volatile IRQ status bits over their enable bits or change the clock.
++ */
++static int chopin_alarm_enable(struct device *dev, unsigned int on)
++{
++	struct mt6397_rtc *rtc = dev_get_drvdata(dev);
++	int ret;
++
++	mutex_lock(&rtc->lock);
++	ret = regmap_update_bits(rtc->regmap, rtc->addr_base + RTC_IRQ_EN,
++				 RTC_IRQ_EN_ONESHOT_AL, on ? RTC_IRQ_EN_ONESHOT_AL : 0);
++	if (!ret)
++		ret = mtk_rtc_write_trigger(rtc);
++	mutex_unlock(&rtc->lock);
++	return ret;
++}
++
+ static irqreturn_t mtk_rtc_irq_handler_thread(int irq, void *data)
+ {
+ 	struct mt6397_rtc *rtc = data;
+@@ -45,6 +62,14 @@
+
+ 	ret = regmap_read(rtc->regmap, rtc->addr_base + RTC_IRQ_STA, &irqsta);
+ 	if ((ret >= 0) && (irqsta & RTC_IRQ_STA_AL)) {
++		struct device *parent = rtc->rtc_dev->dev.parent;
++
++		if (of_property_read_bool(parent->of_node, "xiaomi,chopin-alarm-only")) {
++			if (chopin_alarm_enable(parent, 0))
++				dev_warn_ratelimited(parent, "RTC one-shot clear failed\n");
++			rtc_update_irq(rtc->rtc_dev, 1, RTC_IRQF | RTC_AF);
++			return IRQ_HANDLED;
++		}
+ 		rtc_update_irq(rtc->rtc_dev, 1, RTC_IRQF | RTC_AF);
+ 		irqen = irqsta & ~RTC_IRQ_EN_AL;
+ 		mutex_lock(&rtc->lock);
+@@ -244,6 +269,13 @@
+ 	.set_alarm  = mtk_rtc_set_alarm,
+ };
+
++static const struct rtc_class_ops chopin_rtc_ops = {
++	.read_time = mtk_rtc_read_time,
++	.read_alarm = mtk_rtc_read_alarm,
++	.set_alarm = mtk_rtc_set_alarm,
++	.alarm_irq_enable = chopin_alarm_enable,
++};
++
+ static int mtk_rtc_probe(struct platform_device *pdev)
+ {
+ 	struct resource *res;
+@@ -288,7 +320,10 @@
+
+ 	device_init_wakeup(&pdev->dev, true);
+
+-	rtc->rtc_dev->ops = &mtk_rtc_ops;
++	if (of_property_read_bool(pdev->dev.of_node, "xiaomi,chopin-alarm-only"))
++		rtc->rtc_dev->ops = &chopin_rtc_ops;
++	else
++		rtc->rtc_dev->ops = &mtk_rtc_ops;
+ 	rtc->rtc_dev->range_min = RTC_TIMESTAMP_BEGIN_1900;
+ 	rtc->rtc_dev->range_max = mktime64(2027, 12, 31, 23, 59, 59);
+ 	rtc->rtc_dev->start_secs = mktime64(1968, 1, 2, 0, 0, 0);
+--- a/drivers/watchdog/mtk_wdt.c
++++ b/drivers/watchdog/mtk_wdt.c
+@@ -473,6 +473,11 @@
+ {
+ 	struct mtk_wdt_dev *mtk_wdt = dev_get_drvdata(dev);
+
++	/* Keep a hard timeout for short, RTC-bounded s2idle diagnostics. */
++	if (of_property_read_bool(dev->of_node, "xiaomi,chopin-short-suspend") &&
++	    watchdog_active(&mtk_wdt->wdt_dev))
++		return mtk_wdt_ping(&mtk_wdt->wdt_dev);
++
+ 	if (watchdog_active(&mtk_wdt->wdt_dev))
+ 		mtk_wdt_stop(&mtk_wdt->wdt_dev);
+
+@@ -484,6 +489,8 @@
+ 	struct mtk_wdt_dev *mtk_wdt = dev_get_drvdata(dev);
+
+ 	if (watchdog_active(&mtk_wdt->wdt_dev)) {
++		if (of_property_read_bool(dev->of_node, "xiaomi,chopin-short-suspend"))
++			return mtk_wdt_ping(&mtk_wdt->wdt_dev);
+ 		mtk_wdt_start(&mtk_wdt->wdt_dev);
+ 		mtk_wdt_ping(&mtk_wdt->wdt_dev);
+ 	}

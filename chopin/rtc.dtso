@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+/plugin/;
+
+/* MT6359 MFD supplies the MT6358 RTC resources, base 0x588, IRQ 64. */
+&mt6359_rtc {
+	compatible = "mediatek,mt6358-rtc";
+	xiaomi,chopin-alarm-only;
+	status = "okay";
+};
+
+/* Limited to brief, monitored suspend trials. Not for unattended sleep. */
+&toprgu {
+	xiaomi,chopin-short-suspend;
+};

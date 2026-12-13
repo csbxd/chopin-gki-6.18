@@ -9,11 +9,13 @@
 #include <linux/delay.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/mutex.h>
 #include <linux/spi/spi.h>
 
 struct chopin_touch {
 	struct spi_device *spi;
 	struct input_dev *input;
+	struct mutex lock;
 	u8 tx[132] __aligned(4);
 	u8 rx[68] __aligned(4);
 };
@@ -231,9 +233,12 @@ static irqreturn_t nvt_irq(int irq, void *data)
 	struct input_dev *input = ts->input;
 	struct nvt_slot slots[NVT_SLOTS];
 	u8 frame[NVT_BYTES];
-	int i, active;
+	int i, active, ret;
 
-	if (nvt_read(ts, NVT_EVENT, frame, sizeof(frame)))
+	mutex_lock(&ts->lock);
+	ret = nvt_read(ts, NVT_EVENT, frame, sizeof(frame));
+	mutex_unlock(&ts->lock);
+	if (ret)
 		return IRQ_HANDLED;
 	active = nvt_decode(frame, slots);
 	if (active < 0)
@@ -252,6 +257,27 @@ static irqreturn_t nvt_irq(int irq, void *data)
 	input_sync(input);
 	return IRQ_HANDLED;
 }
+
+/* Only the firmware reset state. No touch frames or arbitrary addresses. */
+static ssize_t reset_state_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct chopin_touch *ts = dev_get_drvdata(dev);
+	u8 state;
+	int ret;
+
+	mutex_lock(&ts->lock);
+	ret = nvt_read(ts, NVT_EVENT + 0x60, &state, 1);
+	mutex_unlock(&ts->lock);
+	if (ret)
+		return ret;
+	return sysfs_emit(buf, "%02x\n", state);
+}
+static DEVICE_ATTR_RO(reset_state);
+
+static struct attribute *chopin_ts_attrs[] = {
+	&dev_attr_reset_state.attr, NULL
+};
+ATTRIBUTE_GROUPS(chopin_ts);
 
 static int chopin_ts_probe(struct spi_device *spi)
 {
@@ -278,6 +304,8 @@ static int chopin_ts_probe(struct spi_device *spi)
 	if (!ts)
 		return -ENOMEM;
 	ts->spi = spi;
+	mutex_init(&ts->lock);
+	spi_set_drvdata(spi, ts);
 	ret = request_firmware_direct(&fw, NVT_FW, dev);
 	if (ret)
 		return dev_err_probe(dev, ret, "chopin-ts missing private ramdisk firmware\n");
@@ -327,6 +355,7 @@ static const struct spi_device_id chopin_ts_ids[] = {
 static struct spi_driver chopin_ts_driver = {
 	.driver = {
 		.name = "chopin-touch",
+		.dev_groups = chopin_ts_groups,
 		.of_match_table = chopin_ts_of,
 	},
 	.id_table = chopin_ts_ids,
