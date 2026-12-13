@@ -277,6 +277,9 @@ static int attr(const char *path, const char *val) {
 
 #ifdef SLEEP_TRIAL
 #include "suspend.h"
+#ifdef SCAN_DWELL
+#include "scan-dwell.h"
+#endif
 #endif
 
 // Test CDC ACM enumeration only. No shell, command interpreter or host input.
@@ -543,6 +546,26 @@ int main(void) {
   storage();
 #if SLEEP_TRIAL != 4
   usb();
+#endif
+#ifdef SCAN_DWELL
+  if (scan_dwell()) {
+    puts("chopin dwell failed, reboot");
+    reboot(RB_AUTOBOOT);
+    return 1;
+  }
+#endif
+#ifdef SCAN_COPY_LOAD
+  if (!access("/proc/device-tree/xiaomi,chopin-scanout-check", F_OK)) {
+    for (int n=1;n<=8;n*=2) {
+      if (copy_load(n)) {
+        puts("chopin memory test aborted");
+        reboot(RB_AUTOBOOT);
+        return 1;
+      }
+      sleep(1);
+    }
+    if (!observe_display("recovered")) puts("chopin memory test finished");
+  }
 #endif
   temperatures(3);
 #ifdef SLEEP_TRIAL

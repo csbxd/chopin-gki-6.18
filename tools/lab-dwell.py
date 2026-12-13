@@ -51,17 +51,17 @@ def start(helper, folder):
     cmd = (f'umask 077; mkdir {folder} && cd {folder} || exit 1; '
            f'nohup python3 -c {arg} </dev/null >worker.log 2>&1 & '
            'for i in $(seq 1 40); do if [ -s ready ]; then cat ready; echo; exit 0; fi; sleep .1; done; exit 1')
-    data = guest(helper, cmd)
+    data = guest(helper, "( " + cmd + " )")
     if not re.fullmatch(r'\d+ [a-f0-9]{64}', data):
         raise RuntimeError('No memory worker receipt')
     return data
 
 
-def finish(helper, folder, before):
+def finish(helper, folder):
     cmd = (f'cd {folder} || exit 1; touch check; '
            'for i in $(seq 1 40); do if [ -s receipt ]; then cat receipt; echo; exit 0; fi; sleep .1; done; exit 1')
-    after = guest(helper, cmd)
-    return before == after
+    after = guest(helper, "( " + cmd + " )")
+    return after
 
 
 def cleanup(helper, folder):
@@ -115,8 +115,10 @@ def cycle(a, idx, target):
                        stdout=f, stderr=sp.STDOUT, timeout=40, check=True)
             if 'rc=0' not in (dest/'pm-return.log').read_text().splitlines():
                 raise RuntimeError('host did not complete the requested sleep')
-            results = {k: pool.submit(finish, h, folders[k], receipts[k]) for k,h in helpers.items()}
-            checks = {k: v.result() for k, v in results.items()}
+            results = {k: pool.submit(finish, h, folders[k]) for k,h in helpers.items()}
+            final = {k: v.result() for k, v in results.items()}
+            (dest/'memory-after.json').write_text(json.dumps(final))
+            checks = {k: v == receipts[k] for k, v in final.items()}
             if not all(checks.values()):
                 raise RuntimeError('guest process or memory digest changed')
             (dest/'memory-result.json').write_text(json.dumps(dict(bytes_each=SIZE, **checks)))
@@ -150,5 +152,5 @@ if __name__ == '__main__':
         'NEXT_B_VERIFIED' not in (a.capture/'fallback.log').read_text().splitlines() or
         'guard started' not in (a.capture/'guard-start.log').read_text().splitlines()):
         raise SystemExit('not in the supervised extended profile')
-    for number, when in [(2, 150), (3, 260)]:
+    for number, when in [(2, 185), (3, 280)]:
         cycle(a, number, when)

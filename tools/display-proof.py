@@ -151,7 +151,16 @@ if files('scan-*.log'):
         details = read_pipes(capture)
         if [x['pipe'] for x in details] == [0, 1]:
             report['display_path_samples'][-1]['counters'] = details
-    complete = [s for s in report['display_path_samples'] if s['boot_completed'] and s['both_moving']]
+    report['display_path_samples'].sort(key=lambda sample: sample['uptime_s'])
+    if any('counters' in s for s in report['display_path_samples']):
+        for s in report['display_path_samples']:
+            paths = s.get('counters', [])
+            s['full_height_observed'] = (len(paths) == 2 and all(
+                p['maximum'] >= 2300 and p['minimum'] < 200 and not p['invalid'] and
+                not p['ovl_underflow'] and not p['rdma_underflow'] and not p['rdma_eof_abnormal']
+                for p in paths))
+    complete = [s for s in report['display_path_samples'] if s['boot_completed'] and
+                s['both_moving'] and s.get('full_height_observed', True)]
     report['lk_video_across_suspend'] = bool(len(complete) >= 2 and
         complete[0]['uptime_s'] < complete[-1]['uptime_s'] and
         complete[-1]['suspend_count'] > complete[0]['suspend_count'] and

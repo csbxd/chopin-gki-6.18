@@ -226,7 +226,7 @@ if 'chopin /sys/firmware/chopin_scanout ' in text:
     metrics = read_pipes(joined)
     if metrics:
         report['display_pipe_observations'] = metrics
-        report['both_pipes_in_range'] = ([p['pipe'] for p in metrics] == [0, 1] * 4 and
+        report['both_pipes_in_range'] = ([p['pipe'] for p in metrics[:8]] == [0, 1] * 4 and
                                           all(p['invalid'] == 0 for p in metrics))
     report['display_bus_masks'] = [dict(request=m[:3], ack=m[3:]) for m in re.findall(
         r'chopin disp request=([a-f0-9]+)/([a-f0-9]+)/([a-f0-9]+) '
@@ -237,6 +237,45 @@ if 'chopin /sys/firmware/chopin_scanout ' in text:
     pattern = (r'chopin /sys/firmware/chopin_scanout ' +
                ' '.join(name + r'=(\d+)' for name in fields) +
                ' left=' + path_pattern + ' right=' + path_pattern)
+    if 'chopin dwell ' in text:
+        series = []
+        extended = pattern.replace('chopin /sys/firmware/chopin_scanout ',
+                                   r'chopin dwell (idle|before|copy|written|blank|unblank) ms=(\d+) ')
+        for m in re.finditer(extended, joined):
+            vals = list(map(int, m.groups()[2:]))
+            series.append(dict(phase=m[1], uptime_ms=int(m[2]), **dict(zip(fields, vals[:8])),
+                               left=dict(zip(sides, vals[8:13])), right=dict(zip(sides, vals[13:]))))
+        report['dwell_stages'] = series
+        expected = ['idle'] * 8 + ['before'] + ['copy'] * 7 + ['written', 'blank', 'unblank']
+        report['dwell_completed'] = (expected == [v['phase'] for v in series] and
+            'chopin dwell finished frames=120' in text and
+            all(a['uptime_ms'] < b['uptime_ms'] for a,b in zip(series,series[1:])))
+        report['dwell_motion'] = report['dwell_completed'] and all(
+            s['samples'] == 100 and s[side]['changes'] > 10 and s[side]['wraps'] > 0
+            for s in series for side in ('left', 'right'))
+        if 'chopin load workers=' in text:
+            load = []
+            for part in joined.split('chopin load workers=')[1:]:
+                match = re.match(r'(\d+)', part)
+                stat = re.search(r'chopin load ready=(\d+) completed=(\d) mib=(\d+) duration_ms=(\d+)', part)
+                if not match or not stat:
+                    continue
+                workers = int(match[1])
+                ready, ok, mib, duration = map(int, stat.groups())
+                group = read_pipes(part)
+                load.append(dict(workers=workers, ready=ready, completed=bool(ok), mib=mib,
+                                 duration_ms=duration, samples=len(group),
+                                 output_changes=[v['output_changes'] for v in group],
+                                 underflow=any(v['ovl_underflow'] or v['rdma_underflow'] for v in group)))
+            report['memory_pressure'] = load
+            report['memory_pressure_completed'] = (
+                [l['workers'] for l in load] == [1, 2, 4, 8] and
+                all(l['completed'] and l['ready'] == l['workers'] and l['mib'] > 0
+                    for l in load) and 'chopin memory test finished' in text)
+        readings = re.findall(r'chopin dwell temp=(\d+) cell=(\d+)', text)
+        if readings:
+            report['dwell_peak_mC'] = max(int(x[0]) for x in readings)
+            report['dwell_peak_battery_dC'] = max(int(x[1]) for x in readings)
     scans = []
     for match in re.finditer(pattern, joined):
         vals = list(map(int, match.groups()))
@@ -256,7 +295,7 @@ if 'chopin /sys/firmware/chopin_scanout ' in text:
         report['dsi_enable_write_observed'] = 'chopin DSI enable readback=' in text
         report['dsi_enable_readback'] = 'chopin DSI enable readback=1' in text
         video = [r for r in report['dsi_stream'] if not r['initial']]
-        report['dsi_video_state'] = len(video) == 3 and all(
+        report['dsi_video_state'] = len(video) >= 3 and all(
             r['start'] and r['busy'] and r['hs'] and r['video_samples'] > 0 for r in video)
     report['dsi_enable_bit_with_rdma_motion'] = len(scans) == 3 and all(
         x['power'] and not x['isolated'] and x['gates'] == 15 and x['dsi'] and
