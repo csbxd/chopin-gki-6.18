@@ -205,13 +205,13 @@ def main():
             run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", io, board / "io.dtso")
             overlays = [io]
             if a.display_bus:
-                bus = Path(td)/"display-bus"
-                bus.with_suffix(".dts").write_text(
+                bus_file = Path(td)/"display-bus"
+                bus_file.with_suffix(".dts").write_text(
                     "/dts-v1/; /plugin/; &{/} { xiaomi,chopin-display-bus = <" +
                     str(bus_modes[a.display_bus]) + ">; };\n")
-                run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", bus.with_suffix(".dtbo"),
-                    bus.with_suffix(".dts"))
-                overlays.append(bus.with_suffix(".dtbo"))
+                run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", bus_file.with_suffix(".dtbo"),
+                    bus_file.with_suffix(".dts"))
+                overlays.append(bus_file.with_suffix(".dtbo"))
             if a.rdma_qos:
                 rdma = Path(td) / "rdma.dtbo"
                 run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", rdma, board / "rdma.dtso")
