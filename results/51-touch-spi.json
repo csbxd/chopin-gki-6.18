@@ -1,0 +1,217 @@
+{
+  "alpine": true,
+  "alpine_stopped": true,
+  "dirty_logging": true,
+  "dirty_page_masks": [
+    0,
+    2,
+    0,
+    2,
+    0,
+    4,
+    0
+  ],
+  "droidspaces": true,
+  "ds_checks": 35,
+  "ds_failed_or_missing": [],
+  "end": true,
+  "entry": "EL2",
+  "every_vcpu": true,
+  "fb_1080x2400": true,
+  "fb_roundtrip": true,
+  "gauge_active": true,
+  "gauge_complete": true,
+  "gauge_plausible": true,
+  "gauge_samples": [
+    {
+      "capacity": 100,
+      "charge_counter": 3786000,
+      "charge_full": 3821000,
+      "charge_full_design": 5000000,
+      "current_avg": -139000,
+      "current_now": 0,
+      "present": 1,
+      "temp": 335,
+      "voltage_now": 4375000
+    },
+    {
+      "capacity": 100,
+      "charge_counter": 3786000,
+      "charge_full": 3821000,
+      "charge_full_design": 5000000,
+      "current_avg": -70000,
+      "current_now": 0,
+      "present": 1,
+      "temp": 335,
+      "voltage_now": 4377000
+    },
+    {
+      "capacity": 100,
+      "charge_counter": 3786000,
+      "charge_full": 3821000,
+      "charge_full_design": 5000000,
+      "current_avg": -46000,
+      "current_now": 0,
+      "present": 1,
+      "temp": 335,
+      "voltage_now": 4378000
+    }
+  ],
+  "guest_shutdown": true,
+  "host_vcpu_limit": 512,
+  "hybrid_limits": {
+    "memory_bytes": 67108864,
+    "period_us": 100000,
+    "pids": 32,
+    "quota_us": 50000,
+    "swap_bytes": 0
+  },
+  "hybrid_pass": true,
+  "io_pass": true,
+  "ioeventfd": true,
+  "irqfd": true,
+  "kernel_sha256": "16e1e654f1c45f7ef3531f53c1197d2f3974cc9aa2ad563af4345995f3f81b77",
+  "ksud": "35308",
+  "ksud_timeout": false,
+  "kvm": true,
+  "kvm_capabilities": {
+    "ARM_EL2": 0,
+    "ARM_MTE": 0,
+    "ARM_PMU_V3": 1,
+    "ARM_PSCI_0_2": 1,
+    "ARM_SVE": 0,
+    "ARM_VM_IPA_SIZE": 40,
+    "IOEVENTFD": 1,
+    "IRQFD": 1,
+    "IRQFD_RESAMPLE": 1,
+    "IRQ_ROUTING": 4096,
+    "MAX_VCPUS": 512,
+    "NR_MEMSLOTS": 32767,
+    "USER_MEMORY": 1
+  },
+  "linux_guest": true,
+  "mitee_registered": true,
+  "mode": "Hyp nVHE",
+  "namespaces": true,
+  "native_chopin": true,
+  "nr_throttled": [
+    0,
+    5
+  ],
+  "online": "0-7",
+  "panic": false,
+  "pkvm_iommu_error": false,
+  "pmic_key_irqs": 2,
+  "pmic_power_key": true,
+  "power_key_wake_verified": false,
+  "release": "6.18.67-android17-6-maybe-dirty-4k",
+  "requested_vcpus": 8,
+  "simpledrm": true,
+  "tee_version_ioctl": true,
+  "thermal_changing": 17,
+  "thermal_complete": true,
+  "thermal_count": 51,
+  "thermal_millidegrees": {
+    "lvts-big0": [
+      37027,
+      37628,
+      37397
+    ],
+    "lvts-big1": [
+      36811,
+      37135,
+      36888
+    ],
+    "lvts-big2": [
+      38491,
+      38414,
+      38368
+    ],
+    "lvts-big3": [
+      38322,
+      38445,
+      38260
+    ],
+    "lvts-cam": [
+      39216,
+      39709,
+      39524
+    ],
+    "lvts-gpu0": [
+      37813,
+      38676,
+      38661
+    ],
+    "lvts-gpu1": [
+      37320,
+      38060,
+      38060
+    ],
+    "lvts-infra": [
+      37967,
+      38707,
+      38769
+    ],
+    "lvts-little0": [
+      42806,
+      41558,
+      40942
+    ],
+    "lvts-little1": [
+      40972,
+      41681,
+      40741
+    ],
+    "lvts-little2": [
+      41373,
+      42005,
+      41265
+    ],
+    "lvts-little3": [
+      41435,
+      42159,
+      41728
+    ],
+    "lvts-md0": [
+      37227,
+      37859,
+      37875
+    ],
+    "lvts-md1": [
+      36996,
+      37782,
+      37489
+    ],
+    "lvts-md2": [
+      38337,
+      39154,
+      39216
+    ],
+    "lvts-vpu0": [
+      38168,
+      38799,
+      38892
+    ],
+    "lvts-vpu1": [
+      39508,
+      40063,
+      39863
+    ]
+  },
+  "thermal_missing": [],
+  "timer_mask": "ff",
+  "touch_chip_match": false,
+  "touch_firmware": false,
+  "touch_input_ready": false,
+  "touch_spi_all_high": false,
+  "touch_spi_attempts": 3,
+  "two_cpu_guest": false,
+  "ufs_gpt": true,
+  "usb_enumerated": true,
+  "usb_supply_active": true,
+  "usb_supply_connected": true,
+  "usb_supply_samples": 3,
+  "vhost_net_negotiated": true,
+  "vhost_vsock_negotiated": true,
+  "warnings": 0
+}

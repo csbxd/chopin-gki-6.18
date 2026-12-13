@@ -120,7 +120,7 @@ static const struct nvt_region {
 static int nvt_sram(struct chopin_touch *ts, const struct firmware *fw)
 {
 	int i, ret;
-	u8 check[8];
+	u8 check[24];
 
 	for (i = 0; i < ARRAY_SIZE(regions); i++) {
 		const struct nvt_region *r = &regions[i];
@@ -130,17 +130,41 @@ static int nvt_sram(struct chopin_touch *ts, const struct firmware *fw)
 			return -EINVAL;
 		while (off < r->bytes) {
 			u32 addr = r->dst + off;
-			u32 n = min(128U - (addr & 127), r->bytes - off);
+			u32 n = min3(128U - (addr & 127), r->bytes - off, 24U);
 
 			ret = nvt_write(ts, addr, fw->data + r->src + off, n);
+			if (!ret)
+				ret = nvt_read(ts, addr, check, n);
 			if (ret)
 				return ret;
+			if (memcmp(check, fw->data + r->src + off, n)) {
+				dev_err(&ts->spi->dev, "chopin-ts SRAM mismatch region=%d offset=%u\n",
+					i, off);
+				return -EBADMSG;
+			}
 			off += n;
 		}
-		ret = nvt_read(ts, r->dst, check, sizeof(check));
-		if (ret || memcmp(check, fw->data + r->src, sizeof(check)))
-			return ret ?: -EBADMSG;
+		cond_resched();
 	}
+	dev_info(&ts->spi->dev, "chopin-ts SRAM verified regions=5 bytes=97960\n");
+	return 0;
+}
+
+static int nvt_crc_report(struct chopin_touch *ts, const struct firmware *fw)
+{
+	u8 flags, golden[8], actual[8];
+	int ret;
+
+	ret = nvt_read(ts, 0x3f133, &flags, 1);
+	if (!ret)
+		ret = nvt_read(ts, 0x3f100, golden, sizeof(golden));
+	if (!ret)
+		ret = nvt_read(ts, 0x3f120, actual, sizeof(actual));
+	if (ret)
+		return ret;
+	dev_info(&ts->spi->dev, "chopin-ts CRC flags=%02x golden=%d ilm=%d dlm=%d\n",
+		 flags, !memcmp(golden, fw->data + 24, 8),
+		 !memcmp(actual, fw->data + 24, 4), !memcmp(actual + 4, fw->data + 28, 4));
 	return 0;
 }
 
@@ -182,16 +206,21 @@ static int nvt_start(struct chopin_touch *ts, const struct firmware *fw)
 		ret = nvt_read(ts, NVT_EVENT + 0x60, &value, 1);
 		if (ret)
 			return ret;
-		if (value >= 0xa2 && value <= 0xaf)
+		if (i == 0 || i == 10 || i == 59)
+			dev_info(&ts->spi->dev, "chopin-ts reset[%d]=%02x\n", i, value);
+		if (value >= 0xa3 && value <= 0xaf)
 			break;
 	}
-	if (i == 60)
-		return -ETIMEDOUT;
+	ret = nvt_crc_report(ts, fw);
+	if (ret)
+		return ret;
 	ret = nvt_read(ts, NVT_EVENT + 0x78, info, sizeof(info));
 	if (ret)
 		return ret;
 	dev_info(&ts->spi->dev, "chopin-ts state=%02x fw=%02x/%02x grid=%ux%u\n",
 		 value, info[0], info[1], info[2], info[3]);
+	if (value < 0xa1 || value > 0xaf)
+		return -ETIMEDOUT;
 	return info[0] == 11 && info[1] == 244 && info[2] == 16 && info[3] == 36 ?
 	       0 : -EBADMSG;
 }
