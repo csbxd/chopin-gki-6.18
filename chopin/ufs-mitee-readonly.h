@@ -10,6 +10,7 @@
 #include <linux/of.h>
 #include <linux/rpmb.h>
 #include <linux/unaligned.h>
+#include <scsi/scsi_common.h>
 
 #define CHOPIN_RPMB_READ	6
 #define CHOPIN_RPMB_COUNTER	7
@@ -130,9 +131,10 @@ static bool chopin_is_supplicant(void)
 static int chopin_ufs_receive(struct scsi_device *sdev, struct rpmb_frame *frame,
 			      unsigned int length)
 {
-	struct scsi_exec_args args = {};
+	struct scsi_sense_hdr sense = {};
+	struct scsi_exec_args args = { .sshdr = &sense };
 	u8 cmd[12] = { SECURITY_PROTOCOL_OUT, 0xec, 0, 1 };
-	int rc, residual = 0;
+	int rc, residual = 0, retries = 2;
 
 	/* Only a single read/counter request frame can reach this transport. */
 	if (frame->req_resp != cpu_to_be16(RPMB_READ_DATA) &&
@@ -144,15 +146,32 @@ static int chopin_ufs_receive(struct scsi_device *sdev, struct rpmb_frame *frame
 		return rc;
 	args.resid = &residual;
 	put_unaligned_be32(sizeof(*frame), cmd + 6);
-	rc = scsi_execute_cmd(sdev, cmd, REQ_OP_DRV_OUT, frame, sizeof(*frame),
-			      5 * HZ, 0, &args);
+	do {
+		memset(&sense, 0, sizeof(sense));
+		residual = 0;
+		rc = scsi_execute_cmd(sdev, cmd, REQ_OP_DRV_OUT, frame, sizeof(*frame),
+				      5 * HZ, 0, &args);
+		if (rc <= 0 || !scsi_sense_valid(&sense) ||
+		    sense.sense_key != UNIT_ATTENTION)
+			break;
+		pr_info_ratelimited("chopin: UFS unit attention before read\n");
+	} while (retries-- > 0);
 	if (rc || residual)
 		goto done;
 	memset(frame, 0, length);
 	cmd[0] = SECURITY_PROTOCOL_IN;
 	put_unaligned_be32(length, cmd + 6);
-	rc = scsi_execute_cmd(sdev, cmd, REQ_OP_DRV_IN, frame, length,
-			      5 * HZ, 0, &args);
+	retries = 2;
+	do {
+		memset(&sense, 0, sizeof(sense));
+		residual = 0;
+		rc = scsi_execute_cmd(sdev, cmd, REQ_OP_DRV_IN, frame, length,
+				      5 * HZ, 0, &args);
+		if (rc <= 0 || !scsi_sense_valid(&sense) ||
+		    sense.sense_key != UNIT_ATTENTION)
+			break;
+		pr_info_ratelimited("chopin: UFS unit attention on response\n");
+	} while (retries-- > 0);
 done:
 	scsi_autopm_put_device(sdev);
 	return rc < 0 ? rc : (rc || residual ? -EIO : 0);

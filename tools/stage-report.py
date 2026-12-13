@@ -48,6 +48,10 @@ print(json.dumps({
     "zygote_started": "starting service 'zygote'" in text,
     "android_adbd_started": "starting service 'adbd'" in text,
     "hardware_watchdog": "Watchdog enabled (timeout=" in text,
+    "unit_attention_seen": "chopin: UFS unit attention" in text,
+    "initial_read_error": "chopin: MiTEE read transport status=-" in text,
+    "invalid_key_blob": "Keystore createOperation returned service specific error: -33" in text,
+    "user0_failed": "init_user0_failed" in text,
     "boot_type_queried": "chopin: boot type queried" in text,
     "geometry_queried": "chopin: UFS transfer limit queried" in text,
     "rpmb_client_rejected": "chopin: RPMB client rejected" in text,
@@ -56,8 +60,8 @@ print(json.dumps({
     "rpmb_request_rejected": "chopin: unsupported RPMB request" in text,
     "rpmb_read_ok": "chopin: MiTEE read transport status=0" in text,
     "static_tee": "MiTEE static transport registered" in text,
-    "tee_session_success": "chopin-trial: tee session status=0 " in text,
-    "tee_call_success": "chopin-trial: tee invoke status=0 " in text,
+    "tee_session_success": bool(re.search(r"chopin-trial: tee session status=(?:0x)?0+ ", text)),
+    "tee_call_success": bool(re.search(r"chopin-trial: tee invoke status=(?:0x)?0+ ", text)),
     "tee_rpc_seen": "chopin-trial: supp request=" in text or "chopin-trial: supp cmd=" in text,
     "timed_restart":"chopin: Android lab trial finished" in text
 },indent=2))
