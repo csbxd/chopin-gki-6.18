@@ -1,9 +1,11 @@
 {
+  "checkpoint_reboot_observed": false,
   "kernel": "6.18.67-android17-6-maybe-dirty-4k",
   "boot_sha256": "03d2e842f4f98d656c45248faef2ccd1d51d4308ee5a02623f27abd2decfbc3d",
   "image_sha256": "d62c4b43a7e57f672c5b9f70968547731126c3beada605550f8290a18ec4d562",
   "selinux": "Enforcing",
   "adb_and_su_root": true,
+  "empty_snapshots": 0,
   "uptime_seconds": [
     34.81,
     48.08,

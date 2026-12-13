@@ -28,7 +28,9 @@
 
 [第 34 次](results/34-android-lvts.json) 真机 Android 已能注册 IThermal 服务，system_server 在等待依赖旧内核 sysfs 节点的 Lineage 充电扩展。标准 Health 服务与该扩展相互独立。
 
-[第 35 次](results/35-android-frames.json) 为软件渲染按需编译着色器，试验用的只读配置通过 `--no-lineage-charge` 省略当前没有内核支持的 Lineage 充电开关和快充扩展，标准 Health 服务仍注册。Android 框架报告温控就绪，17 个区域均返回数据，短时最高测得 67.542 °C。SystemUI 进程启动，系统请求启用显示屏。四次不同的 fb0 内容抽样得到 65、63、68、70 种颜色。还没有实体屏幕或桌面可用的证据。约第 61 秒仍未观察到开机完成。蓝牙 HCI、相机分配器和基带服务仍有异常。重启后 USB 短暂出现后断开，此次回退尚未核实。工具 `tools/display-proof.py` 默认要求记录完整，显式使用 `--allow-pending-return` 可以记录尚未核实回退的试验。
+[第 35 次](results/35-android-frames.json) 为软件渲染按需编译着色器，试验用的只读配置通过 `--no-lineage-charge` 省略当前没有内核支持的 Lineage 充电开关和快充扩展，标准 Health 服务仍注册。Android 框架报告温控就绪，17 个区域均返回数据，短时最高测得 67.542 °C。SystemUI 进程启动，系统请求启用显示屏。四次不同的 fb0 内容抽样得到 65、63、68、70 种颜色。还没有实体屏幕或桌面可用的证据。约第 61 秒仍未观察到开机完成。蓝牙 HCI、相机分配器和基带服务仍有异常。重启后 USB 曾断开，重连后已确认 B 槽完成启动，并将 A、B 两槽的 boot 分区与原备份逐一校验。工具 `tools/display-proof.py` 默认要求记录完整，显式使用 `--allow-pending-return` 可以记录尚未核实回退的试验。
+
+[第 36 次显示与虚拟化测试](results/36-android-combined.json) 使用第 35 次的同一份试验镜像。红米上的独立 Linux 来宾已用 8 个 vCPU 完成逐核定时器、进程调度和 PSCI 关机。随后在本轮 Android 启动中，[DroidVM 与 DroidSpaces 并发](results/36-concurrent.json) 通过，DroidVM 使用两个 KVM vCPU。DroidSpaces 自检 35/35，两个工作负载分别校验文件与 Python 结果后停止。窗口管理器报告 launcher 获得应用焦点。试验中的 misc 只读状态使标准引导检查点无法提交，系统以 Checkpoint commit failed 为由重启。此轮未观察到 sys.boot_completed。重启后正常返回 4.14，两个 boot 分区均与备份一致。
 
 [并发实测](results/22-chopin-concurrent.json) 在同一次 6.18.67 启动中运行了 DroidVM Alpine-KVM 和 DroidSpaces alpine-ds。DroidVM 运行原应用的守护进程及 crosvm，控制台客户端只改了隔离运行目录，测试盘是原 qcow2 的副本。记录到 /dev/kvm、VM 和两个独立 vCPU 的文件描述符。DroidSpaces 7.4.0 检查 35/35。两边的文件校验和 Python 运算均通过，执行前后确认同时运行，随后分别关机和停止。该轮运行试验内核。未从应用图形界面启动，未验证交互式 Root 授权。
 

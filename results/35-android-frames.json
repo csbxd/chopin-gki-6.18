@@ -1,9 +1,11 @@
 {
+  "checkpoint_reboot_observed": false,
   "kernel": "6.18.67-android17-6-maybe-dirty-4k",
   "boot_sha256": "cbc44c78887cba1a7369b3718ecf38b2c4927fb584288e506233ec74113a4679",
   "image_sha256": "d62c4b43a7e57f672c5b9f70968547731126c3beada605550f8290a18ec4d562",
   "selinux": "Enforcing",
   "adb_and_su_root": true,
+  "empty_snapshots": 0,
   "uptime_seconds": [
     36.42,
     49.78,
@@ -33,5 +35,5 @@
   "standard_health_registered_observed": true,
   "hci_initialization_error": true,
   "camera_allocator_error": true,
-  "control_boot_completed_observed": false
+  "control_boot_completed_observed": true
 }

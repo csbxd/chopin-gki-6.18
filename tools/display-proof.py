@@ -30,7 +30,8 @@ state = files('android-check.log')[0]
 release = state.splitlines()[0]
 check(re.fullmatch(r'6\.18\.\d+-android17-6[-a-z0-9.]*', release) and
       ('Linux version '+release+' ').encode() in image, 'unexpected release')
-snap = files('hals*.log')
+attempted = files('hals*.log')
+snap = [s for s in attempted if s.strip()]
 check(len(snap) >= 2 and all(s.startswith(release+'\nEnforcing\n') for s in snap), 'need samples')
 ts = [float(s.splitlines()[2].split()[0]) for s in snap]
 check(all(a < b for a,b in zip(ts,ts[1:])), 'sample order')
@@ -45,11 +46,13 @@ returned = 'boot complete _b 1 4.14.' in files('events.txt')[0]
 check(returned or args.allow_pending_return, 'no return to control boot')
 logs = '\n'.join(files('boot*.log') + files('state*.log') + files('manual.log'))
 crash = '\n'.join(files('crash*.log'))
+shutdown = '\n'.join(files('pstore/dmesg-ramoops-*'))
 report = dict(
+    checkpoint_reboot_observed="init: Received sys.powerctl='reboot,Checkpoint commit failed'" in shutdown,
     kernel=release, boot_sha256=hashlib.sha256(boot).hexdigest(),
     image_sha256=hashlib.sha256(image).hexdigest(), selinux='Enforcing',
     adb_and_su_root=len(re.findall(r'^uid=0\(root\)', state, re.M)) == 2,
-    uptime_seconds=ts, same_sf_system_server=bool(all(pids) and len({m.groups() for m in pids}) == 1),
+    empty_snapshots=len(attempted)-len(snap), uptime_seconds=ts, same_sf_system_server=bool(all(pids) and len({m.groups() for m in pids}) == 1),
     thermal_service_registered='Service android.hardware.thermal.IThermal/default: found' in hal,
     framework_thermal_ready_observed='HAL Ready: true' in hal,
     thermal_samples=len(temp), temperature_mC=[min(temp),max(temp)],
@@ -64,4 +67,14 @@ report = dict(
     hci_initialization_error='hci_hal_impl_android.cc' in crash,
     camera_allocator_error='mtkcam/utils/gralloc' in crash,
     control_boot_completed_observed=returned)
+if files('native8.log'):
+    run = files('native8.log')[0].splitlines()
+    report['standalone_eight_vcpu_guest'] = all(marker in run for marker in (
+        'Image: OK', 'linux: OK', 'ram.gz: OK', 'virt.dtb: OK', release, 'Enforcing',
+        'GUEST_CPU_TIMER_MASK=ff', 'GUEST_AFFINITY_PASS cpus=8 parent=0 child=7',
+        'GUEST_TIMER_FORK_42_PASS 6.18.67+', 'guest PSCI shutdown'))
+    report['later_framebuffer_changed'] = any(
+        'different True' in x for x in files('lateframes.log'))
+    report['window_manager_boot_animation_done'] = any(
+        'wm_boot_animation_done(' in x for x in files('late*.log'))
 print(json.dumps(report, indent=2))
