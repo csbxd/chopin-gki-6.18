@@ -64,8 +64,17 @@ printf '%s\n' "$d" >"$dest/pm-private-dir"
 adb -s "$ANDROID_SERIAL" push "$exe" "$d/check" >/dev/null
 hash=$(sha256sum "$exe" | cut -d' ' -f1)
 [[ $(phone "sha256sum $d/check" | cut -d' ' -f1) == "$hash" ]]
+if [[ -n $runtime ]]; then
+  "$(dirname "$0")/alarm-snapshot.sh" "$dest" before || echo "alarm snapshot unavailable"
+fi
 snapshot >"$dest/pm-before.log"
-phone "chmod 700 $d/check; sync; cd $d || exit 2; setsid sh -c './check --short-chopin-trial; echo rc=\$?' </dev/null >report 2>&1 &"
+# Save PM messages on the phone before waiting for USB re-enumeration.
+phone "chmod 700 $d/check; sync; cd $d || exit 2; setsid sh -c '
+  ./check --short-chopin-trial
+  rc=\$?
+  dmesg | grep -E \"PM: (suspend entry|suspend exit|pm_system_irq_wakeup)|Freezing user space|Restarting tasks|[Mm]issing wakeup|chopin s2idle USB2|ip sleep failed|failed to suspend\" | tail -20 >kernel
+  echo rc=\$rc
+' </dev/null >report 2>&1 &"
 sleep 9
 for i in {1..8}; do
   if [[ $(phone getprop ro.boot.slot_suffix 2>/dev/null || :) == _a ]]; then
@@ -75,9 +84,12 @@ for i in {1..8}; do
     if [[ -n $runtime ]]; then
       guest_snapshot >"$dest/stack/pm-ident-after.log"
     fi
-    phone 'dmesg | grep -E "PM: (suspend entry|suspend exit|pm_system_irq_wakeup)|Freezing user space|Restarting tasks|[Mm]issing wakeup|chopin s2idle USB2|ip sleep failed|failed to suspend" | tail -20' >"$dest/pm-kernel.log"
+    phone "cat $d/kernel" >"$dest/pm-kernel.log"
+    if [[ -n $runtime ]]; then
+      "$(dirname "$0")/alarm-snapshot.sh" "$dest" after || echo "alarm snapshot unavailable"
+    fi
     phone 'for f in last_failed_dev last_failed_errno last_failed_step;do echo "$f $(cat /sys/power/suspend_stats/$f)";done' >"$dest/pm-fail.log"
-    phone "rm -f $d/check $d/report; rmdir $d"
+    phone "rm -f $d/check $d/report $d/kernel; rmdir $d"
     exit 0
   fi
   sleep 1

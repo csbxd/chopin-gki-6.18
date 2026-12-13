@@ -14,7 +14,11 @@ mode = parser.add_mutually_exclusive_group()
 mode.add_argument('--require-continuity', action='store_true')
 mode.add_argument('--report-early', action='store_true',
                   help='report verified earlier RTC wakes separately, never as timer passes')
+parser.add_argument('--report-log-gap', action='store_true',
+                    help='mark a wake with an empty kernel log as unverified')
 opt = parser.parse_args()
+if opt.report_log_gap and opt.require_continuity:
+    parser.error('partial logs cannot pass strict verification')
 root = opt.capture
 
 
@@ -71,11 +75,16 @@ def verify_cycle(folder, number):
     require(len(usage[0]) == len(usage[1]) == 8 and
             all(int(usage[1][i]) > int(v) for i, v in usage[0].items()), 'idle entry missing')
     kernel = read(folder, 'pm-kernel.log')
-    require(rtc_irq(after) > rtc_irq(before) and all(x in kernel for x in (
+    require(rtc_irq(after) > rtc_irq(before), 'RTC counter did not increase')
+    markers = all(x in kernel for x in (
         'PM: suspend entry (s2idle)', 'triggered mt6358-irq', 'chopin s2idle USB2 restoring gadget',
-        'PM: suspend exit')), 'RTC wake incomplete')
+        'PM: suspend exit'))
+    require(markers or (opt.report_log_gap and not kernel), 'RTC wake incomplete')
     result = dict(number=number, start_ms=start, timekeeping_suspended_ms=elapsed-active,
-                  elapsed_ms=elapsed, rtc_wake=True, all_cpus=True, same_guest_processes=True)
+                  elapsed_ms=elapsed, rtc_wake=True if markers else None,
+                  all_cpus=True, same_guest_processes=True)
+    if not markers:
+        result.update(kernel_log_missing=True, rtc_irq_delta=rtc_irq(after)-rtc_irq(before))
     if opt.report_early:
         result['trial_timer_passed'] = passed
     if number > 1:
@@ -133,6 +142,9 @@ extra = {}
 if opt.report_early:
     require(any(not c['trial_timer_passed'] for c in cycles), 'no early wake')
     extra = dict(all_timers_passed=False, trial_timer_passes=sum(c['trial_timer_passed'] for c in cycles))
+if opt.report_log_gap:
+    require(any(c.get('kernel_log_missing') for c in cycles), 'no kernel log gap')
+    extra['kernel_evidence_complete'] = False
 print(json.dumps(dict(**extra, image_sha256=display['image_sha256'], boot_sha256=display['boot_sha256'],
     uptime_s=display['usb_last_uptime_s'], same_android_processes=True, cycles=cycles,
     guest_launches=len(apps), continuous_across_all_cycles=continuous, same_guests_last_two=True,
