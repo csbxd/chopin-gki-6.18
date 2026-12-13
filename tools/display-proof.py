@@ -11,6 +11,7 @@ from chopin_thermal import DOMAINS
 ap = argparse.ArgumentParser()
 for name in ('capture', 'boot', 'image'):
     ap.add_argument(name, type=Path)
+ap.add_argument('--previous-pstore', type=Path, help='exclude stale reboot evidence')
 ap.add_argument('--allow-pending-return', action='store_true',
                 help='record a partial trial with the unverified control boot marked false')
 args = ap.parse_args()
@@ -47,6 +48,10 @@ check(returned or args.allow_pending_return, 'no return to control boot')
 logs = '\n'.join(files('boot*.log') + files('state*.log') + files('manual.log'))
 crash = '\n'.join(files('crash*.log'))
 shutdown = '\n'.join(files('pstore/dmesg-ramoops-*'))
+stale = bool(args.previous_pstore and shutdown and
+             args.previous_pstore.read_text(errors='replace') == shutdown)
+if stale:
+    shutdown = ''
 report = dict(
     checkpoint_reboot_observed="init: Received sys.powerctl='reboot,Checkpoint commit failed'" in shutdown,
     kernel=release, boot_sha256=hashlib.sha256(boot).hexdigest(),
@@ -103,4 +108,23 @@ if files("wdt.log"):
             report["memory_pids_cgroup_v2"] = {'memory','pids'} <= set(groups[2].split())
     report["watchdog_last_check_observed"] = any(
         "boot=1 wdt=running" in s and "-> /dev/watchdog" in s for s in files("wdt-end.log"))
+if args.previous_pstore:
+    report["stale_pstore"] = stale
+    report["shell_reboot_requested"] = "init: Received sys.powerctl='reboot,shell'" in shutdown
+    report["shell_reboot_logged"] = "Restarting system with command 'shell'" in shutdown
+    report["shutdown_stop_reason_error"] = "f2fs_commit_super fails to record stop_reason" in shutdown
+    report["shutdown_ioctl_seen"] = "Invoking F2FS_IOC_SHUTDOWN" in shutdown
+    if stale:
+        # The preceding boot's console cannot establish a reboot reason.
+        for key in ("shell_reboot_requested", "shell_reboot_logged", "shutdown_stop_reason_error",
+                    "shutdown_ioctl_seen", "checkpoint_reboot_observed"):
+            report[key] = None
+if files("ticks.log"):
+    first = files("wdt.log")[0].splitlines()
+    last = files("wdt-end.log")[0].splitlines()
+    if len(last) >= 4 and len(first) >= 4:
+        report['watchdog_same_process'] = first[2].isdigit() and first[2] == last[2]
+        report['cpu_wake_lock_seen_twice'] = all('chopin-lab' in v for v in (first, last))
+        report['suspend_success_count'] = int(last[-1]) if last[-1].isdigit() else None
+        report['usb_last_uptime_s'] = float(files('end.log')[0].splitlines()[-2].split()[0])
 print(json.dumps(report, indent=2))

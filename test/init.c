@@ -5,6 +5,7 @@
 #include <glob.h>
 #include <linux/fb.h>
 #include <linux/fs.h>
+#include <linux/input.h>
 #include <linux/tee.h>
 #include <sched.h>
 #include <signal.h>
@@ -339,6 +340,37 @@ static void display(void) {
   close(fd);
 }
 
+// Check the declared power-key capability. Do not read input event data.
+static void power_key(void) {
+  if (access("/proc/device-tree/pwrap@10026000/mt6359-pmic/keys", F_OK))
+    return;
+  glob_t events = {0};
+  int registered = 0, irqs = 0;
+  if (!glob("/dev/input/event*", 0, NULL, &events)) {
+    for (size_t n = 0; n < events.gl_pathc; n++) {
+      int fd = open(events.gl_pathv[n], O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+      if (fd < 0) continue;
+      char name[64] = {0};
+      unsigned char keys[(KEY_CNT + 7) / 8] = {0};
+      if (ioctl(fd, EVIOCGNAME(sizeof(name) - 1), name) > 0 &&
+          !strcmp(name, "mtk-pmic-keys") &&
+          ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(keys)), keys) > 0 &&
+          (keys[KEY_POWER / 8] & (1u << (KEY_POWER % 8))))
+        registered = 1;
+      close(fd);
+    }
+  }
+  globfree(&events);
+  FILE *f = fopen("/proc/interrupts", "r");
+  if (f) {
+    char line[512];
+    while (fgets(line, sizeof(line), f))
+      if (strstr(line, "mtk-pmic-keys")) irqs++;
+    fclose(f);
+  }
+  printf("chopin pmic key_power=%d key_irqs=%d\n", registered, irqs);
+}
+
 int main(void) {
   if (getpid() != 1)
     return 2;
@@ -425,6 +457,7 @@ int main(void) {
       ds("stop");
     }
   }
+  power_key();
   temperatures(2);
   display();
   storage();

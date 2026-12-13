@@ -45,6 +45,7 @@ def main():
                    help="test the MiTEE supplicant read-only transport")
     p.add_argument("--bootfb",action="store_true",help="use the measured LK scanout on 8 GiB units")
     p.add_argument("--lvts", action="store_true", help="enable MT6893 AP/MCU thermal zones")
+    p.add_argument("--power-key", action="store_true", help="test firmware MT6359 key handoff")
     a = p.parse_args()
     require(not a.rpmb_readonly or a.mitee, "read-only profile requires MiTEE")
     require(not a.trial_watchdog or a.mitee, "watchdog experiment requires the trial profile")
@@ -61,6 +62,26 @@ def main():
     require(get(live, "/reserved-memory/mblock-15-pstore", "reg", "x") ==
             "0 48090000 0 e0000", "pstore mismatch")
     raw = gzip.decompress(a.kernel.read_bytes())
+    if a.power_key:
+        require(a.lvts, "power key test needs the supervised LVTS profile")
+        wrapper = "/pwrap@10026000"
+        pmic = wrapper + "/mt6359-pmic"
+        key_node = pmic + "/keys"
+        for tag in (b"xiaomi,chopin-pwrap", b"xiaomi,press-only-wakeup",
+                    b"xiaomi,keep-long-press-reset", b"xiaomi,keep-pmic-irq-enables",
+                    b"xiaomi,chopin-scp-eint12"):
+            require(tag in raw, "power key kernel support incomplete")
+        require(get(live, wrapper, "compatible") == "mediatek,mt6885-pwrap" and
+                get(live, pmic, "compatible") == "mediatek,mt6359-pmic", "unexpected PMIC")
+        require(get(live, "/pinctrl", "compatible") == "mediatek,mt6885-pinctrl",
+                "unexpected pin controller")
+        handles = (get(live, "/pinctrl", "reg_bases", "x") + " " +
+                   get(live, "/pinctrl", "reg_base_eint", "x")).split()
+        banks = ["gpio@10005000", "iocfg_rm@11c20000", "iocfg_bm@11d10000", "iocfg_lm@11e20000",
+                 "iocfg_lb@11e70000", "iocfg_rt@11ea0000", "iocfg_lt@11f20000",
+                 "iocfg_tm@11f30000", "apirq@1000b000"]
+        require(handles == [get(live, "/" + b, "phandle", "x") for b in banks], "bank order")
+        windows = " ".join(get(live, "/" + b, "reg", "x") for b in banks)
     if a.lvts:
         import chopin_thermal
         require(a.io and a.trial_watchdog and a.slot == "a", "LVTS trial profile required")
@@ -118,6 +139,12 @@ def main():
             merged_io = Path(td) / "io.dtb"
             run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", io, board / "io.dtso")
             overlays = [io]
+            if a.power_key:
+                keys = Path(td) / "keys.dtbo"
+                run("dtc", "-@", "-Wno-reg_format", "-Wno-avoid_default_addr_size",
+                    "-Wno-unit_address_vs_reg", "-I", "dts", "-O", "dtb", "-o",
+                    keys, board / "keys.dtso")
+                overlays.append(keys)
             if a.lvts:
                 thermal = Path(td) / "thermal.dtso"
                 thermal.write_text(chopin_thermal.overlay())
@@ -143,6 +170,11 @@ def main():
                 overlays.append(watchdog)
             run("fdtoverlay", "-i", dtb, "-o", merged_io, *overlays)
             run("fdtput", "-d", merged_io, "/mtu3_0@11200000", "extcon")
+            if a.power_key:
+                # Firmware keeps these clocks as-is. Never reinterpret vendor IDs
+                # as the small, unrelated gate numbers in the lab driver.
+                for prop_name in ("clocks", "clock-names"):
+                    run("fdtput", "-d", merged_io, wrapper, prop_name)
             args[args.index("--dtb")+1] = str(merged_io)
             dtb = merged_io
         # Test the actual overlay from the same slot, keeping LK's fixups intact.
@@ -155,6 +187,26 @@ def main():
         overlay.write_bytes(data[start:start+length])
         merged = Path(td) / "merged.dtb"
         run("fdtoverlay", "-i", dtb, "-o", merged, overlay)
+        if a.power_key:
+            for tree in (dtb, merged):
+                for path, name, expected in [
+                        ("/pinctrl", "reg", windows),
+                        ("/pinctrl", "#interrupt-cells", "4"),
+                        ("/pinctrl", "interrupts", "0 d4 4"),
+                        (wrapper, "reg", "0 10026000 0 1000 0 10028000 0 1000"),
+                        (pmic, "interrupt-parent", get(tree, "/pinctrl", "phandle", "x")),
+                        (pmic, "interrupts", "de 4 de 0"),
+                        (key_node + "/power-key", "linux,keycodes", "74")]:
+                    require(get(tree, path, name, "x") == expected, path + " " + name)
+                require(get(tree, wrapper, "compatible") == "xiaomi,chopin-pwrap", "wrapper")
+                require(get(tree, pmic, "compatible") == "mediatek,mt6359", "PMIC")
+                require(get(tree, "/pinctrl", "compatible") == "mediatek,mt6893-pinctrl", "pio")
+                require(get(tree, key_node, "compatible") == "mediatek,mt6359-keys", "power key")
+                require("clocks" not in run("fdtget", "-p", tree, wrapper).split(), "wrapper clocks")
+                require("xiaomi,keep-long-press-reset" in run("fdtget", "-p", tree, key_node).split(),
+                        "firmware reset handling")
+                require("wakeup-source" in run("fdtget", "-p", tree, key_node + "/power-key").split(),
+                        "wakeup source")
         if a.lvts:
             chopin_thermal.verify(merged, get, require)
         if a.bootfb:

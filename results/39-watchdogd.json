@@ -1,5 +1,5 @@
 {
-  "checkpoint_reboot_observed": false,
+  "checkpoint_reboot_observed": null,
   "kernel": "6.18.67-android17-6-maybe-dirty-4k",
   "boot_sha256": "e52edb437fcf6ac0579f756cd770d959750a96f2a049ab0303087e8146a6afd4",
   "image_sha256": "d62c4b43a7e57f672c5b9f70968547731126c3beada605550f8290a18ec4d562",
@@ -36,7 +36,7 @@
   "standard_health_registered_observed": true,
   "hci_initialization_error": true,
   "camera_allocator_error": true,
-  "control_boot_completed_observed": false,
+  "control_boot_completed_observed": true,
   "standalone_eight_vcpu_guest": true,
   "later_framebuffer_changed": true,
   "window_manager_boot_animation_done": true,
@@ -51,5 +51,10 @@
   "later_boot_complete_uptime_s": 100.37,
   "cpu_cgroup_v1": true,
   "memory_pids_cgroup_v2": true,
-  "watchdog_last_check_observed": false
+  "watchdog_last_check_observed": false,
+  "stale_pstore": true,
+  "shell_reboot_requested": null,
+  "shell_reboot_logged": null,
+  "shutdown_stop_reason_error": null,
+  "shutdown_ioctl_seen": null
 }

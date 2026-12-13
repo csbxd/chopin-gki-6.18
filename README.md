@@ -10,15 +10,25 @@
 
 ### 网络和看门狗试验
 
-[第 39 次真机启动](results/39-watchdogd.json) 使用 lab3 的内核和新增的 Android 试验配置。在 Android 中观察到 watchdogd 持有 /dev/watchdog，运行到 100.37 秒仍报告启动完成。此轮软件显示不启用依赖原厂 DDP 的画质增强服务。采集到 1,241 次片上测温，最高 63.596 °C。约第 104 秒 USB 断开，未取得最后一次看门狗采样和返回控制槽的证据。不能据此判定休眠恢复和长时运行已通过。
+[第 39 次真机启动](results/39-watchdogd.json) 使用 lab3 的内核和新增的 Android 试验配置。在 Android 中观察到 watchdogd 持有 /dev/watchdog，运行到 100.37 秒仍报告启动完成。此轮软件显示不启用依赖原厂 DDP 的画质增强服务。采集到 1,241 次片上测温，最高 63.596 °C。约第 104 秒 USB 断开，未取得最后一次看门狗采样。手动重启后，已确认返回 B 槽，并恢复两个启动分区。该次持久日志与第 38 次完全相同，不能用于诊断断开原因。不能据此判定休眠恢复和长时运行已通过。
 
 [本轮的网络结果](results/39-network.json) 来自手机内部的两条独立虚拟网桥。第一次调用容器测试工具时本地路径错误，修正后在同一启动中重新运行。DroidVM 的双 vCPU Alpine 与 DroidSpaces 的 alpine-ds 各发起一次连接，每次双向校验 256 KiB TCP 数据和 1,200 字节 UDP 数据，共校验 1 MiB TCP、4,800 字节 UDP，4 个 ICMP 请求均获回复。测试前后确认任务并发，结束后确认两者停止。没有使用外部网络。该结果不代表手机 Wi-Fi 或蜂窝数据可用。
 
-容器内读取到 512 MiB 内存、256 个进程上限和 0 字节交换额度。Android 把 CPU 控制器单独挂载在 /dev/cpuctl，容器里没有 cpu.max，尚未核实手机上的 v1 配额。[QEMU nVHE](results/hybrid-qemu-nvhe.json) 和 [QEMU protected hVHE](results/hybrid-qemu-protected.json) 分别重建了 v1 CPU 与 v2 内存、PID 的混合层级。两次均观察到每 100,000 微秒分配 50,000 微秒 CPU，运行 Alpine 计算时内核的限流计数递增。
+容器内读取到 512 MiB 内存、256 个进程上限和 0 字节交换额度。Android 把 CPU 控制器单独挂载在 /dev/cpuctl，容器里没有 cpu.max，在第 40 次试验中通过宿主 v1 路径读取了配额。[QEMU nVHE](results/hybrid-qemu-nvhe.json) 和 [QEMU protected hVHE](results/hybrid-qemu-protected.json) 分别重建了 v1 CPU 与 v2 内存、PID 的混合层级。两次均观察到每 100,000 微秒分配 50,000 微秒 CPU，运行 Alpine 计算时内核的限流计数递增。
 
 - 设置 `ANDROID_CGROUPS=1` 后运行后文的 initrd.sh 和 qemu.sh 即可执行混合层级测试。保留原有 DS_BIN 和 ALPINE_TAR 等参数。
 - `tools/lab-network.py` 接受 `--console` 和 `--container`。前者是运行 VM 内部命令的本地 Python 助手，后者为容器命令助手。各接收一条命令并返回标准输出。只适用于两端已有独立内网 eth0 地址的受信任实验环境。
 - 只读实验文件系统可选 `--watchdogd --software-display-only`。watchdogd 使用 5 秒间隔与 25 秒余量，init 对本次试验设置 150 秒的服务上限。该限制无法保证机器休眠时能够唤醒。另有用于对照的 stage-probe.py 参数 `--awake-trial`，仅申请 210 秒 CPU 唤醒锁，未在第 39 次启动中启用。
+
+[第 40 次真机对照](results/40-awake.json) 使用 210 秒的 CPU 唤醒锁，系统进入 Doze，内核成功休眠次数为 0。USB 仍可在第 122.17 秒读到开机完成。两次采样确认同一 watchdogd 进程打开 /dev/watchdog，17 个测温点最高 62.440 °C。通过 ADB 请求重启，B 槽启动完成，原版两个 boot 哈希均已还原。此轮没有验证休眠恢复。关机期间发现 UFS 下线后仍在写 F2FS 的停止原因。
+
+[第 40 次并发复测](results/40-network.json) 显示，首次在开机完成前启动网络检查时，虚拟机的 ping 未通过。开机完成后重新启动两侧环境，在第 80.78 至 88.25 秒间双向通信通过。宿主 /dev/cpuctl 中的 CPU 配额和周期均为 100,000 微秒。它们表示一个 CPU 的时间额度，不能推断 CPU 亲和性或严格的性能保证。
+
+### 关机及电源键实验
+
+在 Android 的 F2FS 完整同步关机 ioctl 返回前，等候异步停止原因写入完成。测试脚本 `tools/f2fs-test.sh` 需要一个新格式化、未使用的 128 MiB F2FS 普通文件。QEMU 只对内存中的副本执行关机测试。单核模式下，原版和修复版各三次均在 ioctl 返回时读到更新后的两个超级块。该测试未复现真机下线时序。
+
+可选 `--power-key` 使用 [MT6891-Mainline 的设备树](https://github.com/MT6891-Mainline/linux/blob/db705ec9e0791ddf3792f6dcd66daa8e9ae55f40/arch/arm64/boot/dts/mediatek/mt6893.dtsi) 对照实机引导树，使用已经初始化的 PMIC wrapper。保留固件长按复位配置。仅读取电源键功能位和 IRQ 注册信息，未读取按键事件。
 
 ### 启动完成的试验条件
 

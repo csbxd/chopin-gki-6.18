@@ -95,6 +95,11 @@ if 'chopin CFS throttle' in text:
                                  report['alpine'] and report['alpine_stopped'])
     if throttle:
         report['nr_throttled'] = [int(throttle[1]), int(throttle[2])]
+key = re.search(r'chopin pmic key_power=(\d+) key_irqs=(\d+)', text)
+if key:
+    report['pmic_power_key'] = key[1] == '1'
+    report['pmic_key_irqs'] = int(key[2])
+    report['power_key_wake_verified'] = False
 if 'chopin thermal ' in text:
     from chopin_thermal import DOMAINS
     names = sorted('lvts-' + n for _, _, sensors in DOMAINS.values() for n in sensors)

@@ -79,6 +79,15 @@ if (args.capture/'net.json').exists():
                               seccomp_filter=bool(re.search(r'Seccomp:\s*2\b',limits)),
                               devpts='CONTAINER_DEVPTS_OK' in limits,
                               cpu_max_missing='cpu.max: No such file' in limits)
+    if (args.capture/'cfs.log').exists():
+        lines = read('cfs.log').splitlines()
+        v1 = dict(line.split('=', 1) for line in lines if '=' in line)
+        for field in ('cpu.cfs_quota_us', 'cpu.cfs_period_us'):
+            verify(v1.get(field, '').isdigit(), "CPU bandwidth not readable")
+        verify(v1.get('memory.max') == '536870912' and v1.get('memory.swap.max') == '0'
+               and v1.get('pids.max') == '256', 'cgroup values differ on the host')
+        extended['limits'].update(cpu_v1_quota_us=int(v1['cpu.cfs_quota_us']),
+                                  cpu_v1_period_us=int(v1['cpu.cfs_period_us']))
 print(json.dumps({
     **extended,
     "image_sha256": hashlib.sha256(image).hexdigest(),
