@@ -2,19 +2,21 @@
 
 面向国行 Redmi Note 10 Pro 5G（M2104K10AC，MT6891Z/CZA，8 GiB）的宿主内核实验。基于 Google [android17-6.18-lts](https://android.googlesource.com/kernel/common/+/3a182c7628ca5d85d08438b5772e0033a5a6b35a/) 6.18.67，KMI generation 6，4 KiB 页。仓库保存固定清单、补丁、驱动、构建及测试程序。原版源码按清单从 Google 获取。
 
-**阶段为真机 initramfs 验证。没有可日用的 6.18 ROM。** 诊断程序是 PID 1，结束后自动重启。请勿用它覆盖日用启动镜像。刷写、槽位控制、原始日志、厂商固件、用户数据、签名密钥、管理器和第三方二进制均不入库。
+**真机 Android 命令行已可运行并发虚拟化测试，尚无可日用镜像。** 自编译 PixelOS 17 启动到了 ADB，SELinux Enforcing，su 查询返回 0。保留的加密 F2FS 数据正常挂载。未完成桌面启动，图形合成与温控服务反复重启。不能把该内核用作日常主系统。原始日志、厂商固件、用户数据、签名文件和应用二进制不入库。
 
-当前可复核的真机诊断基线是 [chopin-6.18.67-lab1](https://github.com/csbxd/chopin-gki-6.18/tree/chopin-6.18.67-lab1)，对应[第 8 份记录](results/08-chopin-udc.json)。该版本完成了 CPU、真实 KVM 来宾、DroidSpaces、BakaSU 接口、存储识别和 USB 枚举。**Android 应用授权、图形桌面、无线和电话功能尚未在 6.18 验证。**
+[并发实测](results/22-chopin-concurrent.json) 在同一次 6.18.67 启动中运行了 DroidVM Alpine-KVM 和 DroidSpaces alpine-ds。DroidVM 运行原应用的守护进程及 crosvm，控制台客户端只改了隔离运行目录，测试盘是原 qcow2 的副本。记录到 /dev/kvm、VM 和两个独立 vCPU 的文件描述符。DroidSpaces 7.4.0 检查 35/35。两边的文件校验和 Python 运算均通过，执行前后确认同时运行，随后分别关机和停止。该轮运行试验内核。未从应用图形界面启动，未验证交互式 Root 授权。
+
+控制台测试依赖原有的已授权调试环境、已安装的管理器以及应用数据。设备原先即允许 ADB 以 UID 0 运行，su 命令的成功不单独证明普通应用可获授权。tools/android-proof.py 读取独立测试目录、实际打包的 boot.img 和 Image，校验内核载荷并输出允许公开的结果。工具不上传文件。
 
 ## MiTEE 兼容实验
 
 本分支的 --mitee 选项仅适用于已确认 tee_type=1 的 8 GiB 国行 chopin。它使用 xiaomi,chopin-mitee 独立节点和该机固件的静态共享内存接口，保留 LK 创建 /firmware/android 的路径。驱动检查机型、启动标志、no-map 保留区、固件回复、内存类型、大小和边界。它不加载可信固件，不改变通用 linaro,optee-tz 设备的协商流程。默认让引导固件继续管理看门狗。只有显式指定 --trial-watchdog 才使用内核看门狗驱动，并指定 90 秒的首次打开等待期限。
 
-[真机诊断记录](results/12-chopin-mitee.json) 证明设备注册、标准 TEE_IOC_VERSION 查询、双核 Linux KVM 及 Alpine 容器均通过。查询只能证实内核传输接口可用，Android 密钥服务和文件加密需另行测试。使用定时重启的 trial 构建，不能作为日常系统。
+[真机诊断记录](results/12-chopin-mitee.json) 证明设备注册、标准 TEE_IOC_VERSION 查询、双核 Linux KVM 及 Alpine 容器均通过。查询只能证实内核传输接口可用，Android 密钥服务和文件加密需另行测试。仅允许在具备回退手段的开发机上测试。
 
 [第 13 次试验](results/13-chopin-keyservice.json) 中 tee-supplicant 已能启动，仍未进入 zygote。[第 14 次试验](results/14-watchdog.json) 将看门狗交给内核后，MiTEE 版本查询、双核来宾、容器、USB 都正常。[第 15 次试验](results/15-chopin-android.json) 在 Android 启动后记录到 Keymaster 会话返回 [TEEC_ERROR_TARGET_DEAD](https://github.com/OP-TEE/optee_client/blob/master/libteec/include/tee_client_api.h)，随后该进程退出。该轮的 60 秒定时重启任务按预期运行。试验中只统计请求类别、返回状态和进程等待点，不记录请求内容。
 
-[第 16 次试验](results/16-chopin-rpc.json) 查到可信应用加载请求成功，首次 [RPMB 请求](https://github.com/OP-TEE/optee_os/blob/master/core/include/optee_rpc_cmd.h) 返回 0xffff0006。[第 17 次试验](results/17-chopin-rpmb.json) 注册了只读的厂商接口，服务尚未发起有效读取。仅在 trial 中显式选择 --rpmb-readonly 才会绑定测试设备，使用系统原有的 SELinux 策略，仅允许原厂 tee-supplicant 进程查询传输上限、计数器和读响应。驱动没有密钥配置和数据写入功能，不打印数据包。
+[第 16 次试验](results/16-chopin-rpc.json) 查到可信应用加载请求成功，首次 [RPMB 请求](https://github.com/OP-TEE/optee_os/blob/master/core/include/optee_rpc_cmd.h) 返回 0xffff0006。[第 17 次试验](results/17-chopin-rpmb.json) 注册了只读的厂商接口，服务尚未发起有效读取。仅在 trial 或 chopin 构建中显式选择 --rpmb-readonly 才会绑定测试设备，使用系统原有的 SELinux 策略，仅允许原厂 tee-supplicant 进程查询传输上限、计数器和读响应。驱动没有密钥配置和数据写入功能，不打印数据包。
 
 [第 18 次试验](results/18-chopin-keystore.json) 补齐旧平台的两个启动介质与传输上限属性后，Keymaster 首次成功建立会话，但初始化后第一次计数器请求失败，vold 报 INVALID_KEY_BLOB。按原驱动的做法只对 SCSI UNIT ATTENTION 添加有限次重试。[第 19 次真机记录](results/19-chopin-fbe.json) 确认确实发生了该事件。重试后读取成功，加密数据卷的 F2FS 挂载、用户 0 初始化和 ksud post-fs-data 均通过。网络组件读到为 4.14 旧平台配置的 5.10.239，netd1shot 随后收到 SIGABRT。
 
@@ -58,6 +60,7 @@ VARIANT=device tools/build-gki.sh "$work/kernel"
 export BAKASU_SRC="$work/BakaSU"
 VARIANT=root tools/build-gki.sh "$work/kernel"
 VARIANT=board tools/build-gki.sh "$work/kernel"
+VARIANT=chopin tools/build-gki.sh "$work/kernel"
 ```
 
 每次只在同一工作区运行一个目标。脚本校验固定版本，构建期间临时修改 common，退出后还原。强制中断后请先检查 git status。输出位于工作区的 kernel/out/chopin-变体名。保存 Image、配置和 Module.symvers 校验值。
@@ -66,6 +69,8 @@ VARIANT=board tools/build-gki.sh "$work/kernel"
 - **device** 开启容器命名空间、IPv6 NAT、nftables、vhost-net 等。启用 IPC_NS 后模块化 Rust Binder 需要两个 IPC 符号，补丁按配置条件作 GPL 导出。
 - **root** 内置固定版本 [BakaSU](https://github.com/Baka-SU/BakaSU/tree/ee6f4c6d95aceb355856382e933b796e32df47d1)，编译时注入固定版本元数据供 Kleaf 沙箱使用。未启用 SUSFS。外部模块方案在原版符号裁剪下缺少依赖，采用内置构建。
 - **board** 增加 MediaTek UFS、USB、T-PHY 和必要的时钟门控。保留固件设置的父时钟与供电状态，关闭与只读 debugfs 冲突的可写 interconnect 测试客户端。设备树部分在打包时选择。
+
+- **chopin** 增加设备树显式选用的只读存储接口。内核不含 trial.c 重启任务和密钥服务诊断。打包试验时仍要求 --trial-watchdog 和受控的 Android 实验 ramdisk。
 
 定制变体沿用 Kleaf GKI 目标，保留 MODVERSIONS、签名及符号裁剪。它们属于定制 ACK。base 与 device 导出同名符号中有 6798 项 CRC 不同。厂商 4.14 模块以及通用预编译 GKI 模块均不能假定兼容，需要逐项重编和验证。
 
