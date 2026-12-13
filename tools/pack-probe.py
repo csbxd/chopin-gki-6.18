@@ -40,7 +40,9 @@ def main():
     p.add_argument("--ramdisk", type=Path, default=Path("local/probe.cpio.gz"))
     p.add_argument("--io", action="store_true", help="Use the board build with UFS and USB gates")
     p.add_argument("--mitee", action="store_true", help="chopin static MiTEE test variant")
+    p.add_argument("--trial-watchdog", action="store_true", help="bounded boot watchdog handoff")
     a = p.parse_args()
+    require(not a.trial_watchdog or a.mitee, "watchdog experiment requires the trial profile")
     board = Path(__file__).resolve().parents[1] / "chopin"
     mk = a.host / "system/tools/mkbootimg"
     avb = (sys.executable, a.host / "external/avb/avbtool.py")
@@ -90,6 +92,10 @@ def main():
                 tee = Path(td) / "mitee.dtbo"
                 run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", tee, board / "mitee.dtso")
                 overlays.append(tee)
+            if a.trial_watchdog:
+                watchdog = Path(td) / "watchdog.dtbo"
+                run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", watchdog, board / "watchdog.dtso")
+                overlays.append(watchdog)
             run("fdtoverlay", "-i", dtb, "-o", merged_io, *overlays)
             run("fdtput", "-d", merged_io, "/mtu3_0@11200000", "extcon")
             args[args.index("--dtb")+1] = str(merged_io)
@@ -108,8 +114,9 @@ def main():
             for tree in (dtb, merged):
                 require(get(tree, "/mitee", "compatible") == "xiaomi,chopin-mitee", "driver mismatch")
                 require(get(tree, "/mitee", "method") == "smc", "unexpected transport")
-                require(get(tree, "/toprgu@10007000", "compatible") == "mediatek,toprgu",
-                        "watchdog must remain on the firmware path")
+                binding = "mediatek,mt6589-wdt" if a.trial_watchdog else "mediatek,toprgu"
+                require(get(tree, "/toprgu@10007000", "compatible") == binding,
+                        "unexpected watchdog binding")
                 require("firmware" not in run("fdtget", "-l", tree, "/").split(),
                         "LK must retain its original firmware node creation")
         if a.io:
@@ -133,6 +140,8 @@ def main():
         args[args.index("--cmdline")+1] += (
             " panic=4 printk.devkmsg=on loglevel=7 cpuidle.off=1 pd_ignore_unused"
             " clk_ignore_unused kvm-arm.mode=" + a.mode)
+        if a.trial_watchdog:
+            args[args.index("--cmdline")+1] += " watchdog.open_timeout=90"
         run(sys.executable, mk/"mkbootimg.py", *args, "--output", img)
         run(*avb, "add_hash_footer", "--image", img, "--partition_name", "boot",
             "--partition_size", str(template.stat().st_size), "--rollback_index", rollback,
