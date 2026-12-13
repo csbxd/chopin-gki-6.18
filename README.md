@@ -2,6 +2,20 @@
 
 面向国行 Redmi Note 10 Pro 5G（M2104K10AC，MT6891Z/CZA，8 GiB）的宿主内核实验。基于 Google [android17-6.18-lts](https://android.googlesource.com/kernel/common/+/3a182c7628ca5d85d08438b5772e0033a5a6b35a/) 6.18.67，KMI generation 6，4 KiB 页。仓库保存固定清单、补丁、驱动、构建及测试程序。原版源码按清单从 Google 获取。
 
+### lab9 真机状态
+
+**CSOT 触控在 6.18 进入 A3 正常运行状态，Android 读到了完整的按下和松开事件。DroidVM 和 DroidSpaces 也已在这个内核上跨宿主待机复测。** 仍限短时试验，实体面板可见性和连续刷新未验证通过。
+
+| 验证 | 实测结果 |
+|---|---|
+| [第 67 轮独立诊断](results/67-scan.json) | 触控固件启动期间收到 3 次中断。读取项目标识并清掉首包后，状态从 A1 变成 A3。其后 3 次读数均为 A3。双路 540 × 2400 叠加器都选中 LK 预留画面，行距 4352。背光使能寄存器为 0x17，亮度值 1266。 |
+| [第 68 轮 Android](results/68-android-scan.json) | 内核输入设备在 85 秒内上报了 50 组按下和松开事件，SYN_DROPPED 为零。未记录坐标，未用软件注入触摸。事件数不能证明每次都是预期操作，也未验证多指精度。alarmtimer 拒绝此次待机，虚拟机与容器网络传输未完成。 |
+| [第 69 轮 Android](results/69-android-scan.json) | 同一启动镜像。系统挂起返回用时 4258 毫秒，单调时钟前进 41 毫秒。RTC 中断及八核 s2idle 计数均增加，USB 重连。触控待机前后均为 A3，本轮 85 秒内完整按下和松开事件为零。ADB 在 125.62 秒仍可用。 |
+| [第 69 轮并发](results/69-network.json) | DroidVM 通过 KVM 运行双 vCPU Alpine，DroidSpaces 7.4.0 自检 35/35。宿主待机前后两个进程的 PID、启动时间都相同。恢复后文件校验与计算再次通过，双向 4 次 ping、1 MiB TCP 和 4800 字节 UDP 的数据校验通过。SELinux Enforcing，su 为 UID 0，两应用保留 root 策略。 |
+| [构建审计](results/scan-audit.json) | 与 lab8 相比，10,394 个导出符号及其 CRC 不变。相对原始 GKI 有 6798 项 CRC 差异。[八核 QEMU 普通模式](results/tseint-qemu-nvhe.json)和[保护模式](results/tseint-qemu-protected.json)完成虚拟机、PMU、容器和 root 回归。保护模式仍报告 IOMMU 初始化失败。 |
+
+第 69 轮独立监控最高片上温度 71.857 °C，电池最高 38.5 °C。保留 lab8 的温度停测线、唤醒锁和看门狗。Android 完成开机后，部分采样中左右 RDMA 行计数变化较少，未能证明待机前后都稳定送帧。当前没有完整的显示电源管理、背光调节、长期休眠或持续负载散热验证。蓝牙 HCI、相机缓冲分配问题仍在。详细方法见[触控与扫描输出](chopin/touch.md)和[待机对照](chopin/suspend.md)。
+
 ### lab8 真机状态
 
 **Android 17 首次在运行 DroidVM 和 DroidSpaces 时完成了定时 s2idle 和唤醒。两者恢复后继续工作。** 这是保留 CPU、集群和 USB PHY 电源的短时试验。尚未验证日用深度休眠、长时间稳定性或持续负载散热。
