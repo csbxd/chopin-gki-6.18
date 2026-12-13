@@ -1,0 +1,44 @@
+diff --git a/ipc/msgutil.c b/ipc/msgutil.c
+index 2b93abb80..5024bf0d8 100644
+--- a/ipc/msgutil.c
++++ b/ipc/msgutil.c
+@@ -11,6 +11,7 @@
+ #include <linux/ipc.h>
+ #include <linux/msg.h>
+ #include <linux/ipc_namespace.h>
++#include <linux/export.h>
+ #include <linux/utsname.h>
+ #include <linux/proc_ns.h>
+ #include <linux/uaccess.h>
+@@ -35,6 +36,9 @@ struct ipc_namespace init_ipc_ns = {
+ #endif
+ 	.ns.ns_type = ns_common_type(&init_ipc_ns),
+ };
++#if IS_MODULE(CONFIG_ANDROID_BINDER_IPC_RUST) && defined(CONFIG_IPC_NS)
++EXPORT_SYMBOL_GPL(init_ipc_ns);
++#endif
+ 
+ struct msg_msgseg {
+ 	struct msg_msgseg *next;
+diff --git a/ipc/namespace.c b/ipc/namespace.c
+index b69da8c68..a8edfe9de 100644
+--- a/ipc/namespace.c
++++ b/ipc/namespace.c
+@@ -7,6 +7,7 @@
+ #include <linux/ipc.h>
+ #include <linux/msg.h>
+ #include <linux/ipc_namespace.h>
++#include <linux/export.h>
+ #include <linux/rcupdate.h>
+ #include <linux/nsproxy.h>
+ #include <linux/slab.h>
+@@ -209,6 +210,9 @@ void put_ipc_ns(struct ipc_namespace *ns)
+ 			schedule_work(&free_ipc_work);
+ 	}
+ }
++#if IS_MODULE(CONFIG_ANDROID_BINDER_IPC_RUST)
++EXPORT_SYMBOL_GPL(put_ipc_ns);
++#endif
+ 
+ static struct ns_common *ipcns_get(struct task_struct *task)
+ {

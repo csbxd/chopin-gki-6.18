@@ -29,6 +29,12 @@ done < "$root/upstream/superproject.lock"
 git -C common diff --exit-code HEAD --quiet
 test -x prebuilts/clang/host/linux-x86/clang-r596125/bin/clang
 test -x prebuilts/rust-toolchain/linux-x86/1.91.1.p4/bin/rustc
+if [[ "$variant" == device ]]; then
+  patch="$root/patches/rust-binder-ipc.patch"
+  git -C common apply --check "$patch"
+  git -C common apply "$patch"
+  trap 'git -C common apply -R "$patch"' EXIT
+fi
 mkdir -p "$dist"
 tools/bazel run --jobs="${JOBS:-16}" "${opts[@]}" //common:kernel_aarch64_dist -- --destdir="$dist"
 cd "$dist"
