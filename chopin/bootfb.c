@@ -67,10 +67,13 @@ arch_initcall(chopin_bootfb_init);
  */
 #include <linux/delay.h>
 #include <linux/io.h>
+#include <linux/iopoll.h>
 #include <linux/kobject.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/sysfs.h>
 #include <linux/sizes.h>
+#include <linux/workqueue.h>
 
 static bool chopin_disp_on(void __iomem *spm)
 {
@@ -349,6 +352,50 @@ static void chopin_layer(void __iomem *ovl, int layers, unsigned int pipe,
 	}
 }
 
+static DEFINE_MUTEX(chopin_scan_lock);
+
+/*
+ * One attempt on the exact dual-pipe failure observed in round 82. The
+ * MT6885 video stop path switches to CMD mode, clears START and waits for
+ * BUSY to drop. Resume the same sync-pulse video mode, including on
+ * timeout. Leave command RAM, IRQ latches, PHY, PLL and panel untouched.
+ * No sysfs read can trigger the sequence.
+ */
+static void chopin_try_video(void __iomem **regs, struct chopin_path *p)
+{
+	void __iomem *dsi = regs[4];
+	u32 status, mode = readl(dsi + 0x14);
+	int j, rc;
+
+	for (j = 0; j < 2; j++) {
+		if (p[j].enabled != 7 || p[j].source != 1 || p[j].pitch != LK_PITCH ||
+		    p[j].invalid || p[j].hi > 64 || p[j].layer_valid < 90 ||
+		    p[j].layer_ready > 5 || p[j].rdma_error != 1 ||
+		    p[j].layer_fault != 0x24 || chopin_ovl_diff(regs[9 + j]))
+			return;
+	}
+	if ((mode & (BIT(20) | BIT(17) | BIT(16) | 3)) != 1 ||
+	    readl(dsi) != 1 || (readl(dsi + 0x10) & (BIT(4) | BIT(2) | BIT(0))) ||
+	    (readl(dsi + 0xc) & 0x80005000) != 0x80005000 ||
+	    !chopin_disp_on(regs[0]) || chopin_disp_isolated(regs[1]))
+		return;
+	/* Wait for the end of a video data period. */
+	if (readl_poll_timeout(dsi + 0x164, status, (status & 0xff) == 0x40, 10, 25000))
+		return;
+	writel(mode & ~3U, dsi + 0x14);
+	writel(0, dsi);
+	rc = readl_poll_timeout(dsi + 0xc, status, !(status & BIT(31)), 20, 35000);
+	writel(mode, dsi + 0x14);
+	if (readl(dsi + 0x14) != mode) {
+		pr_err("chopin video mode restore failed\n");
+		return;
+	}
+	writel(1, dsi);
+	msleep(45);
+	pr_info("chopin video retry idle=%u active=%u\n", !rc,
+		!!(readl(dsi + 0xc) & BIT(31)));
+}
+
 static ssize_t chopin_measure(char *buf, bool initial)
 {
 	static const phys_addr_t base[] = {
@@ -464,8 +511,12 @@ static ssize_t chopin_measure(char *buf, bool initial)
 	    gates == 15 && pins == 3 && start && busy && hs && wc == 1080 &&
 	    height == LK_HEIGHT && mode == 1 && video && chopin_disp_on(regs[0]) &&
 	    !chopin_disp_isolated(regs[1]) && (!initial ||
-	    (p[0].changes > 10 && p[1].changes > 10 && p[0].wraps && p[1].wraps)))
+	    (p[0].changes > 10 && p[1].changes > 10 && p[0].wraps && p[1].wraps))) {
 		chopin_ovl_handoff(regs, initial, p, bus);
+		if (!buf && !initial && bus == 1 &&
+		    !of_property_read_bool(of_root, "xiaomi,chopin-rdma-qos"))
+			chopin_try_video(regs, p);
+	}
 report:
 	for (j = 0; j < 2 && done; j++) {
 		if (!(gates & BIT(j)))
@@ -494,8 +545,19 @@ out:
 
 static ssize_t scanout_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
 {
+	guard(mutex)(&chopin_scan_lock);
 	return chopin_measure(buf, false);
 }
+
+static void chopin_video_work(struct work_struct *work)
+{
+	guard(mutex)(&chopin_scan_lock);
+	pr_info("chopin video check begin\n");
+	chopin_measure(NULL, false);
+	pr_info("chopin video check done\n");
+}
+
+static DECLARE_DELAYED_WORK(chopin_video_once, chopin_video_work);
 
 static struct kobj_attribute chopin_scan = __ATTR(chopin_scanout, 0400, scanout_show, NULL);
 
@@ -508,8 +570,11 @@ static int __init chopin_scan_init(void)
 	if (of_property_read_bool(of_root, "xiaomi,chopin-scanout-check") &&
 	    !of_property_read_string(of_chosen, "bootargs", &args) &&
 	    strstr(args, "panel_name=dsi_k10a_42_02_0b_dsc_vdo") &&
-	    strstr(args, "mtk_drm.panel_opt=0x53,0x42,"))
+	    strstr(args, "mtk_drm.panel_opt=0x53,0x42,")) {
 		chopin_measure(NULL, true);
+		if (of_property_read_bool(of_root, "xiaomi,chopin-video-once"))
+			schedule_delayed_work(&chopin_video_once, 60 * HZ);
+	}
 	return sysfs_create_file(firmware_kobj, &chopin_scan.attr);
 }
 late_initcall(chopin_scan_init);
