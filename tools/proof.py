@@ -148,7 +148,7 @@ if 'chopin /kvm-pmu ' in text:
     report['pmu_passed_cpus'] = list(map(int, pmu))
     report['pmu_cycle_counter'] = bool(count and pmu and
         report['pmu_passed_cpus'] == list(range(int(count[1]))) and
-        report.get('online') == '0-' + str(int(count[1]) - 1) and
+        report.get('online') == ('0' if count[1] == '1' else '0-' + str(int(count[1]) - 1)) and
         'chopin /kvm-pmu exit=0 signal=0' in text)
 if 'chopin held KVM' in text:
     held = text.find('chopin held KVM ready=42')

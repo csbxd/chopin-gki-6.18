@@ -3,8 +3,10 @@ set -euo pipefail
 kernel=$(realpath -e "${1:?specify uncompressed Image}")
 cd "$(dirname "$0")/.."
 log=${LOG:-local/qemu.log}
+host_cpus=${HOST_CPUS:-2}
+[[ $host_cpus =~ ^[1-8]$ ]] || { echo 'HOST_CPUS must be between 1 and 8' >&2; exit 2; }
 timeout 100 qemu-system-aarch64 -M virt,gic-version=3,virtualization=on -accel tcg \
- -cpu cortex-a76 -smp 2 -m 1536 -nodefaults -display none -serial stdio -no-reboot \
+ -cpu cortex-a76 -smp "$host_cpus" -m 1536 -nodefaults -display none -serial stdio -no-reboot \
  -kernel "$kernel" -initrd local/probe.cpio.gz \
  -append "console=ttyAMA0 earlycon=pl011,0x9000000 loglevel=8 printk.devkmsg=on panic=2 kvm-arm.mode=${MODE:-nvhe}" >"$log" 2>&1 || {
  tail -30 "$log"; exit 1;
@@ -12,6 +14,10 @@ timeout 100 qemu-system-aarch64 -M virt,gic-version=3,virtualization=on -accel t
 grep -E 'chopin |kvm \[|Kernel panic' "$log"
 grep -q 'chopin diagnostic complete' "$log"
 grep -q 'KVM guest exit=6 result=42 PASS' "$log"
+if [[ ${REQUIRE_PMU:-0} == 1 ]]; then
+  grep -q "chopin /kvm-pmu PMU_PASS cpus=$host_cpus" "$log"
+  python3 tools/proof.py "$log" "$kernel" --expect pmu_cycle_counter >/dev/null
+fi
 if [[ ${REQUIRE_IO:-0} == 1 ]]; then
   python3 tools/proof.py "$log" "$kernel" --expect io_pass >/dev/null
 fi
