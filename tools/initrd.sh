@@ -9,11 +9,11 @@ if [[ ${ANDROID_CGROUPS:-0} == 1 ]]; then
   : "${DS_BIN:?}" "${ALPINE_TAR:?}"
   profile=(-DANDROID_CGROUPS)
 fi
-for name in init kvm; do
+files=(init kvm kvm-io)
+for name in "${files[@]}"; do
   "${CC:-aarch64-linux-gnu-gcc}" -static -Os -s -Wall -Werror "${profile[@]}" -march=armv8-a "test/$name.c" -o "$dir/$name"
   readelf -h "$dir/$name" | grep -q AArch64
 done
-files=(init kvm)
 if [[ -n "${DS_BIN:-}" ]]; then
   file "$DS_BIN" | grep -Eq 'aarch64.*statically linked'
   install -m 700 "$DS_BIN" "$dir/droidspaces"

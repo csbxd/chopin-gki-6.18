@@ -442,6 +442,7 @@ int main(void) {
   report("/sys/class/block/sda/size");
   temperatures(1);
   check("/kvm");
+  check("/kvm-io");
   if (!access("/vm/linux", X_OK))
     check("/vm/linux");
   check("namespaces");

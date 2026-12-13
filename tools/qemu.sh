@@ -12,6 +12,9 @@ timeout 100 qemu-system-aarch64 -M virt,gic-version=3,virtualization=on -accel t
 grep -E 'chopin |kvm \[|Kernel panic' "$log"
 grep -q 'chopin diagnostic complete' "$log"
 grep -q 'KVM guest exit=6 result=42 PASS' "$log"
+if [[ ${REQUIRE_IO:-0} == 1 ]]; then
+  python3 tools/proof.py "$log" "$kernel" --expect io_pass >/dev/null
+fi
 if [[ ${REQUIRE_DS:-0} == 1 ]]; then
   grep -q 'chopin namespaces exit=0 signal=0' "$log"
   grep -q '"requirements_met":1' "$log"

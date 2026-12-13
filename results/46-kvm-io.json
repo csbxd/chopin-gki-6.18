@@ -1,0 +1,48 @@
+{
+  "kernel": "6.18.67-android17-6-maybe-dirty-4k",
+  "boot_sha256": "7f156208a1effa091ec26949012ecb34d1ef5086e08791ff72fc2dcfd681185a",
+  "image_sha256": "4bacd7ffb72ac2142982d80856ff38ac8517f1ad61726c2c895d91f727680b93",
+  "guest_sha256": "ed2b69c0f2d3aaa8c9e8e6d04b51d18f2e72c04ac55fdac135f7716d4061576e",
+  "host": "chopin Android",
+  "transport": "DroidVM crosvm, KVM, vhost-vsock, virtio PCI",
+  "vsock_payload_bytes_each_way": 131072,
+  "vsock_guest_and_host_verified": true,
+  "pci_ack_warnings": 2,
+  "guest_shutdown": true,
+  "barrier_only": {
+    "attempts": 25,
+    "readback_failures": 21
+  },
+  "cache_maintenance": {
+    "attempts": 100,
+    "passes": 100
+  },
+  "dirty_log_masks": [
+    0,
+    2,
+    0,
+    2,
+    0,
+    4,
+    0
+  ],
+  "irqfd_pending_cleared": true,
+  "ioeventfd_match_deassign": true,
+  "vhost_net_negotiated": true,
+  "vhost_vsock_negotiated": true,
+  "capabilities": {
+    "USER_MEMORY": 1,
+    "NR_MEMSLOTS": 32767,
+    "MAX_VCPUS": 512,
+    "IRQFD": 1,
+    "IRQFD_RESAMPLE": 1,
+    "IOEVENTFD": 1,
+    "IRQ_ROUTING": 4096,
+    "ARM_PSCI_0_2": 1,
+    "ARM_VM_IPA_SIZE": 40,
+    "ARM_PMU_V3": 1,
+    "ARM_SVE": 0,
+    "ARM_MTE": 0,
+    "ARM_EL2": 0
+  }
+}

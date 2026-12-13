@@ -6,7 +6,7 @@ dest=$(realpath -m "${2:?local output directory}")
 cd "$(dirname "$0")/.."
 : "${GUEST_IMAGE:?}" "${DS_BIN:?}" "${ALPINE_TAR:?}" "${KSUD_BIN:?}" "${RECOVERY_ABI:?}"
 mkdir -p "$dest"
-export REQUIRE_ALPINE=1 REQUIRE_KSU=1 REQUIRE_DS=1 REQUIRE_GUEST=1
+export REQUIRE_ALPINE=1 REQUIRE_KSU=1 REQUIRE_DS=1 REQUIRE_GUEST=1 REQUIRE_IO=1
 for n in 1 2 3 4 5 6 7 8; do
     export GUEST_VCPUS=$n
     tools/initrd.sh

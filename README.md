@@ -2,6 +2,21 @@
 
 面向国行 Redmi Note 10 Pro 5G（M2104K10AC，MT6891Z/CZA，8 GiB）的宿主内核实验。基于 Google [android17-6.18-lts](https://android.googlesource.com/kernel/common/+/3a182c7628ca5d85d08438b5772e0033a5a6b35a/) 6.18.67，KMI generation 6，4 KiB 页。仓库保存固定清单、补丁、驱动、构建及测试程序。原版源码按清单从 Google 获取。
 
+### lab5 的 KVM I/O 测试
+
+第 46 次和第 47 次试验使用和 lab5 相同的内核。第 46 次还使用相同的 Android 启动镜像。第 47 次改用独立的内存诊断环境，没有挂载用户数据。
+
+- [第 46 次真机的设备通知与 vsock](results/46-kvm-io.json) 验证了 irqfd、ioeventfd 匹配与解除注册、重复脏页跟踪以及 vhost-net 和 vhost-vsock 的特性协商。由 DroidVM 附带的 crosvm 直接运行独立 ARM64 Linux 来宾，指定 KVM 和 virtio PCI。宿主与来宾经 vsock 各发送 131,072 字节并逐字节验证，双端成功退出。crosvm 记录了两条关于零值 ack_features 扩展页的警告。该测试未给原 Alpine 磁盘添加设备，也没有测量 vhost-net 的数据吞吐。
+- [同轮 Android 采样](results/46-android.json) 和 [DroidVM 与 DroidSpaces 并发](results/46-network.json) 验证了开机、root 命令、电池、暂停与恢复、容器运行和双向 IP 通信。原 Alpine 环境的磁盘校验与新 vsock 测试相互独立。
+- [第 47 次红米 protected hVHE](results/47-io-protected.json) 使用普通来宾验证了八核、设备通知、脏页记录、DroidSpaces 35 项及混合 cgroup 限流。内核明确报告 IOMMU 初始化失败。**不可据此运行机密工作负载**。能力查询中的 MAX_VCPUS 是接口上限，实际测试最多 8 个。该轮返回 ARM_EL2=0、ARM_MTE=0、ARM_SVE=0。
+- [QEMU nVHE](results/io-qemu-nvhe.json) 和 [QEMU protected hVHE](results/io-qemu-protected.json) 使用同一份 6.18 宿主镜像和带有新测试的 initramfs。[1 至 8 个 vCPU 的 16 组回归](results/io-matrix.json) 逐组检查了中断、设备通知、脏页、逐核调度和容器运行。QEMU 的外层使用 TCG。另在 ARM64 开发机用原生 KVM 运行了独立的 vsock 测试。
+
+**缓存对照。** 最初的裸机小程序在没有开启一级地址转换和缓存的情况下写共享页。红米宿主读取过第一份数据后，再次写同一地址有时仍读到旧值。单用屏障的 25 次对照中有 21 次读回不符。宿主在第一次读取后对那一行执行清理和失效，再让客户机写入，20 次及追加 80 次全部通过。脏页位图从 0 依次变为 2、0、2、0、4、0。修改仅涉及裸机测试工具。该对照无法证明普通 Linux 来宾存在同样的问题。
+
+**复现。** 在受信任的专用测试机上，使用 `GUEST_VSOCK=1 tools/guest-kernel.sh WORKSPACE OUTPUT` 编译来宾，将生成的 Image 放入独立的工作目录后运行 `tools/vsock-ram.sh WORKDIR`。在工作目录执行 `sh /path/to/tools/vsock-test.sh qemu` 可用本地 ARM64 KVM 进行对照，要求 CID 17242 和 vsock 端口 48217 空闲。两端只交换固定测试数据。不要在有其他来宾使用该 CID 的主机上运行。
+
+Android 试验使用单独的 DroidVM 运行时副本和程序生成的测试镜像。该手机没有桌面 Linux 的 /var/empty，测试按 DroidVM 配置使用单进程 crosvm，未开启设备进程的沙箱，SELinux 保持 Enforcing。只用于自己从固定源码生成的可信客机，不接入共享磁盘或外部网络。把工作目录复制到受控测试机的私有临时目录，设置 DROIDVM_LAB 指向副本，运行 `sh /path/to/tools/vsock-test.sh android`。在同一目录运行 `sh /path/to/tools/io-repeat.sh` 可做单独的重复性测试，输出应保持私有。设置 REQUIRE_IO=1 后，tools/qemu.sh 同时要求上述 KVM 设备测试全部通过。
+
 **lab5 已在真机上读到电池电量、电压和温度，并验证 DroidVM 暂停和恢复。仍是限时实验内核。** 本版保留 6.18.67 / Android 17、原系统加密数据、SELinux Enforcing 和已有的 root 授权。运行时使用 simpledrm、Mesa softpipe 和限时唤醒锁。尚不能用于日常开机。
 
 - [第 43 次独立诊断](results/43-gauge.json) 通过 I²C0 读取 TI BQ27Z561。三次容量均为 100%，电压 4.373–4.378 V，电池温度 33.1 °C。原 4.14 在此次试验前后分别报告电压 4.379 V 和 4.375 V，温度均为 33.2 °C。数值接近只用于合理性检查。

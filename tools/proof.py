@@ -52,6 +52,23 @@ report["warnings"] = text.count('WARNING: CPU:')
 report["pkvm_iommu_error"] = "Failed to init iommu driver" in text
 report["ksud_timeout"] = "chopin /ksud exit=-1 signal=14" in text
 report["panic"] = "Kernel panic" in text
+if 'chopin /kvm-io ' in text:
+    io = [line.split("chopin /kvm-io ", 1)[1].strip() for line in lines
+          if "chopin /kvm-io " in line]
+    report["kvm_capabilities"] = {
+        k: int(v) for k, v in re.findall(r'^CAP ([A-Z0-9_]+) (-?\d+)$', '\n'.join(io), re.M)}
+    report['vhost_net_negotiated'] = 'VHOST /dev/vhost-net negotiation=1 errno=0' in io
+    report['vhost_vsock_negotiated'] = 'VHOST /dev/vhost-vsock negotiation=1 errno=0' in io
+    report['dirty_page_masks'] = [int(x[11:], 16) for x in io if x.startswith('DIRTY mask=')]
+    exits = [x for x in io if x.startswith('MMIO addr=')]
+    report['irqfd'] = ('IRQFD_SPI32_PENDING_CLEAR_PASS' in io and exits[:5] ==
+                       ['MMIO addr=40000 data='+v for v in ('0','2a','1','0','41')])
+    report['ioeventfd'] = ('IOEVENTFD_MATCH_DEASSIGN_PASS' in io and exits[5:] ==
+                           ['MMIO addr=50000 data=4d','MMIO addr=50000 data=2a'])
+    report['dirty_logging'] = ('DIRTY_LOG_REPROTECT_PASS' in io and
+                                report['dirty_page_masks'] == [0, 2, 0, 2, 0, 4, 0])
+    report['io_pass'] = ('exit=0 signal=0' in io and all(report[k] for k in
+        ('irqfd', 'ioeventfd', 'dirty_logging', 'vhost_net_negotiated', 'vhost_vsock_negotiated')))
 if 'chopin /droidspaces {' in joined:
     check, _ = json.JSONDecoder().raw_decode('{' + joined.split('chopin /droidspaces {',1)[1])
     keys = """root kernel_version pid_ns mnt_ns uts_ns ipc_ns pivot_root procfs sysfs seccomp
