@@ -365,23 +365,38 @@ static void chopin_try_video(void __iomem **regs, struct chopin_path *p)
 {
 	void __iomem *dsi = regs[4];
 	u32 status, mode = readl(dsi + 0x14);
+	u32 start, ctrl, irq;
 	int j, rc;
 
 	for (j = 0; j < 2; j++) {
 		if (p[j].enabled != 7 || p[j].source != 1 || p[j].pitch != LK_PITCH ||
 		    p[j].invalid || p[j].hi > 64 || p[j].layer_valid < 90 ||
 		    p[j].layer_ready > 5 || p[j].rdma_error != 1 ||
-		    p[j].layer_fault != 0x24 || chopin_ovl_diff(regs[9 + j]))
+		    p[j].layer_fault != 0x24 || chopin_ovl_diff(regs[9 + j])) {
+			pr_info("chopin video skip pipe=%d enabled=%x source=%u pitch=%u\n",
+				j, p[j].enabled, p[j].source, p[j].pitch);
 			return;
+		}
 	}
+	start = readl(dsi);
+	ctrl = readl(dsi + 0x10);
+	irq = readl(dsi + 0xc);
 	if ((mode & (BIT(20) | BIT(17) | BIT(16) | 3)) != 1 ||
-	    readl(dsi) != 1 || (readl(dsi + 0x10) & (BIT(4) | BIT(2) | BIT(0))) ||
-	    (readl(dsi + 0xc) & 0x80005000) != 0x80005000 ||
-	    !chopin_disp_on(regs[0]) || chopin_disp_isolated(regs[1]))
+	    start != 1 || (ctrl & (BIT(4) | BIT(2) | BIT(0))) ||
+	    (irq & 0x80005000) != 0x80005000) {
+		pr_info("chopin video skip mode=%x start=%x ctrl=%x irq=%x\n",
+			mode, start, ctrl, irq & 0x80005000);
 		return;
+	}
+	if (!chopin_disp_on(regs[0]) || chopin_disp_isolated(regs[1])) {
+		pr_info("chopin video skip power\n");
+		return;
+	}
 	/* Wait for the end of a video data period. */
-	if (readl_poll_timeout(dsi + 0x164, status, (status & 0xff) == 0x40, 10, 25000))
+	if (readl_poll_timeout(dsi + 0x164, status, (status & 0xff) == 0x40, 10, 25000)) {
+		pr_info("chopin video skip porch\n");
 		return;
+	}
 	writel(mode & ~3U, dsi + 0x14);
 	writel(0, dsi);
 	rc = readl_poll_timeout(dsi + 0xc, status, !(status & BIT(31)), 20, 35000);
