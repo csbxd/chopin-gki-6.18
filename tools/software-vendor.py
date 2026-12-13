@@ -8,8 +8,12 @@ names, hwc, dest = (Path(a).resolve() for a in sys.argv[1:4])
 vk, _, mapper, allocsvc, alloclib = map(Path, names.read_text().splitlines())
 out = Path("out/target/product/chopin")
 vendor = out/"vendor"
-root = dest/"tree"
+root = dest/"tree"/"vendor"
 root.mkdir(parents=True, exist_ok=False)
+root.parent.chmod(0o755)
+(root.parent/"system/lib64").mkdir(parents=True)
+(root.parent/"system").chmod(0o755)
+(root.parent/"system/lib64").chmod(0o755)
 for d in ("bin/hw","etc/init","etc/vintf","lib64/hw"):
     (root/d).mkdir(parents=True)
 for d in [root,*root.rglob("*")]:
@@ -26,6 +30,11 @@ for exe in (hwc,allocsvc):
     target = root/"bin/hw"/name
     shutil.copyfile(exe,target)
     target.chmod(0o755)
+
+for partition in ("system","vendor"):
+    libroot=root.parent/partition/"lib64"
+    shutil.copyfile(dest.parent/"compat"/partition/"libui.so",libroot/"libui.so")
+    (libroot/"libui.so").chmod(0o644)
 
 def edit(name, changes):
     text = (vendor/name).read_text()
@@ -53,4 +62,4 @@ contexts.write_text(Path("out/soong/.intermediates/system/sepolicy/file_contexts
     Path("device/google/cuttlefish/shared/swiftshader/sepolicy/file_contexts").read_text())
 subprocess.run(["out/host/linux-x86/bin/mkfs.erofs","--all-root",
     "--file-contexts="+str(contexts),
-    "--mount-point=/vendor","-T0",dest/"graphics.erofs",root],check=True)
+    "--mount-point=/","-T0",dest/"graphics.erofs",root.parent],check=True)
