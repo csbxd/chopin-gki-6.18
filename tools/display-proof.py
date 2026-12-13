@@ -165,6 +165,35 @@ if files('scan-*.log'):
         complete[0]['uptime_s'] < complete[-1]['uptime_s'] and
         complete[-1]['suspend_count'] > complete[0]['suspend_count'] and
         report.get('suspend_success_count') == complete[-1]['suspend_count'])
+    if files('scan-series.txt'):
+        series = files('scan-series.txt')[0].split('sample up=')[1:]
+        clean = []
+        for row in series:
+            t = re.match(r'(\d+\.\d+) blank=(\d+) boot=(\d*) cpu=', row)
+            pipes = read_pipes(row)
+            if not t or [x['pipe'] for x in pipes] != [0, 1]:
+                continue
+            good = all(p['output_changes'] > 10 and p['maximum'] > 2300 and
+                       not p['invalid'] and not p['rdma_eof_abnormal'] and
+                       not p['rdma_underflow'] and not p['ovl_underflow'] for p in pipes)
+            clean.append((float(t[1]), good, t[3] == '1'))
+        report['boot_display_samples'] = len(series)
+        report['boot_display_checked'] = len(clean)
+        report['boot_display_full_range'] = sum(v for _,v,_ in clean)
+        if clean:
+            report['boot_display_window_s'] = [clean[0][0], clean[-1][0]]
+            report['boot_display_first_bad_s'] = next((t for t,v,_ in clean if not v), None)
+    report['additional_sleeps'] = []
+    for label in ('cycle-2', 'cycle-3', 'idle'):
+        log = ''.join(files(label+'/pm-return.log'))
+        m = re.search(r'armed_ms=5000 uptime_ms=(\d+) before=(\d+)\n'
+                      r'freeze_bytes=6 errno=0 after=(\d+) elapsed_ms=(\d+) awake_ms=(\d+) fired=(\d+)\nrc=(\d+)', log)
+        if m:
+            t, prev, new, elapsed, awake, fired, rc = map(int, m.groups())
+            report['additional_sleeps'].append(dict(
+                label=label, start_ms=t, count_delta=new-prev, elapsed_ms=elapsed, awake_ms=awake,
+                timer_fired=bool(fired), timer_check_passed=rc == 0,
+                memory_result_recorded=bool(files(label+'/memory-result.json'))))
 if files('pmu.log'):
     pmu = files('pmu.log')[0].splitlines()
     check(pmu[:4] == [release, '_a', 'Enforcing', '0-7'], 'wrong PMU environment')

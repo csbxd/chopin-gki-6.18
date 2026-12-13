@@ -1,0 +1,991 @@
+{
+  "checkpoint_reboot_observed": false,
+  "kernel": "6.18.67-android17-6-maybe-dirty-4k",
+  "boot_sha256": "938adc154dbda41128fd3492c3fa229afd886b6ba9c3f74466fff44f888019af",
+  "image_sha256": "07f04627804c7b7e1ae010a18205b2d438510f404532541a6767a7770736351d",
+  "selinux": "Enforcing",
+  "adb_and_su_root": true,
+  "empty_snapshots": 0,
+  "uptime_seconds": [
+    24.54,
+    35.87,
+    45.75,
+    61.64,
+    363.76
+  ],
+  "same_sf_system_server": true,
+  "thermal_service_registered": true,
+  "framework_thermal_ready_observed": true,
+  "thermal_samples": 5355,
+  "temperature_mC": [
+    47584,
+    73228
+  ],
+  "hot_stop": false,
+  "charging_extension_wait_observed": false,
+  "framebuffer_sampled_colors": [
+    1,
+    5,
+    1,
+    7374
+  ],
+  "framebuffer_changed": true,
+  "panel_verified": false,
+  "boot_completed_observed": true,
+  "framework_zone_count": 17,
+  "enable_screen_requested": true,
+  "standard_health_registered_observed": true,
+  "hci_initialization_error": true,
+  "camera_allocator_error": true,
+  "control_boot_completed_observed": true,
+  "standalone_eight_vcpu_guest": true,
+  "later_framebuffer_changed": true,
+  "window_manager_boot_animation_done": true,
+  "next_boot_b_verified": true,
+  "framework_boot_complete": true,
+  "launcher_process": true,
+  "systemui_process": true,
+  "launcher_focused_app": true,
+  "slot_a_boot_b_next_both_marked_successful": true,
+  "watchdog_fd_confirmed": true,
+  "ddp_pq_not_started": true,
+  "later_boot_complete_uptime_s": 363.05,
+  "cpu_cgroup_v1": true,
+  "memory_pids_cgroup_v2": true,
+  "watchdog_last_check_observed": true,
+  "stale_pstore": false,
+  "shell_reboot_requested": true,
+  "shell_reboot_logged": true,
+  "shutdown_stop_reason_error": false,
+  "shutdown_ioctl_seen": true,
+  "watchdog_same_process": true,
+  "cpu_wake_lock_seen_twice": true,
+  "suspend_success_count": 3,
+  "usb_last_uptime_s": 364.52,
+  "display_path_samples": [
+    {
+      "uptime_s": 19.78,
+      "boot_completed": false,
+      "suspend_count": 0,
+      "reset_state": "a3",
+      "pins": 3,
+      "dsi_en_bit": 0,
+      "rdma_changes": [
+        100,
+        100
+      ],
+      "line_wraps": [
+        4,
+        4
+      ],
+      "video_samples": 42,
+      "both_moving": true,
+      "counters": [
+        {
+          "pipe": 0,
+          "input_changes": 99,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 0,
+          "ends": 4,
+          "minimum": 54,
+          "maximum": 2400,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        },
+        {
+          "pipe": 1,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 0,
+          "ends": 4,
+          "minimum": 53,
+          "maximum": 2400,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        }
+      ],
+      "full_height_observed": true
+    },
+    {
+      "uptime_s": 72.55,
+      "boot_completed": true,
+      "suspend_count": 0,
+      "reset_state": "a3",
+      "pins": 3,
+      "dsi_en_bit": 0,
+      "rdma_changes": [
+        100,
+        100
+      ],
+      "line_wraps": [
+        4,
+        4
+      ],
+      "video_samples": 38,
+      "both_moving": true,
+      "counters": [
+        {
+          "pipe": 0,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 2,
+          "ends": 1,
+          "minimum": 0,
+          "maximum": 2400,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        },
+        {
+          "pipe": 1,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 2,
+          "ends": 1,
+          "minimum": 0,
+          "maximum": 2400,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        }
+      ],
+      "full_height_observed": true
+    },
+    {
+      "uptime_s": 89.04,
+      "boot_completed": true,
+      "suspend_count": 0,
+      "reset_state": "a3",
+      "pins": 3,
+      "dsi_en_bit": 0,
+      "rdma_changes": [
+        100,
+        100
+      ],
+      "line_wraps": [
+        5,
+        5
+      ],
+      "video_samples": 43,
+      "both_moving": true,
+      "counters": [
+        {
+          "pipe": 0,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 0,
+          "ends": 2,
+          "minimum": 30,
+          "maximum": 2400,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        },
+        {
+          "pipe": 1,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 0,
+          "ends": 2,
+          "minimum": 2,
+          "maximum": 2400,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        }
+      ],
+      "full_height_observed": true
+    },
+    {
+      "uptime_s": 95.62,
+      "boot_completed": true,
+      "suspend_count": 0,
+      "reset_state": "a3",
+      "pins": 3,
+      "dsi_en_bit": 0,
+      "rdma_changes": [
+        100,
+        100
+      ],
+      "line_wraps": [
+        3,
+        3
+      ],
+      "video_samples": 45,
+      "both_moving": true,
+      "counters": [
+        {
+          "pipe": 0,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 3,
+          "ends": 0,
+          "minimum": 0,
+          "maximum": 2369,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        },
+        {
+          "pipe": 1,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 3,
+          "ends": 0,
+          "minimum": 0,
+          "maximum": 2369,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        }
+      ],
+      "full_height_observed": true
+    },
+    {
+      "uptime_s": 102.76,
+      "boot_completed": true,
+      "suspend_count": 0,
+      "reset_state": "a3",
+      "pins": 3,
+      "dsi_en_bit": 0,
+      "rdma_changes": [
+        100,
+        100
+      ],
+      "line_wraps": [
+        4,
+        4
+      ],
+      "video_samples": 35,
+      "both_moving": true,
+      "counters": [
+        {
+          "pipe": 0,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 4,
+          "ends": 0,
+          "minimum": 0,
+          "maximum": 2350,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        },
+        {
+          "pipe": 1,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 4,
+          "ends": 0,
+          "minimum": 0,
+          "maximum": 2350,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        }
+      ],
+      "full_height_observed": true
+    },
+    {
+      "uptime_s": 126.32,
+      "boot_completed": true,
+      "suspend_count": 1,
+      "reset_state": "a3",
+      "pins": 3,
+      "dsi_en_bit": 0,
+      "rdma_changes": [
+        100,
+        100
+      ],
+      "line_wraps": [
+        4,
+        4
+      ],
+      "video_samples": 45,
+      "both_moving": true,
+      "counters": [
+        {
+          "pipe": 0,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 3,
+          "ends": 0,
+          "minimum": 0,
+          "maximum": 2389,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        },
+        {
+          "pipe": 1,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 3,
+          "ends": 0,
+          "minimum": 0,
+          "maximum": 2389,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        }
+      ],
+      "full_height_observed": true
+    },
+    {
+      "uptime_s": 145.98,
+      "boot_completed": true,
+      "suspend_count": 1,
+      "reset_state": "a1",
+      "pins": 3,
+      "dsi_en_bit": 0,
+      "rdma_changes": [
+        100,
+        100
+      ],
+      "line_wraps": [
+        4,
+        4
+      ],
+      "video_samples": 35,
+      "both_moving": true,
+      "counters": [
+        {
+          "pipe": 0,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 0,
+          "ends": 0,
+          "minimum": 32,
+          "maximum": 2392,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        },
+        {
+          "pipe": 1,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 0,
+          "ends": 0,
+          "minimum": 2,
+          "maximum": 2392,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        }
+      ],
+      "full_height_observed": true
+    },
+    {
+      "uptime_s": 147.95,
+      "boot_completed": true,
+      "suspend_count": 1,
+      "reset_state": "a3",
+      "pins": 3,
+      "dsi_en_bit": 0,
+      "rdma_changes": [
+        100,
+        100
+      ],
+      "line_wraps": [
+        4,
+        4
+      ],
+      "video_samples": 34,
+      "both_moving": true,
+      "counters": [
+        {
+          "pipe": 0,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 2,
+          "ends": 0,
+          "minimum": 0,
+          "maximum": 2392,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        },
+        {
+          "pipe": 1,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 2,
+          "ends": 0,
+          "minimum": 0,
+          "maximum": 2392,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        }
+      ],
+      "full_height_observed": true
+    },
+    {
+      "uptime_s": 149.7,
+      "boot_completed": true,
+      "suspend_count": 1,
+      "reset_state": "a3",
+      "pins": 3,
+      "dsi_en_bit": 0,
+      "rdma_changes": [
+        100,
+        100
+      ],
+      "line_wraps": [
+        3,
+        3
+      ],
+      "video_samples": 31,
+      "both_moving": true,
+      "counters": [
+        {
+          "pipe": 0,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 3,
+          "ends": 0,
+          "minimum": 0,
+          "maximum": 2346,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        },
+        {
+          "pipe": 1,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 3,
+          "ends": 0,
+          "minimum": 0,
+          "maximum": 2346,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        }
+      ],
+      "full_height_observed": true
+    },
+    {
+      "uptime_s": 151.49,
+      "boot_completed": true,
+      "suspend_count": 1,
+      "reset_state": "a3",
+      "pins": 3,
+      "dsi_en_bit": 0,
+      "rdma_changes": [
+        100,
+        100
+      ],
+      "line_wraps": [
+        4,
+        4
+      ],
+      "video_samples": 39,
+      "both_moving": true,
+      "counters": [
+        {
+          "pipe": 0,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 0,
+          "ends": 2,
+          "minimum": 32,
+          "maximum": 2400,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        },
+        {
+          "pipe": 1,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 0,
+          "ends": 2,
+          "minimum": 3,
+          "maximum": 2400,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        }
+      ],
+      "full_height_observed": true
+    },
+    {
+      "uptime_s": 161.39,
+      "boot_completed": true,
+      "suspend_count": 1,
+      "reset_state": "a3",
+      "pins": 3,
+      "dsi_en_bit": 0,
+      "rdma_changes": [
+        100,
+        100
+      ],
+      "line_wraps": [
+        4,
+        4
+      ],
+      "video_samples": 46,
+      "both_moving": true,
+      "counters": [
+        {
+          "pipe": 0,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 4,
+          "ends": 0,
+          "minimum": 0,
+          "maximum": 2364,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        },
+        {
+          "pipe": 1,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 4,
+          "ends": 0,
+          "minimum": 0,
+          "maximum": 2364,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        }
+      ],
+      "full_height_observed": true
+    },
+    {
+      "uptime_s": 185.46,
+      "boot_completed": true,
+      "suspend_count": 1,
+      "reset_state": "a3",
+      "pins": 3,
+      "dsi_en_bit": 0,
+      "rdma_changes": [
+        100,
+        100
+      ],
+      "line_wraps": [
+        4,
+        4
+      ],
+      "video_samples": 40,
+      "both_moving": true,
+      "counters": [
+        {
+          "pipe": 0,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 4,
+          "ends": 0,
+          "minimum": 0,
+          "maximum": 2376,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        },
+        {
+          "pipe": 1,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 4,
+          "ends": 0,
+          "minimum": 0,
+          "maximum": 2376,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        }
+      ],
+      "full_height_observed": true
+    },
+    {
+      "uptime_s": 218.76,
+      "boot_completed": true,
+      "suspend_count": 2,
+      "reset_state": "a3",
+      "pins": 3,
+      "dsi_en_bit": 0,
+      "rdma_changes": [
+        100,
+        100
+      ],
+      "line_wraps": [
+        4,
+        4
+      ],
+      "video_samples": 39,
+      "both_moving": true,
+      "counters": [
+        {
+          "pipe": 0,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 1,
+          "ends": 2,
+          "minimum": 0,
+          "maximum": 2400,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        },
+        {
+          "pipe": 1,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 1,
+          "ends": 2,
+          "minimum": 0,
+          "maximum": 2400,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        }
+      ],
+      "full_height_observed": true
+    },
+    {
+      "uptime_s": 259.48,
+      "boot_completed": true,
+      "suspend_count": 3,
+      "reset_state": "a3",
+      "pins": 3,
+      "dsi_en_bit": 0,
+      "rdma_changes": [
+        100,
+        100
+      ],
+      "line_wraps": [
+        3,
+        3
+      ],
+      "video_samples": 42,
+      "both_moving": true,
+      "counters": [
+        {
+          "pipe": 0,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 3,
+          "ends": 0,
+          "minimum": 0,
+          "maximum": 2339,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        },
+        {
+          "pipe": 1,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 3,
+          "ends": 0,
+          "minimum": 0,
+          "maximum": 2339,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        }
+      ],
+      "full_height_observed": true
+    },
+    {
+      "uptime_s": 315.47,
+      "boot_completed": true,
+      "suspend_count": 3,
+      "reset_state": "a3",
+      "pins": 3,
+      "dsi_en_bit": 0,
+      "rdma_changes": [
+        100,
+        100
+      ],
+      "line_wraps": [
+        4,
+        4
+      ],
+      "video_samples": 37,
+      "both_moving": true,
+      "counters": [
+        {
+          "pipe": 0,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 4,
+          "ends": 0,
+          "minimum": 0,
+          "maximum": 2351,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        },
+        {
+          "pipe": 1,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 4,
+          "ends": 0,
+          "minimum": 0,
+          "maximum": 2351,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        }
+      ],
+      "full_height_observed": true
+    },
+    {
+      "uptime_s": 361.55,
+      "boot_completed": true,
+      "suspend_count": 3,
+      "reset_state": "a3",
+      "pins": 3,
+      "dsi_en_bit": 0,
+      "rdma_changes": [
+        100,
+        100
+      ],
+      "line_wraps": [
+        4,
+        4
+      ],
+      "video_samples": 33,
+      "both_moving": true,
+      "counters": [
+        {
+          "pipe": 0,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 3,
+          "ends": 1,
+          "minimum": 0,
+          "maximum": 2400,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        },
+        {
+          "pipe": 1,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 3,
+          "ends": 1,
+          "minimum": 0,
+          "maximum": 2400,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        }
+      ],
+      "full_height_observed": true
+    }
+  ],
+  "lk_video_across_suspend": true,
+  "boot_display_samples": 46,
+  "boot_display_checked": 46,
+  "boot_display_full_range": 46,
+  "boot_display_window_s": [
+    20.26,
+    82.56
+  ],
+  "boot_display_first_bad_s": null,
+  "additional_sleeps": [
+    {
+      "label": "cycle-2",
+      "start_ms": 190776,
+      "count_delta": 1,
+      "elapsed_ms": 2761,
+      "awake_ms": 48,
+      "timer_fired": false,
+      "timer_check_passed": false,
+      "memory_result_recorded": false
+    },
+    {
+      "label": "idle",
+      "start_ms": 248361,
+      "count_delta": 1,
+      "elapsed_ms": 4178,
+      "awake_ms": 50,
+      "timer_fired": true,
+      "timer_check_passed": true,
+      "memory_result_recorded": false
+    }
+  ],
+  "guest_pmu_per_core": true,
+  "guest_pmu_after_pm": true,
+  "android_rtc_s2idle": true,
+  "alarmtimer_veto": false,
+  "alarmtimer_retried": false,
+  "usb_suspend_busy": false,
+  "usb_retention_path": true,
+  "usb_reenumerated_before_control": true,
+  "android_pm_service_pids_stable": true,
+  "android_pm_delta": 1,
+  "android_pm_idle_entries": [
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1
+  ],
+  "on_device_guard_samples": 319,
+  "on_device_guard_peak_mC": 73552,
+  "on_device_guard_peak_battery_dC": 405,
+  "on_device_guard_spans_pm": true,
+  "touch_pm_states": [
+    "a3",
+    "a3"
+  ],
+  "android_pm_rtc_irq_delta": 1,
+  "android_pm_return_ms": 4672,
+  "android_pm_awake_ms": 55,
+  "key_irq_delta": [
+    0,
+    0
+  ],
+  "android_power_key_enabled": true,
+  "android_doze_power_button_cycle": false,
+  "deep_sleep_wake_verified": false,
+  "battery": [
+    {
+      "sysfs": {
+        "capacity": 99,
+        "temp": 393,
+        "voltage_now": 4378000,
+        "current_now": -70000,
+        "charge_counter": 3792000,
+        "charge_full": 3831000
+      },
+      "android": {
+        "level": 99,
+        "scale": 100,
+        "voltage": 4378,
+        "temperature": 393
+      },
+      "present": true
+    },
+    {
+      "sysfs": {
+        "capacity": 99,
+        "temp": 395,
+        "voltage_now": 4308000,
+        "current_now": -433000,
+        "charge_counter": 3792000,
+        "charge_full": 3831000
+      },
+      "android": {
+        "level": 99,
+        "scale": 100,
+        "voltage": 4308,
+        "temperature": 395
+      },
+      "present": true
+    },
+    {
+      "sysfs": {
+        "capacity": 99,
+        "temp": 402,
+        "voltage_now": 4383000,
+        "current_now": -7000,
+        "charge_counter": 3792000,
+        "charge_full": 3831000
+      },
+      "android": {
+        "level": 99,
+        "scale": 100,
+        "voltage": 4383,
+        "temperature": 402
+      },
+      "present": true
+    }
+  ],
+  "battery_matches": 3,
+  "battery_label_verified": true,
+  "battery_exact_matches": 3,
+  "battery_temp_dC": [
+    393,
+    405
+  ],
+  "battery_temp_count": 315,
+  "usb_online_count": 315,
+  "usb_offline_count": 0,
+  "usb_powered_android": 3,
+  "power_manager_usb": true,
+  "usb_label_verified": true,
+  "thermal_battery_zone": true,
+  "thermal_battery_readings_c": [
+    39.300003,
+    40.2
+  ],
+  "thermal_battery_delta_dC": 0.0,
+  "usb_negotiation_verified": false,
+  "charging_control_verified": false,
+  "touch_registered": true,
+  "touch_spi_errors_timeouts_transfers": [
+    [
+      0,
+      0,
+      20190
+    ]
+  ],
+  "touch_direct_mapper_seen": true,
+  "touch_irq_counts": [
+    268,
+    824,
+    3483
+  ],
+  "touch_android_mapper": true,
+  "touch_10_slots_1080x2400": true,
+  "touch_direct": true,
+  "touch_early_log_available": false,
+  "touch_complete_pair_observed": false,
+  "touch_pair_count": 0,
+  "touch_syn_dropped": 0,
+  "touch_monitor_ms": 85191,
+  "ksu_kernel_35308": true,
+  "droidvm_root_policy": true,
+  "droidspaces_root_policy": true,
+  "interactive_grant_verified": false,
+  "kvm_io_smoke": true,
+  "vsock_both_directions": true,
+  "vsock_pci_ack_warnings": 2
+}

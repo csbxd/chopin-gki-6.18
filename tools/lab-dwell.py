@@ -113,8 +113,13 @@ def cycle(a, idx, target):
             with (dest/'helper.log').open('x') as f:
                 sp.run(['bash', ROOT/'sleep-trial.sh', dest, a.exe, '--lab-guests', a.runtime],
                        stdout=f, stderr=sp.STDOUT, timeout=40, check=True)
-            if 'rc=0' not in (dest/'pm-return.log').read_text().splitlines():
-                raise RuntimeError('host did not complete the requested sleep')
+            outcome = (dest/'pm-return.log').read_text()
+            # Another legitimate RTC alarm can wake Android before our timerfd.
+            # Keep testing both guests and preserve the early return as such.
+            if 'rc=0' not in outcome.splitlines():
+                if not re.search(r'freeze_bytes=6 errno=0 after=\d+ ', outcome):
+                    raise RuntimeError('host did not enter sleep')
+                print('early wake', idx, flush=True)
             results = {k: pool.submit(finish, h, folders[k]) for k,h in helpers.items()}
             final = {k: v.result() for k, v in results.items()}
             (dest/'memory-after.json').write_text(json.dumps(final))
