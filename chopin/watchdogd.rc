@@ -1,0 +1,8 @@
+# Transition from the kernel's bounded boot handoff to the ROM watchdog.
+# The supervised profile is intentionally time-limited, even without USB.
+service watchdogd /system/bin/watchdogd 5 25
+    class core
+    oneshot
+    shutdown critical
+    timeout_period 150
+    reboot_on_failure reboot,trial-timeout

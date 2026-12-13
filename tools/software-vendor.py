@@ -93,6 +93,40 @@ if "--no-lineage-charge" in sys.argv[4:]:
     (root / rc).write_text("# No downstream charging extension in this kernel profile.\n")
     for file in (root / manifest, root / rc):
         file.chmod(0o644)
+if "--watchdogd" in sys.argv[4:]:
+    if "--lvts" not in sys.argv[4:]:
+        raise SystemExit("watchdog handoff requires on-die monitoring")
+    import hashlib
+    init = Path("system/etc/init/bootanim.rc")
+    source = (out/init).read_bytes()
+    if (hashlib.sha256(source).hexdigest() !=
+            "d7854acbd566ba7985fefa5aa87602c42814ed5a7ea5904d2628ac4f9444f77f" or
+            not (out/"system/bin/watchdogd").is_file()):
+        raise SystemExit("unexpected init or watchdog profile")
+    rc = root.parent / init
+    rc.parent.mkdir(parents=True)
+    rc.parent.chmod(0o755)
+    rc.parent.parent.chmod(0o755)
+    snippet = Path(__file__).resolve().parents[1]/"chopin/watchdogd.rc"
+    rc.write_bytes(source + b"\n" + snippet.read_bytes())
+    rc.chmod(0o644)
+    subprocess.run(["out/host/linux-x86/bin/host_init_verifier", rc], check=True)
+if "--software-display-only" in sys.argv[4:]:
+    # No DDP picture quality ioctls exist on the simpledrm scanout.
+    import xml.etree.ElementTree as ET
+    manifest = root/"etc/vintf/manifest.xml"
+    tree = ET.parse(manifest)
+    pq, = [hal for hal in tree.findall('hal')
+           if hal.findtext("name") == "vendor.mediatek.hardware.pq"]
+    if pq.findtext("fqname") != "@2.13::IPictureQuality/default":
+        raise SystemExit("unknown PQ adapter")
+    tree.getroot().remove(pq)
+    tree.write(manifest)
+    service = "etc/init/vendor.mediatek.hardware.pq@2.2-service.rc"
+    if (vendor/service).read_text().count("service pq-2-2 ") != 1:
+        raise SystemExit("unknown PQ service")
+    (root/service).write_text("# No MTK picture quality device on simpledrm.\n")
+    (root/service).chmod(0o644)
 # Use only the existing Android file contexts for Mesa.
 contexts = dest/"file_contexts"
 contexts.write_text(Path("out/soong/.intermediates/system/sepolicy/file_contexts.concat.tmp/android_common/gen/file_contexts.concat.tmp").read_text())

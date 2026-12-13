@@ -57,6 +57,12 @@
         }
         LOG(INFO) << "chopin: no downstream charging extension";
     }
+    for (const char* path : {"/system/etc/init/bootanim.rc",
+                             "/vendor/etc/init/vendor.mediatek.hardware.pq@2.2-service.rc"}) {
+        auto src = std::string(graphic_path) + path;
+        if (access(src.c_str(), F_OK) == 0)
+            CHECK(mount(src.c_str(), path, nullptr, MS_BIND, nullptr) == 0);
+    }
     const char* ui = "/system/lib64/libui.so";
     CHECK(mount((std::string(graphic_path) + ui).c_str(), ui, nullptr, MS_BIND, nullptr) == 0);
     LOG(INFO) << "chopin: graphics test mounted";
