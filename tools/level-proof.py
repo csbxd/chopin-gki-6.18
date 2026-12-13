@@ -28,6 +28,17 @@ def parse(path, phase):
         cpu = n % 8
         check(test.splitlines()[0] == f'{style} {1 << cpu:x}', 'wrong affinity mask or order')
         outcomes = result.setdefault(style, dict(passed=[], missing_resample=[]))
+        if args.report_incomplete and not control and 'LEVEL_CPU before=' not in test:
+            rc, = re.findall(r'^rc=(\d+)$', test, re.M)
+            if rc == '137':
+                reason = 'terminated_before_level_test'
+            elif rc == '1' and '*(volatile uint32_t *)(mem + 2 * page) == 65' in test:
+                reason = 'second_shared_word_mismatch'
+            else:
+                raise SystemExit('unrecognized pretest failure')
+            outcomes.setdefault('incomplete', []).append(
+                dict(requested_cpu=cpu, exit_code=int(rc), reason=reason))
+            continue
         check('CAP IRQFD_RESAMPLE 1\n' in test and 'IRQFD_SPI32_PENDING_CLEAR_PASS\n' in test
               and 'IOEVENTFD_MATCH_DEASSIGN_PASS\n' in test and 'DIRTY_LOG_REPROTECT_PASS\n' in test,
               'missing capabilities or edge IRQ baseline')
@@ -57,6 +68,8 @@ def parse(path, phase):
 parser = argparse.ArgumentParser()
 parser.add_argument('control', type=Path)
 parser.add_argument('trial', type=Path, nargs='?')
+parser.add_argument('--report-incomplete', action='store_true',
+                    help='allow explicitly classified pretest failures, never count them as passes')
 args = parser.parse_args()
 report = {}
 report['control'], hashes = parse(args.control/'level-control.log', 'control')
@@ -66,4 +79,25 @@ if args.trial:
         report[phase], active = parse(args.trial/f'level-{phase}.log', phase)
         check(active == hashes, 'mismatched executable')
     check(report['before']['end_s'] < report['after']['start_s'], 'out of order')
+    if args.report_incomplete:
+        check(any('incomplete' in report[phase][style] for phase in ('before','after')
+                  for style in ('direct','split')), 'no pretest failures')
+        report['all_trials_passed'] = False
+        retries = []
+        for path in sorted(args.trial.glob('recheck-*.log')):
+            header, *runs = path.read_text().split('\ntarget=')
+            check(header.splitlines()[1].split()[0] == hashes['direct'], 'recheck hash')
+            cpus = []
+            for run in runs:
+                mask = int(run.splitlines()[0], 16)
+                check(mask in [1 << i for i in range(8)], 'recheck mask')
+                cpu = mask.bit_length()-1
+                check('rc=0\n' in run and f'LEVEL_CPU before={cpu}\n' in run and
+                      'IRQFD_LEVEL_RESAMPLE_DEASSIGN_PASS\n' in run and
+                      re.findall(r'LEVEL_CPU round=(\d) cpu=(\d) poll=(\d)', run)
+                      == [('1', str(cpu), '1'),('2', str(cpu), '1')], 'recheck failed')
+                cpus.append(cpu)
+            retries.append(dict(direct_passes=cpus, start_s=float(header.split()[0]),
+                                end_s=float(runs[-1].splitlines()[-1].split()[0])))
+        report['separate_rechecks'] = retries
 print(json.dumps(report, indent=2))
