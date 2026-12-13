@@ -1,6 +1,7 @@
 {
   "alpine": true,
   "alpine_stopped": true,
+  "both_pipes_in_range": true,
   "dirty_logging": true,
   "dirty_page_masks": [
     0,
@@ -59,6 +60,112 @@
         "0",
         "0"
       ]
+    }
+  ],
+  "display_pipe_observations": [
+    {
+      "ends": 4,
+      "input_changes": 100,
+      "invalid": 0,
+      "maximum": 2400,
+      "minimum": 43,
+      "output_changes": 100,
+      "ovl_underflow": false,
+      "pipe": 0,
+      "rdma_eof_abnormal": false,
+      "rdma_underflow": false,
+      "zeros": 0
+    },
+    {
+      "ends": 4,
+      "input_changes": 100,
+      "invalid": 0,
+      "maximum": 2400,
+      "minimum": 42,
+      "output_changes": 100,
+      "ovl_underflow": false,
+      "pipe": 1,
+      "rdma_eof_abnormal": false,
+      "rdma_underflow": false,
+      "zeros": 0
+    },
+    {
+      "ends": 4,
+      "input_changes": 96,
+      "invalid": 0,
+      "maximum": 2400,
+      "minimum": 95,
+      "output_changes": 100,
+      "ovl_underflow": false,
+      "pipe": 0,
+      "rdma_eof_abnormal": false,
+      "rdma_underflow": false,
+      "zeros": 0
+    },
+    {
+      "ends": 4,
+      "input_changes": 100,
+      "invalid": 0,
+      "maximum": 2400,
+      "minimum": 95,
+      "output_changes": 100,
+      "ovl_underflow": false,
+      "pipe": 1,
+      "rdma_eof_abnormal": false,
+      "rdma_underflow": false,
+      "zeros": 0
+    },
+    {
+      "ends": 4,
+      "input_changes": 100,
+      "invalid": 0,
+      "maximum": 2400,
+      "minimum": 32,
+      "output_changes": 100,
+      "ovl_underflow": false,
+      "pipe": 0,
+      "rdma_eof_abnormal": false,
+      "rdma_underflow": false,
+      "zeros": 0
+    },
+    {
+      "ends": 4,
+      "input_changes": 100,
+      "invalid": 0,
+      "maximum": 2400,
+      "minimum": 31,
+      "output_changes": 100,
+      "ovl_underflow": false,
+      "pipe": 1,
+      "rdma_eof_abnormal": false,
+      "rdma_underflow": false,
+      "zeros": 0
+    },
+    {
+      "ends": 3,
+      "input_changes": 97,
+      "invalid": 0,
+      "maximum": 2400,
+      "minimum": 95,
+      "output_changes": 100,
+      "ovl_underflow": false,
+      "pipe": 0,
+      "rdma_eof_abnormal": false,
+      "rdma_underflow": false,
+      "zeros": 0
+    },
+    {
+      "ends": 3,
+      "input_changes": 100,
+      "invalid": 0,
+      "maximum": 2400,
+      "minimum": 94,
+      "output_changes": 100,
+      "ovl_underflow": false,
+      "pipe": 1,
+      "rdma_eof_abnormal": false,
+      "rdma_underflow": false,
+      "zeros": 0
     }
   ],
   "droidspaces": true,
