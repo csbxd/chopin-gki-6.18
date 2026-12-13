@@ -1,0 +1,353 @@
+{
+  "alpine": true,
+  "alpine_stopped": true,
+  "dirty_logging": true,
+  "dirty_page_masks": [
+    0,
+    2,
+    0,
+    2,
+    0,
+    4,
+    0
+  ],
+  "display_bus_masks": [],
+  "droidspaces": true,
+  "ds_checks": 35,
+  "ds_failed_or_missing": [],
+  "dual_scan_motion": false,
+  "end": true,
+  "entry": "EL2",
+  "every_vcpu": true,
+  "fb_1080x2400": true,
+  "fb_roundtrip": true,
+  "gauge_active": true,
+  "gauge_complete": true,
+  "gauge_plausible": true,
+  "gauge_samples": [
+    {
+      "capacity": 99,
+      "charge_counter": 3785000,
+      "charge_full": 3824000,
+      "charge_full_design": 5000000,
+      "current_avg": -120000,
+      "current_now": -7000,
+      "present": 1,
+      "temp": 375,
+      "voltage_now": 4392000
+    },
+    {
+      "capacity": 99,
+      "charge_counter": 3785000,
+      "charge_full": 3824000,
+      "charge_full_design": 5000000,
+      "current_avg": -61000,
+      "current_now": 0,
+      "present": 1,
+      "temp": 375,
+      "voltage_now": 4393000
+    },
+    {
+      "capacity": 99,
+      "charge_counter": 3785000,
+      "charge_full": 3824000,
+      "charge_full_design": 5000000,
+      "current_avg": -38000,
+      "current_now": 0,
+      "present": 1,
+      "temp": 374,
+      "voltage_now": 4393000
+    }
+  ],
+  "guest_shutdown": true,
+  "held_vcpu": true,
+  "held_vcpu_across_freeze": true,
+  "host_vcpu_limit": 512,
+  "hybrid_limits": {
+    "memory_bytes": 67108864,
+    "period_us": 100000,
+    "pids": 32,
+    "quota_us": 50000,
+    "swap_bytes": 0
+  },
+  "hybrid_pass": true,
+  "idle_all_cpus": true,
+  "idle_s2idle_entries": [
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1
+  ],
+  "io_pass": true,
+  "ioeventfd": true,
+  "irqfd": true,
+  "kernel_sha256": "f94358736778b91311a92eb76a93154e9012a113f6a6bef5b2c86d222ec93b31",
+  "ksud": "35308",
+  "ksud_timeout": false,
+  "kvm": true,
+  "kvm_capabilities": {
+    "ARM_EL2": 0,
+    "ARM_MTE": 0,
+    "ARM_PMU_V3": 1,
+    "ARM_PSCI_0_2": 1,
+    "ARM_SVE": 0,
+    "ARM_VM_IPA_SIZE": 40,
+    "IOEVENTFD": 1,
+    "IRQFD": 1,
+    "IRQFD_RESAMPLE": 1,
+    "IRQ_ROUTING": 4096,
+    "MAX_VCPUS": 512,
+    "NR_MEMSLOTS": 32767,
+    "USER_MEMORY": 1
+  },
+  "linux_guest": true,
+  "lk_primary_selected": false,
+  "mitee_registered": true,
+  "mode": "Hyp nVHE",
+  "namespaces": true,
+  "native_chopin": true,
+  "nr_throttled": [
+    0,
+    5
+  ],
+  "online": "0-7",
+  "panic": false,
+  "pkvm_iommu_error": false,
+  "pm_device_test": false,
+  "pmic_irq_wake": true,
+  "pmic_key_irqs": 2,
+  "pmic_power_key": true,
+  "pmu_cycle_counter": true,
+  "pmu_passed_cpus": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7
+  ],
+  "post_pm_kvm": true,
+  "power_key_wake_verified": false,
+  "release": "6.18.67-android17-6-maybe-dirty-4k",
+  "requested_vcpus": 8,
+  "rtc_alarm": true,
+  "rtc_elapsed_ms": [
+    1384,
+    3999
+  ],
+  "rtc_mt6359": true,
+  "rtc_pm_cycle": true,
+  "rtc_time_in_window": true,
+  "rtc_wake_enabled": true,
+  "rtc_watchdog_seconds": 31,
+  "s2idle_rtc": true,
+  "scanout": [
+    {
+      "dsi": 0,
+      "gates": 0,
+      "height": 0,
+      "isolated": 1,
+      "left": {
+        "changes": 0,
+        "enable_bits": 0,
+        "pitch": 0,
+        "source": 0,
+        "wraps": 0
+      },
+      "mode": 0,
+      "pins": 3,
+      "power": 1,
+      "right": {
+        "changes": 0,
+        "enable_bits": 0,
+        "pitch": 0,
+        "source": 0,
+        "wraps": 0
+      },
+      "samples": 0
+    },
+    {
+      "dsi": 0,
+      "gates": 0,
+      "height": 0,
+      "isolated": 1,
+      "left": {
+        "changes": 0,
+        "enable_bits": 0,
+        "pitch": 0,
+        "source": 0,
+        "wraps": 0
+      },
+      "mode": 0,
+      "pins": 3,
+      "power": 1,
+      "right": {
+        "changes": 0,
+        "enable_bits": 0,
+        "pitch": 0,
+        "source": 0,
+        "wraps": 0
+      },
+      "samples": 0
+    },
+    {
+      "dsi": 0,
+      "gates": 0,
+      "height": 0,
+      "isolated": 1,
+      "left": {
+        "changes": 0,
+        "enable_bits": 0,
+        "pitch": 0,
+        "source": 0,
+        "wraps": 0
+      },
+      "mode": 0,
+      "pins": 3,
+      "power": 1,
+      "right": {
+        "changes": 0,
+        "enable_bits": 0,
+        "pitch": 0,
+        "source": 0,
+        "wraps": 0
+      },
+      "samples": 0
+    }
+  ],
+  "scanout_samples_valid": false,
+  "simpledrm": true,
+  "suspend_awake_ms": 16,
+  "suspend_return_ms": 3999,
+  "suspend_success_delta": 1,
+  "tee_version_ioctl": true,
+  "thermal_changing": 17,
+  "thermal_complete": true,
+  "thermal_count": 51,
+  "thermal_millidegrees": {
+    "lvts-big0": [
+      41728,
+      41851,
+      41974
+    ],
+    "lvts-big1": [
+      41758,
+      41450,
+      41651
+    ],
+    "lvts-big2": [
+      43716,
+      43115,
+      43115
+    ],
+    "lvts-big3": [
+      43654,
+      43192,
+      43269
+    ],
+    "lvts-cam": [
+      44363,
+      44255,
+      44455
+    ],
+    "lvts-gpu0": [
+      42914,
+      43068,
+      43238
+    ],
+    "lvts-gpu1": [
+      42544,
+      42868,
+      42930
+    ],
+    "lvts-infra": [
+      43192,
+      43315,
+      43515
+    ],
+    "lvts-little0": [
+      46967,
+      46582,
+      46166
+    ],
+    "lvts-little1": [
+      47368,
+      45919,
+      45765
+    ],
+    "lvts-little2": [
+      47199,
+      46983,
+      46443
+    ],
+    "lvts-little3": [
+      46906,
+      47491,
+      46074
+    ],
+    "lvts-md0": [
+      43300,
+      43454,
+      43716
+    ],
+    "lvts-md1": [
+      42421,
+      42683,
+      42791
+    ],
+    "lvts-md2": [
+      43407,
+      43639,
+      43793
+    ],
+    "lvts-vpu0": [
+      43361,
+      43546,
+      43669
+    ],
+    "lvts-vpu1": [
+      44887,
+      44825,
+      44625
+    ]
+  },
+  "thermal_missing": [],
+  "timekeeping_suspended_ms": 3983,
+  "timer_mask": "ff",
+  "touch_chip_match": true,
+  "touch_crc_done_no_errors": true,
+  "touch_crc_matches_original_dlm": false,
+  "touch_crc_matches_original_ilm": true,
+  "touch_firmware": true,
+  "touch_input_ready": true,
+  "touch_late_states": [
+    "a1",
+    "a1",
+    "a1",
+    "a1"
+  ],
+  "touch_normal_run": false,
+  "touch_rebound": true,
+  "touch_reprobe_a3": false,
+  "touch_reprobe_ms": 16415,
+  "touch_spi_all_high": false,
+  "touch_spi_attempts": 2,
+  "touch_sram_verified": true,
+  "touch_timeout": false,
+  "two_cpu_guest": false,
+  "ufs_gpt": true,
+  "usb_enumerated": true,
+  "usb_supply_active": true,
+  "usb_supply_connected": true,
+  "usb_supply_samples": 3,
+  "usb_suspend_restore": true,
+  "vhost_net_negotiated": true,
+  "vhost_vsock_negotiated": true,
+  "warnings": 0
+}

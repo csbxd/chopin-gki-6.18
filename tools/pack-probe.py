@@ -51,6 +51,7 @@ def main():
     p.add_argument("--rtc", action="store_true", help="MT6359 alarm with short suspend watchdog")
     p.add_argument("--idle-wfi", action="store_true", help="arm64 WFI and per-CPU tick freeze")
     p.add_argument("--scanout-check", action="store_true", help="sample the LK dual display path")
+    p.add_argument("--light-check", action="store_true", help="read K10A backlight status over I2C6")
     p.add_argument("--usb-detect", action="store_true", help="monitor the MT6359 external supply input")
     a = p.parse_args()
     require(not a.rpmb_readonly or a.mitee, "read-only profile requires MiTEE")
@@ -68,6 +69,9 @@ def main():
     require(get(live, "/reserved-memory/mblock-15-pstore", "reg", "x") ==
             "0 48090000 0 e0000", "pstore mismatch")
     raw = gzip.decompress(a.kernel.read_bytes())
+    if a.light_check:
+        require(a.scanout_check and b"xiaomi,chopin-i2c6-observe" in raw and
+                b"xiaomi,chopin-iic-wrap-n" in raw, "missing K10A backlight support")
     if a.scanout_check:
         require(a.idle_wfi and a.touch and a.bootfb and
                 b"xiaomi,chopin-scanout-check" in raw, "need a supervised K10A scanout build")
@@ -190,6 +194,10 @@ def main():
             merged_io = Path(td) / "io.dtb"
             run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", io, board / "io.dtso")
             overlays = [io]
+            if a.light_check:
+                light = Path(td) / "light.dtbo"
+                run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", light, board / "light.dtso")
+                overlays.append(light)
             if a.scanout_check:
                 scan = Path(td) / "scan.dtbo"
                 run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", scan, board / "scan.dtso")
@@ -262,6 +270,21 @@ def main():
         overlay.write_bytes(data[start:start+length])
         merged = Path(td) / "merged.dtb"
         run("fdtoverlay", "-i", dtb, "-o", merged, overlay)
+        if a.light_check:
+            bus6 = "/i2c6@11F01000"
+            wrapper6 = "/imp_iic_wrap_n@11f02000"
+            chip = bus6 + "/i2c_lcd_bias@11"
+            for tree in (live, merged):
+                require(get(tree, bus6, "reg", "x") == "0 11f01000 0 1000 0 11000580 0 80"
+                        and get(tree, wrapper6, "reg", "x") == "0 11f02000 0 1000"
+                        and get(tree, bus6, "id", "u") == "6"
+                        and get(tree, bus6, "scl-gpio-id", "u") == "200"
+                        and get(tree, bus6, "sda-gpio-id", "u") == "201"
+                        and get(tree, chip, "compatible") == "mediatek,i2c_lcd_bias"
+                        and get(tree, chip, "reg", "x") == "11", "unexpected I2C6 routing")
+            require(get(merged, bus6, "compatible") == "xiaomi,chopin-i2c6-observe"
+                    and get(merged, bus6, "clocks", "x") ==
+                    get(merged, wrapper6, "phandle", "x") + " 0", "I2C6 handoff mismatch")
         if a.scanout_check:
             require("xiaomi,chopin-scanout-check" in run("fdtget", "-p", merged, "/").split(),
                     "scanout flag missing")

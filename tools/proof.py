@@ -216,7 +216,15 @@ if 'chopin /sys/class/rtc/rtc0/name ' in text:
     report['post_pm_kvm'] = ((report['rtc_pm_cycle'] or report['pm_device_test']) and
         text.find('chopin /kvm KVM guest exit=6 result=42 PASS') > max(
             text.find('chopin freeze RTC PASS'), text.find('chopin devices write='), 0))
+if light := re.search(r'chopin light rev=([a-f0-9]{2}) config=([a-f0-9]{2})/([a-f0-9]{2}) '
+                      r'level=(\d+) enable=([a-f0-9]{2}) bias=([a-f0-9]{2})', joined):
+    report['lm36273'] = dict(revision=light[1], config=[light[2], light[3]],
+                            level=int(light[4]), enable=light[5], bias=light[6])
+    report['light_active'] = light[5] == '17' and 0 < int(light[4]) <= 2047
 if 'chopin /sys/firmware/chopin_scanout ' in text:
+    report['display_bus_masks'] = [dict(request=m[:3], ack=m[3:]) for m in re.findall(
+        r'chopin disp request=([a-f0-9]+)/([a-f0-9]+)/([a-f0-9]+) '
+        r'ack=([a-f0-9]+)/([a-f0-9]+)/([a-f0-9]+)', text)]
     fields = ('power', 'isolated', 'pins', 'gates', 'dsi', 'mode', 'height', 'samples')
     sides = ('enable_bits', 'source', 'pitch', 'changes', 'wraps')
     path_pattern = r'(\d+),(\d+),(\d+),(\d+),(\d+)'
@@ -224,11 +232,13 @@ if 'chopin /sys/firmware/chopin_scanout ' in text:
                ' '.join(name + r'=(\d+)' for name in fields) +
                ' left=' + path_pattern + ' right=' + path_pattern)
     scans = []
-    for match in re.finditer(pattern, text):
+    for match in re.finditer(pattern, joined):
         vals = list(map(int, match.groups()))
         scans.append(dict(zip(fields, vals[:8]), left=dict(zip(sides, vals[8:13])),
                           right=dict(zip(sides, vals[13:]))))
     report['scanout'] = scans
+    report['scanout_samples_valid'] = len(scans) == 3 and all(
+        x['power'] == 1 and x['isolated'] == 0 and x['samples'] == 100 for x in scans)
     report['dual_scan_motion'] = len(scans) == 3 and all(
         x['power'] and not x['isolated'] and x['gates'] == 15 and x['dsi'] and
         x['mode'] in (1, 2, 3) and x['height'] == 2400 and x['samples'] == 100 and
