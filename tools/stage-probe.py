@@ -96,6 +96,9 @@ if "--graphics" in sys.argv[3:]:
     # warmup workload on a single CPU before displaying the first frame.
     checkpoint = checkpoint.replace("properties.erase(pos, legacy.size());",
         'properties.replace(pos, legacy.size(), "service.sf.prime_shader_cache=false\\n");')
+    if "--no-bootanimation" in sys.argv[3:]:
+        checkpoint = checkpoint.replace("service.sf.prime_shader_cache=false",
+                                        r"service.sf.prime_shader_cache=false\ndebug.sf.nobootanimation=1")
     checkpoint += (Path(__file__).resolve().parents[1]/"chopin"/"graphics-init.inc").read_text()
 text = text.replace(marker, checkpoint + marker)
 (out/'init.cpp').write_text(text)
