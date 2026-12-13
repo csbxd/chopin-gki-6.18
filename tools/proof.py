@@ -61,6 +61,21 @@ if 'chopin /droidspaces {' in joined:
     report['ds_checks'] = sum(check.get(k)==1 for k in keys)
     report['ds_failed_or_missing'] = [k for k in keys if check.get(k)!=1]
     report['droidspaces'] = check.get('requirements_met') == 1
+if 'chopin thermal ' in text:
+    from chopin_thermal import DOMAINS
+    names = sorted('lvts-' + n for _, _, sensors in DOMAINS.values() for n in sensors)
+    reads = re.findall(r'chopin thermal ([123]) (lvts-[a-z0-9]+) (-?[0-9]+|unavailable)', text)
+    samples = {(int(i), name): int(val) for i, name, val in reads if val != 'unavailable'}
+    expected = {(i, n) for i in range(1, 4) for n in names}
+    report['thermal_count'] = len(samples)
+    report['thermal_missing'] = sorted(expected - set(samples))
+    # Reject missing, duplicate and out-of-range readings in this short room-temperature trial.
+    report['thermal_complete'] = len(reads) == len(expected) and set(samples) == expected and all(
+        0 < temp < 90000 for temp in samples.values())
+    report['thermal_millidegrees'] = {
+        n: [samples.get((i, n)) for i in range(1, 4)] for n in names}
+    report['thermal_changing'] = sum(
+        len(set(seq)) > 1 and None not in seq for seq in report['thermal_millidegrees'].values())
 print(json.dumps(report,indent=2,sort_keys=True))
 if not report.get('release') or report['panic'] or not report['end']:
     raise SystemExit("Missing boot evidence, kernel panic or no completion marker")

@@ -2,7 +2,7 @@
 
 面向国行 Redmi Note 10 Pro 5G（M2104K10AC，MT6891Z/CZA，8 GiB）的宿主内核实验。基于 Google [android17-6.18-lts](https://android.googlesource.com/kernel/common/+/3a182c7628ca5d85d08438b5772e0033a5a6b35a/) 6.18.67，KMI generation 6，4 KiB 页。仓库保存固定清单、补丁、驱动、构建及测试程序。原版源码按清单从 Google 获取。
 
-**真机 Android 命令行已可运行并发虚拟化测试，尚无可日用镜像。** 自编译 PixelOS 17 启动到了 ADB，SELinux Enforcing，su 查询返回 0。保留的加密 F2FS 数据正常挂载。未完成桌面启动，图形合成与温控服务反复重启。不能把该内核用作日常主系统。原始日志、厂商固件、用户数据、签名文件和应用二进制不入库。
+**真机 Android 命令行已可运行并发虚拟化测试，尚无可日用镜像。** 自编译 PixelOS 17 启动到了 ADB，SELinux Enforcing，su 查询返回 0。保留的加密 F2FS 数据正常挂载。已修复初始纹理创建失败，尚未验证桌面可用。不能把该内核用作日常主系统。原始日志、厂商固件、用户数据、签名文件和应用二进制不入库。
 
 ### 实验分支的显示进展
 
@@ -24,6 +24,8 @@
 
 温控实验将 [MT6891-Mainline 的 LVTS 驱动](https://github.com/MT6891-Mainline/linux/blob/db705ec9e0791ddf3792f6dcd66daa8e9ae55f40/drivers/thermal/mediatek/lvts_thermal.c) 和配套绑定移植到 ACK。仅在诊断打包时显式传入 `--lvts` 才加入测温节点。Android 试验还需为 software-vendor.py 传入同名参数。仅声明片上温度，未移植电池温度、机身热敏电阻或主动调频散热。此配置只用于短时实验。
 
+[第 33 次真机测试](results/33-lvts.json) 使用上述 LVTS 补丁。17 个传感器各读取三次，均有变化，范围为 38.830 至 45.010 °C。该次为独立诊断环境，8 核在线，EL2 nVHE、双核 KVM Linux、DroidSpaces 35/35、Alpine、ksud 版本、UFS、MiTEE 版本查询、USB 枚举与帧缓冲读写通过。无内核 panic 或 WARN。测温数据仅验证传感器可读且有变化，绝对准确性、主动散热与休眠恢复尚未验证。
+
 [并发实测](results/22-chopin-concurrent.json) 在同一次 6.18.67 启动中运行了 DroidVM Alpine-KVM 和 DroidSpaces alpine-ds。DroidVM 运行原应用的守护进程及 crosvm，控制台客户端只改了隔离运行目录，测试盘是原 qcow2 的副本。记录到 /dev/kvm、VM 和两个独立 vCPU 的文件描述符。DroidSpaces 7.4.0 检查 35/35。两边的文件校验和 Python 运算均通过，执行前后确认同时运行，随后分别关机和停止。该轮运行试验内核。未从应用图形界面启动，未验证交互式 Root 授权。
 
 控制台测试依赖原有的已授权调试环境、已安装的管理器以及应用数据。设备原先即允许 ADB 以 UID 0 运行，su 命令的成功不单独证明普通应用可获授权。tools/android-proof.py 读取独立测试目录、实际打包的 boot.img 和 Image，校验内核载荷并输出允许公开的结果。工具不上传文件。
@@ -33,7 +35,7 @@
 ### 已知限制
 
 - 运行中的 Android 使用软件包原有权限，USB 已授权，图形界面交互式授权仍待验证。
-- MTK 图形合成器未找到可用 DRM 显示管线。SurfaceFlinger 无可用 EGL 配置，Zygote 和关联进程反复重启。尚未适配电池和温控传感器，不应做持续负载测试。
+- MTK 图形合成器未找到可用 DRM 显示管线。SurfaceFlinger 无可用 EGL 配置，Zygote 和关联进程反复重启。此为早期的原厂图形栈测试结果。后续的试验进度见上文。电池和机身温控尚未适配，不应做持续负载测试。
 - 没有确认 6.18 版的基带、Wi-Fi、蓝牙、NFC、相机、音频、触摸与传感器可供 Android 使用。原 4.14 的闭源模块不能直接复用。受保护来宾的 IOMMU 隔离也未就绪。
 - 系统服务测试通过临时环境完成。运行时文件和原始分区不公开。KernelSU 管理器、DroidVM、DroidSpaces 和 ELF 依赖从本机已安装的版本取得。
 
