@@ -39,32 +39,71 @@
  		rtc_update_irq(rtc->rtc_dev, 1, RTC_IRQF | RTC_AF);
  		irqen = irqsta & ~RTC_IRQ_EN_AL;
  		mutex_lock(&rtc->lock);
-@@ -244,6 +269,13 @@
+@@ -244,6 +269,50 @@
  	.set_alarm  = mtk_rtc_set_alarm,
  };
 
++/* MIUI/PixelOS stores a seven-bit year relative to 1968. The generic
++ * overlapping 1900..2027 window would place 1958 in 2086, not 2026.
++ * Translate the calendar fields directly so leap days stay aligned.
++ */
++#define CHOPIN_YEAR_BASE (1968 - 1900)
++static int chopin_read_time(struct device *dev, struct rtc_time *tm)
++{
++	int ret = mtk_rtc_read_time(dev, tm);
++
++	if (!ret) {
++		tm->tm_year = (tm->tm_year & RTC_AL_YEA_MASK) + CHOPIN_YEAR_BASE;
++		if (rtc_valid_tm(tm))
++			return -EINVAL;
++		rtc_time64_to_tm(rtc_tm_to_time64(tm), tm);
++	}
++	return ret;
++}
++
++static int chopin_read_alarm(struct device *dev, struct rtc_wkalrm *alm)
++{
++	int ret = mtk_rtc_read_alarm(dev, alm);
++
++	if (!ret)
++		alm->time.tm_year += CHOPIN_YEAR_BASE;
++	return ret;
++}
++
++static int chopin_set_alarm(struct device *dev, struct rtc_wkalrm *alm)
++{
++	struct rtc_wkalrm raw = *alm;
++
++	raw.time.tm_year -= CHOPIN_YEAR_BASE;
++	if (raw.time.tm_year < 0 || raw.time.tm_year > RTC_AL_YEA_MASK)
++		return -ERANGE;
++	return mtk_rtc_set_alarm(dev, &raw);
++}
++
 +static const struct rtc_class_ops chopin_rtc_ops = {
-+	.read_time = mtk_rtc_read_time,
-+	.read_alarm = mtk_rtc_read_alarm,
-+	.set_alarm = mtk_rtc_set_alarm,
++	.read_time = chopin_read_time,
++	.read_alarm = chopin_read_alarm,
++	.set_alarm = chopin_set_alarm,
 +	.alarm_irq_enable = chopin_alarm_enable,
 +};
 +
  static int mtk_rtc_probe(struct platform_device *pdev)
  {
  	struct resource *res;
-@@ -288,7 +320,10 @@
+@@ -287,6 +356,13 @@
+ 	}
 
  	device_init_wakeup(&pdev->dev, true);
-
--	rtc->rtc_dev->ops = &mtk_rtc_ops;
-+	if (of_property_read_bool(pdev->dev.of_node, "xiaomi,chopin-alarm-only"))
++
++	if (of_property_read_bool(pdev->dev.of_node, "xiaomi,chopin-alarm-only")) {
 +		rtc->rtc_dev->ops = &chopin_rtc_ops;
-+	else
-+		rtc->rtc_dev->ops = &mtk_rtc_ops;
++		rtc->rtc_dev->range_min = mktime64(1968, 1, 1, 0, 0, 0);
++		rtc->rtc_dev->range_max = mktime64(2095, 12, 31, 23, 59, 59);
++		return devm_rtc_register_device(rtc->rtc_dev);
++	}
+
+ 	rtc->rtc_dev->ops = &mtk_rtc_ops;
  	rtc->rtc_dev->range_min = RTC_TIMESTAMP_BEGIN_1900;
- 	rtc->rtc_dev->range_max = mktime64(2027, 12, 31, 23, 59, 59);
- 	rtc->rtc_dev->start_secs = mktime64(1968, 1, 2, 0, 0, 0);
 --- a/drivers/watchdog/mtk_wdt.c
 +++ b/drivers/watchdog/mtk_wdt.c
 @@ -473,6 +473,11 @@
