@@ -19,7 +19,9 @@ def parse(path, phase):
     check(selinux == 'Enforcing' and slot == ('_b' if control else '_a') and
           release.startswith('4.14.' if control else '6.18.67-android17-6-'), 'wrong system')
     if not control:
-        check(count == ('0' if phase == 'before' else '3'), 'suspend count')
+        check(count == ('3' if phase == 'after' else '0'), 'suspend count')
+        if phase == 'sustained':
+            check(float(up.split()[0]) > 500, 'session before old expiry')
     check(len(tests) == 16, 'test count')
     result = dict(start_s=float(up.split()[0]), end_s=float(tests[-1].splitlines()[-1].split()[0]))
     check(0 < result['end_s']-result['start_s'] < 18, 'invalid time range')
@@ -68,6 +70,8 @@ def parse(path, phase):
 parser = argparse.ArgumentParser()
 parser.add_argument('control', type=Path)
 parser.add_argument('trial', type=Path, nargs='?')
+parser.add_argument('--awake-host', action='store_true',
+                    help='compare two active VM host runs without manually suspending Android')
 parser.add_argument('--report-incomplete', action='store_true',
                     help='allow explicitly classified pretest failures, never count them as passes')
 args = parser.parse_args()
@@ -75,10 +79,16 @@ report = {}
 report['control'], hashes = parse(args.control/'level-control.log', 'control')
 report['binary_sha256'] = hashes
 if args.trial:
-    for phase in ('before', 'after'):
+    late = 'sustained' if args.awake_host else 'after'
+    for phase in ('before', late):
         report[phase], active = parse(args.trial/f'level-{phase}.log', phase)
         check(active == hashes, 'mismatched executable')
-    check(report['before']['end_s'] < report['after']['start_s'], 'out of order')
+    check(report['before']['end_s'] < report[late]['start_s'], 'out of order')
+    if args.awake_host:
+        check(not args.report_incomplete and not (args.trial/'cache-pair.log').exists(),
+              'unexpected diagnostic profile')
+        check('HOST_ACTIVE_NEXT_B' in (args.trial/'activation').read_text().splitlines() and
+              report['before']['end_s'] < 360, 'host activation or baseline missing')
     if args.report_incomplete:
         check(any('incomplete' in report[phase][style] for phase in ('before','after')
                   for style in ('direct','split')), 'no pretest failures')

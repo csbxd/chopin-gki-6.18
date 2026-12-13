@@ -1,4 +1,4 @@
-"""Pause and resume the isolated Alpine-KVM guest, checking container liveness."""
+"""Pause and resume Alpine-KVM while checking container liveness."""
 import argparse
 import json
 import os
@@ -8,11 +8,14 @@ import subprocess
 import time
 
 ap = argparse.ArgumentParser()
-ap.add_argument('runtime', help='test copy, not the app data directory')
+ap.add_argument('runtime', help='test copy, or installed for the active guarded host')
 ap.add_argument('container', type=Path, help='trusted local container command helper')
 args = ap.parse_args()
-if not re.fullmatch('/data/local/tmp/chopin618[.][A-Za-z0-9]{8}', args.runtime):
-    raise SystemExit('expected a disposable lab copy')
+installed = args.runtime == 'installed'
+if installed:
+    args.runtime = '/data/data/cn.classfun.droidvm'
+elif not re.fullmatch('/data/local/tmp/chopin618[.][A-Za-z0-9]{8}', args.runtime):
+    raise SystemExit('unexpected lab runtime')
 serial = os.environ['ANDROID_SERIAL']
 vm = args.runtime + '/bin/droidvm'
 name = 'Alpine-KVM'
@@ -37,6 +40,10 @@ if shell('getprop', 'ro.product.device') != 'chopin' or shell('getprop','ro.boot
     raise SystemExit('wrong board or slot')
 if not shell('uname', '-r').startswith('6.18.') or shell('getprop', 'sys.boot_completed') != '1':
     raise SystemExit('not in the running 6.18 trial')
+if installed:
+    if (not shell('cat','/sys/firmware/chopin_session').startswith('active=1 stopping=0 ') or
+            shell('readlink','/proc/'+running_pid()+'/exe') != args.runtime+'/usr/bin/crosvm'):
+        raise SystemExit('not in the active installed session')
 
 guest, initial = state()
 if initial != 'running':

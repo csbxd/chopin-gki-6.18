@@ -5,7 +5,7 @@ umask 077
 : "${ANDROID_SERIAL:?select chopin}"
 dest=$1
 phase=$2
-[[ $phase == control || $phase == before || $phase == after ]]
+[[ $phase == control || $phase == before || $phase == after || $phase == sustained ]]
 mkdir -p "$dest"
 dest=$(realpath "$dest")
 log="$dest/level-$phase.log"
@@ -19,7 +19,11 @@ else
   grep -qx NEXT_B_VERIFIED "$dest/fallback.log"
   [[ $(phone getprop ro.boot.slot_suffix) == _a && $(phone uname -r) == 6.18.67-android17-6-* ]]
   [[ $(phone getprop init.svc.watchdogd) == running ]]
-  if [[ $phase == before ]];then cycles=0;else cycles=3;fi
+  if [[ $phase == sustained ]];then
+    [[ $(phone cat /sys/firmware/chopin_session) == "active=1 stopping=0 "* ]]
+    [[ $(phone 'cut -d. -f1 /proc/uptime') -gt 500 ]]
+    cycles=0
+  elif [[ $phase == before ]];then cycles=0;else cycles=3;fi
   [[ $(phone cat /sys/power/suspend_stats/success) == "$cycles" ]]
 fi
 cd "$(dirname "$0")/.."

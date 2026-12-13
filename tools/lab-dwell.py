@@ -24,7 +24,7 @@ def save(name):
  Path(name+'.new').write_text(str(os.getpid())+' '+digest())
  os.replace(name+'.new',name)
 save('ready')
-for i in range(450):
+for i in range({ticks}):
  if Path('check').exists():
   save('receipt')
   break
@@ -45,8 +45,10 @@ def guest(helper, command):
     return capture([*helper, command])
 
 
-def start(helper, folder):
-    code = WORKER.format(folder=folder, size=SIZE).encode()
+def start(helper, folder, *, ticks=450):
+    if not isinstance(ticks,int) or not 1 <= ticks <= 6000:
+        raise ValueError('invalid memory test window')
+    code = WORKER.format(folder=folder, size=SIZE, ticks=ticks).encode()
     arg = shlex.quote("import base64;exec(base64.b64decode('" + base64.b64encode(code).decode() + "'))")
     cmd = (f'umask 077; mkdir {folder} && cd {folder} || exit 1; '
            f'nohup python3 -c {arg} </dev/null >worker.log 2>&1 & '
@@ -67,9 +69,12 @@ def finish(helper, folder):
 def cleanup(helper, folder):
     if not re.fullmatch(r'/tmp/chopin-dwell-[0-9a-f]{20}', folder):
         raise ValueError('wrong scratch path')
-    guest(helper, f'if cd {folder}; then touch check; sleep .3; '
-          'rm -f ready ready.new receipt receipt.new worker.log check; '
-          f'cd / && rmdir {folder}; fi')
+    # Keep the serial console in its original directory and verify removal.
+    guest(helper, f'( d={folder}; test ! -L "$d" || exit 1; '
+          'test -d "$d" || exit 0; '
+          '( cd "$d" && touch check && sleep .3 && '
+          'rm -f ready ready.new receipt receipt.new worker.log check ) && '
+          'rmdir "$d" && test ! -e "$d" )')
 
 
 def uptime():

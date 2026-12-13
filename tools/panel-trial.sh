@@ -7,12 +7,18 @@ dest=$1
 tools=$(dirname "$0")
 phone() { timeout 8 adb -s "$ANDROID_SERIAL" shell -T "$@"; }
 grep -qx NEXT_B_VERIFIED "$dest/fallback.log"
-test -s "$dest/cycle-2/complete"
 [[ $(phone getprop ro.product.device) == chopin && $(phone getprop ro.boot.slot_suffix) == _a ]]
 [[ $(phone uname -r) == 6.18.67-android17-6-* && $(phone getprop init.svc.watchdogd) == running ]]
-[[ $(phone cat /sys/power/suspend_stats/success) == 2 ]]
 read -r now _ < <(phone cat /proc/uptime)
-[[ ${now%.*} -ge 210 && ${now%.*} -lt 246 ]]
+if [[ ${2:-} == --awake-host ]]; then
+  grep -qx HOST_ACTIVE_NEXT_B "$dest/activation"
+  [[ $(phone cat /sys/firmware/chopin_session) == 'active=1 stopping=0 '* ]]
+  [[ ${now%.*} -gt 500 ]]
+else
+  test -s "$dest/cycle-2/complete"
+  [[ $(phone cat /sys/power/suspend_stats/success) == 2 ]]
+  [[ ${now%.*} -ge 210 && ${now%.*} -lt 246 ]]
+fi
 snapshot(){
   phone 'cat /proc/uptime
     dumpsys power | grep "^  mWakefulness="

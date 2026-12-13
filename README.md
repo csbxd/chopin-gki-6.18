@@ -2,6 +2,19 @@
 
 面向国行 Redmi Note 10 Pro 5G（M2104K10AC，MT6891Z/CZA，8 GiB）的宿主内核实验。基于 Google [android17-6.18-lts](https://android.googlesource.com/kernel/common/+/3a182c7628ca5d85d08438b5772e0033a5a6b35a/) 6.18.67，KMI generation 6，4 KiB 页。仓库保存固定清单、补丁、驱动、构建及测试程序。原版源码按清单从 Google 获取。
 
+### lab15 真机状态
+
+**已在 6.18 上启动原应用目录中的 DroidVM Alpine-KVM 和 DroidSpaces alpine-ds，并保持运行超过原先的六分钟限制。** [宿主模式](chopin/session.md)经启动检查和激活后没有固定结束时间。当前使用 A 槽，普通重启会回到 B 槽 4.14。该模式保持 CPU 常醒，服务于运行中的虚拟机，不能作为日用待机测试结果。
+
+| 检查 | 真机结果 |
+|---|---|
+| [第 95 轮持续运行](results/95-host.json) | 使用原 qcow2、两个硬件 KVM vCPU、DroidSpaces 7.4.0。自检 35/35，SELinux Enforcing，su 返回 0。启动锁释放后监控继续运行，39 个分时采样均扫到完整屏高，控制槽散列复核通过。 |
+| 来宾与容器 | 暂停虚拟机期间容器仍能计算。两边各 32 MiB 驻留数据跨过原有期限后摘要及进程身份不变。两轮双向 TCP、UDP 和 ICMP 通过。另一台八核 Linux 客机正常启动与关机。 |
+| [逐核中断](results/95-level.json) | 常醒期间前后各 16 项电平回执检查通过，八核 PMU 两次通过。未主动触发挂起。 |
+| [构建审计](results/session-audit.json) | 与 lab14 板级版本相比，10,394 个符号及 CRC 不变。相对基础 GKI 的差异仍在。[普通模式](results/session-qemu-nvhe.json)和[保护模式](results/session-qemu-protected.json)通过回归，后者 IOMMU 仍报错。 |
+
+这台设备在本次启动中没有 wlan0，相机服务反复重启。蓝牙、基带和完整充电管理仍未通过。屏幕扫描计数不能替代实体面板的观感验证。不要将本实验当作日常手机固件。
+
 ### lab14 真机状态
 
 **相同 boot 在红米上连续完成两次六分钟 Android 17 测试。** 内核接管了左右两块圆角图案缓冲区。两次启动共 111 次回读都与分配的地址相符，87 组启动采样和 20 个后续检查点均观测到双路完整扫描，未复现此前的卡死。结果只覆盖已采样的时间窗口，未验证实际面板观感或全天运行。
