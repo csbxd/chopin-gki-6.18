@@ -1,0 +1,55 @@
+"""Extract a small allowlisted report from a private diagnostic console."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+
+parser = argparse.ArgumentParser()
+parser.add_argument('log', type=Path)
+parser.add_argument('image', type=Path, help='uncompressed Image')
+parser.add_argument('--expect', nargs='*', default=[])
+args = parser.parse_args()
+text = args.log.read_bytes().decode('utf8', errors='replace')
+lines = re.sub(r'^\[\s*[0-9.]+\]\[\s*T\d+\] ', '', text,
+               flags=re.M).splitlines()
+joined = ''.join(lines)
+report = {"kernel_sha256": hashlib.sha256(args.image.read_bytes()).hexdigest()}
+for key, pattern in {
+    'release': r'chopin init (6\.18\.[0-9]+-android17-[0-9]+[a-z0-9.-]*) ',
+    'online': r'chopin /sys/devices/system/cpu/online (\d+(?:-\d+)?)',
+    'entry': r'All CPU\(s\) started at (EL[12])',
+    'mode': r'kvm \[1\]: (Hyp nVHE|Protected hVHE|Protected nVHE|VHE) mode initialized',
+    'ksud': r'chopin /ksud Kernel Version: (\d+)',
+}.items():
+    m = re.search(pattern,text)
+    if m:
+        report[key] = m[1]
+for key, pattern in {
+    "native_chopin": "Machine model: MT6891Z/CZA",
+    "kvm": "chopin /kvm KVM guest exit=6 result=42 PASS",
+    "namespaces": "chopin namespaces exit=0 signal=0",
+    "alpine": "chopin ds-run ALPINE_IO_42_PASS",
+    "alpine_stopped": "chopin ds-stop status=0",
+    "usb_enumerated": "/state configured",
+    "end": "chopin diagnostic complete",
+}.items():
+    report[key] = pattern in text
+report["ufs_gpt"] = bool(re.search(r'chopin UFS GPT sector=\d+ PASS',text))
+report["warnings"] = text.count('WARNING: CPU:')
+report["panic"] = "Kernel panic" in text
+if 'chopin /droidspaces {' in joined:
+    check, _ = json.JSONDecoder().raw_decode('{' + joined.split('chopin /droidspaces {',1)[1])
+    keys = """root kernel_version pid_ns mnt_ns uts_ns ipc_ns pivot_root procfs sysfs seccomp
+    epoll signalfd pty devpts loop ext4 cgroup2 cgroup_ns mount_api devtmpfs fuse tun
+    overlayfs net_ns bridge veth macvlan ipv6_nat memory_limit swap_limit cpu_limit
+    cpu_accounting pids_limit cpu_pinning user_ns""".split()
+    report['ds_checks'] = sum(check.get(k)==1 for k in keys)
+    report['ds_failed_or_missing'] = [k for k in keys if check.get(k)!=1]
+    report['droidspaces'] = check.get('requirements_met') == 1
+print(json.dumps(report,indent=2,sort_keys=True))
+if not report.get('release') or report['panic'] or not report['end']:
+    raise SystemExit("Missing boot evidence, kernel panic or no completion marker")
+for key in args.expect:
+    if not report.get(key):
+        raise SystemExit("Missing result: "+key)

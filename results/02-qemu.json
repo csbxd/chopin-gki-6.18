@@ -1,0 +1,21 @@
+{
+  "alpine": true,
+  "alpine_stopped": true,
+  "droidspaces": true,
+  "ds_checks": 35,
+  "ds_failed_or_missing": [],
+  "end": true,
+  "entry": "EL2",
+  "kernel_sha256": "f205b1f152debd48eac2afa12a2e4839b1f2f5e1c0e0b636532d077c331ee9ac",
+  "ksud": "35308",
+  "kvm": true,
+  "mode": "Hyp nVHE",
+  "namespaces": true,
+  "native_chopin": false,
+  "online": "0-1",
+  "panic": false,
+  "release": "6.18.67-android17-6-maybe-dirty-4k",
+  "ufs_gpt": false,
+  "usb_enumerated": false,
+  "warnings": 2
+}

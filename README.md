@@ -1,0 +1,63 @@
+# chopin · Android 17 / Linux 6.18
+
+面向国行 Redmi Note 10 Pro 5G（M2104K10AC，MT6891Z/CZA，8 GiB）的宿主内核实验。基于 Google [android17-6.18-lts](https://android.googlesource.com/kernel/common/+/3a182c7628ca5d85d08438b5772e0033a5a6b35a/) 6.18.67，KMI generation 6，4 KiB 页。仓库保存固定清单、补丁、驱动、构建及测试程序。原版源码按清单从 Google 获取。
+
+**阶段为真机 initramfs 验证。没有可日用的 6.18 ROM。** 诊断程序是 PID 1，结束后自动重启。请勿用它覆盖日用启动镜像。刷写、槽位控制、原始日志、厂商固件、用户数据、签名密钥、管理器和第三方二进制均不入库。
+
+## 实验记录
+
+| 环境 | 已观察结果 | 边界 |
+|---|---|---|
+| 原 PixelOS 17，4.14.357 | 真机 KVM API 12、vCPU 返回 42。DroidVM Alpine-KVM 及 DroidSpaces alpine-ds 文件校验、Python 计算通过。SELinux Enforcing，BakaSU 正常。四类传感器、GLES、Vulkan、AVC/HEVC 编解码通过 | 新挂载 API、IPv6 NAT 缺失。音频只测试了打开输出流 |
+| Google 原版，QEMU virt | nVHE、protected 模式均完成 KVM_RUN | 缺少 PID、IPC 和用户命名空间，容器要求不满足 |
+| [第 1 次真机](results/01-chopin.json)，device | 原有 v2 容器、DTB 和 DTBO 交给 LK，成功进入 6.18.67，CPU 0–7 上线。DroidSpaces 7.4.0 自检 35/35，子进程在新 PID 空间为 1，隔离挂载成功，自动返回原系统 | 测试槽保留 gz 和 gz-log，全部 CPU 从 EL1 进入，KVM 不可用。两个 interconnect debugfs 警告。此轮未运行 Alpine、Root、存储和 USB 探针 |
+| [QEMU virt](results/02-qemu.json)，root | KVM_RUN 读回 42，管理器附带的 ksud 查询得到 35308。DroidSpaces 启动 Alpine，验证文件读写和计算后停止 | 外层为 QEMU TCG。这个结果不证明真机 EL2、Android su 或硬件可用 |
+
+JSON 中的布尔值表示有没有观察到相应的成功标记。未执行的探针也会显示 false。哈希来自本次打包使用的 Image。诊断 init 自身为 UID 0，不能据此推断 Android 应用能获得 Root。只有运行中的 Android 授权、su 及应用回归都通过，才算完成迁移。
+
+## 构建
+
+推荐在独立的 Linux x86_64 工作区执行。需要 repo、git、Python 3.12+ 和可访问 Google 源码服务的网络。构建前保留充足磁盘空间。清单固定 58 个项目，构建取其中 54 个，跳过本目标不用的 Fuchsia SDK、VMM、LTP 和 U-Boot。工具链固定 clang-r596125 和 Rust 1.91.1.p4。Kleaf 采用默认不盖时间戳模式，版本字符串包含 maybe-dirty。
+
+```bash
+work="$HOME/chopin-ack"
+tools/sync-base.sh "$work"
+tools/build-gki.sh "$work/kernel"
+VARIANT=device tools/build-gki.sh "$work/kernel"
+export BAKASU_SRC="$work/BakaSU"
+VARIANT=root tools/build-gki.sh "$work/kernel"
+VARIANT=board tools/build-gki.sh "$work/kernel"
+```
+
+每次只在同一工作区运行一个目标。脚本校验固定版本，构建期间临时修改 common，退出后还原。强制中断后请先检查 git status。输出位于工作区的 kernel/out/chopin-变体名。保存 Image、配置和 Module.symvers 校验值。
+
+- **base** 保留 Google 配置，作为差异对照。
+- **device** 开启容器命名空间、IPv6 NAT、nftables、vhost-net 等。启用 IPC_NS 后模块化 Rust Binder 需要两个 IPC 符号，补丁按配置条件作 GPL 导出。
+- **root** 内置固定版本 [BakaSU](https://github.com/Baka-SU/BakaSU/tree/ee6f4c6d95aceb355856382e933b796e32df47d1)，编译时注入固定版本元数据供 Kleaf 沙箱使用。未启用 SUSFS。外部模块方案在原版符号裁剪下缺少依赖，采用内置构建。
+- **board** 增加 MediaTek UFS、USB、T-PHY 和必要的时钟门控。保留固件设置的父时钟与供电状态，关闭与只读 debugfs 冲突的可写 interconnect 测试客户端。设备树部分在打包时选择。
+
+定制变体沿用 Kleaf GKI 目标，保留 MODVERSIONS、签名及符号裁剪。它们属于定制 ACK。base 与 device 导出同名符号中有 6798 项 CRC 不同。厂商 4.14 模块以及通用预编译 GKI 模块均不能假定兼容，需要逐项重编和验证。
+
+## 验证
+
+Linux arm64 可直接用 GCC，x86_64 请安装 aarch64-linux-gnu-gcc 和对应静态 libc。需要 cpio、gzip、binutils、QEMU arm64。所有私有输入放在被忽略的 local 目录。仅测试 KVM 时可省略 DS_BIN 和其他可选变量。
+
+```bash
+DS_BIN=local/droidspaces ALPINE_TAR=local/alpine.tar.gz \
+  KSUD_BIN=local/ksud RECOVERY_ABI=local/abi tools/initrd.sh
+export REQUIRE_DS=1 REQUIRE_ALPINE=1 REQUIRE_KSU=1
+for mode in nvhe protected; do
+  MODE=$mode LOG="local/$mode.log" tools/qemu.sh "$work/kernel/out/chopin-root/Image"
+done
+python3 tools/proof.py local/nvhe.log "$work/kernel/out/chopin-root/Image" \
+  --expect kvm droidspaces ksud alpine alpine_stopped
+```
+
+- DS_BIN 为静态 ARM64 [DroidSpaces](https://github.com/ravindu644/Droidspaces-OSS) 程序。可选 Alpine 压缩包需要包含 ./bin/busybox、musl 和 /etc 下的版本、用户、组文件。容器测试限制 64 MiB、32 个进程，网络模式 none。
+- KSUD_BIN 为已验签管理器 APK 的 lib/arm64-v8a/libksud.so。RECOVERY_ABI 需要对应 Recovery 的 system/bin/linker64 和 system/lib64 下的 libc、libdl、liblog、libm、libc++。
+- 真机 Android 回归设置 ANDROID_SERIAL 和 ANDROID_NDK_HOME 后运行 tools/android-tests.sh。需要已授权 Root 的 adb shell。
+- tools/backup.sh 只备份启动相关分区。打包诊断还需本机 /sys/firmware/fdt 保存为 local/phone/live.dtb，Android 源码树里的 system/tools/mkbootimg、external/avb/avbtool.py 及与模板匹配的本地实验签名文件。tools/pack-probe.py 只接受本次机型布局，校验引导头、内存、保留区、DTBO 叠加、AVB 和回读结果。它不会刷写手机。AOSP 测试密钥只适用于实验，不提供生产级信任保证。
+
+## 参考
+
+[Google Kleaf](https://android.googlesource.com/kernel/build/+/refs/heads/main/kleaf/docs/kernel_config.md) · [KMI](https://source.android.com/docs/core/architecture/kernel/stable-kmi) · [Android A/B](https://source.android.com/docs/core/ota/ab/ab_implement) · [chopin UFS、USB、时钟参考](https://github.com/CtaNgH/MT6891-Mainline/tree/2b42959a92714b38d409076b4369cf07cf3fd82b/src/patches) · [MT6891-Mainline](https://github.com/MT6891-Mainline/linux/tree/db705ec9e0791ddf3792f6dcd66daa8e9ae55f40) · [Hwhmi 6.18 参考](https://github.com/Hwhmi/android_kernel_6893-6.18beta/tree/1269b57aae1869c5390ceb16ee29f629171a6e22)
