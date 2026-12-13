@@ -1,4 +1,14 @@
 {
+  "keymaster": {
+    "rpc_results": {
+      "0": [
+        "0x0"
+      ]
+    },
+    "session_status": "0xffff3024",
+    "session_origin": 3,
+    "zombie_seen": true
+  },
   "mounts": {
     "metadata": "ext4",
     "system": "ext4",

@@ -1,4 +1,4 @@
-"""Summarize only named mounts in the first-stage console."""
+"""Summarize selected Android boot milestones without exporting raw pstore."""
 import json
 import re
 import sys
@@ -12,7 +12,27 @@ results={}
 for name in ("metadata","system","system_ext","vendor","product"):
     m = re.search(r"__mount\(source=[^,]+,target=/" + name + r",type=(ext4|erofs)\)=0: Success",text)
     results[name] = m[1] if m else None
+# Match only the Keymaster process from this boot. Do not record PIDs,
+# command lines, names of any trusted apps, or contents of requests.
+km = re.search(r"started service 'vendor\.keymaster-4-0-mitee' has pid (\d+)\b",text)
+data = {}
+if km:
+    pid = re.escape(km[1])
+    for line in text[km.end():].splitlines():
+        if not re.search(r"\[\s*T"+pid+r"\]",line):
+            continue
+        m = re.search(r"chopin-trial: tee session status=(0x[0-9a-f]{1,8}|0) origin=(\d{1,2})\b",line)
+        if m:
+            data["session_status"] = m[1]
+            data["session_origin"] = int(m[2])
+        m = re.search(r"chopin-trial: supp (?:error )?(?:cmd|request)=(\d{1,3}) (?:calls=\d+ )?status=(0x[0-9a-f]{1,8}|0)\b",line)
+        if m:
+            statuses = data.setdefault("rpc_results",{}).setdefault(m[1],[])
+            if m[2] not in statuses:
+                statuses.append(m[2])
+    data["zombie_seen"] = bool(re.search(r"chopin-trial: android\.hardwar pid="+pid+r" state=Z\b",text))
 print(json.dumps({
+    "keymaster":data,
     "mounts":results,
     "stage1_complete":"chopin first-stage mount completed" in text,
     "kvm_initialized":"mode initialized successfully" in text and "kvm [1]:" in text,

@@ -8,9 +8,11 @@
 
 ## MiTEE 兼容实验
 
-本分支的 --mitee 选项仅适用于已确认 tee_type=1 的 8 GiB 国行 chopin。它使用 xiaomi,chopin-mitee 独立节点和该机固件的静态共享内存接口，保留 LK 创建 /firmware/android 的路径。驱动检查机型、启动标志、no-map 保留区、固件回复、内存类型、大小和边界。它不加载可信固件，不改变通用 linaro,optee-tz 设备的协商流程。看门狗仍由引导固件管理。
+本分支的 --mitee 选项仅适用于已确认 tee_type=1 的 8 GiB 国行 chopin。它使用 xiaomi,chopin-mitee 独立节点和该机固件的静态共享内存接口，保留 LK 创建 /firmware/android 的路径。驱动检查机型、启动标志、no-map 保留区、固件回复、内存类型、大小和边界。它不加载可信固件，不改变通用 linaro,optee-tz 设备的协商流程。默认让引导固件继续管理看门狗。只有显式指定 --trial-watchdog 才使用内核看门狗驱动，并指定 90 秒的首次打开等待期限。
 
 [真机诊断记录](results/12-chopin-mitee.json) 证明设备注册、标准 TEE_IOC_VERSION 查询、双核 Linux KVM 及 Alpine 容器均通过。查询只能证实内核传输接口可用，Android 密钥服务和文件加密需另行测试。使用定时重启的 trial 构建，不能作为日常系统。
+
+[第 13 次试验](results/13-chopin-keyservice.json) 中 tee-supplicant 已能启动，仍未进入 zygote。[第 14 次试验](results/14-watchdog.json) 将看门狗交给内核后，MiTEE 版本查询、双核来宾、容器、USB 都正常。[第 15 次试验](results/15-chopin-android.json) 在 Android 启动后记录到 Keymaster 会话返回 [TEEC_ERROR_TARGET_DEAD](https://github.com/OP-TEE/optee_client/blob/master/libteec/include/tee_client_api.h)，随后该进程退出。该轮的 60 秒定时重启任务按预期运行。试验中只统计请求类别、返回状态和进程等待点，不记录请求内容。
 
 ## 实验记录
 
