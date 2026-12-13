@@ -127,4 +127,22 @@ if files("ticks.log"):
         report['cpu_wake_lock_seen_twice'] = all('chopin-lab' in v for v in (first, last))
         report['suspend_success_count'] = int(last[-1]) if last[-1].isdigit() else None
         report['usb_last_uptime_s'] = float(files('end.log')[0].splitlines()[-2].split()[0])
+if files("pmic.log"):
+    def key_counts(log, irq):
+        lines = [line.split("mt6358-irq", 1)[0] for line in log.splitlines()
+                 if re.search(r'mt6358-irq\s+' + str(irq) + r'\s+.*mtk-pmic-keys', line)]
+        return [sum(map(int, line.split(':',1)[1].split())) for line in lines]
+    keylog = files('pmic.log')[0]
+    press, release_irq = (key_counts(keylog, n) for n in (48, 50))
+    check(len(press) >= 2 and len(release_irq) >= 2, 'need both PMIC IRQs')
+    report['key_irq_delta'] = [press[-1]-press[0], release_irq[-1]-release_irq[0]]
+    info = '\n'.join(files('key-android.log'))
+    report['android_power_key_enabled'] = 'mtk-pmic-keys' in info and 'Enabled: true' in info
+    cause = '\n'.join(files('key-wake.log'))
+    report['android_doze_power_button_cycle'] = bool(
+        min(report['key_irq_delta']) >= 2 and
+        re.search(r'Going to sleep due to power_button.*Waking up from Dozing .*'
+                  r'reason=WAKE_REASON_POWER_BUTTON', cause, re.S) and
+        'mLastSleepReason=power_button' in keylog)
+    report['deep_sleep_wake_verified'] = False
 print(json.dumps(report, indent=2))

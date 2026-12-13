@@ -2,6 +2,17 @@
 
 面向国行 Redmi Note 10 Pro 5G（M2104K10AC，MT6891Z/CZA，8 GiB）的宿主内核实验。基于 Google [android17-6.18-lts](https://android.googlesource.com/kernel/common/+/3a182c7628ca5d85d08438b5772e0033a5a6b35a/) 6.18.67，KMI generation 6，4 KiB 页。仓库保存固定清单、补丁、驱动、构建及测试程序。原版源码按清单从 Google 获取。
 
+**lab4 已在红米真机上完成 Android 17 启动、实体电源键响应和虚拟化网络测试。只用于有人看护的短时试验。** 试验使用限时 CPU 唤醒锁和带超时的 watchdogd。已恢复两个原始启动分区，实测系统为 PixelOS 17。实体面板是否正常显示、触控、深度休眠恢复、充电和部分外设仍未通过验收。请勿用作日常系统。
+
+- [第 41 次诊断](results/41-power-key.json) 验证了 MT6359 按键注册和两个 IRQ、8 vCPU Linux 来宾的逐核定时器、DroidSpaces 35/35、Alpine 容器及 ksud 版本。以半核额度执行容器内计算，调度器实际限流次数从 0 增至 5。
+- [第 42 次 Android 试验](results/42-android-keys.json) 中，Android 识别并启用 mtk-pmic-keys。软件 KEYCODE_WAKEUP 测试后，独立的物理按键中断累计增加两次按下、两次释放。PowerManager 记录了 power_button 休眠以及 WAKE_REASON_POWER_BUTTON 从 Doze 唤醒。内核深度休眠次数为 0。第 123.39 秒仍可通过 USB 核对开机状态。17 个片上测温点的最高值为 65.307 °C。
+- [同次虚拟化复测](results/42-network.json) 中，DroidVM 首次启动报告网络操作正在进行，首次重试仍未成功。稍后在同次启动内再次启动，双 vCPU Alpine 虚拟机与 DroidSpaces 容器双向 ICMP、TCP 和 UDP 都通过，两边的文件校验及 Python 计算均通过，随后正常关闭。此试验内网不使用 Wi-Fi 或移动数据。未验证普通应用首次申请 root 的交互流程。
+- 第 42 次在 Android 请求 F2FS 完整同步关机后进入了 UFS 缓存同步，日志未出现第 40 次的停止原因写入失败。普通卸载 /data 仍未成功，Android 使用 F2FS 关机 ioctl 收尾。内核日志记为 shell 请求重启，B 槽仍报告 Watchdog。单次成功不能证明所有重启时序都已覆盖。
+
+复现 lab4 的受控试验需要 lab3 的技术条件，再为 pack-probe.py 加入 `--power-key`、software-vendor.py 加入 `--watchdogd --software-display-only`、stage-probe.py 加入 `--awake-trial`。请结合后文检查本机版本和设备树。没有发布设备私钥、原厂镜像或包含用户信息的日志。
+
+### lab3 启动记录
+
 **第 38 次真机试验已完成 Android 17 启动。当前版本只适合有人看护的短时测试。** 自编译 PixelOS 17 报告 sys.boot_completed 与 dev.bootcomplete 均为 1，SELinux Enforcing，su 查询返回 0。已挂载加密 F2FS 数据并完成检查点提交。SystemUI 与桌面启动器进程均在运行，桌面启动器获得应用焦点。原始日志、厂商固件、用户数据、签名文件和应用二进制不入库。
 
 - [开机与显示记录](results/38-android-boot.json) 由同一台手机采集。约第 45.6 秒，Android init 开始处理 sys.boot_completed=1。17 个片上测温区均在 Android 框架中可见。561 个温度样本最大值为 71.025 °C。帧缓冲内容持续变化，尚未直接验证面板亮屏和触控。

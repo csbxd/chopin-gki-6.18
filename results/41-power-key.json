@@ -1,0 +1,141 @@
+{
+  "alpine": true,
+  "alpine_stopped": true,
+  "droidspaces": true,
+  "ds_checks": 35,
+  "ds_failed_or_missing": [],
+  "end": true,
+  "entry": "EL2",
+  "every_vcpu": true,
+  "fb_1080x2400": true,
+  "fb_roundtrip": true,
+  "guest_shutdown": true,
+  "host_vcpu_limit": 512,
+  "hybrid_limits": {
+    "memory_bytes": 67108864,
+    "period_us": 100000,
+    "pids": 32,
+    "quota_us": 50000,
+    "swap_bytes": 0
+  },
+  "hybrid_pass": true,
+  "kernel_sha256": "3f20ea39f6ca54099c340f23f31a91b5122a22c7dd55db8ed211c005fe923de0",
+  "ksud": "35308",
+  "ksud_timeout": false,
+  "kvm": true,
+  "linux_guest": true,
+  "mitee_registered": true,
+  "mode": "Hyp nVHE",
+  "namespaces": true,
+  "native_chopin": true,
+  "nr_throttled": [
+    0,
+    5
+  ],
+  "online": "0-7",
+  "panic": false,
+  "pkvm_iommu_error": false,
+  "pmic_key_irqs": 2,
+  "pmic_power_key": true,
+  "power_key_wake_verified": false,
+  "release": "6.18.67-android17-6-maybe-dirty-4k",
+  "requested_vcpus": 8,
+  "simpledrm": true,
+  "tee_version_ioctl": true,
+  "thermal_changing": 17,
+  "thermal_complete": true,
+  "thermal_count": 51,
+  "thermal_millidegrees": {
+    "lvts-big0": [
+      36102,
+      36364,
+      36272
+    ],
+    "lvts-big1": [
+      35332,
+      35209,
+      35717
+    ],
+    "lvts-big2": [
+      36873,
+      36796,
+      36796
+    ],
+    "lvts-big3": [
+      36796,
+      36380,
+      36380
+    ],
+    "lvts-cam": [
+      38291,
+      38245,
+      38245
+    ],
+    "lvts-gpu0": [
+      36626,
+      37197,
+      36888
+    ],
+    "lvts-gpu1": [
+      35763,
+      36149,
+      36349
+    ],
+    "lvts-infra": [
+      36503,
+      36781,
+      36935
+    ],
+    "lvts-little0": [
+      41265,
+      40001,
+      39108
+    ],
+    "lvts-little1": [
+      39462,
+      39031,
+      38846
+    ],
+    "lvts-little2": [
+      39955,
+      40109,
+      39986
+    ],
+    "lvts-little3": [
+      40032,
+      40587,
+      39323
+    ],
+    "lvts-md0": [
+      36195,
+      36565,
+      36873
+    ],
+    "lvts-md1": [
+      34854,
+      35486,
+      35748
+    ],
+    "lvts-md2": [
+      36457,
+      36842,
+      37027
+    ],
+    "lvts-vpu0": [
+      36811,
+      37089,
+      37274
+    ],
+    "lvts-vpu1": [
+      38291,
+      38661,
+      38275
+    ]
+  },
+  "thermal_missing": [],
+  "timer_mask": "ff",
+  "two_cpu_guest": false,
+  "ufs_gpt": true,
+  "usb_enumerated": true,
+  "warnings": 0
+}
