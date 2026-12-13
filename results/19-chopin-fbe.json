@@ -1,0 +1,59 @@
+{
+  "keymaster": {
+    "rpc_results": {
+      "0": [
+        "0x0"
+      ],
+      "1": [
+        "0x0"
+      ]
+    },
+    "session_status": "0x0",
+    "session_origin": 4,
+    "zombie_seen": false
+  },
+  "mounts": {
+    "metadata": "ext4",
+    "system": "ext4",
+    "system_ext": "ext4",
+    "vendor": "erofs",
+    "product": "ext4"
+  },
+  "stage1_complete": true,
+  "kvm_initialized": true,
+  "kvm_device_stage1": false,
+  "avb_hashtree_disabled": true,
+  "userspace_trial": true,
+  "second_stage": true,
+  "optee_registered": true,
+  "tee_supplicant_failure": false,
+  "vold_started": true,
+  "keystore2_started": true,
+  "keystore_wait_seen": false,
+  "zygote_started": false,
+  "android_adbd_started": false,
+  "hardware_watchdog": true,
+  "unit_attention_seen": true,
+  "initial_read_error": false,
+  "invalid_key_blob": false,
+  "user0_failed": false,
+  "f2fs_dm_mounted": true,
+  "user0_ok": true,
+  "ksud_post_fs_data_ok": true,
+  "native_bpf": false,
+  "bpfloader_success": true,
+  "netd_aborted": true,
+  "netd_init_ok": false,
+  "boot_type_queried": true,
+  "geometry_queried": true,
+  "rpmb_client_rejected": false,
+  "rpmb_request_seen": true,
+  "rpmb_read_only": true,
+  "rpmb_request_rejected": false,
+  "rpmb_read_ok": true,
+  "static_tee": true,
+  "tee_session_success": true,
+  "tee_call_success": true,
+  "tee_rpc_seen": true,
+  "timed_restart": false
+}

@@ -1,0 +1,76 @@
+"""Sanitize and cross-check a single Android runtime capture. No network access."""
+import argparse
+import gzip
+import hashlib
+import json
+import re
+import struct
+from pathlib import Path
+
+p = argparse.ArgumentParser()
+p.add_argument("capture", type=Path)
+p.add_argument("boot", type=Path)
+p.add_argument("image", type=Path)
+args = p.parse_args()
+
+def read(name):
+    return (args.capture/name).read_text(errors="replace").replace('\r','')
+
+def verify(ok, msg):
+    if not ok:
+        raise SystemExit(msg)
+
+def pair(name):
+    s = read(name)
+    verify(re.search(r'"state"\s*:\s*"running"',s), "No running DroidVM")
+    for line in s.splitlines():
+        if '"running":[' in line:
+            active=json.loads(line)["running"]
+            match=next((v for v in active if v["name"]=="alpine-ds"),None)
+            verify(match and int(match["pid"])>0,"No Alpine container")
+            return int(match["pid"])
+    raise SystemExit("No container status in "+name)
+
+boot=args.boot.read_bytes()
+verify(boot[:8]==b"ANDROID!" and struct.unpack_from("<II",boot,36)==(2048,2),"boot header mismatch")
+size=struct.unpack_from("<I",boot,8)[0]
+image=args.image.read_bytes()
+verify(gzip.decompress(boot[2048:2048+size])==image, "wrong Image")
+host=read("state.log").splitlines()
+verify(re.fullmatch(r"6\.18\.\d+-android17-6[-a-z0-9.]*",host[0]),"unexpected host")
+verify(("Linux version "+host[0]+" ").encode() in image, "uname mismatch")
+verify(host[1:4]==["Enforcing","0","0"],"ADB, su or SELinux changed")
+verify(" /data f2fs rw," in host[4],"data not mounted rw")
+verify(pair("status.log")==pair("concurrent-end.log"),"container restarted")
+fds=read("kvm-fds.log")
+verify(re.search(r"crosvm .*--name Alpine-KVM .*--hypervisor kvm",read("daemon.log")), "DroidVM crosvm launch missing")
+verify("/dev/kvm" in fds and "anon_inode:kvm-vm" in fds,"no VM")
+cpus=sorted({int(v) for v in re.findall(r"anon_inode:kvm-vcpu:(\d+)",fds)})
+verify(cpus==[0,1],"need two vCPUs")
+v=read("vm-test.log").splitlines()
+c=read("ds-concurrent.log").splitlines()
+verify(re.fullmatch(r'[0-9]+\.[0-9.]+-[0-9]+-virt',v[0]) and
+       v[1:3]==["kvm-check.bin: OK","42"],"VM task failed")
+verify(c[:3]==[host[0],"ds-check.bin: OK","42"],"container task failed")
+ds=json.loads(read("ds.json"))
+verify(ds.get("requirements_met")==1 and re.fullmatch(r"[0-9.]+",ds["version"]),"DS check failed")
+caps=[k for k in ds if k not in ("requirements_met","version")]
+console=read("android-kmsg.log")
+end=read("end.log")
+verify(host[0] in end, "missing end-of-run identity")
+verify(re.search(r'"state"\s*:\s*"stopped"',end) and "NONE" in end,"guest cleanup missing")
+verify("Container 'alpine-ds' stopped" in read("ds-stop.log"),"container cleanup missing")
+print(json.dumps({
+    "image_sha256": hashlib.sha256(image).hexdigest(),
+    "boot_sha256": hashlib.sha256(boot).hexdigest(),
+    "kernel":host[0],"selinux":host[1],"adb_uid":int(host[2]),"su_uid":int(host[3]),
+    "data_rw_f2fs":True,"native_bpf_version":bool(re.search(r"NetBpfLoad: .*kver:61200[0-9a-f]{2}",console)),
+    "netd_oneshot_ok":bool(re.search(r"Service 'netd1shot'.*exited with status 0 ",console)),
+    "ksud_post_fs_data_ok":bool(re.search(r"ksud post-fs-data.*exited with status 0 ",console)),
+    "concurrent":True, "vm_backend":"DroidVM crosvm", "guest_kernel":v[0],
+    "kvm_vcpus":cpus, "vm_check_file":True,"vm_python":42,
+    "droidspaces":ds["version"],"ds_check_file":True,"ds_python":42,
+    "ds_checks":len(caps),"ds_passed":sum(ds[k]==1 for k in caps),
+    "both_stopped":True, "trial_timer_built_in":b"chopin: single Android lab boot" in image,
+    "android_boot_completed":bool(re.search(r"^1$",read("after.log").split("\n")[0])),
+},indent=2))

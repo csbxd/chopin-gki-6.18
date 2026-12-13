@@ -39,7 +39,14 @@ def main():
     p.add_argument("--mode", choices=("nvhe", "protected"), default="nvhe")
     p.add_argument("--ramdisk", type=Path, default=Path("local/probe.cpio.gz"))
     p.add_argument("--io", action="store_true", help="Use the board build with UFS and USB gates")
+    p.add_argument("--mitee", action="store_true", help="chopin static MiTEE test variant")
+    p.add_argument("--trial-watchdog", action="store_true", help="bounded boot watchdog handoff")
+    p.add_argument("--rpmb-readonly", action="store_true",
+                   help="test the MiTEE supplicant read-only transport")
     a = p.parse_args()
+    require(not a.rpmb_readonly or a.mitee, "read-only profile requires MiTEE")
+    require(not a.trial_watchdog or a.mitee, "watchdog experiment requires the trial profile")
+    board = Path(__file__).resolve().parents[1] / "chopin"
     mk = a.host / "system/tools/mkbootimg"
     avb = (sys.executable, a.host / "external/avb/avbtool.py")
     key = a.host / "avb-test.pem"
@@ -52,6 +59,16 @@ def main():
     require(get(live, "/reserved-memory/mblock-15-pstore", "reg", "x") ==
             "0 48090000 0 e0000", "pstore mismatch")
     raw = gzip.decompress(a.kernel.read_bytes())
+    if a.mitee:
+        require(a.io and a.mode == "nvhe" and a.slot == "a", "use slot A, --io and nVHE")
+        require(b"xiaomi,chopin-mitee" in raw, "MiTEE not built")
+        if b"chopin: single Android lab boot" not in raw:
+            require(a.trial_watchdog and a.rpmb_readonly,
+                    "chopin development tests require bounded watchdog handoff and the read-only profile")
+        require("androidboot.tee_type=1" in get(live,"/chosen","bootargs").split(),
+                "unexpected firmware")
+        require(get(live,"/reserved-memory/mblock-11-tee-shm","compatible") == "mediatek,tee-shm",
+                "missing shared memory reservation")
     require(raw[56:60] == b"ARM\x64" and b"Linux version 6.18." in raw, "bad kernel")
     require(0x40080000 + max(len(raw), struct.unpack_from("<Q", raw, 16)[0])
             < 0x47c80000, "kernel overlaps DTB")
@@ -74,8 +91,22 @@ def main():
         if a.io:
             io = Path(td) / "io.dtbo"
             merged_io = Path(td) / "io.dtb"
-            run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", io, "chopin/io.dtso")
-            run("fdtoverlay", "-i", dtb, "-o", merged_io, io)
+            run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", io, board / "io.dtso")
+            overlays = [io]
+            if a.mitee:
+                tee = Path(td) / "mitee.dtbo"
+                run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", tee, board / "mitee.dtso")
+                overlays.append(tee)
+            if a.rpmb_readonly:
+                require(b"xiaomi,chopin-mitee-readonly" in raw, "read transport not built")
+                rpmb = Path(td) / "rpmb.dtbo"
+                run("dtc","-@", "-I","dts","-O","dtb","-o", rpmb, board / "mitee-rpmb.dtso")
+                overlays.append(rpmb)
+            if a.trial_watchdog:
+                watchdog = Path(td) / "watchdog.dtbo"
+                run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", watchdog, board / "watchdog.dtso")
+                overlays.append(watchdog)
+            run("fdtoverlay", "-i", dtb, "-o", merged_io, *overlays)
             run("fdtput", "-d", merged_io, "/mtu3_0@11200000", "extcon")
             args[args.index("--dtb")+1] = str(merged_io)
             dtb = merged_io
@@ -89,6 +120,18 @@ def main():
         overlay.write_bytes(data[start:start+length])
         merged = Path(td) / "merged.dtb"
         run("fdtoverlay", "-i", dtb, "-o", merged, overlay)
+        if a.mitee:
+            for tree in (dtb, merged):
+                require(get(tree, "/mitee", "compatible") == "xiaomi,chopin-mitee", "driver mismatch")
+                require(get(tree, "/mitee", "method") == "smc", "unexpected transport")
+                props = run("fdtget", "-p", tree, "/ufshci@11270000").split()
+                require(("xiaomi,chopin-mitee-readonly" in props) == a.rpmb_readonly,
+                        "unexpected storage profile")
+                binding = "mediatek,mt6589-wdt" if a.trial_watchdog else "mediatek,toprgu"
+                require(get(tree, "/toprgu@10007000", "compatible") == binding,
+                        "unexpected watchdog binding")
+                require("firmware" not in run("fdtget", "-l", tree, "/").split(),
+                        "LK must retain its original firmware node creation")
         if a.io:
             for node, compatible in [
                 ("/ufshci@11270000","mediatek,mt8183-ufshci"),
@@ -110,6 +153,8 @@ def main():
         args[args.index("--cmdline")+1] += (
             " panic=4 printk.devkmsg=on loglevel=7 cpuidle.off=1 pd_ignore_unused"
             " clk_ignore_unused kvm-arm.mode=" + a.mode)
+        if a.trial_watchdog:
+            args[args.index("--cmdline")+1] += " watchdog.open_timeout=90"
         run(sys.executable, mk/"mkbootimg.py", *args, "--output", img)
         run(*avb, "add_hash_footer", "--image", img, "--partition_name", "boot",
             "--partition_size", str(template.stat().st_size), "--rollback_index", rollback,
