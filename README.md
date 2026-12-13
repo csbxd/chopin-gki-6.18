@@ -14,6 +14,8 @@
 
 [第 13 次试验](results/13-chopin-keyservice.json) 中 tee-supplicant 已能启动，仍未进入 zygote。[第 14 次试验](results/14-watchdog.json) 将看门狗交给内核后，MiTEE 版本查询、双核来宾、容器、USB 都正常。[第 15 次试验](results/15-chopin-android.json) 在 Android 启动后记录到 Keymaster 会话返回 [TEEC_ERROR_TARGET_DEAD](https://github.com/OP-TEE/optee_client/blob/master/libteec/include/tee_client_api.h)，随后该进程退出。该轮的 60 秒定时重启任务按预期运行。试验中只统计请求类别、返回状态和进程等待点，不记录请求内容。
 
+[第 16 次试验](results/16-chopin-rpc.json) 查到可信应用加载请求成功，首次 [RPMB 请求](https://github.com/OP-TEE/optee_os/blob/master/core/include/optee_rpc_cmd.h) 返回 0xffff0006。[第 17 次试验](results/17-chopin-rpmb.json) 注册了只读的厂商接口，服务尚未发起有效读取。仅在 trial 中显式选择 --rpmb-readonly 才会绑定测试设备，使用系统原有的 SELinux 策略，仅允许原厂 tee-supplicant 进程查询传输上限、计数器和读响应。驱动没有密钥配置和数据写入功能，不打印数据包。
+
 ## 实验记录
 
 | 环境 | 已观察结果 | 边界 |
