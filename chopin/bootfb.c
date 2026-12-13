@@ -100,6 +100,7 @@ struct chopin_path {
 	u32 enabled, source, pitch, changes, wraps, previous;
 	u32 last_in, in_changes, raw_changes, invalid, zeros, ends;
 	u32 lo, hi, rdma_error, ovl_error;
+	u32 smi_busy, smi_greq, layer_valid, layer_ready, flow, layer_fault;
 };
 
 /*
@@ -167,7 +168,90 @@ static u32 chopin_rdma_diff(void __iomem *rdma)
 	return bits;
 }
 
-static void chopin_ovl_handoff(void __iomem **regs, bool initial)
+/*
+ * mt6893.dts connects the left/right 2L overlays to LARB1/0 port 6.
+ * Keep the uncompressed pixel ports independent of the HDR ports.
+ * Only compare the flow bits of RDMA0_DBG, never emit the pixel field.
+ */
+static void chopin_bus_sample(void __iomem *ovl, struct chopin_path *p)
+{
+	u32 flags = readl(ovl + 0x24c);
+
+	p->smi_busy += !!(flags & BIT(30));
+	p->smi_greq += !!(flags & BIT(31));
+	p->layer_valid += !!(flags & BIT(29));
+	p->layer_ready += !!(flags & BIT(28));
+	p->flow |= readl(ovl + 0x240) & GENMASK(9, 0);
+	p->layer_fault |= readl(ovl + 8) & (BIT(2) | BIT(5) | BIT(9) | BIT(13));
+}
+
+/* MT6885 smi_conf.h and mt6885_mtk_sodi_config(). Only make changes at
+ * boot. Do not lower existing limits or touch IOMMU, clocks or SODI.
+ */
+static void chopin_bus_handoff(void __iomem **regs, struct chopin_path *p,
+			       bool initial, u32 mode)
+{
+	void __iomem *emi = regs[3] + 0xf8;
+	const u32 sel = BIT(0) | BIT(2), halt = BIT(18) | BIT(19);
+	u32 mask = sel | halt, saved = readl(emi) & mask;
+	u32 w[2], n[2], next_w[2], next_n[2];
+	bool good = true;
+	int i;
+
+	if (!mode || mode > 3 || (readl(regs[3] + 0x110) &
+	    (BIT(19) | BIT(23) | BIT(27) | BIT(31))))
+		return;
+	for (i = 0; i < 2; i++) {
+		void __iomem *larb = regs[12 - i];
+
+		w[i] = readl(larb + 0x118);
+		n[i] = readl(larb + 0x218);
+		next_w[i] = w[i] < 7 ? 7 : w[i];
+		next_n[i] = n[i] && n[i] < 24 ? 24 : n[i];
+		if (w[i] > 7 || n[i] > 63 || !n[i] ||
+		    p[i].lo >= 2400 || p[i].hi < 2300 || p[i].rdma_error ||
+		    p[i].ovl_error || p[i].invalid)
+			good = false;
+		pr_info_ratelimited("chopin fetch pipe=%d weight=%u limit=%u busy=%u req=%u valid=%u ready=%u fsm=%x fault=%x\n",
+				    i, w[i], n[i], p[i].smi_busy, p[i].smi_greq,
+				    p[i].layer_valid, p[i].layer_ready, p[i].flow,
+				    p[i].layer_fault);
+	}
+	pr_info_ratelimited("chopin bus initial=%u mode=%u emi=%x sodi=%x dsi_fault=%x\n",
+			    initial, mode, saved, readl(regs[3] + 0xf4) & 0xff00,
+			    (u32)(readl(regs[4] + 0xc) & (BIT(12) | BIT(14))));
+	if (!initial || !good || mode == 1 ||
+	    of_property_read_bool(of_root, "xiaomi,chopin-rdma-qos"))
+		return;
+	if (mode == 2) {
+		for (i = 0; i < 2; i++) {
+			void __iomem *larb = regs[12 - i];
+
+			if (w[i] != next_w[i])
+				writel(next_w[i], larb + 0x118);
+			if (n[i] != next_n[i])
+				writel(next_n[i], larb + 0x218);
+		}
+		for (i = 0; i < 2; i++)
+			if (readl(regs[12 - i] + 0x118) != next_w[i] ||
+			    readl(regs[12 - i] + 0x218) != next_n[i])
+				good = false;
+		if (!good)
+			for (i = 0; i < 2; i++) {
+				writel(w[i], regs[12 - i] + 0x118);
+				writel(n[i], regs[12 - i] + 0x218);
+			}
+	} else if (saved != halt) {
+		writel((readl(emi) & ~mask) | halt, emi);
+		good = (readl(emi) & mask) == halt;
+		if (!good)
+			writel((readl(emi) & ~mask) | saved, emi);
+	}
+	pr_info("chopin bus readback mode=%u ok=%u\n", mode, good);
+}
+
+static void chopin_ovl_handoff(void __iomem **regs, bool initial,
+			       struct chopin_path *p, u32 mode)
 {
 	u32 saved[2][ARRAY_SIZE(rdma_dl)];
 	bool apply = initial && of_property_read_bool(of_root, "xiaomi,chopin-rdma-qos");
@@ -188,6 +272,8 @@ static void chopin_ovl_handoff(void __iomem **regs, bool initial)
 		    (readl(ovl + 0x44) & 0xffff) != LK_PITCH)
 			return;
 	}
+	if (mode && !chopin_ovl_diff(regs[9]) && !chopin_ovl_diff(regs[10]))
+		chopin_bus_handoff(regs, p, initial, mode);
 	pr_info_ratelimited("chopin ovl initial=%u apply=0 diff=%x/%x\n",
 			    initial, chopin_ovl_diff(regs[9]), chopin_ovl_diff(regs[10]));
 	pr_info_ratelimited("chopin rdma initial=%u apply=%u diff=%x/%x\n",
@@ -278,16 +364,18 @@ static ssize_t chopin_measure(char *buf, bool initial)
 		0x10006000, 0x10001000, 0x10005000, 0x14116000, 0x1400e000,
 		0x14000000, 0x14003000, 0x14100000, 0x14103000,
 		0x14001000, 0x14101000,
+		0x14118000, 0x14119000,
 	};
 	void __iomem *regs[ARRAY_SIZE(base)] = {};
 	struct chopin_path p[2] = {};
 	u32 power = 0, isolated = 1, gates = 0, dsi = 0, mode = 0, height = 0;
-	u32 cg0, cg1, cg2, pins, done = 0;
+	u32 cg0, cg1, cg2, pins, done = 0, bus = 0;
 	u32 start = 0, busy = 0, hs = 0, wc = 0, video = 0, states = 0;
 	ssize_t ret = -ENOMEM;
 	int i, j;
 
-	for (i = 0; i < ARRAY_SIZE(base); i++) {
+	of_property_read_u32(of_root, "xiaomi,chopin-display-bus", &bus);
+	for (i = 0; i < ARRAY_SIZE(base) - (bus ? 0 : 2); i++) {
 		regs[i] = ioremap(base[i], SZ_4K);
 		if (!regs[i])
 			goto out;
@@ -365,6 +453,8 @@ static ssize_t chopin_measure(char *buf, bool initial)
 			if (!(cg0 & BIT(16 + j)))
 				status |= readl(regs[9 + j] + 8);
 			p[j].ovl_error |= (status >> 2) & 1;
+			if (bus && !(cg0 & BIT(16 + j)))
+				chopin_bus_sample(regs[9 + j], &p[j]);
 			if (line <= LK_HEIGHT && p[j].previous <= LK_HEIGHT) {
 				p[j].changes += line != p[j].previous;
 				p[j].wraps += line < p[j].previous;
@@ -384,7 +474,7 @@ static ssize_t chopin_measure(char *buf, bool initial)
 	    height == LK_HEIGHT && mode == 1 && video && chopin_disp_on(regs[0]) &&
 	    !chopin_disp_isolated(regs[1]) && (!initial ||
 	    (p[0].changes > 10 && p[1].changes > 10 && p[0].wraps && p[1].wraps)))
-		chopin_ovl_handoff(regs, initial);
+		chopin_ovl_handoff(regs, initial, p, bus);
 report:
 	for (j = 0; j < 2 && done; j++) {
 		if (!(gates & BIT(j)))
