@@ -47,6 +47,7 @@ def main():
     p.add_argument("--lvts", action="store_true", help="enable MT6893 AP/MCU thermal zones")
     p.add_argument("--power-key", action="store_true", help="test firmware MT6359 key handoff")
     p.add_argument("--gauge", action="store_true", help="enable read-only I2C0 fuel gauge")
+    p.add_argument("--touch", action="store_true", help="opt in to CSOT K10A SPI0 touch")
     p.add_argument("--usb-detect", action="store_true", help="monitor the MT6359 external supply input")
     a = p.parse_args()
     require(not a.rpmb_readonly or a.mitee, "read-only profile requires MiTEE")
@@ -64,6 +65,12 @@ def main():
     require(get(live, "/reserved-memory/mblock-15-pstore", "reg", "x") ==
             "0 48090000 0 e0000", "pstore mismatch")
     raw = gzip.decompress(a.kernel.read_bytes())
+    if a.touch:
+        require(a.usb_detect and a.io, "touch requires the supervised USB profile")
+        require(b"xiaomi,chopin-touch-spi" in raw and b"chopin-ts trim=" in raw,
+                "missing SPI0 or Novatek support")
+        require("panel_name=dsi_k10a_42_02_0b_dsc_vdo" in get(live, "/chosen", "bootargs").split(),
+                "panel does not match CSOT K10A")
     if a.usb_detect:
         require(a.gauge and a.io, "USB detection requires the supervised sink and battery profile")
         require(b"xiaomi,chopin-usb-detect" in raw, "USB detection support missing")
@@ -156,6 +163,10 @@ def main():
             merged_io = Path(td) / "io.dtb"
             run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", io, board / "io.dtso")
             overlays = [io]
+            if a.touch:
+                touch = Path(td) / "touch.dtbo"
+                run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", touch, board / "touch.dtso")
+                overlays.append(touch)
             if a.usb_detect:
                 supply = Path(td) / "usb-detect.dtbo"
                 run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", supply, board / "usb-detect.dtso")
@@ -212,6 +223,30 @@ def main():
         overlay.write_bytes(data[start:start+length])
         merged = Path(td) / "merged.dtb"
         run("fdtoverlay", "-i", dtb, "-o", merged, overlay)
+        if a.touch:
+            spi = "/spi0@1100a000"
+            ts = spi + "/ts_novatek@0"
+            cfg = ts + "/novatek,cfg_1"
+            for tree in (live, merged):
+                require(get(tree, spi, "compatible") == "mediatek,mt6765-spi" and
+                        get(tree, spi, "reg", "x") == "0 1100a000 0 100" and
+                        get(tree, spi, "interrupts", "x") == "0 9f 4" and
+                        get(tree, spi, "mediatek,pad-select", "x") == "1" and
+                        run("fdtget", "-l", tree, spi) == "ts_novatek@0", "unexpected SPI0")
+                require(get(tree, ts, "compatible") == "novatek,NVT-ts-spi" and
+                        get(tree, ts, "reg", "x") == "0" and
+                        get(tree, ts, "spi-max-frequency", "u") == "9600000" and
+                        get(tree, ts, "novatek,irq-gpio", "x") ==
+                        get(tree, "/pinctrl", "phandle", "x") + " 13 2001" and
+                        get(tree, ts, "novatek,swrst-n8-addr", "x") == "3f0fe" and
+                        get(tree, ts, "novatek,spi-rd-fast-addr", "x") == "3f310", "Novatek wiring")
+                require(get(tree, cfg, "novatek,display-maker", "x") == "42" and
+                        get(tree, cfg, "novatek,tp-vendor", "x") == "53" and
+                        get(tree, cfg, "novatek,fw-name") == "novatek_nt36672c_k10a_fw02.bin",
+                        "CSOT firmware mapping")
+            infra = get(merged, "/__symbols__", "infracfg_ao")
+            require(get(merged, spi, "clocks", "x") == get(merged, infra, "phandle", "x") + " 7"
+                    and get(merged, spi, "clock-names") == "spi-clk", "SPI0 clock lost")
         if a.usb_detect:
             for tree in (dtb, merged):
                 require(get(tree, "/mt_charger", "compatible") == "xiaomi,chopin-usb-detect",

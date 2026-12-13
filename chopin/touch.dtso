@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+/plugin/;
+
+/* MT6893 SPI0_B CLK, CS, MI, MO. Leave the touch IRQ to the EINT driver. */
+&pio {
+	chopin_ts_bus: chopin-ts-bus {
+		pins {
+			pinmux = <0xa802 0xa902 0xaa02 0xab02>;
+		};
+	};
+};
+
+&spi0 {
+	xiaomi,chopin-touch-spi;
+	clocks = <&infracfg_ao 7>;
+	clock-names = "spi-clk";
+	pinctrl-names = "default";
+	pinctrl-0 = <&chopin_ts_bus>;
+};
