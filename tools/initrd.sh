@@ -19,6 +19,9 @@ case "${SLEEP_TRIAL:-}" in
 esac
 files=(init kvm kvm-io)
 if [[ ${KVM_PMU_TEST:-0} == 1 ]]; then files+=(kvm-pmu); fi
+if [[ ${TOUCH_REPROBE:-0} == 1 && ${SLEEP_TRIAL:-} == usb-freeze ]]; then
+  profile+=(-DTOUCH_REPROBE)
+fi
 for name in "${files[@]}"; do
   "${CC:-aarch64-linux-gnu-gcc}" -static -Os -s -Wall -Werror "${profile[@]}" -march=armv8-a "test/$name.c" -o "$dir/$name"
   readelf -h "$dir/$name" | grep -q AArch64

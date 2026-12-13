@@ -50,6 +50,7 @@ def main():
     p.add_argument("--touch", action="store_true", help="opt in to CSOT K10A SPI0 touch")
     p.add_argument("--rtc", action="store_true", help="MT6359 alarm with short suspend watchdog")
     p.add_argument("--idle-wfi", action="store_true", help="arm64 WFI and per-CPU tick freeze")
+    p.add_argument("--scanout-check", action="store_true", help="sample the LK dual display path")
     p.add_argument("--usb-detect", action="store_true", help="monitor the MT6359 external supply input")
     a = p.parse_args()
     require(not a.rpmb_readonly or a.mitee, "read-only profile requires MiTEE")
@@ -67,6 +68,9 @@ def main():
     require(get(live, "/reserved-memory/mblock-15-pstore", "reg", "x") ==
             "0 48090000 0 e0000", "pstore mismatch")
     raw = gzip.decompress(a.kernel.read_bytes())
+    if a.scanout_check:
+        require(a.idle_wfi and a.touch and a.bootfb and
+                b"xiaomi,chopin-scanout-check" in raw, "need a supervised K10A scanout build")
     if a.idle_wfi:
         require(a.rtc and b"xiaomi,retain-usb2-s2idle" in raw and
                 b"xiaomi,chopin-idle-wfi" in raw and
@@ -186,6 +190,10 @@ def main():
             merged_io = Path(td) / "io.dtb"
             run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", io, board / "io.dtso")
             overlays = [io]
+            if a.scanout_check:
+                scan = Path(td) / "scan.dtbo"
+                run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", scan, board / "scan.dtso")
+                overlays.append(scan)
             if a.idle_wfi:
                 idle = Path(td) / "idle.dtbo"
                 run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", idle, board / "idle.dtso")
@@ -254,6 +262,17 @@ def main():
         overlay.write_bytes(data[start:start+length])
         merged = Path(td) / "merged.dtb"
         run("fdtoverlay", "-i", dtb, "-o", merged, overlay)
+        if a.scanout_check:
+            require("xiaomi,chopin-scanout-check" in run("fdtget", "-p", merged, "/").split(),
+                    "scanout flag missing")
+            for tree in (live, merged):
+                for node in ("sleep@10006000", "infracfg_ao@10001000", "dispsys_config@14116000",
+                             "dsi@1400e000", "disp_ovl@14000000", "disp_ovl@14100000",
+                             "disp_rdma@14003000", "disp_rdma@14103000"):
+                    require(get(tree, "/" + node, "reg", "x") ==
+                            "0 " + node.split("@")[1] + " 0 1000", "scanout resource " + node)
+            require(get(merged, "/pinctrl", "reg", "x").startswith("0 10005000 0 1000 "),
+                    "unexpected GPIO window")
         if a.idle_wfi:
             require("xiaomi,chopin-idle-wfi" in run("fdtget", "-p", merged, "/").split(),
                     "WFI opt-in missing")

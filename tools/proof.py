@@ -216,7 +216,34 @@ if 'chopin /sys/class/rtc/rtc0/name ' in text:
     report['post_pm_kvm'] = ((report['rtc_pm_cycle'] or report['pm_device_test']) and
         text.find('chopin /kvm KVM guest exit=6 result=42 PASS') > max(
             text.find('chopin freeze RTC PASS'), text.find('chopin devices write='), 0))
+if 'chopin /sys/firmware/chopin_scanout ' in text:
+    fields = ('power', 'isolated', 'pins', 'gates', 'dsi', 'mode', 'height', 'samples')
+    sides = ('enable_bits', 'source', 'pitch', 'changes', 'wraps')
+    path_pattern = r'(\d+),(\d+),(\d+),(\d+),(\d+)'
+    pattern = (r'chopin /sys/firmware/chopin_scanout ' +
+               ' '.join(name + r'=(\d+)' for name in fields) +
+               ' left=' + path_pattern + ' right=' + path_pattern)
+    scans = []
+    for match in re.finditer(pattern, text):
+        vals = list(map(int, match.groups()))
+        scans.append(dict(zip(fields, vals[:8]), left=dict(zip(sides, vals[8:13])),
+                          right=dict(zip(sides, vals[13:]))))
+    report['scanout'] = scans
+    report['dual_scan_motion'] = len(scans) == 3 and all(
+        x['power'] and not x['isolated'] and x['gates'] == 15 and x['dsi'] and
+        x['mode'] in (1, 2, 3) and x['height'] == 2400 and x['samples'] == 100 and
+        all(x[k]['changes'] > 10 and x[k]['wraps'] > 0 for k in ('left', 'right'))
+        for x in scans)
+    report['lk_primary_selected'] = len(scans) == 3 and all(
+        x[k]['enable_bits'] == 7 and x[k]['source'] == 1 and x[k]['pitch'] == 4352
+        for x in scans for k in ('left', 'right'))
 if 'chopin-ts ' in text:
+    retry = re.search(r'chopin touch retry uptime_ms=(\d+)', text)
+    if retry:
+        report['touch_reprobe_ms'] = int(retry[1])
+        report['touch_rebound'] = 'chopin touch rebound' in text
+        report['touch_reprobe_a3'] = bool(re.search(
+            r'chopin /sys/bus/spi/devices/spi0\.0/reset_state a3\b', text[retry.end():]))
     report['touch_late_states'] = re.findall(
         r'chopin /sys/bus/spi/devices/spi0\.0/reset_state ([0-9a-f]{2})\b', text)
     ids = re.findall(r'chopin-ts trim=([0-9a-f]{2}:[0-9a-f]{6})', text)

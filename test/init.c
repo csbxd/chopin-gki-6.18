@@ -411,6 +411,29 @@ static void power_key(void) {
   printf("chopin pmic key_power=%d key_irqs=%d\n", registered, irqs);
 }
 
+#ifdef TOUCH_REPROBE
+// Original K10A updates volatile touch SRAM about ten seconds after probe.
+// On this private diagnostic ramdisk test a second bind only while stuck at A1.
+static void retry_touch(void) {
+  char state[8] = {0};
+  FILE *f = fopen(TOUCH_STATE, "r");
+  if (!f) return;
+  int stuck = fgets(state, sizeof(state), f) && !strcmp(state, "a1\n");
+  fclose(f);
+  if (!stuck || trial_wdt < 0 || pm_ms(CLOCK_BOOTTIME) < 10000 ||
+      access("/proc/device-tree/xiaomi,chopin-scanout-check", F_OK) ||
+      access("/lib/firmware/novatek_nt36672c_k10a_fw02.bin", R_OK) ||
+      ioctl(trial_wdt, WDIOC_KEEPALIVE, 0)) return;
+  printf("chopin touch retry uptime_ms=%ld\n", pm_ms(CLOCK_BOOTTIME));
+  if (attr("/sys/bus/spi/drivers/chopin-touch/unbind", "spi0.0") ||
+      attr("/sys/bus/spi/drivers/chopin-touch/bind", "spi0.0")) return;
+  puts("chopin touch rebound");
+  sleep(2);
+  report(TOUCH_STATE);
+  ioctl(trial_wdt, WDIOC_KEEPALIVE, 0);
+}
+#endif
+
 int main(void) {
   if (getpid() != 1)
     return 2;
@@ -513,6 +536,10 @@ int main(void) {
   power_key();
   temperatures(2);
   display();
+  report("/sys/firmware/chopin_scanout");
+#ifdef TOUCH_REPROBE
+  retry_touch();
+#endif
   storage();
 #if SLEEP_TRIAL != 4
   usb();

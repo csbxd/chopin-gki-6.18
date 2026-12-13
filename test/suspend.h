@@ -8,6 +8,7 @@
 
 #define RTC_BASE "/sys/class/rtc/rtc0/"
 #define TOUCH_STATE "/sys/bus/spi/devices/spi0.0/reset_state"
+static int trial_wdt = -1;
 #define PM_STAT "/sys/power/suspend_stats/"
 
 static long pm_number(const char *file) {
@@ -151,6 +152,8 @@ static void suspend_trial(void) {
     goto out;
   }
   printf("chopin rtc watchdog=%d\n", timeout);
+  trial_wdt = wdt;
+  report("/sys/firmware/chopin_scanout");
   if (test_alarm(rtc, 0)) goto out;
   puts("chopin rtc alarm PASS");
   if (ioctl(wdt, WDIOC_KEEPALIVE, 0)) goto out;
@@ -176,5 +179,6 @@ out:
   if (wdt >= 0) ioctl(wdt, WDIOC_KEEPALIVE, 0);
   if (held >= 0) resume_vcpu(held, child);
   close(rtc);
+  report("/sys/firmware/chopin_scanout");
   report(TOUCH_STATE);
 }
