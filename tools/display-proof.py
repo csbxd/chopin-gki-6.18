@@ -198,6 +198,23 @@ if files("usb-power.log"):
         report["thermal_battery_delta_dC"] = round(delta, 3)
     report["usb_negotiation_verified"] = False
     report["charging_control_verified"] = False
+if files('touch.log'):
+    touch = files('touch.log')[0]
+    check(touch.splitlines()[:2] == [release, '_a'], 'mismatched touch capture')
+    kmsg = '\n'.join(files('android-kmsg.log') + files('touch-end.log'))
+    report['touch_registered'] = ('chopin-ts ready slots=10 irq=' in kmsg and
+                                  'Name="NVTCapacitiveTouchScreen"' in touch)
+    report['touch_android_mapper'] = bool(re.search(
+        r'^\s*(?:Device )?\d+: NVTCapacitiveTouchScreen\s*$', touch, re.M))
+    report['touch_10_slots_1080x2400'] = all(re.search(
+        fr'ABS_MT_{name}.*min 0, max {maximum}\b', touch)
+        for name, maximum in [('SLOT', 9), ('POSITION_X', 1079), ('POSITION_Y', 2399)])
+    report['touch_direct'] = 'INPUT_PROP_DIRECT' in touch
+    report['touch_sram_verified'] = 'chopin-ts SRAM verified regions=5 bytes=97960' in kmsg
+    report['touch_normal_run'] = 'chopin-ts state=a3 fw=0b/f4 grid=16x36' in kmsg
+    counts = ''.join(files('touch-count.log')).strip()
+    if counts.isdigit():
+        report['touch_down_observed'] = int(counts) > 0
 if files('grants.log'):
     grants = files('grants.log')[0].splitlines()
     check(grants[:2] == [release, '_a'], 'mismatched KSU grant capture')

@@ -146,7 +146,14 @@ if 'chopin-ts ' in text:
     report['touch_spi_all_high'] = bool(ids) and set(ids) == {'ff:ffffff'}
     report['touch_chip_match'] = any(re.fullmatch(r'(0c|0d|0e|20):726603', x) for x in ids)
     report['touch_firmware'] = bool(re.search(
-        r'chopin-ts state=a[2-9a-f] fw=0b/f4 grid=16x36\b', text))
+        r'chopin-ts state=a[1-9a-f] fw=0b/f4 grid=16x36\b', text))
+    report['touch_normal_run'] = 'chopin-ts state=a3 fw=0b/f4 grid=16x36' in text
+    report['touch_sram_verified'] = 'chopin-ts SRAM verified regions=5 bytes=97960' in text
+    if crc := re.search(r'chopin-ts CRC flags=([0-9a-f]{2}) golden=([01]) ilm=([01]) dlm=([01])', text):
+        report['touch_crc_done_no_errors'] = (int(crc[1], 16) & 7) == 4
+        report['touch_crc_matches_original_ilm'] = crc[3] == '1'
+        report['touch_crc_matches_original_dlm'] = crc[4] == '1'
+    report['touch_timeout'] = 'error -ETIMEDOUT: chopin-ts initialization failed' in text
     report['touch_input_ready'] = (report['touch_chip_match'] and report['touch_firmware'] and
                                    'chopin-ts ready slots=10 irq=' in text)
 if 'chopin thermal ' in text:

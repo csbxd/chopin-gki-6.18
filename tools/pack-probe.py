@@ -256,6 +256,9 @@ def main():
             require(get(merged, ts, "interrupt-parent", "x") ==
                     get(merged, "/pinctrl", "phandle", "x") and
                     get(merged, ts, "interrupts", "x") == "13 1 13 0", "touch IRQ mismatch")
+            delays = [get(merged, ts, f"spi-cs-{kind}-delay-ns", "u")
+                      for kind in ("setup", "hold", "inactive")]
+            require(delays == ["121", "106", "106"], "SPI0 CS timing mismatch")
             infra = get(merged, "/__symbols__", "infracfg_ao")
             require(get(merged, spi, "clocks", "x") == get(merged, infra, "phandle", "x") + " 7"
                     and get(merged, spi, "clock-names") == "spi-clk", "SPI0 clock lost")
