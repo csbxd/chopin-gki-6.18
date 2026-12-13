@@ -137,7 +137,7 @@ static ssize_t scanout_show(struct kobject *kobj, struct kobj_attribute *attr, c
 	       (chopin_output(regs[2], 148) << 2);
 	power = chopin_disp_on(regs[0]);
 	isolated = chopin_disp_isolated(regs[1]);
-	pr_info_ratelimited("chopin disp request=%x/%x/%x ack=%x/%x/%x\n",
+	pr_info_ratelimited("chopin disp request=%lx/%x/%lx ack=%lx/%x/%lx\n",
 			    readl(regs[1] + 0x220) & BIT(6),
 			    readl(regs[1] + 0x2d0) & CHOPIN_DISP_MM_MASK,
 			    readl(regs[1] + 0xbb4) & BIT(21),
