@@ -1,0 +1,47 @@
+--- a/drivers/usb/mtu3/mtu3_plat.c
++++ b/drivers/usb/mtu3/mtu3_plat.c
+@@ -14,6 +14,7 @@
+ #include <linux/platform_device.h>
+ #include <linux/pm_wakeirq.h>
+ #include <linux/reset.h>
++#include <linux/suspend.h>
+
+ #include "mtu3.h"
+ #include "mtu3_dr.h"
+@@ -578,12 +579,36 @@
+ 	return ret;
+ }
+
++/*
++ * A connected chopin USB2 peripheral does not assert IP_SLEEP_STS after
++ * the soft disconnect. For shallow suspend quiesce the gadget and its IRQ,
++ * but retain both clocks and the PHY. Never gate a live IP or fake sleep.
++ * Runtime PM, host mode and deeper suspend keep the normal handshake.
++ */
++static bool chopin_retain_usb(struct device *dev)
++{
++	struct ssusb_mtk *ssusb = dev_get_drvdata(dev);
++
++	return pm_suspend_target_state == PM_SUSPEND_TO_IDLE &&
++	       ssusb->dr_mode == USB_DR_MODE_PERIPHERAL &&
++	       of_device_is_compatible(dev->of_node, "xiaomi,chopin-mtu3") &&
++	       of_property_read_bool(dev->of_node, "xiaomi,retain-usb2-s2idle");
++}
++
+ static int __maybe_unused mtu3_suspend(struct device *dev)
+ {
++	if (chopin_retain_usb(dev)) {
++		dev_info(dev, "chopin s2idle USB2 clocks retained\n");
++		return ssusb_gadget_suspend(dev_get_drvdata(dev), PMSG_SUSPEND);
++	}
+ 	return mtu3_suspend_common(dev, PMSG_SUSPEND);
+ }
+
+ static int __maybe_unused mtu3_resume(struct device *dev)
+ {
++	if (chopin_retain_usb(dev)) {
++		dev_info(dev, "chopin s2idle USB2 restoring gadget\n");
++		return ssusb_gadget_resume(dev_get_drvdata(dev), PMSG_SUSPEND);
++	}
+ 	return mtu3_resume_common(dev, PMSG_SUSPEND);
+ }

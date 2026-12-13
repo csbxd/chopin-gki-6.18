@@ -5,3 +5,8 @@
 &{/} {
 	xiaomi,chopin-idle-wfi;
 };
+
+/* Keep references to the USB2 PHY and clocks across WFI suspend. */
+&{/mtu3_0@11200000} {
+	xiaomi,retain-usb2-s2idle;
+};
