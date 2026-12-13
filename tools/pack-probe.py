@@ -52,6 +52,8 @@ def main():
     p.add_argument("--idle-wfi", action="store_true", help="arm64 WFI and per-CPU tick freeze")
     p.add_argument("--scanout-check", action="store_true", help="sample the LK dual display path")
     p.add_argument("--light-check", action="store_true", help="read K10A backlight status over I2C6")
+    p.add_argument("--light-control", action="store_true",
+                   help="offer bounded LM36273 LED control in a monitored Android trial")
     p.add_argument("--rdma-qos", action="store_true", help="MT6893 direct-link display request policy")
     bus_modes = {"observe": 1, "larb": 2}
     p.add_argument("--display-bus", choices=bus_modes, help="isolate MT6893 display bus handoff")
@@ -73,6 +75,11 @@ def main():
     require(get(live, "/reserved-memory/mblock-15-pstore", "reg", "x") ==
             "0 48090000 0 e0000", "pstore mismatch")
     raw = gzip.decompress(a.kernel.read_bytes())
+    if a.light_control:
+        require(a.light_check and a.slot == "a" and a.trial_watchdog and not a.video_once and
+                b"chopin-lab 480000000000" in gzip.decompress(a.ramdisk.read_bytes()) and
+                b"xiaomi,chopin-light-control" in raw and b"chopin brightness requested" in raw,
+                "need the monitored K10A brightness build")
     if a.video_once:
         require(a.display_bus == "observe" and a.slot == "a" and a.trial_watchdog
                 and b"chopin-lab 480000000000" in gzip.decompress(a.ramdisk.read_bytes())
@@ -227,6 +234,13 @@ def main():
                 light = Path(td) / "light.dtbo"
                 run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", light, board / "light.dtso")
                 overlays.append(light)
+                if a.light_control:
+                    led = Path(td)/"light-control"
+                    led.with_suffix(".dts").write_text(
+                        "/dts-v1/; /plugin/; &i2c6 { xiaomi,chopin-light-control; };\n")
+                    run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", led.with_suffix(".dtbo"),
+                        led.with_suffix(".dts"))
+                    overlays.append(led.with_suffix(".dtbo"))
             if a.scanout_check:
                 scan = Path(td) / "scan.dtbo"
                 run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", scan, board / "scan.dtso")
@@ -337,9 +351,16 @@ def main():
                             "unrecognized RDMA engine")
         if a.light_check:
             bus6 = "/i2c6@11F01000"
+            require(("xiaomi,chopin-light-control" in run("fdtget", "-p", merged, bus6).split())
+                    == a.light_control, "unexpected LED control mode")
             wrapper6 = "/imp_iic_wrap_n@11f02000"
             chip = bus6 + "/i2c_lcd_bias@11"
             for tree in (live, merged):
+                if a.light_control:
+                    require(get(tree, "/disp_leds/backlight", "label") == "lcd-backlight"
+                            and get(tree, "/disp_leds/backlight", "max-brightness", "u") == "2047"
+                            and get(tree, "/disp_leds/backlight", "led-bits", "u") == "11",
+                            "unrecognized panel brightness profile")
                 require(get(tree, bus6, "reg", "x") == "0 11f01000 0 1000 0 11000580 0 80"
                         and get(tree, wrapper6, "reg", "x") == "0 11f02000 0 1000"
                         and get(tree, bus6, "id", "u") == "6"

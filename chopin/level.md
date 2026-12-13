@@ -16,3 +16,19 @@
 1. 在构建诊断 initramfs 的既有参数上加 `KVM_LEVEL_TEST=1`，或在编译 `test/kvm-io.c` 时加 `-DKVM_IO_LEVEL`。该模式使用 split。对 QEMU 设置 `INITRD` 和 `KVM_LEVEL_TEST=1`，检查 `tools/proof.py --expect io_pass irqfd_level_resample`。板级测试第 81 轮使用提交 `43519aa` 的不绑核版本。两次回执、解绑、vhost-net、vhost-vsock、PMUv3、Alpine、DroidSpaces 和跨待机 vCPU 检查均有[实机证据](../results/81-scan.json)。
 2. 设置 `ANDROID_SERIAL`、交叉编译器 `CC`。在控制系统运行 `tools/level-trial.sh CONTROL control`。在已核实回退槽的 Android 试验中，分别在首次挂起前和第三次恢复后运行 `tools/level-trial.sh TRIAL before`、`tools/level-trial.sh TRIAL after`。每次新建两个静态程序，分别在 8 个 CPU 上执行，记录实际运行 CPU、poll 返回值及临时文件散列，退出时删除测试文件。
 3. 用 `python3 tools/level-proof.py CONTROL TRIAL` 验证。不同轮次所用测试程序的 SHA-256 必须一致。4.14 缺少两个 vhost 节点，即使 direct 的中断检查通过，整套 IO 程序仍返回 2。6.18 要求整套返回 0。QEMU 只验证内核回归，硬件 KVM 另在红米上验证。
+
+## 真机结果
+
+同一台设备使用两份按路径区分的 AArch64 静态程序。在控制系统和 6.18 中逐一比对过程序散列。下表只统计 SPI33 收到回执且解绑检查通过的 CPU 数量。
+
+| 运行环境 | direct | split |
+|---|---:|---:|
+| 控制系统 4.14.357 | 8/8 | 0/8 |
+| [第 82 轮](../results/82-level.json) 6.18，第一次挂起前 | 8/8 | 8/8 |
+| 第 82 轮，三次唤醒后 | 8/8 | 8/8 |
+| [第 83 轮](../results/83-level.json) 6.18，第一次挂起前 | 8/8 | 8/8 |
+| 第 83 轮，三次唤醒后 | 8/8 | 8/8 |
+
+4.14 在 split 的首轮得到中断号 33，EOI 后 poll 的返回值为 0。6.18 的同一检查均得到 1。在固定的 6.18 源码 `arch/arm64/kvm/vgic/vgic-v3.c` 中，软件重采样的电平中断活动期间不会再写入 pending 位。控制系统源树中对应路径没有该条件。这与上述差异相符，未单独做内核补丁回退归因。
+
+第 83 轮还在 DroidVM 和 DroidSpaces 首次待机恢复后，在第二个独立 VM 上运行八个 vCPU 的 Linux 客机。工具 `tools/parallel-kvm.sh TRIAL GUEST` 复用已核对摘要的本地来宾目录，检查执行前后两个原进程的 PID、启动时间和 crosvm 的 KVM 文件描述符。八个客机 CPU 全部完成定时器检查，跨核父子进程得到 42，最后用 PSCI 关机。[记录](../results/83-android-wrr.json)里的时间窗口是两次宿主观察之间的间隔。该额外客机没有参与后续挂起。既有应用客机和容器持续到第三轮挂起之后。

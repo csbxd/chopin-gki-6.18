@@ -92,6 +92,39 @@ if files('concurrent-eight.log'):
           'incomplete second KVM guest')
     report['concurrent_eight_vcpu_guest'] = dict(vcpus=8, window_s=span[1:],
         host_processes_unchanged=True, all_guest_timers=True, psci_shutdown=True)
+if files('panel-before.txt'):
+    points = []
+    processes = []
+    for phase in ('before','awake','sleep','after'):
+        data = files('panel-'+phase+'.txt')[0].splitlines()
+        check(len(data) >= 8 and all(x.isdigit() for x in data[6:8]), 'partial panel state')
+        processes.append(data[6:8])
+        state = data[2].split('=')[-1]
+        mapper = re.search(r'Touch Input Mapper \(mode - (DIRECT|DISABLED)\)', data[5])
+        check(state in ('ON', 'OFF', 'DOZE', 'DOZE_SUSPEND') and mapper, 'unexpected panel status')
+        point = dict(uptime_s=float(data[0].split()[0]), state=state, mapper=mapper[1],
+                     framebuffer_blank=int(data[4]), android_level=float(data[3].split('=')[-1]))
+        if len(data) >= 10:
+            point.update(maximum=int(data[8].split('=')[1]), hardware=int(data[9].split('=')[1]),
+                         sysfs_leds='u:object_r:sysfs_leds:s0' in data)
+        points.append(point)
+    report['panel_cycle'] = points
+    subset = [points[i] for i in (0,1,3)]
+    report['panel_framework_transition'] = bool(
+        all(a['uptime_s'] < b['uptime_s'] for a,b in zip(points, points[1:])) and
+        [x['state'] for x in subset] == ['OFF','ON','OFF'] and
+        [x['mapper'] for x in subset] == ['DISABLED','DIRECT','DISABLED'] and
+        all(x == processes[0] for x in processes))
+    if any('hardware' in x for x in points):
+        changes = re.findall(r'chopin brightness requested=(\d+) verified=(\d+)',
+                             ''.join(files('panel-levels.log')))
+        report['brightness_writes_verified'] = sum(a == b for a,b in changes)
+        report['brightness_register_transition'] = bool(
+            report['panel_framework_transition'] and
+            all(x.get('maximum') == 1266 and x['sysfs_leds'] for x in points) and
+            subset[0]['hardware'] == subset[2]['hardware'] == 0 and
+            0 < subset[1]['hardware'] <= 1266 and ('0','0') in changes and
+            (str(subset[1]['hardware']),)*2 in changes)
 if files('native8.log'):
     run = files('native8.log')[0].splitlines()
     report['standalone_eight_vcpu_guest'] = all(marker in run for marker in (

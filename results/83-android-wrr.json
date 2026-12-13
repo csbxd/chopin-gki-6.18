@@ -1,0 +1,2466 @@
+{
+  "checkpoint_reboot_observed": false,
+  "kernel": "6.18.67-android17-6-maybe-dirty-4k",
+  "boot_sha256": "18b8ad4863ce676ebfd0aa5444783d1e06dd88da1821bc64a4b83cacefe50f9a",
+  "image_sha256": "2fc5e1b684ae8249378e236da0c053e429a613b925002c6c3e5b84237a3dc876",
+  "selinux": "Enforcing",
+  "adb_and_su_root": true,
+  "empty_snapshots": 0,
+  "uptime_seconds": [
+    29.86,
+    41.1,
+    52.34,
+    54.37,
+    365.14
+  ],
+  "same_sf_system_server": true,
+  "thermal_service_registered": true,
+  "framework_thermal_ready_observed": true,
+  "thermal_samples": 5236,
+  "temperature_mC": [
+    49618,
+    75802
+  ],
+  "hot_stop": false,
+  "charging_extension_wait_observed": false,
+  "framebuffer_sampled_colors": [
+    1,
+    4,
+    1,
+    6770
+  ],
+  "framebuffer_changed": true,
+  "panel_verified": false,
+  "boot_completed_observed": true,
+  "framework_zone_count": 17,
+  "enable_screen_requested": true,
+  "standard_health_registered_observed": true,
+  "hci_initialization_error": true,
+  "camera_allocator_error": true,
+  "control_boot_completed_observed": true,
+  "concurrent_eight_vcpu_guest": {
+    "vcpus": 8,
+    "window_s": [
+      127.77,
+      128.5
+    ],
+    "host_processes_unchanged": true,
+    "all_guest_timers": true,
+    "psci_shutdown": true
+  },
+  "panel_cycle": [
+    {
+      "uptime_s": 223.73,
+      "state": "OFF",
+      "mapper": "DISABLED",
+      "framebuffer_blank": 4,
+      "android_level": 0.0
+    },
+    {
+      "uptime_s": 227.28,
+      "state": "ON",
+      "mapper": "DIRECT",
+      "framebuffer_blank": 4,
+      "android_level": 0.4
+    },
+    {
+      "uptime_s": 231.16,
+      "state": "ON",
+      "mapper": "DISABLED",
+      "framebuffer_blank": 4,
+      "android_level": 0.4
+    },
+    {
+      "uptime_s": 240.24,
+      "state": "OFF",
+      "mapper": "DISABLED",
+      "framebuffer_blank": 4,
+      "android_level": 0.0
+    }
+  ],
+  "panel_framework_transition": true,
+  "standalone_eight_vcpu_guest": true,
+  "later_framebuffer_changed": true,
+  "window_manager_boot_animation_done": true,
+  "next_boot_b_verified": true,
+  "framework_boot_complete": true,
+  "launcher_process": true,
+  "systemui_process": true,
+  "launcher_focused_app": true,
+  "slot_a_boot_b_next_both_marked_successful": true,
+  "watchdog_fd_confirmed": true,
+  "ddp_pq_not_started": true,
+  "later_boot_complete_uptime_s": 364.47,
+  "cpu_cgroup_v1": true,
+  "memory_pids_cgroup_v2": true,
+  "watchdog_last_check_observed": true,
+  "stale_pstore": false,
+  "shell_reboot_requested": true,
+  "shell_reboot_logged": true,
+  "shutdown_stop_reason_error": false,
+  "shutdown_ioctl_seen": true,
+  "watchdog_same_process": true,
+  "cpu_wake_lock_seen_twice": true,
+  "suspend_success_count": 3,
+  "usb_last_uptime_s": 365.89,
+  "display_path_samples": [
+    {
+      "uptime_s": 24.53,
+      "boot_completed": false,
+      "suspend_count": 0,
+      "reset_state": "a3",
+      "pins": 3,
+      "dsi_en_bit": 0,
+      "rdma_changes": [
+        100,
+        100
+      ],
+      "line_wraps": [
+        4,
+        4
+      ],
+      "video_samples": 40,
+      "both_moving": true,
+      "display_bus": {
+        "initial": false,
+        "mode": 2,
+        "ports": [
+          {
+            "pipe": 0,
+            "larb": 1,
+            "weight": 7,
+            "limit": 16191,
+            "smi_busy": 7,
+            "smi_request": 0,
+            "valid": 95,
+            "ready": 16,
+            "state_mask": 34,
+            "ovl_flags": 0
+          },
+          {
+            "pipe": 1,
+            "larb": 0,
+            "weight": 7,
+            "limit": 16191,
+            "smi_busy": 10,
+            "smi_request": 0,
+            "valid": 96,
+            "ready": 14,
+            "state_mask": 34,
+            "ovl_flags": 0
+          }
+        ],
+        "emi_mask": 786432,
+        "sodi_mask": 61440,
+        "dsi_buffer_underrun": false,
+        "dsi_input_unfinished": false
+      },
+      "bus_and_pipe_same_sample": true,
+      "ovl_policy_diff": [
+        0,
+        0
+      ],
+      "rdma_policy_diff": [
+        30,
+        31
+      ],
+      "counters": [
+        {
+          "pipe": 0,
+          "input_changes": 99,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 0,
+          "ends": 4,
+          "minimum": 32,
+          "maximum": 2400,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        },
+        {
+          "pipe": 1,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 0,
+          "ends": 4,
+          "minimum": 31,
+          "maximum": 2400,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        }
+      ],
+      "sweeping": true,
+      "full_height_observed": true
+    },
+    {
+      "uptime_s": 57.48,
+      "boot_completed": true,
+      "suspend_count": 0,
+      "reset_state": "a3",
+      "pins": 3,
+      "dsi_en_bit": 0,
+      "rdma_changes": [
+        100,
+        100
+      ],
+      "line_wraps": [
+        5,
+        5
+      ],
+      "video_samples": 35,
+      "both_moving": true,
+      "display_bus": {
+        "initial": false,
+        "mode": 2,
+        "ports": [
+          {
+            "pipe": 0,
+            "larb": 1,
+            "weight": 7,
+            "limit": 16191,
+            "smi_busy": 9,
+            "smi_request": 0,
+            "valid": 95,
+            "ready": 10,
+            "state_mask": 34,
+            "ovl_flags": 0
+          },
+          {
+            "pipe": 1,
+            "larb": 0,
+            "weight": 7,
+            "limit": 16191,
+            "smi_busy": 15,
+            "smi_request": 1,
+            "valid": 96,
+            "ready": 16,
+            "state_mask": 34,
+            "ovl_flags": 0
+          }
+        ],
+        "emi_mask": 786432,
+        "sodi_mask": 61440,
+        "dsi_buffer_underrun": false,
+        "dsi_input_unfinished": false
+      },
+      "bus_and_pipe_same_sample": false,
+      "ovl_policy_diff": [
+        0,
+        0
+      ],
+      "rdma_policy_diff": [
+        30,
+        31
+      ],
+      "counters": [
+        {
+          "pipe": 0,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 0,
+          "ends": 4,
+          "minimum": 36,
+          "maximum": 2400,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        },
+        {
+          "pipe": 1,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 0,
+          "ends": 4,
+          "minimum": 35,
+          "maximum": 2400,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        }
+      ],
+      "sweeping": true,
+      "full_height_observed": true
+    },
+    {
+      "uptime_s": 133.91,
+      "boot_completed": true,
+      "suspend_count": 1,
+      "reset_state": "a3",
+      "pins": 3,
+      "dsi_en_bit": 0,
+      "rdma_changes": [
+        100,
+        100
+      ],
+      "line_wraps": [
+        3,
+        3
+      ],
+      "video_samples": 38,
+      "both_moving": true,
+      "display_bus": {
+        "initial": false,
+        "mode": 2,
+        "ports": [
+          {
+            "pipe": 0,
+            "larb": 1,
+            "weight": 7,
+            "limit": 16191,
+            "smi_busy": 8,
+            "smi_request": 0,
+            "valid": 96,
+            "ready": 10,
+            "state_mask": 34,
+            "ovl_flags": 0
+          },
+          {
+            "pipe": 1,
+            "larb": 0,
+            "weight": 7,
+            "limit": 16191,
+            "smi_busy": 9,
+            "smi_request": 1,
+            "valid": 96,
+            "ready": 20,
+            "state_mask": 34,
+            "ovl_flags": 0
+          }
+        ],
+        "emi_mask": 786432,
+        "sodi_mask": 61440,
+        "dsi_buffer_underrun": false,
+        "dsi_input_unfinished": false
+      },
+      "bus_and_pipe_same_sample": true,
+      "ovl_policy_diff": [
+        0,
+        0
+      ],
+      "rdma_policy_diff": [
+        30,
+        31
+      ],
+      "counters": [
+        {
+          "pipe": 0,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 0,
+          "ends": 4,
+          "minimum": 38,
+          "maximum": 2400,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        },
+        {
+          "pipe": 1,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 0,
+          "ends": 4,
+          "minimum": 38,
+          "maximum": 2400,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        }
+      ],
+      "sweeping": true,
+      "full_height_observed": true
+    },
+    {
+      "uptime_s": 185.5,
+      "boot_completed": true,
+      "suspend_count": 1,
+      "reset_state": "a3",
+      "pins": 3,
+      "dsi_en_bit": 0,
+      "rdma_changes": [
+        100,
+        100
+      ],
+      "line_wraps": [
+        4,
+        4
+      ],
+      "video_samples": 37,
+      "both_moving": true,
+      "display_bus": {
+        "initial": false,
+        "mode": 2,
+        "ports": [
+          {
+            "pipe": 0,
+            "larb": 1,
+            "weight": 7,
+            "limit": 16191,
+            "smi_busy": 8,
+            "smi_request": 0,
+            "valid": 96,
+            "ready": 12,
+            "state_mask": 34,
+            "ovl_flags": 0
+          },
+          {
+            "pipe": 1,
+            "larb": 0,
+            "weight": 7,
+            "limit": 16191,
+            "smi_busy": 11,
+            "smi_request": 0,
+            "valid": 96,
+            "ready": 18,
+            "state_mask": 34,
+            "ovl_flags": 0
+          }
+        ],
+        "emi_mask": 786432,
+        "sodi_mask": 61440,
+        "dsi_buffer_underrun": false,
+        "dsi_input_unfinished": false
+      },
+      "bus_and_pipe_same_sample": true,
+      "ovl_policy_diff": [
+        0,
+        0
+      ],
+      "rdma_policy_diff": [
+        30,
+        31
+      ],
+      "counters": [
+        {
+          "pipe": 0,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 0,
+          "ends": 4,
+          "minimum": 58,
+          "maximum": 2400,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        },
+        {
+          "pipe": 1,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 0,
+          "ends": 4,
+          "minimum": 57,
+          "maximum": 2400,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        }
+      ],
+      "sweeping": true,
+      "full_height_observed": true
+    },
+    {
+      "uptime_s": 205.3,
+      "boot_completed": true,
+      "suspend_count": 2,
+      "reset_state": "a3",
+      "pins": 3,
+      "dsi_en_bit": 0,
+      "rdma_changes": [
+        100,
+        100
+      ],
+      "line_wraps": [
+        4,
+        4
+      ],
+      "video_samples": 38,
+      "both_moving": true,
+      "display_bus": {
+        "initial": false,
+        "mode": 2,
+        "ports": [
+          {
+            "pipe": 0,
+            "larb": 1,
+            "weight": 7,
+            "limit": 16191,
+            "smi_busy": 10,
+            "smi_request": 0,
+            "valid": 96,
+            "ready": 14,
+            "state_mask": 34,
+            "ovl_flags": 0
+          },
+          {
+            "pipe": 1,
+            "larb": 0,
+            "weight": 7,
+            "limit": 16191,
+            "smi_busy": 11,
+            "smi_request": 0,
+            "valid": 96,
+            "ready": 15,
+            "state_mask": 34,
+            "ovl_flags": 0
+          }
+        ],
+        "emi_mask": 786432,
+        "sodi_mask": 61440,
+        "dsi_buffer_underrun": false,
+        "dsi_input_unfinished": false
+      },
+      "bus_and_pipe_same_sample": true,
+      "ovl_policy_diff": [
+        0,
+        0
+      ],
+      "rdma_policy_diff": [
+        30,
+        31
+      ],
+      "counters": [
+        {
+          "pipe": 0,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 0,
+          "ends": 4,
+          "minimum": 70,
+          "maximum": 2400,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        },
+        {
+          "pipe": 1,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 0,
+          "ends": 4,
+          "minimum": 70,
+          "maximum": 2400,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        }
+      ],
+      "sweeping": true,
+      "full_height_observed": true
+    },
+    {
+      "uptime_s": 227.77,
+      "boot_completed": true,
+      "suspend_count": 2,
+      "reset_state": "a3",
+      "pins": 3,
+      "dsi_en_bit": 0,
+      "rdma_changes": [
+        100,
+        100
+      ],
+      "line_wraps": [
+        3,
+        3
+      ],
+      "video_samples": 35,
+      "both_moving": true,
+      "display_bus": {
+        "initial": false,
+        "mode": 2,
+        "ports": [
+          {
+            "pipe": 0,
+            "larb": 1,
+            "weight": 7,
+            "limit": 16191,
+            "smi_busy": 12,
+            "smi_request": 0,
+            "valid": 97,
+            "ready": 23,
+            "state_mask": 34,
+            "ovl_flags": 0
+          },
+          {
+            "pipe": 1,
+            "larb": 0,
+            "weight": 7,
+            "limit": 16191,
+            "smi_busy": 14,
+            "smi_request": 1,
+            "valid": 97,
+            "ready": 14,
+            "state_mask": 34,
+            "ovl_flags": 0
+          }
+        ],
+        "emi_mask": 786432,
+        "sodi_mask": 61440,
+        "dsi_buffer_underrun": false,
+        "dsi_input_unfinished": false
+      },
+      "bus_and_pipe_same_sample": true,
+      "ovl_policy_diff": [
+        0,
+        0
+      ],
+      "rdma_policy_diff": [
+        30,
+        31
+      ],
+      "counters": [
+        {
+          "pipe": 0,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 0,
+          "ends": 3,
+          "minimum": 63,
+          "maximum": 2400,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        },
+        {
+          "pipe": 1,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 0,
+          "ends": 3,
+          "minimum": 62,
+          "maximum": 2400,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        }
+      ],
+      "sweeping": true,
+      "full_height_observed": true
+    },
+    {
+      "uptime_s": 232.44,
+      "boot_completed": true,
+      "suspend_count": 2,
+      "reset_state": "a3",
+      "pins": 3,
+      "dsi_en_bit": 0,
+      "rdma_changes": [
+        100,
+        100
+      ],
+      "line_wraps": [
+        4,
+        4
+      ],
+      "video_samples": 42,
+      "both_moving": true,
+      "display_bus": {
+        "initial": false,
+        "mode": 2,
+        "ports": [
+          {
+            "pipe": 0,
+            "larb": 1,
+            "weight": 7,
+            "limit": 16191,
+            "smi_busy": 7,
+            "smi_request": 1,
+            "valid": 96,
+            "ready": 18,
+            "state_mask": 34,
+            "ovl_flags": 0
+          },
+          {
+            "pipe": 1,
+            "larb": 0,
+            "weight": 7,
+            "limit": 16191,
+            "smi_busy": 12,
+            "smi_request": 0,
+            "valid": 96,
+            "ready": 13,
+            "state_mask": 34,
+            "ovl_flags": 0
+          }
+        ],
+        "emi_mask": 786432,
+        "sodi_mask": 61440,
+        "dsi_buffer_underrun": false,
+        "dsi_input_unfinished": false
+      },
+      "bus_and_pipe_same_sample": true,
+      "ovl_policy_diff": [
+        0,
+        0
+      ],
+      "rdma_policy_diff": [
+        30,
+        31
+      ],
+      "counters": [
+        {
+          "pipe": 0,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 0,
+          "ends": 4,
+          "minimum": 46,
+          "maximum": 2400,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        },
+        {
+          "pipe": 1,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 0,
+          "ends": 4,
+          "minimum": 45,
+          "maximum": 2400,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        }
+      ],
+      "sweeping": true,
+      "full_height_observed": true
+    },
+    {
+      "uptime_s": 280.48,
+      "boot_completed": true,
+      "suspend_count": 2,
+      "reset_state": "a3",
+      "pins": 3,
+      "dsi_en_bit": 0,
+      "rdma_changes": [
+        100,
+        100
+      ],
+      "line_wraps": [
+        4,
+        4
+      ],
+      "video_samples": 35,
+      "both_moving": true,
+      "display_bus": {
+        "initial": false,
+        "mode": 2,
+        "ports": [
+          {
+            "pipe": 0,
+            "larb": 1,
+            "weight": 7,
+            "limit": 16191,
+            "smi_busy": 12,
+            "smi_request": 2,
+            "valid": 96,
+            "ready": 11,
+            "state_mask": 34,
+            "ovl_flags": 0
+          },
+          {
+            "pipe": 1,
+            "larb": 0,
+            "weight": 7,
+            "limit": 16191,
+            "smi_busy": 9,
+            "smi_request": 1,
+            "valid": 96,
+            "ready": 16,
+            "state_mask": 34,
+            "ovl_flags": 0
+          }
+        ],
+        "emi_mask": 786432,
+        "sodi_mask": 61440,
+        "dsi_buffer_underrun": false,
+        "dsi_input_unfinished": false
+      },
+      "bus_and_pipe_same_sample": true,
+      "ovl_policy_diff": [
+        0,
+        0
+      ],
+      "rdma_policy_diff": [
+        30,
+        31
+      ],
+      "counters": [
+        {
+          "pipe": 0,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 0,
+          "ends": 4,
+          "minimum": 61,
+          "maximum": 2400,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        },
+        {
+          "pipe": 1,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 0,
+          "ends": 4,
+          "minimum": 60,
+          "maximum": 2400,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        }
+      ],
+      "sweeping": true,
+      "full_height_observed": true
+    },
+    {
+      "uptime_s": 299.75,
+      "boot_completed": true,
+      "suspend_count": 3,
+      "reset_state": "a3",
+      "pins": 3,
+      "dsi_en_bit": 0,
+      "rdma_changes": [
+        100,
+        100
+      ],
+      "line_wraps": [
+        3,
+        3
+      ],
+      "video_samples": 36,
+      "both_moving": true,
+      "display_bus": {
+        "initial": false,
+        "mode": 2,
+        "ports": [
+          {
+            "pipe": 0,
+            "larb": 1,
+            "weight": 7,
+            "limit": 16191,
+            "smi_busy": 10,
+            "smi_request": 1,
+            "valid": 97,
+            "ready": 17,
+            "state_mask": 34,
+            "ovl_flags": 0
+          },
+          {
+            "pipe": 1,
+            "larb": 0,
+            "weight": 7,
+            "limit": 16191,
+            "smi_busy": 11,
+            "smi_request": 1,
+            "valid": 97,
+            "ready": 11,
+            "state_mask": 34,
+            "ovl_flags": 0
+          }
+        ],
+        "emi_mask": 786432,
+        "sodi_mask": 61440,
+        "dsi_buffer_underrun": false,
+        "dsi_input_unfinished": false
+      },
+      "bus_and_pipe_same_sample": true,
+      "ovl_policy_diff": [
+        0,
+        0
+      ],
+      "rdma_policy_diff": [
+        30,
+        31
+      ],
+      "counters": [
+        {
+          "pipe": 0,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 0,
+          "ends": 3,
+          "minimum": 52,
+          "maximum": 2400,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        },
+        {
+          "pipe": 1,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 0,
+          "ends": 3,
+          "minimum": 51,
+          "maximum": 2400,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        }
+      ],
+      "sweeping": true,
+      "full_height_observed": true
+    },
+    {
+      "uptime_s": 363.2,
+      "boot_completed": true,
+      "suspend_count": 3,
+      "reset_state": "a3",
+      "pins": 3,
+      "dsi_en_bit": 0,
+      "rdma_changes": [
+        100,
+        100
+      ],
+      "line_wraps": [
+        4,
+        4
+      ],
+      "video_samples": 40,
+      "both_moving": true,
+      "display_bus": {
+        "initial": false,
+        "mode": 2,
+        "ports": [
+          {
+            "pipe": 0,
+            "larb": 1,
+            "weight": 7,
+            "limit": 16191,
+            "smi_busy": 5,
+            "smi_request": 1,
+            "valid": 96,
+            "ready": 13,
+            "state_mask": 34,
+            "ovl_flags": 0
+          },
+          {
+            "pipe": 1,
+            "larb": 0,
+            "weight": 7,
+            "limit": 16191,
+            "smi_busy": 7,
+            "smi_request": 0,
+            "valid": 96,
+            "ready": 16,
+            "state_mask": 34,
+            "ovl_flags": 0
+          }
+        ],
+        "emi_mask": 786432,
+        "sodi_mask": 61440,
+        "dsi_buffer_underrun": false,
+        "dsi_input_unfinished": false
+      },
+      "bus_and_pipe_same_sample": true,
+      "ovl_policy_diff": [
+        0,
+        0
+      ],
+      "rdma_policy_diff": [
+        30,
+        31
+      ],
+      "counters": [
+        {
+          "pipe": 0,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 0,
+          "ends": 4,
+          "minimum": 32,
+          "maximum": 2400,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        },
+        {
+          "pipe": 1,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 0,
+          "ends": 4,
+          "minimum": 31,
+          "maximum": 2400,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        }
+      ],
+      "sweeping": true,
+      "full_height_observed": true
+    }
+  ],
+  "rdma_policy_samples": 10,
+  "rdma_policy_held": false,
+  "lk_video_across_suspend": true,
+  "boot_bus_trace": [
+    {
+      "uptime_s": 25.29,
+      "initial": false,
+      "mode": 2,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 12,
+          "smi_request": 2,
+          "valid": 96,
+          "ready": 15,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 11,
+          "smi_request": 0,
+          "valid": 96,
+          "ready": 12,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": false,
+      "dsi_input_unfinished": false,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 27.34,
+      "initial": false,
+      "mode": 2,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 9,
+          "smi_request": 0,
+          "valid": 93,
+          "ready": 13,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 8,
+          "smi_request": 0,
+          "valid": 95,
+          "ready": 16,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": false,
+      "dsi_input_unfinished": false,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 29.3,
+      "initial": false,
+      "mode": 2,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 7,
+          "smi_request": 0,
+          "valid": 94,
+          "ready": 16,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 10,
+          "smi_request": 0,
+          "valid": 96,
+          "ready": 15,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": false,
+      "dsi_input_unfinished": false,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 30.89,
+      "initial": false,
+      "mode": 2,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 8,
+          "smi_request": 1,
+          "valid": 95,
+          "ready": 18,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 10,
+          "smi_request": 0,
+          "valid": 96,
+          "ready": 15,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": false,
+      "dsi_input_unfinished": false,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 32.6,
+      "initial": false,
+      "mode": 2,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 4,
+          "smi_request": 0,
+          "valid": 95,
+          "ready": 16,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 12,
+          "smi_request": 1,
+          "valid": 96,
+          "ready": 15,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": false,
+      "dsi_input_unfinished": false,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 34.42,
+      "initial": false,
+      "mode": 2,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 6,
+          "smi_request": 0,
+          "valid": 93,
+          "ready": 13,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 11,
+          "smi_request": 0,
+          "valid": 96,
+          "ready": 12,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": false,
+      "dsi_input_unfinished": false,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 36.49,
+      "initial": false,
+      "mode": 2,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 6,
+          "smi_request": 1,
+          "valid": 96,
+          "ready": 15,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 9,
+          "smi_request": 1,
+          "valid": 96,
+          "ready": 17,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": false,
+      "dsi_input_unfinished": false,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 38.42,
+      "initial": false,
+      "mode": 2,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 11,
+          "smi_request": 0,
+          "valid": 96,
+          "ready": 22,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 13,
+          "smi_request": 0,
+          "valid": 97,
+          "ready": 15,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": false,
+      "dsi_input_unfinished": false,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 41.63,
+      "initial": false,
+      "mode": 2,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 8,
+          "smi_request": 1,
+          "valid": 94,
+          "ready": 14,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 12,
+          "smi_request": 1,
+          "valid": 97,
+          "ready": 11,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": false,
+      "dsi_input_unfinished": false,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 44.75,
+      "initial": false,
+      "mode": 2,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 7,
+          "smi_request": 0,
+          "valid": 96,
+          "ready": 16,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 11,
+          "smi_request": 0,
+          "valid": 96,
+          "ready": 15,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": false,
+      "dsi_input_unfinished": false,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 48.0,
+      "initial": false,
+      "mode": 2,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 9,
+          "smi_request": 0,
+          "valid": 95,
+          "ready": 20,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 11,
+          "smi_request": 2,
+          "valid": 96,
+          "ready": 11,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": false,
+      "dsi_input_unfinished": false,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 49.99,
+      "initial": false,
+      "mode": 2,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 6,
+          "smi_request": 1,
+          "valid": 95,
+          "ready": 16,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 12,
+          "smi_request": 2,
+          "valid": 96,
+          "ready": 14,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": false,
+      "dsi_input_unfinished": false,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 51.84,
+      "initial": false,
+      "mode": 2,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 12,
+          "smi_request": 0,
+          "valid": 95,
+          "ready": 20,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 10,
+          "smi_request": 0,
+          "valid": 96,
+          "ready": 8,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": false,
+      "dsi_input_unfinished": false,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 53.64,
+      "initial": false,
+      "mode": 2,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 8,
+          "smi_request": 0,
+          "valid": 97,
+          "ready": 13,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 7,
+          "smi_request": 0,
+          "valid": 97,
+          "ready": 13,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": false,
+      "dsi_input_unfinished": false,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 55.71,
+      "initial": false,
+      "mode": 2,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 5,
+          "smi_request": 0,
+          "valid": 95,
+          "ready": 16,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 9,
+          "smi_request": 0,
+          "valid": 96,
+          "ready": 9,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": false,
+      "dsi_input_unfinished": false,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 57.74,
+      "initial": false,
+      "mode": 2,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 9,
+          "smi_request": 0,
+          "valid": 95,
+          "ready": 10,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 15,
+          "smi_request": 1,
+          "valid": 96,
+          "ready": 16,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": false,
+      "dsi_input_unfinished": false,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 59.48,
+      "initial": false,
+      "mode": 2,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 6,
+          "smi_request": 0,
+          "valid": 95,
+          "ready": 12,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 10,
+          "smi_request": 0,
+          "valid": 96,
+          "ready": 15,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": false,
+      "dsi_input_unfinished": false,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 61.38,
+      "initial": false,
+      "mode": 2,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 8,
+          "smi_request": 1,
+          "valid": 95,
+          "ready": 17,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 6,
+          "smi_request": 0,
+          "valid": 96,
+          "ready": 11,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": false,
+      "dsi_input_unfinished": false,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 62.95,
+      "initial": false,
+      "mode": 2,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 11,
+          "smi_request": 1,
+          "valid": 95,
+          "ready": 14,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 6,
+          "smi_request": 0,
+          "valid": 96,
+          "ready": 7,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": false,
+      "dsi_input_unfinished": false,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 64.53,
+      "initial": false,
+      "mode": 2,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 6,
+          "smi_request": 1,
+          "valid": 95,
+          "ready": 11,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 11,
+          "smi_request": 0,
+          "valid": 96,
+          "ready": 21,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": false,
+      "dsi_input_unfinished": false,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 66.17,
+      "initial": false,
+      "mode": 2,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 8,
+          "smi_request": 0,
+          "valid": 96,
+          "ready": 21,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 16,
+          "smi_request": 0,
+          "valid": 98,
+          "ready": 20,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": false,
+      "dsi_input_unfinished": false,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 67.71,
+      "initial": false,
+      "mode": 2,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 8,
+          "smi_request": 0,
+          "valid": 96,
+          "ready": 9,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 10,
+          "smi_request": 2,
+          "valid": 96,
+          "ready": 14,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": false,
+      "dsi_input_unfinished": false,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 69.24,
+      "initial": false,
+      "mode": 2,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 8,
+          "smi_request": 1,
+          "valid": 96,
+          "ready": 13,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 15,
+          "smi_request": 0,
+          "valid": 96,
+          "ready": 19,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": false,
+      "dsi_input_unfinished": false,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 70.93,
+      "initial": false,
+      "mode": 2,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 14,
+          "smi_request": 2,
+          "valid": 96,
+          "ready": 17,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 10,
+          "smi_request": 1,
+          "valid": 96,
+          "ready": 9,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": false,
+      "dsi_input_unfinished": false,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 72.55,
+      "initial": false,
+      "mode": 2,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 7,
+          "smi_request": 0,
+          "valid": 96,
+          "ready": 14,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 13,
+          "smi_request": 1,
+          "valid": 96,
+          "ready": 15,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": false,
+      "dsi_input_unfinished": false,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 74.13,
+      "initial": false,
+      "mode": 2,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 9,
+          "smi_request": 2,
+          "valid": 96,
+          "ready": 16,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 12,
+          "smi_request": 0,
+          "valid": 96,
+          "ready": 12,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": false,
+      "dsi_input_unfinished": false,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 75.72,
+      "initial": false,
+      "mode": 2,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 8,
+          "smi_request": 0,
+          "valid": 95,
+          "ready": 11,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 10,
+          "smi_request": 0,
+          "valid": 96,
+          "ready": 19,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": false,
+      "dsi_input_unfinished": false,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 77.39,
+      "initial": false,
+      "mode": 2,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 13,
+          "smi_request": 1,
+          "valid": 96,
+          "ready": 18,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 7,
+          "smi_request": 0,
+          "valid": 96,
+          "ready": 12,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": false,
+      "dsi_input_unfinished": false,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 79.02,
+      "initial": false,
+      "mode": 2,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 8,
+          "smi_request": 0,
+          "valid": 97,
+          "ready": 10,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 8,
+          "smi_request": 0,
+          "valid": 97,
+          "ready": 12,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": false,
+      "dsi_input_unfinished": false,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 80.72,
+      "initial": false,
+      "mode": 2,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 8,
+          "smi_request": 0,
+          "valid": 96,
+          "ready": 17,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 12,
+          "smi_request": 0,
+          "valid": 96,
+          "ready": 13,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": false,
+      "dsi_input_unfinished": false,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 82.41,
+      "initial": false,
+      "mode": 2,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 12,
+          "smi_request": 2,
+          "valid": 96,
+          "ready": 18,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 7,
+          "limit": 16191,
+          "smi_busy": 10,
+          "smi_request": 0,
+          "valid": 96,
+          "ready": 11,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": false,
+      "dsi_input_unfinished": false,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    }
+  ],
+  "bus_sample_count": 41,
+  "bus_mode": 2,
+  "bus_config_consistent": true,
+  "bus_initial_write_log_seen": false,
+  "first_downstream_stall_s": null,
+  "downstream_stalls_observed": 0,
+  "sweeps_after_boot": 8,
+  "sweep_checks_after_boot": 8,
+  "boot_camera_stopped_samples": 0,
+  "boot_camera_unset_samples": 0,
+  "rdma_policy_boot_matches": 0,
+  "boot_display_samples": 31,
+  "boot_display_checked": 31,
+  "boot_display_full_range": 31,
+  "boot_display_window_s": [
+    25.29,
+    82.41
+  ],
+  "boot_display_first_bad_s": null,
+  "additional_sleeps": [
+    {
+      "label": "cycle-2",
+      "start_ms": 190953,
+      "count_delta": 1,
+      "elapsed_ms": 4505,
+      "awake_ms": 48,
+      "timer_fired": true,
+      "timer_check_passed": true,
+      "memory_result_recorded": true
+    },
+    {
+      "label": "cycle-3",
+      "start_ms": 285563,
+      "count_delta": 1,
+      "elapsed_ms": 4896,
+      "awake_ms": 48,
+      "timer_fired": true,
+      "timer_check_passed": true,
+      "memory_result_recorded": true
+    }
+  ],
+  "guest_pmu_per_core": true,
+  "guest_pmu_after_pm": true,
+  "android_rtc_s2idle": true,
+  "alarmtimer_veto": false,
+  "alarmtimer_retried": false,
+  "usb_suspend_busy": false,
+  "usb_retention_path": true,
+  "usb_reenumerated_before_control": true,
+  "android_pm_service_pids_stable": true,
+  "android_pm_delta": 1,
+  "android_pm_idle_entries": [
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1
+  ],
+  "supervised_stop_mC": 84000,
+  "battery_stop_dC": 430,
+  "thermal_hal_sample_s": [
+    44.76,
+    77.83,
+    133.54,
+    228.82,
+    331.45
+  ],
+  "lvts_thresholds_verified": 17,
+  "lvts_hot_C": [
+    71,
+    73,
+    75,
+    80,
+    85,
+    90
+  ],
+  "battery_hot_C": [
+    50,
+    55,
+    59,
+    60
+  ],
+  "on_device_guard_samples": 317,
+  "guard_sample_source": "full",
+  "on_device_guard_peak_mC": 76018,
+  "on_device_guard_peak_battery_dC": 410,
+  "peak_samples_at_or_above_C": {
+    "65": 44,
+    "70": 26,
+    "71": 22,
+    "73": 19,
+    "75": 6
+  },
+  "on_device_guard_spans_pm": true,
+  "extended_window_completed": true,
+  "network_receipt_present": true,
+  "touch_pm_states": [
+    "a3",
+    "a3"
+  ],
+  "android_pm_rtc_irq_delta": 1,
+  "android_pm_return_ms": 4514,
+  "android_pm_awake_ms": 35,
+  "key_irq_delta": [
+    0,
+    0
+  ],
+  "android_power_key_enabled": true,
+  "android_doze_power_button_cycle": false,
+  "deep_sleep_wake_verified": false,
+  "battery": [
+    {
+      "sysfs": {
+        "capacity": 99,
+        "temp": 402,
+        "voltage_now": 4319000,
+        "current_now": -228000,
+        "charge_counter": 3794000,
+        "charge_full": 3841000
+      },
+      "android": {
+        "level": 99,
+        "scale": 100,
+        "voltage": 4319,
+        "temperature": 402
+      },
+      "present": true
+    },
+    {
+      "sysfs": {
+        "capacity": 99,
+        "temp": 403,
+        "voltage_now": 4309000,
+        "current_now": -349000,
+        "charge_counter": 3791000,
+        "charge_full": 3841000
+      },
+      "android": {
+        "level": 99,
+        "scale": 100,
+        "voltage": 4309,
+        "temperature": 403
+      },
+      "present": true
+    },
+    {
+      "sysfs": {
+        "capacity": 99,
+        "temp": 410,
+        "voltage_now": 4379000,
+        "current_now": 0,
+        "charge_counter": 3789000,
+        "charge_full": 3841000
+      },
+      "android": {
+        "level": 99,
+        "scale": 100,
+        "voltage": 4379,
+        "temperature": 410
+      },
+      "present": true
+    }
+  ],
+  "battery_matches": 3,
+  "battery_label_verified": true,
+  "battery_exact_matches": 3,
+  "battery_temp_dC": [
+    402,
+    410
+  ],
+  "battery_temp_count": 308,
+  "usb_online_count": 308,
+  "usb_offline_count": 0,
+  "usb_powered_android": 3,
+  "power_manager_usb": true,
+  "usb_label_verified": true,
+  "thermal_battery_zone": true,
+  "thermal_battery_readings_c": [
+    40.2,
+    41.000004
+  ],
+  "thermal_battery_delta_dC": 0.0,
+  "usb_negotiation_verified": false,
+  "charging_control_verified": false,
+  "touch_registered": false,
+  "touch_android_mapper": true,
+  "touch_10_slots_1080x2400": true,
+  "touch_direct": true,
+  "touch_early_log_available": false,
+  "touch_complete_pair_observed": false,
+  "touch_pair_count": 0,
+  "touch_syn_dropped": 0,
+  "touch_monitor_ms": 86151,
+  "ksu_kernel_35308": true,
+  "droidvm_root_policy": true,
+  "droidspaces_root_policy": true,
+  "interactive_grant_verified": false,
+  "kvm_io_smoke": true,
+  "vsock_both_directions": true,
+  "vsock_pci_ack_warnings": 2
+}
