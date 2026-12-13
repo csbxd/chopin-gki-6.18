@@ -55,6 +55,7 @@ def main():
     p.add_argument("--rdma-qos", action="store_true", help="MT6893 direct-link display request policy")
     bus_modes = {"observe": 1, "larb": 2}
     p.add_argument("--display-bus", choices=bus_modes, help="isolate MT6893 display bus handoff")
+    p.add_argument("--video-once", action="store_true", help="bounded post-stall video restart")
     p.add_argument("--usb-detect", action="store_true", help="monitor the MT6359 external supply input")
     a = p.parse_args()
     require(not a.rpmb_readonly or a.mitee, "read-only profile requires MiTEE")
@@ -72,6 +73,11 @@ def main():
     require(get(live, "/reserved-memory/mblock-15-pstore", "reg", "x") ==
             "0 48090000 0 e0000", "pstore mismatch")
     raw = gzip.decompress(a.kernel.read_bytes())
+    if a.video_once:
+        require(a.display_bus == "observe" and a.slot == "a" and a.trial_watchdog
+                and b"chopin-lab 480000000000" in gzip.decompress(a.ramdisk.read_bytes())
+                and b"xiaomi,chopin-video-once" in raw and b"chopin video retry" in raw,
+                "video restart needs independent observed Android extended trial")
     if a.display_bus:
         require(a.light_check and a.trial_watchdog and not a.rdma_qos and
                 b"xiaomi,chopin-display-bus" in raw and b"chopin bus readback" in raw,
@@ -208,7 +214,8 @@ def main():
                 bus_file = Path(td)/"display-bus"
                 bus_file.with_suffix(".dts").write_text(
                     "/dts-v1/; /plugin/; &{/} { xiaomi,chopin-display-bus = <" +
-                    str(bus_modes[a.display_bus]) + ">; };\n")
+                    str(bus_modes[a.display_bus]) + ">; " +
+                    ("xiaomi,chopin-video-once; " if a.video_once else "") + "};\n")
                 run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", bus_file.with_suffix(".dtbo"),
                     bus_file.with_suffix(".dts"))
                 overlays.append(bus_file.with_suffix(".dtbo"))
@@ -295,6 +302,8 @@ def main():
         require(("xiaomi,chopin-rdma-qos" in run("fdtget", "-p", merged, "/").split())
                 == a.rdma_qos, "incorrect RDMA profile")
         bus_prop = "xiaomi,chopin-display-bus"
+        require(("xiaomi,chopin-video-once" in run("fdtget", "-p", merged, "/").split())
+                == a.video_once, "incorrect video restart profile")
         require((bus_prop in run("fdtget", "-p", merged, "/").split()) ==
                 bool(a.display_bus), "incorrect bus profile")
         if a.display_bus:

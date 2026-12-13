@@ -161,6 +161,11 @@ if files('scan-*.log'):
                 int(part, 16) for part in rdma.groups()]
         if [x['pipe'] for x in details] == [0, 1]:
             report['display_path_samples'][-1]['counters'] = details
+            if bus:
+                # Underflow bits are sticky: separate coverage from error-free operation.
+                report['display_path_samples'][-1]['sweeping'] = all(
+                    p['maximum'] >= 2300 and p['minimum'] < 200 and
+                    p['output_changes'] >= 50 and not p['invalid'] for p in details)
     report['display_path_samples'].sort(key=lambda sample: sample['uptime_s'])
     if any('rdma_policy_diff' in x for x in report['display_path_samples']):
         report['rdma_policy_samples'] = sum(
@@ -184,9 +189,44 @@ if files('scan-*.log'):
     if files('scan-series.txt'):
         series = files('scan-series.txt')[0].split('sample up=')[1:]
         if any('chopin bus initial=' in row for row in series):
-            report['boot_bus_trace'] = [
-                dict(uptime_s=float(row.split()[0]), **snap)
-                for row in series for snap in read_bus(row)]
+            trace = []
+            for row in series:
+                # dmesg tail may retain an earlier pair if rate limited.
+                # Match bus, stream and OVL measurements within a single read.
+                times = re.findall(r'\[\s*(\d+\.\d+)\] chopin (?:fetch pipe=|bus initial=0 |'
+                                   r'stream initial=0 |pipe=)', row)
+                if len(times) != 6 or max(map(float, times))-min(map(float, times)) >= .05:
+                    continue
+                for snap in read_bus(row):
+                    paths = read_pipes(row)
+                    if [p['pipe'] for p in paths] != [0, 1]:
+                        continue
+                    trace.append(dict(uptime_s=float(row.split()[0]), **snap,
+                        maximum_lines=[p['maximum'] for p in paths],
+                        sweeping=all(p['maximum'] >= 2300 and p['minimum'] < 200 and
+                                     p['output_changes'] >= 50 and not p['invalid'] for p in paths)))
+            report['boot_bus_trace'] = trace
+            if trace:
+                stalled = [x for x in trace if x['dsi_buffer_underrun'] and
+                           x['dsi_input_unfinished'] and max(x['maximum_lines']) <= 64 and
+                           all(p['valid'] >= 90 and p['ready'] <= 5 for p in x['ports'])]
+                report['first_downstream_stall_s'] = stalled[0]['uptime_s'] if stalled else None
+                report['downstream_stalls_observed'] = len(stalled)
+                late = [s for s in report['display_path_samples'] if s['uptime_s'] > 85]
+                report['sweeps_after_boot'] = sum(s.get('sweeping', False) for s in late)
+                report['sweep_checks_after_boot'] = len(late)
+                if log := files('video-check.log'):
+                    check(log[0].count('chopin video check begin') == 1 and
+                          log[0].count('chopin video check done') == 1, 'video work incomplete')
+                    m = re.findall(r'\[\s*(\d+\.\d+)\] chopin video retry idle=(\d) active=(\d)', log[0])
+                    report['video_retry_count'] = len(m)
+                    report['video_restore_error'] = 'video mode restore failed' in log[0]
+                    if m:
+                        (t, idle, active), = m
+                        report.update(retry_time_s=float(t), video_idle=idle=='1',
+                                      video_active=active=='1',
+                                      sweeps_after_retry=sum(x['sweeping'] for x in trace
+                                                             if x['uptime_s'] > float(t)))
         if any('camera state=' in row for row in series):
             report['boot_camera_stopped_samples'] = sum(
                 'camera state=stopped' in row.splitlines() for row in series)
@@ -299,7 +339,12 @@ if files('pm-return.log'):
         expected = {s['Name']: s['HotThreshold'] for s in hal_config(late_warnings=True)['Sensors']}
         expected['battery'] = ['NaN']*3 + [50, 55, 59, 60]
         times = []
+        starting = []
         for trace in traces:
+            if ('HAL Ready: false' in trace and not trace.splitlines()[2]
+                    and 'TemperatureThreshold' not in trace):
+                starting.append(float(trace.split()[0]))
+                continue
             pairs = re.findall(r'TemperatureThreshold\{mType=-?\d+, mName=([\w-]+), '
                                r'mHotThrottlingThresholds=\[([^]]+)\]', trace)
             values = {key: [float(v) if v != 'NaN' else v for v in val.split(', ')]
@@ -307,6 +352,9 @@ if files('pm-return.log'):
             check(len(pairs) == 18 and values == expected and 'IsStatusOverride: false' in trace,
                   'late LVTS warning profile not verified')
             times.append(float(trace.split()[0]))
+        check(times and (not starting or max(starting) < min(times)), 'thermal service not ready')
+        if starting:
+            report['thermal_hal_starting_s'] = sorted(starting)
         report.update(thermal_hal_sample_s=sorted(times), lvts_thresholds_verified=17,
                       lvts_hot_C=expected['lvts-big0'][1:], battery_hot_C=expected['battery'][3:])
         if burst := files('burst.log'):
