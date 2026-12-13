@@ -14,6 +14,10 @@
 
 `tools/softpipe.sh` 使用 Android 构建树中的 Mesa 提交 875160ed32cc5bc32777fa04870a0a57ed38c987、NDK r27、Meson、Mako、Ninja 和 patchelf。仅为 arm64 的 gralloc.default 线性缓冲区实验准备，未启用 LLVM。需要先设置 ROM 指向已编译的 PixelOS 源码树，NDK 指向工具链根目录。该脚本的参数为独立的输出目录。
 
+[第 30 次试验](results/30-graphics.json) 增加了 Softpipe 的线性文件映射支持。Android 报告了 HWC display 0，SurfaceFlinger 仍在创建纹理时退出。回到 4.14.357 后使用同一套 Mesa 库做对照。独立进程中的 384 × 384 和 1080 × 2400 线性缓冲区通过渲染、逐像素比对及行尾填充检查。联发科分配的硬件缓冲区导入失败。两套分配器的布局有区别，尚未确认 6.18 的失败原因。
+
+在匹配的 Android 源码根目录，以和 legacy-ui.py 相同的命令清单运行 `python3 /path/to/tools/egl-test.py /path/to/libui.commands /path/to/softpipe/egl`。将生成的 egl-import 与该目录下的 Mesa 动态库、匹配的 libdrm.so 放在手机独立测试目录，仅对该进程设置 LD_LIBRARY_PATH 指向此目录。参数 `--linear` 和 `--padded` 使用专用 memfd，省略参数则走系统 AHardwareBuffer 分配器。测试不改系统图形服务。
+
 [并发实测](results/22-chopin-concurrent.json) 在同一次 6.18.67 启动中运行了 DroidVM Alpine-KVM 和 DroidSpaces alpine-ds。DroidVM 运行原应用的守护进程及 crosvm，控制台客户端只改了隔离运行目录，测试盘是原 qcow2 的副本。记录到 /dev/kvm、VM 和两个独立 vCPU 的文件描述符。DroidSpaces 7.4.0 检查 35/35。两边的文件校验和 Python 运算均通过，执行前后确认同时运行，随后分别关机和停止。该轮运行试验内核。未从应用图形界面启动，未验证交互式 Root 授权。
 
 控制台测试依赖原有的已授权调试环境、已安装的管理器以及应用数据。设备原先即允许 ADB 以 UID 0 运行，su 命令的成功不单独证明普通应用可获授权。tools/android-proof.py 读取独立测试目录、实际打包的 boot.img 和 Image，校验内核载荷并输出允许公开的结果。工具不上传文件。

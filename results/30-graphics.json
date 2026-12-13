@@ -1,0 +1,23 @@
+{
+  "trial": 30,
+  "android_kernel": "6.18.67-android17-6-maybe-dirty-4k",
+  "boot_sha256": "07aba5a0ed269a4c72a7b64cddaafc15e3a15b7ed0152832613275a83e05cd64",
+  "graphics_erofs_sha256": "6c599803bb322566487d20b93b12c6640412af904984cca67186d95960fcec03",
+  "libgallium_dri_sha256": "c4bb1bf90f3e073e7eb907fbca278a7b6cbb6a89d0979b9bcb2fb09addfbd338",
+  "selinux": "Enforcing",
+  "hwc_display_0_reported": true,
+  "stable_surfaceflinger": false,
+  "surfaceflinger_abort": "Failed to create a valid texture (384x384 RGBA_8888)",
+  "boot_completed_observed": false,
+  "thermal_hal_restarting": true,
+  "camera_allocator_abort": true,
+  "restored_boot_a_and_b_match": true,
+  "separate_control_tests": {
+    "kernel": "4.14.357",
+    "renderer": "softpipe",
+    "same_mesa_libraries": true,
+    "linear_memfd_384x384_pixel_check": true,
+    "linear_memfd_1080x2400_stride1088_pixel_and_padding_check": true,
+    "vendor_ahb_384x384_import": false
+  }
+}

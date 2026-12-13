@@ -35,7 +35,7 @@ python3 -c 'import mako,packaging'
 mesa=875160ed32cc5bc32777fa04870a0a57ed38c987
 patchfile=$(realpath "$(dirname "$0")/../patches/mesa-softpipe.patch")
 mkdir -p "$dest/source"
-git -C "$ROM/external/mesa3d" archive "$mesa" | tar -x -C "$dest/source"
+git -C "$ROM/external/mesa3d" archive "$mesa" | tar -xm -C "$dest/source"
 patch --no-backup-if-mismatch -d "$dest/source" -p1 <"$patchfile"
 grep -q "^python_exec_list = \['python3'\]" "$dest/source/meson.build" || sed -i -e "/^python_exec_list = /,/^ .*'python'\]/c\python_exec_list = ['python3']" "$dest/source/meson.build"
 cat >"$dest/pc/zlib.pc" <<PC
