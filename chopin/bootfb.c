@@ -134,7 +134,8 @@ static ssize_t chopin_measure(char *buf, bool adopt)
 {
 	static const phys_addr_t base[] = {
 		0x10006000, 0x10001000, 0x10005000, 0x14116000, 0x1400e000,
-		0x14000000, 0x14003000, 0x14100000, 0x14103000,\n		0x14001000, 0x14101000,
+		0x14000000, 0x14003000, 0x14100000, 0x14103000,
+		0x14001000, 0x14101000,
 	};
 	void __iomem *regs[ARRAY_SIZE(base)] = {};
 	struct chopin_path p[2] = {};
@@ -212,7 +213,28 @@ static ssize_t chopin_measure(char *buf, bool adopt)
 		}
 		done++;
 	}
+	/* Same mask as Xiaomi mtk_dsi_enable. Only adopt a live sync-pulse
+	 * stream. Keep LK's PHY, DSC, reset, video and layer configuration.
+	 */
+	if (adopt && done == 100 && pins == 3 && gates == 15 && !dsi &&
+	    mode == 1 && height == LK_HEIGHT && wc && wc <= 3240 &&
+	    p[0].changes > 10 && p[1].changes > 10 && p[0].wraps && p[1].wraps &&
+	    chopin_disp_on(regs[0]) && !chopin_disp_isolated(regs[1])) {
+		u32 ctrl = readl(regs[4] + 0x10);
+
+		if (!(ctrl & (BIT(0) | BIT(1) | BIT(2)))) {
+			writel(ctrl | BIT(1), regs[4] + 0x10);
+			pr_info("chopin DSI enable readback=%d\n",
+				!!(readl(regs[4] + 0x10) & BIT(1)));
+		}
+	}
 report:
+	pr_info_ratelimited("chopin stream initial=%u start=%u busy=%u hs=%u wc=%u states=%x video=%u\n",
+			    adopt, start, busy, hs, wc, states, video);
+	if (!buf) {
+		ret = 0;
+		goto out;
+	}
 	ret = sysfs_emit(buf, "power=%u isolated=%u pins=%u gates=%u dsi=%u mode=%u height=%u samples=%u left=%u,%u,%u,%u,%u right=%u,%u,%u,%u,%u\n",
 			 power, isolated, pins, gates, dsi, mode, height, done,
 			 p[0].enabled, p[0].source, p[0].pitch, p[0].changes, p[0].wraps,
@@ -233,6 +255,8 @@ static struct kobj_attribute chopin_scan = __ATTR(chopin_scanout, 0400, scanout_
 
 static int __init chopin_scan_init(void)
 {
+	const char *args;
+
 	if (!scanout_ready || !of_property_read_bool(of_root, "xiaomi,chopin-scanout-check"))
 		return 0;
 	if (of_property_read_bool(of_root, "xiaomi,chopin-adopt-dsi") &&
