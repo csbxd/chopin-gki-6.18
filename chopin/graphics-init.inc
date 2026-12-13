@@ -48,6 +48,15 @@
                     nullptr, MS_BIND, nullptr) == 0);
         LOG(INFO) << "chopin: LVTS trial config mounted";
     }
+    const char* charge_rc = "/vendor/etc/init/vendor.lineage.health-service.default.rc";
+    const char* charge_xml = "/vendor/etc/vintf/manifest/vendor.lineage.health-service.default.xml";
+    if (access((std::string(graphic_path) + charge_rc).c_str(), F_OK) == 0) {
+        for (const char* target : {charge_rc, charge_xml}) {
+            auto src = std::string(graphic_path) + target;
+            CHECK(mount(src.c_str(), target, nullptr, MS_BIND, nullptr) == 0);
+        }
+        LOG(INFO) << "chopin: no downstream charging extension";
+    }
     const char* ui = "/system/lib64/libui.so";
     CHECK(mount((std::string(graphic_path) + ui).c_str(), ui, nullptr, MS_BIND, nullptr) == 0);
     LOG(INFO) << "chopin: graphics test mounted";

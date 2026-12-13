@@ -71,6 +71,27 @@ if "--lvts" in sys.argv[4:]:
         raise SystemExit("Missing MediaTek thermal HAL configuration")
     config.write_text(json.dumps(hal_config(), indent=2) + "\n")
     config.chmod(0o644)
+if "--no-lineage-charge" in sys.argv[4:]:
+    # The default extension blocks before registration if the downstream
+    # charging switch does not exist. Advertise only the standard Health HAL.
+    import xml.etree.ElementTree as ET
+    base = "vendor.lineage.health-service.default"
+    rc = Path("etc/init") / (base + ".rc")
+    manifest = Path("etc/vintf/manifest") / (base + ".xml")
+    tree = ET.parse(vendor / manifest)
+    hal, = tree.findall("hal")
+    if (hal.findtext("name") != "vendor.lineage.health" or
+        set(x.text for x in hal.findall("fqname")) !=
+        {"IChargingControl/default", "IFastCharge/default"} or
+        (vendor/rc).read_text().count("service vendor.lineage_health ") != 1):
+        raise SystemExit("unexpected Lineage charging extension")
+    tree.getroot().remove(hal)
+    (root / manifest).parent.mkdir(mode=0o755, exist_ok=True)
+    (root / manifest).parent.chmod(0o755)
+    tree.write(root / manifest)
+    (root / rc).write_text("# No downstream charging extension in this kernel profile.\n")
+    for file in (root / manifest, root / rc):
+        file.chmod(0o644)
 # Use only the existing Android file contexts for Mesa.
 contexts = dest/"file_contexts"
 contexts.write_text(Path("out/soong/.intermediates/system/sepolicy/file_contexts.concat.tmp/android_common/gen/file_contexts.concat.tmp").read_text())
