@@ -14,6 +14,8 @@ def stage_board(common):
     touch = common / 'drivers/input/touchscreen/chopin-touch.c'
     touch_make = touch.parent / 'Makefile'
     touch_created = False
+    frame = touch.parent / 'chopin-touch-frame.h'
+    frame_created = False
     battery_make = battery.parent / "Makefile"
     driver = clocks / 'clk-chopin.c'
     debug = common / 'drivers/interconnect/debugfs-client.c'
@@ -40,6 +42,9 @@ def stage_board(common):
         with touch.open('xb') as target:
             touch_created = True
             target.write((source.parent / touch.name).read_bytes())
+        with frame.open('xb') as target:
+            frame_created = True
+            target.write((source.parent / frame.name).read_bytes())
         with touch_make.open('a') as target:
             print("\nobj-$(CONFIG_COMMON_CLK_CHOPIN) += chopin-touch.o", file=target)
         with battery.open('xb') as target:
@@ -81,6 +86,8 @@ config COMMON_CLK_CHOPIN
         for f, data in pristine.items():
             f.write_bytes(data)
         driver.unlink()
+        if frame_created:
+            frame.unlink()
         if touch_created:
             touch.unlink()
         if usb_created:

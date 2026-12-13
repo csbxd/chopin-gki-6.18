@@ -7,14 +7,22 @@
 	chopin_ts_bus: chopin-ts-bus {
 		pins {
 			pinmux = <0xa802 0xa902 0xaa02 0xab02>;
+			input-enable;
 		};
 	};
 };
 
 &spi0 {
+	#address-cells = <1>;
+	#size-cells = <0>;
 	xiaomi,chopin-touch-spi;
 	clocks = <&infracfg_ao 7>;
 	clock-names = "spi-clk";
 	pinctrl-names = "default";
 	pinctrl-0 = <&chopin_ts_bus>;
+	ts_novatek@0 {
+		reg = <0>;
+		interrupt-parent = <&pio>;
+		interrupts = <19 1 19 0>;
+	};
 };

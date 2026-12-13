@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// NT36672C SPI diagnostics for the CSOT K10A panel. Only change the page latch.
+// NT36672C SPI for CSOT K10A. Protocol from Novatek's GPL nt36xxx driver
+// (Xiaomi MT6893, drivers/input/touchscreen/NVT36672c). No flash operations.
+#include <crypto/sha2.h>
+#include <linux/firmware.h>
+#include <linux/input/mt.h>
+#include <linux/interrupt.h>
+#include "chopin-touch-frame.h"
 #include <linux/delay.h>
 #include <linux/module.h>
 #include <linux/of.h>
@@ -7,7 +13,8 @@
 
 struct chopin_touch {
 	struct spi_device *spi;
-	u8 tx[68] __aligned(4);
+	struct input_dev *input;
+	u8 tx[132] __aligned(4);
 	u8 rx[68] __aligned(4);
 };
 
@@ -26,7 +33,7 @@ static int nvt_read(struct chopin_touch *ts, u32 addr, u8 *out, size_t len)
 	};
 	int ret;
 
-	if (!len || len > sizeof(ts->tx) - 2)
+	if (!len || len > sizeof(ts->rx) - 2)
 		return -EINVAL;
 	ret = nvt_page(ts, addr);
 	if (ret)
@@ -39,31 +46,244 @@ static int nvt_read(struct chopin_touch *ts, u32 addr, u8 *out, size_t len)
 	return ret;
 }
 
-static int chopin_ts_probe(struct spi_device *spi)
+#define NVT_FW "novatek_nt36672c_k10a_fw02.bin"
+#define NVT_EVENT 0x22d00
+
+static int nvt_write(struct chopin_touch *ts, u32 addr, const u8 *data, size_t len)
 {
-	struct device *dev = &spi->dev;
-	struct chopin_touch *ts;
-	u8 id[6], state, info[8];
+	int ret;
+
+	if (!len || len > sizeof(ts->tx) - 1)
+		return -EINVAL;
+	ret = nvt_page(ts, addr);
+	if (ret)
+		return ret;
+	ts->tx[0] = 0x80 | (addr & 0x7f);
+	memcpy(ts->tx + 1, data, len);
+	return spi_write(ts->spi, ts->tx, len + 1);
+}
+
+static int nvt_set(struct chopin_touch *ts, u32 addr, u8 value)
+{
+	return nvt_write(ts, addr, &value, 1);
+}
+
+static int nvt_reset(struct chopin_touch *ts)
+{
+	int ret = nvt_set(ts, 0x3f0fe, 0x69);
+
+	if (ret)
+		return ret;
+	msleep(6);
+	return nvt_set(ts, 0x3f310, 0);
+}
+
+static int nvt_identify(struct chopin_touch *ts)
+{
+	struct device *dev = &ts->spi->dev;
+	u8 id[6];
 	int ret, i;
 
-	if (!of_property_read_bool(spi->controller->dev.of_node, "xiaomi,chopin-touch-spi"))
-		return -ENODEV;
+	ret = nvt_set(ts, 0x7fff80, 0x5a);
+	if (ret)
+		return ret;
+	msleep(12);
+	for (i = 0; i < 3; i++) {
+		ret = nvt_reset(ts);
+		if (!ret)
+			ret = nvt_read(ts, 0x3f004, id, sizeof(id));
+		if (ret)
+			return ret;
+		dev_info(dev, "chopin-ts trim=%02x:%02x%02x%02x\n",
+			 id[0], id[3], id[4], id[5]);
+		if ((id[0] == 0x0c || id[0] == 0x0d || id[0] == 0x0e || id[0] == 0x20) &&
+		    id[3] == 0x72 && id[4] == 0x66 && id[5] == 0x03)
+			return 0;
+		msleep(30);
+	}
+	return -ENODEV;
+}
+
+/* Only the five nonempty sections of the pinned FW02. Reject other layouts
+ * by digest first. No external address, size or transfer command interface.
+ */
+static const struct nvt_region {
+	u32 src, dst, bytes;
+} regions[] = {
+	{ 0x00100, 0x00000, 0x124ec }, /* ILM */
+	{ 0x180d0, 0x27110, 0x044f8 }, /* DLM */
+	{ 0x00000, 0x27010, 0x00100 }, /* header */
+	{ 0x125ec, 0x124ec, 0x00ade },
+	{ 0x130ca, 0x20000, 0x008e6 },
+};
+
+static int nvt_sram(struct chopin_touch *ts, const struct firmware *fw)
+{
+	int i, ret;
+	u8 check[8];
+
+	for (i = 0; i < ARRAY_SIZE(regions); i++) {
+		const struct nvt_region *r = &regions[i];
+		u32 off = 0;
+
+		if (r->src + r->bytes > fw->size || r->dst + r->bytes > 0x2c000)
+			return -EINVAL;
+		while (off < r->bytes) {
+			u32 addr = r->dst + off;
+			u32 n = min(128U - (addr & 127), r->bytes - off);
+
+			ret = nvt_write(ts, addr, fw->data + r->src + off, n);
+			if (ret)
+				return ret;
+			off += n;
+		}
+		ret = nvt_read(ts, r->dst, check, sizeof(check));
+		if (ret || memcmp(check, fw->data + r->src, sizeof(check)))
+			return ret ?: -EBADMSG;
+	}
+	return 0;
+}
+
+static int nvt_start(struct chopin_touch *ts, const struct firmware *fw)
+{
+	u8 value, info[8];
+	int i, ret;
+
+	ret = nvt_reset(ts);
+	if (!ret)
+		ret = nvt_sram(ts, fw);
+	if (ret)
+		return ret;
+	/* Hardware CRC v2 uses little endian address and length minus one. */
+	for (i = 0; i < 2; i++) {
+		const u8 *h = fw->data + 12 * i;
+
+		ret = nvt_write(ts, 0x3f128 + 4 * i, h + 4, 3);
+		if (!ret)
+			ret = nvt_write(ts, i ? 0x3f130 : 0x3f118, h + 8, 3);
+		if (!ret)
+			ret = nvt_write(ts, 0x3f100 + 4 * i, fw->data + 24 + i * 4, 4);
+		if (ret)
+			return ret;
+	}
+	ret = nvt_read(ts, 0x3f30e, &value, 1);
+	if (!ret)
+		ret = nvt_set(ts, 0x3f30e, value | BIT(7));
+	if (!ret)
+		ret = nvt_set(ts, NVT_EVENT + 0x60, 0);
+	if (!ret)
+		ret = nvt_set(ts, NVT_EVENT + 0x50, 0xae);
+	if (!ret)
+		ret = nvt_set(ts, 0x3f10d, 1);
+	if (ret)
+		return ret;
+	for (i = 0; i < 60; i++) {
+		msleep(10);
+		ret = nvt_read(ts, NVT_EVENT + 0x60, &value, 1);
+		if (ret)
+			return ret;
+		if (value >= 0xa2 && value <= 0xaf)
+			break;
+	}
+	if (i == 60)
+		return -ETIMEDOUT;
+	ret = nvt_read(ts, NVT_EVENT + 0x78, info, sizeof(info));
+	if (ret)
+		return ret;
+	dev_info(&ts->spi->dev, "chopin-ts state=%02x fw=%02x/%02x grid=%ux%u\n",
+		 value, info[0], info[1], info[2], info[3]);
+	return info[0] == 11 && info[1] == 244 && info[2] == 16 && info[3] == 36 ?
+	       0 : -EBADMSG;
+}
+
+static irqreturn_t nvt_irq(int irq, void *data)
+{
+	struct chopin_touch *ts = data;
+	struct input_dev *input = ts->input;
+	struct nvt_slot slots[NVT_SLOTS];
+	u8 frame[NVT_BYTES];
+	int i, active;
+
+	if (nvt_read(ts, NVT_EVENT, frame, sizeof(frame)))
+		return IRQ_HANDLED;
+	active = nvt_decode(frame, slots);
+	if (active < 0)
+		return IRQ_HANDLED;
+	for (i = 0; i < NVT_SLOTS; i++) {
+		if (!(active & BIT(i)))
+			continue;
+		input_mt_slot(input, i);
+		input_mt_report_slot_state(input, MT_TOOL_FINGER, true);
+		input_report_abs(input, ABS_MT_POSITION_X, slots[i].x);
+		input_report_abs(input, ABS_MT_POSITION_Y, slots[i].y);
+		input_report_abs(input, ABS_MT_TOUCH_MAJOR, slots[i].width);
+		input_report_abs(input, ABS_MT_PRESSURE, slots[i].pressure);
+	}
+	input_mt_sync_frame(input);
+	input_sync(input);
+	return IRQ_HANDLED;
+}
+
+static int chopin_ts_probe(struct spi_device *spi)
+{
+	static const u8 hash[SHA256_DIGEST_SIZE] = {
+		0x11, 0x04, 0x54, 0xa1, 0xba, 0xdf, 0xb7, 0xac,
+		0x2e, 0x43, 0x45, 0x94, 0x46, 0x5f, 0xdb, 0xc8,
+		0x03, 0x42, 0x20, 0x0e, 0x59, 0x58, 0x0a, 0xab,
+		0xf2, 0xfb, 0x4f, 0xaa, 0xcf, 0x2b, 0xfd, 0xff,
+	};
+	struct device *dev = &spi->dev;
+	const struct firmware *fw;
+	struct chopin_touch *ts;
+	struct input_dev *input;
+	u8 digest[SHA256_DIGEST_SIZE];
+	const char *args;
+	int ret;
+
+	if (!of_property_read_bool(spi->controller->dev.of_node, "xiaomi,chopin-touch-spi") ||
+	    of_property_read_string(of_chosen, "bootargs", &args) ||
+	    !strstr(args, "panel_name=dsi_k10a_42_02_0b_dsc_vdo") ||
+	    !strstr(args, "mtk_drm.panel_opt=0x53,0x42,") || spi->irq <= 0)
+		return dev_err_probe(dev, -ENODEV, "chopin-ts panel or IRQ mismatch\n");
 	ts = devm_kzalloc(dev, sizeof(*ts), GFP_KERNEL);
 	if (!ts)
 		return -ENOMEM;
 	ts->spi = spi;
-	for (i = 0; i < 3; i++) {
-		msleep(40);
-		ret = nvt_read(ts, 0x3f004, id, sizeof(id));
-		if (!ret)
-			ret = nvt_read(ts, 0x22d60, &state, 1);
-		if (!ret)
-			ret = nvt_read(ts, 0x22d78, info, sizeof(info));
-		if (ret)
-			return dev_err_probe(dev, ret, "chopin-ts SPI read failed\n");
-		dev_info(dev, "chopin-ts trim=%02x:%02x%02x%02x state=%02x fw=%02x/%02x grid=%ux%u\n",
-			 id[0], id[3], id[4], id[5], state, info[0], info[1], info[2], info[3]);
+	ret = request_firmware_direct(&fw, NVT_FW, dev);
+	if (ret)
+		return dev_err_probe(dev, ret, "chopin-ts missing private ramdisk firmware\n");
+	sha256(fw->data, fw->size, digest);
+	if (fw->size != 139264 || memcmp(hash, digest, sizeof(hash))) {
+		release_firmware(fw);
+		return dev_err_probe(dev, -EBADMSG, "chopin-ts unexpected firmware\n");
 	}
+	ret = nvt_identify(ts);
+	if (!ret)
+		ret = nvt_start(ts, fw);
+	release_firmware(fw);
+	if (ret)
+		return dev_err_probe(dev, ret, "chopin-ts initialization failed\n");
+	input = devm_input_allocate_device(dev);
+	if (!input)
+		return -ENOMEM;
+	ts->input = input;
+	input->name = "NVTCapacitiveTouchScreen";
+	input->id.bustype = BUS_SPI;
+	input_set_abs_params(input, ABS_MT_POSITION_X, 0, 1079, 0, 0);
+	input_set_abs_params(input, ABS_MT_POSITION_Y, 0, 2399, 0, 0);
+	input_set_abs_params(input, ABS_MT_PRESSURE, 0, 1000, 0, 0);
+	input_set_abs_params(input, ABS_MT_TOUCH_MAJOR, 0, 255, 0, 0);
+	ret = input_mt_init_slots(input, NVT_SLOTS, INPUT_MT_DIRECT | INPUT_MT_DROP_UNUSED);
+	if (ret)
+		return ret;
+	ret = input_register_device(input);
+	if (ret)
+		return ret;
+	ret = devm_request_threaded_irq(dev, spi->irq, NULL, nvt_irq,
+					IRQF_ONESHOT | IRQF_TRIGGER_RISING, "chopin-ts", ts);
+	if (ret)
+		return dev_err_probe(dev, ret, "chopin-ts cannot request interrupt\n");
+	dev_info(dev, "chopin-ts ready slots=10 irq=%d\n", spi->irq);
 	return 0;
 }
 
