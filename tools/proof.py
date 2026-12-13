@@ -140,6 +140,15 @@ if 'chopin battery ' in text:
             for x in samples)
         report['gauge_samples'] = [{k: v for k, v in x.items() if k != 'cycle_count'}
                                    for x in samples]
+if 'chopin-ts ' in text:
+    ids = re.findall(r'chopin-ts trim=([0-9a-f]{2}:[0-9a-f]{6})', text)
+    report['touch_spi_attempts'] = len(ids)
+    report['touch_spi_all_high'] = bool(ids) and set(ids) == {'ff:ffffff'}
+    report['touch_chip_match'] = any(re.fullmatch(r'(0c|0d|0e|20):726603', x) for x in ids)
+    report['touch_firmware'] = bool(re.search(
+        r'chopin-ts state=a[2-9a-f] fw=0b/f4 grid=16x36\b', text))
+    report['touch_input_ready'] = (report['touch_chip_match'] and report['touch_firmware'] and
+                                   'chopin-ts ready slots=10 irq=' in text)
 if 'chopin thermal ' in text:
     from chopin_thermal import DOMAINS
     names = sorted('lvts-' + n for _, _, sensors in DOMAINS.values() for n in sensors)

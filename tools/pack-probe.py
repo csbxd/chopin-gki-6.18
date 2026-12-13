@@ -69,7 +69,9 @@ def main():
         require(a.usb_detect and a.io, "touch requires the supervised USB profile")
         require(b"xiaomi,chopin-touch-spi" in raw and b"chopin-ts trim=" in raw,
                 "missing SPI0 or Novatek support")
-        require("panel_name=dsi_k10a_42_02_0b_dsc_vdo" in get(live, "/chosen", "bootargs").split(),
+        args = get(live, "/chosen", "bootargs").split()
+        require("panel_name=dsi_k10a_42_02_0b_dsc_vdo" in args and
+                any(x.startswith("mtk_drm.panel_opt=0x53,0x42,") for x in args),
                 "panel does not match CSOT K10A")
     if a.usb_detect:
         require(a.gauge and a.io, "USB detection requires the supervised sink and battery profile")
@@ -143,6 +145,13 @@ def main():
                 "LK did not report the expected ramdisk window")
         limit = 32 * 1024 * 1024
     require(0 < a.ramdisk.stat().st_size < limit, "oversized diagnostic")
+    if a.touch:
+        fw = subprocess.check_output(
+            ["cpio", "--quiet", "-i", "--to-stdout", "lib/firmware/novatek_nt36672c_k10a_fw02.bin"],
+            input=gzip.decompress(a.ramdisk.read_bytes()))
+        require(hashlib.sha256(fw).hexdigest() ==
+                "110454a1badfb7ac2e434594465fdbc80342200e59580aabf2fb4faacf2bfdff",
+                "missing or mismatched private touch firmware")
     with tempfile.TemporaryDirectory(dir=a.dir) as td:
         template = Path(td) / "boot.img"
         template.symlink_to((phone / f"boot_{a.slot}.img").resolve())
@@ -244,6 +253,9 @@ def main():
                         get(tree, cfg, "novatek,tp-vendor", "x") == "53" and
                         get(tree, cfg, "novatek,fw-name") == "novatek_nt36672c_k10a_fw02.bin",
                         "CSOT firmware mapping")
+            require(get(merged, ts, "interrupt-parent", "x") ==
+                    get(merged, "/pinctrl", "phandle", "x") and
+                    get(merged, ts, "interrupts", "x") == "13 1 13 0", "touch IRQ mismatch")
             infra = get(merged, "/__symbols__", "infracfg_ao")
             require(get(merged, spi, "clocks", "x") == get(merged, infra, "phandle", "x") + " 7"
                     and get(merged, spi, "clock-names") == "spi-clk", "SPI0 clock lost")
