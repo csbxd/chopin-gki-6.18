@@ -19,6 +19,95 @@ static DEFINE_MUTEX(chopin_rpmb_lock);
 static struct ufs_hba *chopin_host;
 static u8 chopin_rpmb_limit;
 
+/* Public read-only device metadata consumed by the vendor storage service. */
+static const struct class chopin_boot_class = { .name = "BOOT" };
+static const struct class chopin_geometry_class = { .name = "rpmb_dummy" };
+static struct device *chopin_bootdev, *chopin_geometry;
+static u32 chopin_type, chopin_mode;
+
+static ssize_t boot_type_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	pr_info_once("chopin: boot type queried\n");
+	return sysfs_emit(buf, "%u\n", chopin_type);
+}
+static DEVICE_ATTR_RO(boot_type);
+
+static ssize_t boot_mode_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%u\n", chopin_mode);
+}
+static DEVICE_ATTR_RO(boot_mode);
+
+static ssize_t reliable_wr_cnt_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	pr_info_once("chopin: UFS transfer limit queried\n");
+	return sysfs_emit(buf, "%u\n", READ_ONCE(chopin_rpmb_limit));
+}
+static DEVICE_ATTR_RO(reliable_wr_cnt);
+
+static struct attribute *chopin_boot_attrs[] = {
+	&dev_attr_boot_type.attr,
+	&dev_attr_boot_mode.attr,
+	NULL
+};
+static const struct attribute_group chopin_boot_group = {
+	.name = "boot",
+	.attrs = chopin_boot_attrs,
+};
+static const struct attribute_group *chopin_boot_groups[] = {
+	&chopin_boot_group, NULL
+};
+
+static struct attribute *chopin_geometry_attrs[] = {
+	&dev_attr_reliable_wr_cnt.attr, NULL
+};
+ATTRIBUTE_GROUPS(chopin_geometry);
+
+static int chopin_register_metadata(struct device *parent)
+{
+	const void *tag;
+	int len, rc;
+
+	tag = of_get_property(of_chosen, "atag,boot", &len);
+	if (!tag || len < 16 || get_unaligned_le32(tag + 4) != 0x41000802)
+		return -EINVAL;
+	chopin_mode = get_unaligned_le32(tag + 8);
+	chopin_type = get_unaligned_le32(tag + 12);
+	if (chopin_type != 2)
+		return -ENODEV;
+	rc = class_register(&chopin_boot_class);
+	if (rc)
+		return rc;
+	rc = class_register(&chopin_geometry_class);
+	if (rc)
+		goto boot_class;
+	chopin_bootdev = device_create_with_groups(&chopin_boot_class, NULL, 0,
+			NULL, chopin_boot_groups, "BOOT");
+	if (IS_ERR(chopin_bootdev)) {
+		rc = PTR_ERR(chopin_bootdev);
+		goto geometry_class;
+	}
+	chopin_geometry = device_create_with_groups(&chopin_geometry_class, parent, 0,
+			NULL, chopin_geometry_groups, "rpmb_dummy0");
+	if (!IS_ERR(chopin_geometry))
+		return 0;
+	rc = PTR_ERR(chopin_geometry);
+	device_unregister(chopin_bootdev);
+geometry_class:
+	class_unregister(&chopin_geometry_class);
+boot_class:
+	class_unregister(&chopin_boot_class);
+	return rc;
+}
+
+static void chopin_unregister_metadata(void)
+{
+	device_unregister(chopin_geometry);
+	device_unregister(chopin_bootdev);
+	class_unregister(&chopin_geometry_class);
+	class_unregister(&chopin_boot_class);
+}
+
 static bool chopin_is_supplicant(void)
 {
 	struct file *exe;
@@ -82,6 +171,7 @@ static long chopin_rpmb_ioctl(struct file *file, unsigned int cmd, unsigned long
 		pr_warn_ratelimited("chopin: RPMB client rejected\n");
 		return -EACCES;
 	}
+	pr_info_ratelimited("chopin: MiTEE request class=%u\n", cmd);
 	if (cmd == CHOPIN_RPMB_LIMIT)
 		return put_user((u32)READ_ONCE(chopin_rpmb_limit), (u32 __user *)ptr);
 	if (cmd != CHOPIN_RPMB_COUNTER && cmd != CHOPIN_RPMB_READ) {
@@ -147,6 +237,7 @@ static void chopin_rpmb_unregister(struct ufs_hba *hba)
 	if (chopin_host == hba) {
 		chopin_host = NULL;
 		misc_deregister(&chopin_rpmb);
+		chopin_unregister_metadata();
 	}
 	mutex_unlock(&chopin_rpmb_lock);
 }
@@ -167,11 +258,18 @@ static void chopin_rpmb_register(struct ufs_hba *hba)
 	if (!chopin_host) {
 		chopin_rpmb.parent = hba->dev;
 		WRITE_ONCE(chopin_rpmb_limit, limit);
+		rc = chopin_register_metadata(hba->dev);
+		if (rc) {
+			dev_warn(hba->dev, "chopin: boot metadata unavailable %d\n", rc);
+			mutex_unlock(&chopin_rpmb_lock);
+			return;
+		}
 		rc = misc_register(&chopin_rpmb);
 		if (!rc) {
 			chopin_host = hba;
 			dev_info(hba->dev, "chopin: MiTEE read transport ready\n");
 		} else {
+			chopin_unregister_metadata();
 			dev_err(hba->dev, "chopin: RPMB registration error %d\n", rc);
 		}
 	}
