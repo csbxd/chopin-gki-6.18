@@ -37,7 +37,7 @@
                              "/etc/init/android.hardware.graphics.allocator@4.0-service-mediatek.rc",
                              "/bin/hw/android.hardware.graphics.composer@2.3-service",
                              "/bin/hw/android.hardware.graphics.allocator@4.0-service-mediatek",
-                             "/lib64/hw", "/lib64/libui.so"}) {
+                             "/lib64/hw", "/lib64/egl", "/lib64/libui.so"}) {
         auto dest = std::string("/vendor") + sub;
         auto src = std::string(graphic_path) + dest;
         CHECK(mount(src.c_str(), dest.c_str(), nullptr, MS_BIND, nullptr) == 0);

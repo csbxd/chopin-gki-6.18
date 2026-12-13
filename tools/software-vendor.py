@@ -19,7 +19,13 @@ for d in ("bin/hw","etc/init","etc/vintf","lib64/hw"):
 for d in [root,*root.rglob("*")]:
     d.chmod(0o755)
 shutil.copytree(vendor/"lib64/hw",root/"lib64/hw",symlinks=True,dirs_exist_ok=True)
-for lib in (vk,mapper,alloclib):
+egl = root/"lib64/egl"
+egl.mkdir()
+egl.chmod(0o755)
+for name in ("libEGL_mesa.so","libGLESv1_CM_mesa.so","libGLESv2_mesa.so","libgallium_dri.so"):
+    shutil.copyfile(dest.parents[1]/"softpipe/egl"/name,egl/name)
+    (egl/name).chmod(0o644)
+for lib in (mapper,alloclib):
     target=root/"lib64/hw"/lib.name
     if target.is_symlink(): raise ValueError("refusing to overwrite symlink")
     shutil.copyfile(lib,target)
@@ -46,8 +52,9 @@ def edit(name, changes):
     (root/name).chmod(0o644)
 
 edit("build.prop", [
-    ("ro.hardware.egl=meow\n","ro.hardware.egl=angle\nro.hardware.gralloc=default\n"),
-    ("ro.hardware.vulkan=mali\n","ro.hardware.vulkan=pastel\n"),
+    ("ro.hardware.egl=meow\n","ro.hardware.egl=mesa\nro.hardware.gralloc=default\n"),
+    ("ro.hardware.vulkan=mali\n",""),
+    ("ro.hwui.use_vulkan=\n","ro.hwui.use_vulkan=false\n"),
 ])
 edit("etc/vintf/manifest.xml", [
     ("@4.0::IMapper/default","@2.0::IMapper/default"),
@@ -56,10 +63,9 @@ edit("etc/vintf/manifest.xml", [
 edit("etc/init/android.hardware.graphics.allocator@4.0-service-mediatek.rc", [
     ("allocator@4.0::IAllocator","allocator@2.0::IAllocator"),
 ])
-# Match the Android vendor file contexts and AOSP's SwiftShader HAL label.
+# Use only the existing Android file contexts for Mesa.
 contexts = dest/"file_contexts"
-contexts.write_text(Path("out/soong/.intermediates/system/sepolicy/file_contexts.concat.tmp/android_common/gen/file_contexts.concat.tmp").read_text() + "\n" +
-    Path("device/google/cuttlefish/shared/swiftshader/sepolicy/file_contexts").read_text())
+contexts.write_text(Path("out/soong/.intermediates/system/sepolicy/file_contexts.concat.tmp/android_common/gen/file_contexts.concat.tmp").read_text())
 subprocess.run(["out/host/linux-x86/bin/mkfs.erofs","--all-root",
     "--file-contexts="+str(contexts),
     "--mount-point=/","-T0",dest/"graphics.erofs",root.parent],check=True)
