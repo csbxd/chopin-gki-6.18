@@ -2,11 +2,15 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <glob.h>
+#include <linux/fs.h>
 #include <sched.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/reboot.h>
 #include <sys/stat.h>
@@ -68,6 +72,11 @@ static void check(const char *name) {
     alarm(8);
     if (!strcmp(name, "namespaces"))
       _exit(namespace_test());
+    if (!strcmp(name, "/ksud")) {
+      setenv("LD_LIBRARY_PATH", "/system/lib64", 1);
+      execl(name, name, "debug", "version", NULL);
+      _exit(127);
+    }
     if (!strcmp(name, "/droidspaces"))
       execl(name, name, "check", "--json", NULL);
     else
@@ -91,6 +100,121 @@ static void check(const char *name) {
          WIFEXITED(status) ? WEXITSTATUS(status) : -1,
          WIFSIGNALED(status) ? WTERMSIG(status) : 0);
 }
+static void storage(void) {
+  if (access("/proc/device-tree/ufshci@11270000", F_OK))
+    return;
+  for (int i = 0; i < 25 && access("/dev/sdc", F_OK); i++)
+    usleep(100000);
+  report("/sys/class/block/sdc/size");
+  int fd = open("/dev/sdc", O_RDONLY | O_CLOEXEC);
+  if (fd < 0) {
+    perror("chopin UFS sdc");
+    return;
+  }
+  int size = 0;
+  char header[8];
+  int ok = !ioctl(fd, BLKSSZGET, &size) && size >= 512 && size <= 65536 &&
+           pread(fd, header, 8, size) == 8 && !memcmp(header, "EFI PART", 8);
+  printf("chopin UFS GPT sector=%d %s\n", size, ok ? "PASS" : "FAIL");
+  close(fd);
+}
+
+static int ds(const char *op) {
+  int out = memfd_create("ds-report", MFD_CLOEXEC), status;
+  if (out < 0)
+    return 1;
+  pid_t p = fork();
+  if (!p) {
+    dup2(out, 1);
+    dup2(out, 2);
+    int input = open("/dev/null", O_RDONLY);
+    if (input >= 0)
+      dup2(input, 0);
+    alarm(10);
+    if (!strcmp(op, "start"))
+      execl("/droidspaces", "droidspaces", "--name=probe", "--rootfs=/alpine",
+            "--memory=64M", "--pids-limit=32", "--net=none", "start", NULL);
+    else if (!strcmp(op, "run"))
+      execl("/droidspaces", "droidspaces", "--name=probe", "run", "/bin/sh",
+            "-c",
+            "test -f /etc/alpine-release && test -d /proc/1 && echo $((6*7)) "
+            ">/tmp/result && read n </tmp/result && test \"$n\" = 42 && echo "
+            "ALPINE_IO_42_PASS",
+            NULL);
+    else
+      execl("/droidspaces", "droidspaces", "--name=probe", op, NULL);
+    _exit(127);
+  }
+  if (p < 0 || waitpid(p, &status, 0) != p) {
+    close(out);
+    return 1;
+  }
+  lseek(out, 0, SEEK_SET);
+  FILE *f = fdopen(out, "r");
+  char line[256];
+  for (int i = 0; i < 20 && fgets(line, sizeof(line), f); i++) {
+    line[strcspn(line, "\r\n")] = 0;
+    printf("chopin ds-%s %s\n", op, line);
+  }
+  fclose(f);
+  printf("chopin ds-%s status=%d\n", op, status);
+  return status;
+}
+
+static int attr(const char *path, const char *val) {
+  int fd = open(path, O_WRONLY | O_CLOEXEC);
+  if (fd < 0) {
+    perror(path);
+    return -1;
+  }
+  int ok = write(fd, val, strlen(val)) == (ssize_t)strlen(val);
+  if (!ok)
+    perror(path);
+  close(fd);
+  return !ok;
+}
+
+// Test CDC ACM enumeration only. No shell, command interpreter or host input.
+static void usb(void) {
+  if (access("/proc/device-tree/mtu3_0@11200000", F_OK))
+    return;
+  glob_t matches;
+  if (glob("/sys/class/udc/*", 0, NULL, &matches)) {
+    puts("chopin USB no UDC registered");
+    return;
+  }
+  const char *dir = matches.gl_pathv[0];
+  const char *name = strrchr(dir, '/') + 1;
+  printf("chopin USB UDC %s\n", name);
+  fs("configfs", "/config");
+  if (mkdir("/config/usb_gadget/probe", 0700) ||
+      chdir("/config/usb_gadget/probe")) {
+    perror("chopin USB configfs");
+    goto out;
+  }
+  if (attr("idVendor", "0x1d6b") || attr("idProduct", "0x0104") ||
+      mkdir("strings/0x409", 0700) ||
+      attr("strings/0x409/product", "chopin ACK diagnostics") ||
+      attr("strings/0x409/manufacturer", "Linux") ||
+      mkdir("configs/c.1", 0700) || mkdir("functions/acm.usb0", 0700) ||
+      symlink("../../functions/acm.usb0", "configs/c.1/acm.usb0") ||
+      attr("UDC", name)) {
+    perror("chopin USB setup");
+    goto out;
+  }
+  char state[256];
+  snprintf(state, sizeof(state), "%s/state", dir);
+  for (int i = 0; i < 6; i++) {
+    usleep(600000);
+    report(state);
+  }
+  attr("UDC", "\n");
+out:
+  globfree(&matches);
+  if (chdir("/"))
+    perror("chdir");
+}
+
 int main(void) {
   if (getpid() != 1)
     return 2;
@@ -135,8 +259,25 @@ int main(void) {
   report("/sys/class/block/sda/size");
   check("/kvm");
   check("namespaces");
+  if (!access("/ksud", X_OK))
+    check("/ksud");
   if (access("/droidspaces", X_OK) == 0)
     check("/droidspaces");
+  if (!access("/alpine/bin/busybox", X_OK)) {
+    setenv("PATH", "/bin:/sbin:/usr/bin:/usr/sbin", 1);
+    mkdir("/var", 0755);
+    mkdir("/var/lib", 0755);
+    mkdir("/etc", 0755);
+    mkdir("/root", 0700);
+    mkdir("/data", 0700);
+    mkdir("/data/local", 0700);
+    if (!ds("start")) {
+      ds("run");
+      ds("stop");
+    }
+  }
+  storage();
+  usb();
   puts("chopin diagnostic complete");
   sleep(1);
   reboot(RB_AUTOBOOT);

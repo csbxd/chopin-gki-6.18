@@ -16,3 +16,11 @@ if [[ ${REQUIRE_DS:-0} == 1 ]]; then
   grep -q 'chopin namespaces exit=0 signal=0' "$log"
   grep -q '"requirements_met":1' "$log"
 fi
+if [[ ${REQUIRE_ALPINE:-0} == 1 ]]; then
+  grep -q 'chopin ds-run ALPINE_IO_42_PASS' "$log"
+  for op in start run stop; do grep -q "chopin ds-$op status=0" "$log"; done
+fi
+if [[ ${REQUIRE_KSU:-0} == 1 ]]; then
+  grep -q 'chopin /ksud Kernel Version: 35308' "$log"
+  grep -q 'chopin /ksud exit=0 signal=0' "$log"
+fi

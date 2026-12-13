@@ -37,6 +37,7 @@ def main():
     p.add_argument("--dir", type=Path, default=Path("local/diagnostic"))
     p.add_argument("--mode", choices=("nvhe", "protected"), default="nvhe")
     p.add_argument("--ramdisk", type=Path, default=Path("local/probe.cpio.gz"))
+    p.add_argument("--io", action="store_true", help="Use the board build with UFS and USB gates")
     a = p.parse_args()
     mk = a.host / "system/tools/mkbootimg"
     avb = (sys.executable, a.host / "external/avb/avbtool.py")
@@ -69,6 +70,14 @@ def main():
             require(int(prop(args, name), 0) == value, "wrong " + name)
         dtb = Path(prop(args, "dtb"))
         require(get(dtb, "/", "compatible") == "mediatek,MT6893", "wrong SoC")
+        if a.io:
+            io = Path(td) / "io.dtbo"
+            merged_io = Path(td) / "io.dtb"
+            run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", io, "chopin/io.dtso")
+            run("fdtoverlay", "-i", dtb, "-o", merged_io, io)
+            run("fdtput", "-d", merged_io, "/mtu3_0@11200000", "extcon")
+            args[args.index("--dtb")+1] = str(merged_io)
+            dtb = merged_io
         # Test the actual overlay from slot B, keeping LK's fixups intact.
         data = (phone / "dtbo_b.img").read_bytes()
         magic, size, hdr, entry, count, off = struct.unpack_from(">6I", data)
@@ -79,6 +88,17 @@ def main():
         overlay.write_bytes(data[start:start+length])
         merged = Path(td) / "merged.dtb"
         run("fdtoverlay", "-i", dtb, "-o", merged, overlay)
+        if a.io:
+            for node, compatible in [
+                ("/ufshci@11270000","mediatek,mt8183-ufshci"),
+                ("/ufs_mphy@11fa0000","mediatek,mt8183-ufsphy"),
+                ("/mtu3_0@11200000","mediatek,mtu3")]:
+                require(get(merged,node,"compatible")==compatible, node)
+                require(get(merged,node,"status")=="okay", node)
+            for dev, phy in [("/ufshci@11270000","/ufs_mphy@11fa0000"),
+                             ("/mtu3_0@11200000","/t-phy@11e40000/usb-phy@0")]:
+                require(get(merged,dev,"phys","x").split()[0] ==
+                        get(merged,phy,"phandle","x"),dev+" PHY")
         for node, field, value in [
             ("/interrupt-controller", "compatible", "arm,gic-v3"),
             ("/timer", "compatible", "arm,armv8-timer"),

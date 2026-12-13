@@ -14,6 +14,30 @@ if [[ -n "${DS_BIN:-}" ]]; then
   install -m 700 "$DS_BIN" "$dir/droidspaces"
   files+=(droidspaces)
 fi
+if [[ -n "${ALPINE_TAR:-}" ]]; then
+  : "${DS_BIN:?set DS_BIN to a static aarch64 DroidSpaces binary}"
+  root=$dir/alpine
+  mkdir -p "$root"/{bin,sbin,lib,dev,etc,proc,sys,run,tmp,root,usr/bin,var/lib}
+  tar -xzf "$ALPINE_TAR" -C "$root" ./bin/busybox ./etc/passwd ./etc/group \
+    ./etc/alpine-release ./lib/ld-musl-aarch64.so.1 ./lib/libc.musl-aarch64.so.1
+  ln -sfn busybox "$root/bin/sh"
+  ln -sfn ../bin/busybox "$root/sbin/init"
+  ln -sfn busybox "$root/bin/sleep"
+  printf '::respawn:/bin/sleep 3600\n' >"$root/etc/inittab"
+  printf 'NAME=Alpine\nID=alpine\n' >"$root/etc/os-release"
+  chmod 1777 "$root/tmp"
+  mapfile -t alpine < <(cd "$dir"; find alpine -print | LC_ALL=C sort)
+  files+=("${alpine[@]}")
+fi
+if [[ -n "${KSUD_BIN:-}" ]]; then
+  : "${RECOVERY_ABI:?provide extracted recovery system directory in RECOVERY_ABI/system}"
+  install -m 700 "$KSUD_BIN" "$dir/ksud"
+  mkdir -p "$dir/system/bin" "$dir/system/lib64"
+  files+=(ksud system system/bin system/lib64)
+  for i in system/bin/linker64 system/lib64/{libc,libdl,libm,liblog,libc++}.so; do
+    cp "$RECOVERY_ABI/$i" "$dir/$i"; files+=("$i")
+  done
+fi
 cd "$dir"
-touch -d @0 "${files[@]}"
+touch -h -d @0 "${files[@]}"
 printf '%s\n' "${files[@]}" | cpio -o -H newc -R 0:0 --reproducible |gzip -n >../probe.cpio.gz
