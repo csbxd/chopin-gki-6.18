@@ -100,6 +100,25 @@ if "--graphics" in sys.argv[3:]:
         checkpoint = checkpoint.replace("service.sf.prime_shader_cache=false",
                                         r"service.sf.prime_shader_cache=false\ndebug.sf.nobootanimation=1")
     checkpoint += (Path(__file__).resolve().parents[1]/"chopin"/"graphics-init.inc").read_text()
+if "--awake-trial" in sys.argv[3:]:
+    if not (trial and native_bpf and "--graphics" in sys.argv[3:]):
+        sys.exit("Timed wake lock requires the supervised trial profile")
+    # Only hold the CPU across the bounded run, including its watchdogd
+    # deadline. Do not change the screen lock, charging or thermal rules.
+    checkpoint += r'''
+    int wake_fd = open("/sys/power/wake_lock", O_WRONLY | O_CLOEXEC);
+    constexpr char wake[] = "chopin-lab 210000000000";
+    bool held = wake_fd >= 0 &&
+        TEMP_FAILURE_RETRY(write(wake_fd, wake, sizeof(wake) - 1)) == sizeof(wake) - 1;
+    if (wake_fd >= 0) close(wake_fd);
+    if (!held) {
+        PLOG(ERROR) << "chopin: could not hold bounded trial wake lock";
+        sync();
+        reboot(RB_AUTOBOOT);
+        LOG(FATAL) << "chopin trial reboot returned";
+    }
+    LOG(INFO) << "chopin: 210s trial wake lock acquired";
+'''
 text = text.replace(marker, checkpoint + marker)
 (out/'init.cpp').write_text(text)
 def replace_arg(cmd, option, name):
