@@ -25,7 +25,7 @@ egl.chmod(0o755)
 for name in ("libEGL_mesa.so","libGLESv1_CM_mesa.so","libGLESv2_mesa.so","libgallium_dri.so"):
     shutil.copyfile(dest.parents[1]/"softpipe/egl"/name,egl/name)
     (egl/name).chmod(0o644)
-for lib in (mapper,alloclib):
+for lib in (mapper,alloclib,dest.parent/"linear"/"gralloc.default.so"):
     target=root/"lib64/hw"/lib.name
     if target.is_symlink(): raise ValueError("refusing to overwrite symlink")
     shutil.copyfile(lib,target)
