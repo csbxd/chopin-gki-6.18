@@ -7,6 +7,7 @@ from statistics import median
 LINKS = {
     96: 'rdma0_in', 104: 'rdma1_in', 91: 'rdma0_out', 99: 'rdma1_out',
     12: 'ccorr0_in', 14: 'ccorr1_in', 2: 'aal0_out', 4: 'aal1_out',
+    31: 'gamma0_out', 32: 'gamma1_out', 85: 'mask0_out', 86: 'mask1_out',
     15: 'dither0_out', 20: 'dither1_out', 19: 'pq0_in', 23: 'pq1_in',
     87: 'merge0_left', 89: 'merge0_right', 45: 'merge0_out',
     88: 'pq0_to_mux', 90: 'pq1_to_mux', 113: 'dsc0_mux',
@@ -35,7 +36,8 @@ def decode(text):
         if key in counts or not (0 <= b <= min(v,r) <= max(v,r) <= 100 and v+r-b <= 100):
             raise ValueError('invalid link counts')
         counts[key] = [v,r,b]
-    if set(counts) != set(LINKS.values()) or config['irq'] > 15:
+    missing = set(LINKS.values()) - set(counts)
+    if (missing and missing != {'gamma0_out','gamma1_out','mask0_out','mask1_out'}) or config['irq'] > 15:
         raise ValueError('unexpected link record')
     return config, counts
 
@@ -78,6 +80,24 @@ def compare(report):
                 flags[snap['dsc_irq']] += 1
         if chosen:
             values = {name:[median(row[name][i] for row in chosen) for i in range(3)]
-                      for name in LINKS.values()}
+                      for name in LINKS.values() if name in chosen[0]}
             out[group] = dict(windows=len(chosen), irq_histogram=dict(flags), medians=values)
     return out
+
+
+def read_masks(data):
+    rows = [s for s in data.splitlines() if s.startswith('mask ')]
+    if not rows:
+        return None
+    record = r'([0-9a-f]+),([0-9a-f]+),([0-9a-f]+),([0-9a-f]+),([0-9a-f]+),(\d+),([01])'
+    match = re.fullmatch(r'mask applied=([01]) pipe0='+record+' pipe1='+record,rows[0])
+    if not match or len(rows) != 1:
+        raise ValueError('ambiguous postmask record')
+    pipes = []
+    for index in (2,9):
+        old, en, cfg, size, irq = [int(match[i],16) for i in range(index,index+5)]
+        pipes.append(dict(initial=old, enabled=bool(en & 1), config=cfg,
+                          relay=bool(cfg & 1), dram_mode=bool(cfg & 2),
+                          width=size>>16, height=size & 65535, irq=irq,
+                          pattern_length=int(match[index+5]), in_lk_fb=match[index+6]=='1'))
+    return dict(applied=match[1]=='1', pipes=pipes)

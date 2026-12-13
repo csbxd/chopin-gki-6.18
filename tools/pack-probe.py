@@ -58,6 +58,7 @@ def main():
     bus_modes = {"observe": 1, "larb": 2}
     p.add_argument("--display-bus", choices=bus_modes, help="isolate MT6893 display bus handoff")
     p.add_argument("--links", action="store_true", help="sample MT6885 display path handshakes")
+    p.add_argument("--mask-relay", action="store_true", help="bypass unowned DRAM corner masks")
     p.add_argument("--video-once", action="store_true", help="bounded post-stall video restart")
     p.add_argument("--usb-detect", action="store_true", help="monitor the MT6359 external supply input")
     a = p.parse_args()
@@ -76,6 +77,10 @@ def main():
     require(get(live, "/reserved-memory/mblock-15-pstore", "reg", "x") ==
             "0 48090000 0 e0000", "pstore mismatch")
     raw = gzip.decompress(a.kernel.read_bytes())
+    if a.mask_relay:
+        require(a.links and a.display_bus == "observe" and not a.video_once and a.slot == 'a' and
+                b'xiaomi,chopin-mask-relay' in raw and b'mask applied=' in raw,
+                'need an independent supervised postmask experiment')
     if a.links:
         require(a.display_bus and b"xiaomi,chopin-links" in raw and b"link dsc=" in raw,
                 "missing MT6885 link telemetry")
@@ -227,6 +232,7 @@ def main():
                     "/dts-v1/; /plugin/; &{/} { xiaomi,chopin-display-bus = <" +
                     str(bus_modes[a.display_bus]) + ">; " +
                     ("xiaomi,chopin-links; " if a.links else "") +
+                    ("xiaomi,chopin-mask-relay; " if a.mask_relay else "") +
                     ("xiaomi,chopin-video-once; " if a.video_once else "") + "};\n")
                 run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", bus_file.with_suffix(".dtbo"),
                     bus_file.with_suffix(".dts"))
@@ -321,10 +327,18 @@ def main():
         require(("xiaomi,chopin-rdma-qos" in run("fdtget", "-p", merged, "/").split())
                 == a.rdma_qos, "incorrect RDMA profile")
         bus_prop = "xiaomi,chopin-display-bus"
+        require(("xiaomi,chopin-mask-relay" in run("fdtget", "-p", merged, "/").split())
+                == a.mask_relay, "unexpected postmask handoff")
         require(("xiaomi,chopin-links" in run("fdtget", "-p", merged, "/").split()) == a.links,
                 "unexpected link telemetry profile")
         if a.links:
             for tree in live, merged:
+                for j in range(2):
+                    node = f'/disp_postmask@14{j}0d000'
+                    require(get(tree, node, 'reg', 'x') == f'0 14{j}0d000 0 1000' and
+                            get(tree, node, 'compatible').split() ==
+                            [f'mediatek,disp_postmask{j}', 'mediatek,mt6885-disp-postmask'],
+                            'unrecognized postmask path')
                 for block, addr, comp in (("dsc_wrap", "14124000", "dsc"),
                                           ("mutex", "14117000", "mutex")):
                     path = f"/disp_{block}@{addr}"

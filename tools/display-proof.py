@@ -245,9 +245,21 @@ if files('scan-*.log'):
         report.get('suspend_success_count') == complete[-1]['suspend_count'])
     if files('scan-series.txt'):
         series = files('scan-series.txt')[0].split('sample up=')[1:]
-        from link_metrics import summarize, compare
+        from link_metrics import summarize, compare, read_masks
         if links := summarize(series):
             report['links'] = links
+        masks = [m for x in series + files('scan-*.log') if (m := read_masks(x))]
+        if masks:
+            report['postmask_windows'] = len(masks)
+            report['postmask_initial'] = masks[0]
+            report['postmask_final'] = masks[-1]
+            report['postmask_irq_values'] = sorted({p['irq'] for m in masks for p in m['pipes']})
+            report['postmask_relay_verified'] = bool(
+                len(masks) == len(series)+len(files('scan-*.log')) and
+                all(m['applied'] and all(p['enabled'] and p['dram_mode'] and
+                    p['width'] == 540 and p['height'] == 2400 and
+                    p['relay'] and p['initial'] ^ p['config'] == 1 for p in m['pipes'])
+                    for m in masks))
         if any('chopin bus initial=' in row for row in series):
             trace = []
             for row in series:
@@ -530,6 +542,17 @@ if files('pm-return.log'):
             float(first_pm[3].split()[0])*1000 <= start < float(last_pm[3].split()[0])*1000 and
             elapsed - awake > 3000 and elapsed < 6500 and pids_match and min(entries) > 0 and
             report.get('android_pm_rtc_irq_delta', 0) > 0)
+if (not files('pm-before.log') and files('guard-full.log')
+        and SOURCE_LIMITS in ''.join(files('guard-start.log')).splitlines()):
+    samples = verified_samples(files('guard-full.log')[0])
+    report.update(supervised_stop_mC=84000, battery_stop_dC=500, powered_stop_dC=450,
+                  guard_sample_source='full', on_device_guard_samples=len(samples),
+                  on_device_guard_peak_mC=max(s[1] for s in samples),
+                  on_device_guard_peak_battery_dC=max(s[2] for s in samples),
+                  discharge_limit_samples=sum(s[3] == 500 for s in samples),
+                  powered_limit_samples=sum(s[3] == 450 for s in samples),
+                  maximum_temperature_gap_s=round(max((b[0]-a[0] for a,b in
+                      zip(samples,samples[1:])), default=0), 2))
 if files("pmic.log"):
     def key_counts(log, irq):
         lines = [line.split("mt6358-irq", 1)[0] for line in log.splitlines()

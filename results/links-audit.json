@@ -1,0 +1,19 @@
+{
+  "ack_commit": "3a182c7628ca5d85d08438b5772e0033a5a6b35a",
+  "pinned_projects": 58,
+  "checked_config": 99,
+  "reference_symbols": 10387,
+  "board_symbols": 10394,
+  "crc_changes": 6798,
+  "added": 7,
+  "dropped": 0,
+  "image_sha256": "476f4779bc1eb8707826061fc14287e5a906a6237873b5ae85990f71eb7bde8d",
+  "base_sha256": "988d56744ad5832c5b3656e29269aa48df08455a5e12b3c7c58747a7e5426e25",
+  "previous_board": {
+    "symbols": 10394,
+    "added": 0,
+    "dropped": 0,
+    "crc_changes": 0,
+    "image_sha256": "4bd25faa4bdfa5e9263ae5204824c907cd19467828b9f630d407300ab0572e7d"
+  }
+}
