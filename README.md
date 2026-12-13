@@ -8,6 +8,15 @@
 
 控制台测试依赖原有的已授权调试环境、已安装的管理器以及应用数据。设备原先即允许 ADB 以 UID 0 运行，su 命令的成功不单独证明普通应用可获授权。tools/android-proof.py 读取独立测试目录、实际打包的 boot.img 和 Image，校验内核载荷并输出允许公开的结果。工具不上传文件。
 
+[第 23 次真机测试](results/23-chopin-android.json) 使用 VARIANT=chopin，源码提交 cc6e27d。已移除内核中的定时重启和试验跟踪代码。使用带回退保护的实验 ramdisk，在已授权的 USB 调试环境复测了双 vCPU 的 DroidVM 与 DroidSpaces 并发、两个文件校验、计算、F2FS 数据卷和 su。最后由主机在来宾关机和容器停止后主动重启，恢复了已知可用的两个原始启动镜像。测试环境没有出现 sys.boot_completed=1，不能用于无人值守运行。OP-TEE 仅接入了原设备启动所需的只读 RPMB 场景，未测试新密钥注册等需要写入的场景。
+
+### 已知限制
+
+- 运行中的 Android 使用软件包原有权限，USB 已授权，图形界面交互式授权仍待验证。
+- MTK 图形合成器未找到可用 DRM 显示管线。SurfaceFlinger 无可用 EGL 配置，Zygote 和关联进程反复重启。尚未适配电池和温控传感器，不应做持续负载测试。
+- 没有确认 6.18 版的基带、Wi-Fi、蓝牙、NFC、相机、音频、触摸与传感器可供 Android 使用。原 4.14 的闭源模块不能直接复用。受保护来宾的 IOMMU 隔离也未就绪。
+- 系统服务测试通过临时环境完成。运行时文件和原始分区不公开。KernelSU 管理器、DroidVM、DroidSpaces 和 ELF 依赖从本机已安装的版本取得。
+
 ## MiTEE 兼容实验
 
 本分支的 --mitee 选项仅适用于已确认 tee_type=1 的 8 GiB 国行 chopin。它使用 xiaomi,chopin-mitee 独立节点和该机固件的静态共享内存接口，保留 LK 创建 /firmware/android 的路径。驱动检查机型、启动标志、no-map 保留区、固件回复、内存类型、大小和边界。它不加载可信固件，不改变通用 linaro,optee-tz 设备的协商流程。默认让引导固件继续管理看门狗。只有显式指定 --trial-watchdog 才使用内核看门狗驱动，并指定 90 秒的首次打开等待期限。
