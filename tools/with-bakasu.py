@@ -5,7 +5,9 @@ from pathlib import Path
 import subprocess
 import sys
 import tarfile
-from tempfile import TemporaryDirectory
+from contextlib import nullcontext
+from board import stage_board
+import shutil
 
 sha = "ee6f4c6d95aceb355856382e933b796e32df47d1"
 src = Path(sys.argv[1]).absolute()
@@ -23,8 +25,9 @@ config=drivers/"Kconfig"
 make=drivers/"Makefile"
 saved={p:p.read_bytes() for p in (config,make)}
 # Treat the archive as source. Kleaf sandbox doesn't have the git object store.
-with TemporaryDirectory(dir=drivers,prefix="chopin_ksu_") as tmp:
-    base=Path(tmp)
+base=drivers/"chopin_ksu"
+base.mkdir()
+try:
     with tarfile.open(fileobj=io.BytesIO(git("archive",sha,"kernel","uapi"))) as arc:
         arc.extractall(base,filter="data")
     sub=base.relative_to(common)/"kernel"
@@ -41,7 +44,10 @@ KSU_BRANCH_NAME := pinned
     try:
         with config.open("a") as out: print(f'\nsource "{sub}/Kconfig"', file=out)
         with make.open("a") as out: print(f'\nobj-$(CONFIG_KSU) += {sub.relative_to("drivers")}/',file=out)
-        rc=subprocess.run(sys.argv[2:]).returncode
+        with stage_board(common) if os.getenv("VARIANT") == "board" else nullcontext():
+            rc=subprocess.run(sys.argv[2:]).returncode
     finally:
         for path,content in saved.items(): path.write_bytes(content)
     sys.exit(rc)
+finally:
+    shutil.rmtree(base)

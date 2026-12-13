@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// MT6893 bring-up. Only own the five gates used by UFS and USB.
+// Top-level muxes and PLL rates remain as set by the boot firmware.
+#include <linux/clk-provider.h>
+#include <linux/platform_device.h>
+#include <linux/of.h>
+#include "clk-gate.h"
+#include "clk-mtk.h"
+
+static const struct mtk_gate_regs bank2 = {
+	.set_ofs = 0xa4, .clr_ofs = 0xa8, .sta_ofs = 0xac,
+};
+
+#define CHOPIN_GATE(id, name, bit) \
+	GATE_MTK(id, name, NULL, &bank2, bit, &mtk_clk_gate_ops_setclr)
+
+static const struct mtk_gate gates[] = {
+	CHOPIN_GATE(0, "chopin_ufs", 28),
+	CHOPIN_GATE(1, "chopin_unipro", 11),
+	CHOPIN_GATE(2, "chopin_ufs_mp", 13),
+	CHOPIN_GATE(3, "chopin_ssusb", 1),
+	CHOPIN_GATE(4, "chopin_ssusb_xhci", 31),
+};
+
+static const struct mtk_clk_desc chopin_desc = {
+	.clks = gates,
+	.num_clks = ARRAY_SIZE(gates),
+};
+
+static const struct of_device_id chopin_match[] = {
+	{ .compatible = "xiaomi,chopin-infracfg-io", .data = &chopin_desc },
+	{}
+};
+
+static struct platform_driver chopin_io = {
+	.probe = mtk_clk_simple_probe,
+	.remove = mtk_clk_simple_remove,
+	.driver = {
+		.name = "chopin-infracfg-io",
+		.of_match_table = chopin_match,
+	},
+};
+builtin_platform_driver(chopin_io);

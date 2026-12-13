@@ -7,7 +7,7 @@ variant=${VARIANT:-base}
 opts=()
 case "$variant" in
   base) ;;
-  device|root)
+  device|root|board)
     target=chopin_gki618
     if [[ -e "$target" && ! -f "$target/.generated-by-chopin" ]]; then
       echo "Refusing to replace $target" >&2
@@ -38,7 +38,10 @@ if [[ "$variant" != base ]]; then
 fi
 mkdir -p "$dist"
 prefix=()
-if [[ "$variant" == root ]]; then
+if [[ "$variant" == board ]]; then
+  cat "$root/chopin/board.config" >> "$target/chopin_defconfig"
+fi
+if [[ "$variant" == root || "$variant" == board ]]; then
   printf '\nCONFIG_KSU=y\nCONFIG_KSU_TRACEPOINT_HOOK=y\n# CONFIG_KSU_DEBUG is not set\n' >> "$target/chopin_defconfig"
   prefix=(python3 "$root/tools/with-bakasu.py" "${BAKASU_SRC:?Set BAKASU_SRC to an external BakaSU clone path}")
 fi
