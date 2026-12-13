@@ -1,0 +1,48 @@
+diff --git a/drivers/tee/optee/call.c b/drivers/tee/optee/call.c
+index e422e77b0..3d2fede51 100644
+--- a/drivers/tee/optee/call.c
++++ b/drivers/tee/optee/call.c
+@@ -410,11 +410,14 @@ int optee_open_session(struct tee_context *ctx,
+ 		goto out;
+ 	}
+ 
++	pr_info_ratelimited("chopin-trial: tee session begin\n");
+ 	if (optee->ops->do_call_with_arg(ctx, shm, offs,
+ 					 sess->use_sys_thread)) {
+ 		msg_arg->ret = TEEC_ERROR_COMMUNICATION;
+ 		msg_arg->ret_origin = TEEC_ORIGIN_COMMS;
+ 	}
++	pr_info_ratelimited("chopin-trial: tee session status=%#x origin=%u\n",
++			    msg_arg->ret, msg_arg->ret_origin);
+ 
+ 	if (msg_arg->ret == TEEC_SUCCESS) {
+ 		/* A new session has been created, add it to the list. */
+@@ -545,10 +548,13 @@ int optee_invoke_func(struct tee_context *ctx, struct tee_ioctl_invoke_arg *arg,
+ 	if (rc)
+ 		goto out;
+ 
++	pr_info_ratelimited("chopin-trial: tee invoke begin\n");
+ 	if (optee->ops->do_call_with_arg(ctx, shm, offs, system_thread)) {
+ 		msg_arg->ret = TEEC_ERROR_COMMUNICATION;
+ 		msg_arg->ret_origin = TEEC_ORIGIN_COMMS;
+ 	}
++	pr_info_ratelimited("chopin-trial: tee invoke status=%#x origin=%u\n",
++			    msg_arg->ret, msg_arg->ret_origin);
+ 
+ 	if (optee->ops->from_msg_param(optee, param, arg->num_params,
+ 				       msg_arg->params)) {
+diff --git a/drivers/tee/optee/rpc.c b/drivers/tee/optee/rpc.c
+index ebbbd42b0..fd0da406f 100644
+--- a/drivers/tee/optee/rpc.c
++++ b/drivers/tee/optee/rpc.c
+@@ -205,7 +205,10 @@ static void handle_rpc_supp_cmd(struct tee_context *ctx, struct optee *optee,
+ 		goto out;
+ 	}
+ 
++	pr_info_ratelimited("chopin-trial: supp request=%u\n", arg->cmd);
+ 	arg->ret = optee_supp_thrd_req(ctx, arg->cmd, arg->num_params, params);
++	pr_info_ratelimited("chopin-trial: supp request=%u status=%#x\n",
++			    arg->cmd, arg->ret);
+ 
+ 	if (optee->ops->to_msg_param(optee, arg->params, arg->num_params,
+ 				     params))

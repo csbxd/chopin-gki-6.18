@@ -19,6 +19,8 @@ def stage_board(common):
             target.write(b"\n")
             target.write((source.parent / "trial.c").read_bytes())
     patches = [source.parents[1] / "patches" / name for name in ("phy-chopin.patch","chopin-udc-name.patch","mitee-static.patch")]
+    if os.getenv("VARIANT") == "trial":
+        patches.append(source.parents[1] / "patches/tee-progress.patch")
     active = False
     try:
         subprocess.run(["git","apply",*patches], cwd=common,check=True)
