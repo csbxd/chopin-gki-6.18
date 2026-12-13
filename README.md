@@ -28,6 +28,8 @@
 
 **暂勿刷入 experiments/mitee**　分支同时试用了通用 OP-TEE 客户端、MiTEE 设备树和看门狗驱动。实机未在规定时间内返回 USB，缺乏日志定位具体原因。main 恢复了第 8 份记录使用的板级配置和设备树。后续只应在有本地恢复手段时分别做单变量测试。没有修改可信固件、加密策略或密钥。
 
+**双核来宾**　用第 8 份记录的 Image 分别在 QEMU [nVHE](results/dual-qemu-nvhe.json) 和 [protected](results/dual-qemu-protected.json) 下创建两个 vCPU。来宾父进程固定在 CPU 0，子进程在 CPU 1 上完成定时唤醒，并将退出码 42 传给父进程。本机 ARM64 硬件 KVM 同样通过。红米真机的第 8 份记录仍为单 vCPU 结果。GUEST_VCPUS 默认为 1，设为 2 时请重新制作 initramfs。
+
 JSON 中的布尔值表示有没有观察到相应的成功标记。未执行的探针也会显示 false。哈希来自本次打包使用的 Image。诊断 init 自身为 UID 0，不能据此推断 Android 应用能获得 Root。只有运行中的 Android 授权、su 及应用回归都通过，才算完成迁移。
 
 ## 构建
@@ -55,7 +57,7 @@ VARIANT=board tools/build-gki.sh "$work/kernel"
 
 ## 验证
 
-测试分两级。test/kvm.c 直接运行一段 AArch64 代码并检查 MMIO 写回。test/guest/linux.c 为可信的本地 Linux 测试镜像提供单个 vCPU、192 MiB RAM、GICv3 和只输出的串口。测试来宾不接触任何磁盘或网络。来宾 PID 1 验证子进程通过定时器唤醒并返回 42，然后利用 PSCI 关机。
+测试分两级。test/kvm.c 直接运行一段 AArch64 代码并检查 MMIO 写回。test/guest/linux.c 为可信的本地 Linux 测试镜像提供一个或两个 vCPU、192 MiB RAM、GICv3 和只输出的串口。测试来宾不接触任何磁盘或网络。来宾 PID 1 验证子进程通过定时器唤醒并返回 42，然后利用 PSCI 关机。
 
 Linux arm64 可直接用 GCC，x86_64 请安装 aarch64-linux-gnu-gcc 和对应静态 libc。需要 cpio、gzip、binutils、QEMU arm64。所有私有输入放在被忽略的 local 目录。仅测试 KVM 时可省略 DS_BIN 和其他可选变量。
 
@@ -65,6 +67,7 @@ tools/guest-kernel.sh "$work/kernel" "$work/guest-out"
 mkdir -p local/vm
 cp "$work/guest-out/arch/arm64/boot/Image" local/vm/
 
+export GUEST_VCPUS=2
 GUEST_IMAGE=local/vm/Image DS_BIN=local/droidspaces ALPINE_TAR=local/alpine.tar.gz \
   KSUD_BIN=local/ksud RECOVERY_ABI=local/abi tools/initrd.sh
 export REQUIRE_GUEST=1 REQUIRE_DS=1 REQUIRE_ALPINE=1 REQUIRE_KSU=1
@@ -89,3 +92,7 @@ python3 tools/proof.py local/nvhe.log "$work/kernel/out/chopin-board/Image" \
 额外的 VARIANT=trial 为受控实验构建，调度一个 60 秒后执行的内核重启任务。早期初始化、硬件看门狗或关机回调可能使其无法按时执行。它不能用于日常开机。tools/stage-probe.py 从已编好的同版 Android 树中复用 recovery init 的 Soong 编译、链接和 strip 命令，输出目录和原系统产物分离。默认在完成第一阶段挂载后重启。--trial 仅适用于实验机的 A 槽，先检查 KVM sysfs 和 misc 分区名称，并将该分区临时设为只读，避免在测试中把试验槽确认为启动成功。它会影响正常的启动确认流程。任何单次试验均需要另一个可启动槽和可用的恢复手段。
 
 tools/audit.py 可比较 board 与 base 的输出目录。[配置检查](results/board-config.json) 同时校验 58 个版本和 83 项板级配置。重复使用缓存得到过相同哈希，重新编译 base 和 device 时配置及符号表相同，Image 与 vmlinux 哈希发生了变化。未实现逐位可复现构建。
+
+### 超时与单项对照
+
+tools/qemu-restart.sh 以 trial 的未压缩 Image 为参数，在 QEMU 中让 PID 1 一直等待，检查内核定时重启是否实际发生。带 OP-TEE 支持的试验内核在 virt 平台上等待 61.522 秒后执行了重启任务。[单项实验分支](https://github.com/csbxd/chopin-gki-6.18/tree/experiments/split-boot) 将设备树拆成基线、仅绑定 TEE、仅绑定看门狗三份。已比对其内核、ramdisk、启动头及叠加前后的设备树。QEMU 没有手机的可信固件和 MTK 看门狗，以上两项验证都无法确定上次真机未能返回的原因。

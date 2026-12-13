@@ -25,6 +25,9 @@ if [[ ${REQUIRE_KSU:-0} == 1 ]]; then
   grep -q 'chopin /ksud exit=0 signal=0' "$log"
 fi
 if [[ ${REQUIRE_GUEST:-0} == 1 ]]; then
+  cpus=${GUEST_VCPUS:-1}
+  [[ $cpus == 1 || $cpus == 2 ]] || exit 2
+  grep -q "chopin /vm/linux GUEST_AFFINITY_PASS cpus=$cpus parent=0 child=$((cpus-1))" "$log"
   grep -q 'chopin /vm/linux GUEST_TIMER_FORK_42_PASS' "$log"
   grep -q 'chopin /vm/linux guest PSCI shutdown' "$log"
   grep -q 'chopin /vm/linux exit=0 signal=0' "$log"

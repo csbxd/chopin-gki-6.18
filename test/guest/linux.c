@@ -1,8 +1,10 @@
-// One vCPU, 192 MiB, GICv3 and an output-only polled PL011.
+// One or two vCPUs, 192 MiB, GICv3 and an output-only polled PL011.
 // Only boot the local trusted test guest, with no shared disks or networking.
 #define _GNU_SOURCE
+#include <errno.h>
 #include <fcntl.h>
 #include <linux/kvm.h>
+#include <pthread.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -80,6 +82,43 @@ static void uart(struct kvm_run *run) {
   }
 }
 
+struct runner {
+  int fd, size;
+};
+static pthread_mutex_t console = PTHREAD_MUTEX_INITIALIZER;
+
+static void *run_cpu(void *opaque) {
+  const struct runner *state = opaque;
+  int cpu = state->fd, n = state->size;
+  struct kvm_run *run =
+      mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_SHARED, cpu, 0);
+  if (run == MAP_FAILED)
+    exit(3);
+
+  for (;;) {
+    if (ioctl(cpu, KVM_RUN, 0) < 0) {
+      if (errno == EINTR)
+        continue;
+      perror("KVM_RUN");
+      exit(4);
+    }
+    pthread_mutex_lock(&console);
+    if (run->exit_reason == KVM_EXIT_MMIO)
+      uart(run);
+    else if (run->exit_reason == KVM_EXIT_SYSTEM_EVENT &&
+             run->system_event.type == KVM_SYSTEM_EVENT_SHUTDOWN) {
+      puts("guest PSCI shutdown");
+      int status = !passed;
+      pthread_mutex_unlock(&console);
+      exit(status);
+    } else {
+      printf("unexpected KVM exit %d\n", run->exit_reason);
+      exit(5);
+    }
+    pthread_mutex_unlock(&console);
+  }
+}
+
 int main(void) {
   setbuf(stdout, NULL);
   int k = CHECK(open("/dev/kvm", O_RDWR | O_CLOEXEC));
@@ -106,6 +145,12 @@ int main(void) {
   CHECK(ioctl(vm, KVM_ARM_PREFERRED_TARGET, &vi));
   vi.features[0] |= 1u << KVM_ARM_VCPU_PSCI_0_2;
   CHECK(ioctl(cpu, KVM_ARM_VCPU_INIT, &vi));
+  int secondary = -1;
+  if (VCPUS == 2) {
+    secondary = CHECK(ioctl(vm, KVM_CREATE_VCPU, 1));
+    vi.features[0] |= 1u << KVM_ARM_VCPU_POWER_OFF;
+    CHECK(ioctl(secondary, KVM_ARM_VCPU_INIT, &vi));
+  }
   struct kvm_create_device d = {.type = KVM_DEV_TYPE_ARM_VGIC_V3};
   CHECK(ioctl(vm, KVM_CREATE_DEVICE, &d));
   uint64_t dist = 0x8000000, rdist = 0x80a0000;
@@ -119,22 +164,16 @@ int main(void) {
   SET(regs.pc, 0x40000000);
   SET(regs.regs[0], 0x49e00000);
   int n = CHECK(ioctl(k, KVM_GET_VCPU_MMAP_SIZE, 0));
-  struct kvm_run *run =
-      mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_SHARED, cpu, 0);
-  if (run == MAP_FAILED)
-    return 3;
   alarm(20);
-  for (;;) {
-    CHECK(ioctl(cpu, KVM_RUN, 0));
-    if (run->exit_reason == KVM_EXIT_MMIO)
-      uart(run);
-    else if (run->exit_reason == KVM_EXIT_SYSTEM_EVENT &&
-             run->system_event.type == KVM_SYSTEM_EVENT_SHUTDOWN) {
-      puts("guest PSCI shutdown");
-      return !passed;
-    } else {
-      printf("unexpected KVM exit %d\n", run->exit_reason);
-      return 5;
+  struct runner cores[] = {{cpu, n}, {secondary, n}};
+  pthread_t worker;
+  if (VCPUS == 2) {
+    int error = pthread_create(&worker, NULL, run_cpu, &cores[1]);
+    if (error) {
+      fprintf(stderr, "CPU1: %s\n", strerror(error));
+      return 3;
     }
   }
+  run_cpu(&cores[0]);
+  return 5;
 }
