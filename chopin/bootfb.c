@@ -102,6 +102,97 @@ struct chopin_path {
 	u32 lo, hi, rdma_error, ovl_error;
 };
 
+/*
+ * Direct-link defaults in Xiaomi MT6893 mtk_disp_ovl.c,
+ * mtk_ovl_cal_golden_setting() and mtk_ovl_golden_setting().
+ * Only layer 0 is active on these two 2L engines. Preserve all other
+ * layers, the enable bit, addresses, timing, clocks and IRQ state.
+ */
+static const struct chopin_field {
+	u16 offset;
+	u32 mask;
+	u32 value;
+} ovl_dl[] = {
+	{ 0x0c8, 0x03ff03ff, 0x03ff03ff }, /* pre-ultra and ultra thresholds */
+	{ 0x0d0, 0x0fff03ff, 384U << 16 }, /* FIFO entries and threshold */
+	{ 0x1e0, 0x7fff0fff, 0x207f00ff }, /* normal and urgent requests */
+	{ 0x1f8, 0xffff000f, 0xf1ff0007 }, /* layer 0 and common request policy */
+	{ 0x1fc, 0x33ff000f, 0x00000007 }, /* layer 0 urgent requests */
+	{ 0x20c, 0x0000ffff, 0x00008040 }, /* direct-link source select */
+	{ 0x210, 0x00ffffff, 0 },
+	{ 0x220, 0x80fff000, BIT(31) },
+	{ 0x00c, BIT(18) | BIT(19), 0 },
+};
+
+static u32 chopin_ovl_diff(void __iomem *ovl)
+{
+	u32 bits = 0;
+	int k;
+
+	for (k = 0; k < ARRAY_SIZE(ovl_dl); k++) {
+		const struct chopin_field *f = &ovl_dl[k];
+
+		if ((readl(ovl + f->offset) & f->mask) != f->value)
+			bits |= BIT(k);
+	}
+	return bits;
+}
+
+static void chopin_ovl_handoff(void __iomem **regs, bool initial)
+{
+	u32 saved[2][ARRAY_SIZE(ovl_dl)];
+	bool apply = initial && of_property_read_bool(of_root, "xiaomi,chopin-ovl-qos");
+	int j, k;
+
+	for (j = 0; j < 2; j++) {
+		void __iomem *ovl = regs[9 + j];
+		void __iomem *rdma = regs[6 + 2 * j];
+
+		if (initial)
+			pr_info("chopin 2l pipe=%d src=%x fifo=%x gmc=%x req=%x rdma=%x\n",
+				j, readl(ovl + 0x2c) & 3, readl(ovl + 0xd0),
+				readl(ovl + 0xc8), readl(ovl + 0x1e0), readl(rdma + 0x40));
+		if (!(readl(ovl + 0xc) & 1) || (readl(ovl + 0x2c) & 3) != 1 ||
+		    (readl(rdma + 0x10) & 3) != 1 ||
+		    readl(ovl + 0xf40) != LK_PRIMARY + 540 * 4 * j ||
+		    readl(ovl + 0x38) != (LK_HEIGHT << 16 | 540) ||
+		    (readl(ovl + 0x44) & 0xffff) != LK_PITCH)
+			return;
+	}
+	pr_info_ratelimited("chopin ovl initial=%u apply=%u diff=%x/%x\n",
+			    initial, apply, chopin_ovl_diff(regs[9]), chopin_ovl_diff(regs[10]));
+	if (!apply)
+		return;
+	/* Configure both paths once from the init call, never on a sysfs read. */
+	for (k = 0; k < ARRAY_SIZE(ovl_dl); k++) {
+		const struct chopin_field *f = &ovl_dl[k];
+
+		for (j = 0; j < 2; j++) {
+			void __iomem *addr = regs[9 + j] + f->offset;
+			u32 old = readl(addr);
+
+			saved[j][k] = old & f->mask;
+			if (saved[j][k] != f->value)
+				writel((old & ~f->mask) | f->value, addr);
+		}
+	}
+	msleep(35);
+	if (chopin_ovl_diff(regs[9]) || chopin_ovl_diff(regs[10])) {
+		for (k = ARRAY_SIZE(ovl_dl) - 1; k >= 0; k--) {
+			const struct chopin_field *f = &ovl_dl[k];
+
+			for (j = 0; j < 2; j++) {
+				void __iomem *addr = regs[9 + j] + f->offset;
+
+				writel((readl(addr) & ~f->mask) | saved[j][k], addr);
+			}
+		}
+		pr_err("chopin ovl QoS readback mismatch, reverted\n");
+	} else {
+		pr_info("chopin ovl QoS verified\n");
+	}
+}
+
 static void chopin_layer(void __iomem *ovl, int layers, unsigned int pipe,
 			 struct chopin_path *p)
 {
@@ -239,6 +330,12 @@ static ssize_t chopin_measure(char *buf, bool initial)
 		}
 		done++;
 	}
+	if (done == 100 && !(cg0 & (BIT(16) | BIT(17))) &&
+	    gates == 15 && pins == 3 && start && busy && hs && wc == 1080 &&
+	    height == LK_HEIGHT && mode == 1 && video && chopin_disp_on(regs[0]) &&
+	    !chopin_disp_isolated(regs[1]) && (!initial ||
+	    (p[0].changes > 10 && p[1].changes > 10 && p[0].wraps && p[1].wraps)))
+		chopin_ovl_handoff(regs, initial);
 report:
 	for (j = 0; j < 2 && done; j++) {
 		if (!(gates & BIT(j)))
