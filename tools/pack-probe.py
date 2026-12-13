@@ -57,6 +57,7 @@ def main():
     p.add_argument("--rdma-qos", action="store_true", help="MT6893 direct-link display request policy")
     bus_modes = {"observe": 1, "larb": 2}
     p.add_argument("--display-bus", choices=bus_modes, help="isolate MT6893 display bus handoff")
+    p.add_argument("--links", action="store_true", help="sample MT6885 display path handshakes")
     p.add_argument("--video-once", action="store_true", help="bounded post-stall video restart")
     p.add_argument("--usb-detect", action="store_true", help="monitor the MT6359 external supply input")
     a = p.parse_args()
@@ -75,6 +76,9 @@ def main():
     require(get(live, "/reserved-memory/mblock-15-pstore", "reg", "x") ==
             "0 48090000 0 e0000", "pstore mismatch")
     raw = gzip.decompress(a.kernel.read_bytes())
+    if a.links:
+        require(a.display_bus and b"xiaomi,chopin-links" in raw and b"link dsc=" in raw,
+                "missing MT6885 link telemetry")
     if a.light_control:
         require(a.light_check and a.slot == "a" and a.trial_watchdog and not a.video_once and
                 b"chopin-lab 480000000000" in gzip.decompress(a.ramdisk.read_bytes()) and
@@ -222,6 +226,7 @@ def main():
                 bus_file.with_suffix(".dts").write_text(
                     "/dts-v1/; /plugin/; &{/} { xiaomi,chopin-display-bus = <" +
                     str(bus_modes[a.display_bus]) + ">; " +
+                    ("xiaomi,chopin-links; " if a.links else "") +
                     ("xiaomi,chopin-video-once; " if a.video_once else "") + "};\n")
                 run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", bus_file.with_suffix(".dtbo"),
                     bus_file.with_suffix(".dts"))
@@ -316,6 +321,16 @@ def main():
         require(("xiaomi,chopin-rdma-qos" in run("fdtget", "-p", merged, "/").split())
                 == a.rdma_qos, "incorrect RDMA profile")
         bus_prop = "xiaomi,chopin-display-bus"
+        require(("xiaomi,chopin-links" in run("fdtget", "-p", merged, "/").split()) == a.links,
+                "unexpected link telemetry profile")
+        if a.links:
+            for tree in live, merged:
+                for block, addr, comp in (("dsc_wrap", "14124000", "dsc"),
+                                          ("mutex", "14117000", "mutex")):
+                    path = f"/disp_{block}@{addr}"
+                    require(get(tree, path, "reg", "x") == f"0 {addr} 0 1000" and
+                            f"mediatek,mt6885-disp-{comp}" in get(tree, path, "compatible").split(),
+                            "unexpected display pipeline")
         require(("xiaomi,chopin-video-once" in run("fdtget", "-p", merged, "/").split())
                 == a.video_once, "incorrect video restart profile")
         require((bus_prop in run("fdtget", "-p", merged, "/").split()) ==

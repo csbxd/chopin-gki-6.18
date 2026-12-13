@@ -245,6 +245,9 @@ if files('scan-*.log'):
         report.get('suspend_success_count') == complete[-1]['suspend_count'])
     if files('scan-series.txt'):
         series = files('scan-series.txt')[0].split('sample up=')[1:]
+        from link_metrics import summarize, compare
+        if links := summarize(series):
+            report['links'] = links
         if any('chopin bus initial=' in row for row in series):
             trace = []
             for row in series:
@@ -263,6 +266,8 @@ if files('scan-*.log'):
                         sweeping=all(p['maximum'] >= 2300 and p['minimum'] < 200 and
                                      p['output_changes'] >= 50 and not p['invalid'] for p in paths)))
             report['boot_bus_trace'] = trace
+            if 'links' in report:
+                report['link_comparison'] = compare(report)
             if trace:
                 bus_samples = trace + [s['display_bus'] for s in report['display_path_samples']
                                        if 'display_bus' in s]
