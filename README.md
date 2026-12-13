@@ -2,9 +2,21 @@
 
 面向国行 Redmi Note 10 Pro 5G（M2104K10AC，MT6891Z/CZA，8 GiB）的宿主内核实验。基于 Google [android17-6.18-lts](https://android.googlesource.com/kernel/common/+/3a182c7628ca5d85d08438b5772e0033a5a6b35a/) 6.18.67，KMI generation 6，4 KiB 页。仓库保存固定清单、补丁、驱动、构建及测试程序。原版源码按清单从 Google 获取。
 
-**真机 Android 命令行已可运行并发虚拟化测试，尚无可日用镜像。** 自编译 PixelOS 17 启动到了 ADB，SELinux Enforcing，su 查询返回 0。保留的加密 F2FS 数据正常挂载。已修复初始纹理创建失败，尚未验证桌面可用。不能把该内核用作日常主系统。原始日志、厂商固件、用户数据、签名文件和应用二进制不入库。
+**第 38 次真机试验已完成 Android 17 启动。当前版本只适合有人看护的短时测试。** 自编译 PixelOS 17 报告 sys.boot_completed 与 dev.bootcomplete 均为 1，SELinux Enforcing，su 查询返回 0。已挂载加密 F2FS 数据并完成检查点提交。SystemUI 与桌面启动器进程均在运行，桌面启动器获得应用焦点。原始日志、厂商固件、用户数据、签名文件和应用二进制不入库。
 
-### 实验分支的显示进展
+- [开机与显示记录](results/38-android-boot.json) 由同一台手机采集。约第 45.6 秒，Android init 开始处理 sys.boot_completed=1。17 个片上测温区均在 Android 框架中可见。561 个温度样本最大值为 71.025 °C。帧缓冲内容持续变化，尚未直接验证面板亮屏和触控。
+- [并发记录](results/38-concurrent.json) 使用同一 boot 镜像及内核。独立的 8 vCPU Linux 测试先完成调度、计时与关机。随后 DroidVM 的 crosvm 运行双 vCPU Alpine 客户机，与 DroidSpaces 7.4.0 的 Alpine 容器同时执行校验与 Python 运算。DroidSpaces 自检 35 项全通过。两者均正常退出。使用已授权的本地测试环境与复制的 VM 磁盘，未确认管理器图形界面的新授权流程。
+- 脱离上电监护前已恢复原系统的两个启动分区，并逐一校验。实验中仍有蓝牙 HCI、相机分配器和电话服务异常。图形栈使用 Mesa softpipe，尚未支持 Mali 加速。未完成持续负载、休眠、充电与机身温度验证。暂不提供日用刷机包。
+
+### 启动完成的试验条件
+
+[第 37 次](results/37-watchdog.json) 选择 B 为下次启动槽后，开机动画仍在运行时发生看门狗复位。第 38 次使用相同的 LVTS 内核和只读 EROFS，并通过 stage-probe.py 的 `--no-bootanimation` 选项跳过动画，保留 Android 原有启动完成检查。该轮在运行约 68 秒时由测试机请求重启。内核日志记录了 shell 重启，B 槽系统报告的硬件启动原因仍为 Watchdog，复位来源还需要复核。
+
+本次实验使用 VARIANT=chopin。打包器启用 `--io --mitee --rpmb-readonly --trial-watchdog --bootfb --lvts`，软件镜像启用 `--lvts --no-lineage-charge`，首阶段 init 启用 `--trial --native-bpf --graphics --no-bootanimation`。原始分区镜像、签名材料与经本地构建验证的 Android 依赖仅保存在实验机。
+
+试验槽启动时 misc 默认只读，无法向 Android 报告成功。工具 `tools/next-boot-b.py` 整理了本机使用的监督流程，仅针对本次机型、版本、Boot HAL 顺序和最后一次 A 槽试验状态。需要提供完整试验镜像和已校验的 B 槽备份，默认只检查。显式选择 `--select-b` 时，通过标准 BootControl 接口选择 B 并读回确认，让 Android 在 A 槽自行提交存储检查点和启动状态。该工具不会设置启动成功标记。提取结果时，`tools/display-proof.py` 核对镜像、Framework 状态、测温与控制槽回退，`tools/android-proof.py` 单独核对并发运行的两个工作负载。
+
+### 显示与温度传感器适配记录
 
 [第 24 次真机测试](results/24-chopin-fb.json) 在 8 GiB 样机用 simpledrm 注册了 1080 × 2400 的 fb0。测试程序向顶部 96 行写入色条，读回比对并恢复原内容。fb0 的影子缓冲区每行 4320 字节，LK 显示层每行 4352 字节。此次同时通过双核 KVM 客户机、DroidSpaces 35 项、Alpine 容器和 ksud 版本查询。内核报告显示内存已被保留，simpledrm 继续完成注册。读回成功仅证明缓冲区可写，面板是否显示、背光和触控都还需要独立验证。
 
@@ -36,7 +48,7 @@
 
 控制台测试依赖原有的已授权调试环境、已安装的管理器以及应用数据。设备原先即允许 ADB 以 UID 0 运行，su 命令的成功不单独证明普通应用可获授权。tools/android-proof.py 读取独立测试目录、实际打包的 boot.img 和 Image，校验内核载荷并输出允许公开的结果。工具不上传文件。
 
-[第 23 次真机测试](results/23-chopin-android.json) 使用 VARIANT=chopin，源码提交 cc6e27d。已移除内核中的定时重启和试验跟踪代码。使用带回退保护的实验 ramdisk，在已授权的 USB 调试环境复测了双 vCPU 的 DroidVM 与 DroidSpaces 并发、两个文件校验、计算、F2FS 数据卷和 su。最后由主机在来宾关机和容器停止后主动重启，恢复了已知可用的两个原始启动镜像。测试环境没有出现 sys.boot_completed=1，不能用于无人值守运行。OP-TEE 仅接入了原设备启动所需的只读 RPMB 场景，未测试新密钥注册等需要写入的场景。
+[第 23 次真机测试](results/23-chopin-android.json) 使用 VARIANT=chopin，源码提交 cc6e27d。已移除内核中的定时重启和试验跟踪代码。使用带回退保护的实验 ramdisk，在已授权的 USB 调试环境复测了双 vCPU 的 DroidVM 与 DroidSpaces 并发、两个文件校验、计算、F2FS 数据卷和 su。最后由主机在来宾关机和容器停止后主动重启，恢复了已知可用的两个原始启动镜像。第 23 次试验没有出现 sys.boot_completed=1，不能用于无人值守运行。OP-TEE 仅接入了原设备启动所需的只读 RPMB 场景，未测试新密钥注册等需要写入的场景。
 
 ### 已知限制
 

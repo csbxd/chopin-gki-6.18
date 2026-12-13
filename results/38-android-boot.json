@@ -1,0 +1,50 @@
+{
+  "checkpoint_reboot_observed": false,
+  "kernel": "6.18.67-android17-6-maybe-dirty-4k",
+  "boot_sha256": "cb63d6ddd59ac19c3f8d6c9207533c7dc162ddd77949285540994d8fdca11ffc",
+  "image_sha256": "d62c4b43a7e57f672c5b9f70968547731126c3beada605550f8290a18ec4d562",
+  "selinux": "Enforcing",
+  "adb_and_su_root": true,
+  "empty_snapshots": 0,
+  "uptime_seconds": [
+    39.72,
+    51.01,
+    61.34,
+    63.91,
+    66.4
+  ],
+  "same_sf_system_server": true,
+  "thermal_service_registered": true,
+  "framework_thermal_ready_observed": true,
+  "thermal_samples": 561,
+  "temperature_mC": [
+    45118,
+    71025
+  ],
+  "hot_stop": false,
+  "charging_extension_wait_observed": false,
+  "framebuffer_sampled_colors": [
+    5,
+    2,
+    3909,
+    7273
+  ],
+  "framebuffer_changed": true,
+  "panel_verified": false,
+  "boot_completed_observed": true,
+  "framework_zone_count": 17,
+  "enable_screen_requested": true,
+  "standard_health_registered_observed": true,
+  "hci_initialization_error": true,
+  "camera_allocator_error": true,
+  "control_boot_completed_observed": true,
+  "standalone_eight_vcpu_guest": true,
+  "later_framebuffer_changed": true,
+  "window_manager_boot_animation_done": true,
+  "next_boot_b_verified": true,
+  "framework_boot_complete": true,
+  "launcher_process": true,
+  "systemui_process": true,
+  "launcher_focused_app": true,
+  "slot_a_boot_b_next_both_marked_successful": true
+}

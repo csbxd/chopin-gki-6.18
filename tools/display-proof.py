@@ -77,4 +77,17 @@ if files('native8.log'):
         'different True' in x for x in files('lateframes.log'))
     report['window_manager_boot_animation_done'] = any(
         'wm_boot_animation_done(' in x for x in files('late*.log'))
+if files('fallback.log'):
+    report['next_boot_b_verified'] = 'NEXT_B_VERIFIED' in files('fallback.log')[0].splitlines()
+if files('finished.log'):
+    final = files('finished.log')[0]
+    status = final.splitlines()
+    report['framework_boot_complete'] = (status[:2] == ['1','1'] and report['boot_completed_observed'])
+    report['launcher_process'] = len(status)>4 and status[4].isdigit()
+    report['systemui_process'] = len(status)>3 and status[3].isdigit()
+    report['launcher_focused_app'] = bool(re.search(
+        r'mFocusedApp=ActivityRecord.*com[.]google[.]android[.]apps[.]nexuslauncher/', final))
+    report['slot_a_boot_b_next_both_marked_successful'] = (
+        len(status)>5 and status[5]=='_a' and report.get('next_boot_b_verified',False) and
+        len(re.findall(r'Parcel\(\s*00000000 00000001 ', final)) == 3)
 print(json.dumps(report, indent=2))
