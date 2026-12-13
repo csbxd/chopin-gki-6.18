@@ -269,10 +269,17 @@ if files('scan-*.log'):
             corner_samples = [match.groups() for x in series + files('scan-*.log')
                               if (match := re.search(r'^corners owned=([01]) verified=([01])$', x, re.M))]
             if corner_samples:
+                handoff = [match.groups() for x in series + files('scan-*.log')
+                           if (match := re.search(r'^corner-step=([a-z_]+) windows=(\d+)$', x, re.M))]
+                if handoff:
+                    check(len(set(handoff)) == 1 and len(handoff) == len(corner_samples),
+                          'inconsistent corner diagnostics')
+                    report['corner_step'] = handoff[0][0]
+                    report['corner_window_reads'] = int(handoff[0][1])
                 if source := files('corner-source.log'):
                     live = source[0].splitlines()
-                    report['corner_source_verified'] = bool(
-                        len(live) >= 3 and live[2] == 'bound' and
+                    report['corner_allocator_present'] = 'bound' in live
+                    report['corner_source_verified'] = bool(len(live) >= 3 and
                         [s.split()[0] for s in live[:2]] == [
                         '745c4356e3fcf92b8a8432fd3762411d0e0e7f4392d81136197a6579a8b84860',
                         'c20961a0de253cac25213a92419e6382e89256d0dca33f783d47d09c2021698f'])

@@ -41,6 +41,9 @@
       "kernel_log_missing": true,
       "rtc_irq_delta": 1,
       "trial_timer_passed": true,
+      "alarmtimer": {
+        "matched_suspend_events": 0
+      },
       "saved_digest_pair_match": true,
       "memory_bytes_per_guest": 33554432,
       "digest_verified": true

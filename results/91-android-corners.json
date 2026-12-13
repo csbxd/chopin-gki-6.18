@@ -7988,6 +7988,7 @@
       }
     ]
   },
+  "corner_allocator_present": true,
   "corner_source_verified": true,
   "corner_samples": 58,
   "corner_buffers_verified": true,

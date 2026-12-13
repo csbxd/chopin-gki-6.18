@@ -87,6 +87,35 @@ def verify_cycle(folder, number):
         result.update(kernel_log_missing=True, rtc_irq_delta=rtc_irq(after)-rtc_irq(before))
     if opt.report_early:
         result['trial_timer_passed'] = passed
+    if (folder/'alarm-before.log').is_file():
+        before_alarm = read(folder,'alarm-before.log')
+        after_alarm = read(folder,'alarm-after.log')
+        def wake_ms(data, label):
+            match = re.search(r'^  '+label+r': [^=\n]+ = (\d+) = ',data,re.M)
+            return int(match[1]) if match else None
+        nxt = wake_ms(before_alarm, 'Next wakeup alarm')
+        last_wake = wake_ms(after_alarm, 'Last wakeup')
+        result['android_alarm'] = dict(
+            next_framework_wake_delta_ms=nxt-start if nxt is not None else None,
+            last_wake_minus_resume_ms=last_wake-start-elapsed if last_wake is not None else None,
+            retried_busy='alarmtimer busy, retry once after pending alarm' in status)
+    path = root/f'rtc-end-{number}.txt'
+    if path.is_file():
+        trace = path.read_text()
+        events = re.findall(r'(\d+\.\d+) alarmtimer_suspend: alarmtimer type:BOOTTIME expires:(\d+)',trace)
+        selected = [(float(t)*1000, int(ns)/1e6) for t, ns in events
+                    if start <= float(t)*1000 <= start + active + 5]
+        if len(selected) == 1:
+            entered, deadline = selected[0]
+            delta = deadline-(start+5000)
+            result['alarmtimer'] = dict(
+                selected_minus_test_ms=round(delta, 3),
+                selected_test_deadline=abs(delta)<2,
+                kernel_delay_ms=round(deadline-entered, 3),
+                rtc_programmed=bool(re.search(r'rtc_set_alarm: UTC \(\d+\) \(0\)', trace)),
+                rtc_fired=bool(re.search(r'rtc_timer_fired: RTC .*expires:', trace)))
+        else:
+            result['alarmtimer'] = dict(matched_suspend_events=len(selected))
     if number > 1:
         mem = json.loads(read(folder, 'memory-result.json'))
         require(mem == {'bytes_each': 33554432, 'vm': True, 'ds': True}, 'memory mismatch')

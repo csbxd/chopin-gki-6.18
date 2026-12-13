@@ -1,0 +1,96 @@
+{
+  "control": {
+    "start_s": 105.37,
+    "end_s": 110.23,
+    "direct": {
+      "passed": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ],
+      "missing_resample": []
+    },
+    "split": {
+      "passed": [],
+      "missing_resample": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ]
+    }
+  },
+  "binary_sha256": {
+    "direct": "65071ba01b5372d19515ef5e71608eabc9feb6f9e3fac1bfc1e3d548ffbb3ed4",
+    "split": "a6dfd0f05e344191ee52673b7e9ed56016c08b9d7117a78441623b84da395c54"
+  },
+  "before": {
+    "start_s": 54.37,
+    "end_s": 61.16,
+    "direct": {
+      "passed": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ],
+      "missing_resample": []
+    },
+    "split": {
+      "passed": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ],
+      "missing_resample": []
+    }
+  },
+  "after": {
+    "start_s": 316.89,
+    "end_s": 318.31,
+    "direct": {
+      "passed": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ],
+      "missing_resample": []
+    },
+    "split": {
+      "passed": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ],
+      "missing_resample": []
+    }
+  }
+}
