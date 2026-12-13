@@ -161,6 +161,8 @@ if files('scan-*.log'):
             report['display_path_samples'][-1]['counters'] = details
     report['display_path_samples'].sort(key=lambda sample: sample['uptime_s'])
     if any('rdma_policy_diff' in x for x in report['display_path_samples']):
+        report['rdma_policy_samples'] = sum(
+            'rdma_policy_diff' in x for x in report['display_path_samples'])
         report['rdma_policy_held'] = all(
             x.get('rdma_policy_diff') == [0,0] and x.get('ovl_policy_diff') == [0,0]
             for x in report['display_path_samples'])
@@ -179,6 +181,11 @@ if files('scan-*.log'):
         report.get('suspend_success_count') == complete[-1]['suspend_count'])
     if files('scan-series.txt'):
         series = files('scan-series.txt')[0].split('sample up=')[1:]
+        if any('camera state=' in row for row in series):
+            report['boot_camera_stopped_samples'] = sum(
+                'camera state=stopped' in row.splitlines() for row in series)
+            report['boot_camera_unset_samples'] = sum(
+                'camera state=' in row.splitlines() for row in series)
         if any('chopin rdma initial=' in row for row in series):
             report['rdma_policy_boot_matches'] = sum(
                 'chopin rdma initial=0 apply=0 diff=0/0' in row for row in series)
@@ -198,6 +205,16 @@ if files('scan-*.log'):
         if clean:
             report['boot_display_window_s'] = [clean[0][0], clean[-1][0]]
             report['boot_display_first_bad_s'] = next((t for t,v,_ in clean if not v), None)
+    if camera := files('camera-once.log'):
+        before = files('camera-pre.log')[0].splitlines()
+        after = files('camera-post.log')[0].splitlines()
+        start = float(camera[0].split()[0])
+        check(before[1:] == ['    class main', '    disabled', '    oneshot', 'status=',
+                            'absent', '0', '1'] and after[4:] == ['status=stopped', 'absent', '1', '1']
+              and camera[0].splitlines()[1] == 'running'
+              and report['boot_display_window_s'][1] < float(before[0].split()[0])
+              < start < float(after[0].split()[0]), 'camera control order')
+        report.update(camera_request_s=start, camera_oneshot_stopped=True)
     report['additional_sleeps'] = []
     for label in ('cycle-2', 'cycle-3', 'idle'):
         log = ''.join(files(label+'/pm-return.log'))
@@ -271,6 +288,41 @@ if files('pm-return.log'):
     if 'limits lvts_mC=84000 battery_dC=430' in ''.join(files('guard-start.log')).splitlines():
         report['supervised_stop_mC'] = 84000
         report['battery_stop_dC'] = 430
+    if traces := files('thresholds-*.log'):
+        from chopin_thermal import hal_config
+        expected = {s['Name']: s['HotThreshold'] for s in hal_config(late_warnings=True)['Sensors']}
+        expected['battery'] = ['NaN']*3 + [50, 55, 59, 60]
+        times = []
+        for trace in traces:
+            pairs = re.findall(r'TemperatureThreshold\{mType=-?\d+, mName=([\w-]+), '
+                               r'mHotThrottlingThresholds=\[([^]]+)\]', trace)
+            values = {key: [float(v) if v != 'NaN' else v for v in val.split(', ')]
+                      for key, val in pairs}
+            check(len(pairs) == 18 and values == expected and 'IsStatusOverride: false' in trace,
+                  'late LVTS warning profile not verified')
+            times.append(float(trace.split()[0]))
+        report.update(thermal_hal_sample_s=sorted(times), lvts_thresholds_verified=17,
+                      lvts_hot_C=expected['lvts-big0'][1:], battery_hot_C=expected['battery'][3:])
+        if burst := files('burst.log'):
+            begin, end = [float(x.split()[1]) for x in
+                          (burst[0].splitlines()[0], burst[0].splitlines()[-1])]
+            rows = re.findall(r'^17 (\d+) (\d+)$', burst[0], re.M)
+            check(6 <= end-begin < 12 and len(rows) == 25 and
+                  burst[0].splitlines().count('exit 124') == 8, 'missing bounded load')
+            live = []
+            for snap in files('load-*.log'):
+                check(begin <= float(snap.split()[0]) <= end, 'load capture time')
+                points = re.findall(r'Temperature\{mValue=([\d.]+), mType=-?\d+, '
+                                    r'mName=(lvts-[\w-]+), mStatus=(\d+)', snap)
+                check(len(points) == 34 and {p[1] for p in points[-17:]} ==
+                      set(expected)-{'battery'}, 'load sensor set')
+                live.extend((float(v), int(status)) for v, _, status in points[-17:])
+            report['bounded_load'] = dict(
+                workers_timed_out_as_planned=8, sample_window_s=[begin, end],
+                peak_mC=max(int(t) for t, _ in rows), peak_battery_dC=max(int(b) for _, b in rows),
+                hal_peak_C=round(max(v for v, _ in live), 3),
+                hal_observations_65_to_below_71=sum(65 <= v < 71 for v, _ in live),
+                hal_status_zero_65_to_below_71=sum(65 <= v < 71 and not s for v, s in live))
     if guard := (files('guard-full.log') or files('guard-end.log')):
         temps = re.findall(r'^(\d+\.\d+) (\d+) (\d+)$', guard[0], re.M)
         if temps:
@@ -278,6 +330,11 @@ if files('pm-return.log'):
             report['guard_sample_source'] = 'full' if files('guard-full.log') else 'before_reboot'
             report['on_device_guard_peak_mC'] = max(int(x[1]) for x in temps)
             report['on_device_guard_peak_battery_dC'] = max(int(x[2]) for x in temps)
+            if traces:
+                # Counts only. Sampling a maximum cannot reconstruct per-sensor HAL hysteresis.
+                report['peak_samples_at_or_above_C'] = {
+                    str(c): sum(int(t) >= c*1000 for _, t, _ in temps)
+                    for c in (65, 70, 71, 73, 75)}
             report['on_device_guard_spans_pm'] = (float(temps[0][0]) < float(first_pm[3].split()[0])
                 and float(temps[-1][0]) > float(last_pm[3].split()[0]) and 'stop ' not in guard[0])
     if files('extended.log'):

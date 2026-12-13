@@ -2,6 +2,21 @@
 from pathlib import Path
 import tempfile
 import subprocess
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'tools'))
+from chopin_thermal import hal_config, overlay
+
+base, late = hal_config(), hal_config(late_warnings=True)
+if len({s['Name'] for s in base['Sensors']}) != 17:
+    raise SystemExit("sensor count")
+for zone in base['Sensors']:
+    if zone['HotThreshold'] != ['NaN', 65, 70, 75, 80, 85, 90]:
+        raise SystemExit('base levels')
+    zone['HotThreshold'][1:3] = [71, 73]
+if base != late or overlay().count("temperature = <90000>;") != 17:
+    raise SystemExit('unexpected thermal policy change')
+print('17 LVTS warning profiles OK')
 
 source = (Path(__file__).resolve().parents[1]/'tools/thermal-guard.sh').read_text()
 with tempfile.TemporaryDirectory() as tmp:
