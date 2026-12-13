@@ -629,6 +629,7 @@
     }
   ],
   "lk_video_across_suspend": false,
+  "additional_sleeps": [],
   "guest_pmu_per_core": true,
   "guest_pmu_after_pm": true,
   "android_rtc_s2idle": true,
@@ -649,10 +650,13 @@
     1,
     1
   ],
-  "on_device_guard_samples": 317,
+  "on_device_guard_samples": 321,
+  "guard_sample_source": "full",
   "on_device_guard_peak_mC": 70439,
   "on_device_guard_peak_battery_dC": 387,
   "on_device_guard_spans_pm": true,
+  "extended_window_completed": true,
+  "network_receipt_present": true,
   "touch_pm_states": [
     "a3",
     "a3"

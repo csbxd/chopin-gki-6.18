@@ -867,10 +867,13 @@
     1,
     1
   ],
-  "on_device_guard_samples": 319,
+  "on_device_guard_samples": 323,
+  "guard_sample_source": "full",
   "on_device_guard_peak_mC": 73552,
   "on_device_guard_peak_battery_dC": 405,
   "on_device_guard_spans_pm": true,
+  "extended_window_completed": true,
+  "network_receipt_present": true,
   "touch_pm_states": [
     "a3",
     "a3"

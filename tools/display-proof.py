@@ -253,14 +253,22 @@ if files('pm-return.log'):
     entries = [counters[1][cpu] - counters[0][cpu] for cpu in range(8)]
     report.update(android_pm_service_pids_stable=pids_match, android_pm_delta=delta,
                   android_pm_idle_entries=entries)
-    if guard := files('guard-end.log'):
+    if 'limits lvts_mC=84000 battery_dC=430' in ''.join(files('guard-start.log')).splitlines():
+        report['supervised_stop_mC'] = 84000
+        report['battery_stop_dC'] = 430
+    if guard := (files('guard-full.log') or files('guard-end.log')):
         temps = re.findall(r'^(\d+\.\d+) (\d+) (\d+)$', guard[0], re.M)
         if temps:
             report['on_device_guard_samples'] = len(temps)
+            report['guard_sample_source'] = 'full' if files('guard-full.log') else 'before_reboot'
             report['on_device_guard_peak_mC'] = max(int(x[1]) for x in temps)
             report['on_device_guard_peak_battery_dC'] = max(int(x[2]) for x in temps)
             report['on_device_guard_spans_pm'] = (float(temps[0][0]) < float(first_pm[3].split()[0])
                 and float(temps[-1][0]) > float(last_pm[3].split()[0]) and 'stop ' not in guard[0])
+    if files('extended.log'):
+        report['extended_window_completed'] = (report.get('usb_last_uptime_s', 0) >= 360 and
+            'timeout_period 420' in files('extended.log')[0] and report.get('watchdog_same_process', False))
+        report['network_receipt_present'] = bool(''.join(files('stack/net.json')).strip())
     states = [x[7] for x in pair]
     if all(re.fullmatch(r'[0-9a-f]{2}', s) for s in states):
         report['touch_pm_states'] = states

@@ -1,0 +1,410 @@
+{
+  "checkpoint_reboot_observed": false,
+  "kernel": "6.18.67-android17-6-maybe-dirty-4k",
+  "boot_sha256": "938adc154dbda41128fd3492c3fa229afd886b6ba9c3f74466fff44f888019af",
+  "image_sha256": "07f04627804c7b7e1ae010a18205b2d438510f404532541a6767a7770736351d",
+  "selinux": "Enforcing",
+  "adb_and_su_root": true,
+  "empty_snapshots": 0,
+  "uptime_seconds": [
+    24.99,
+    36.41,
+    47.79,
+    49.86,
+    117.73
+  ],
+  "same_sf_system_server": true,
+  "thermal_service_registered": true,
+  "framework_thermal_ready_observed": true,
+  "thermal_samples": 1581,
+  "temperature_mC": [
+    47707,
+    73737
+  ],
+  "hot_stop": false,
+  "charging_extension_wait_observed": false,
+  "framebuffer_sampled_colors": [
+    4,
+    6,
+    7167,
+    7167
+  ],
+  "framebuffer_changed": true,
+  "panel_verified": false,
+  "boot_completed_observed": true,
+  "framework_zone_count": 17,
+  "enable_screen_requested": true,
+  "standard_health_registered_observed": true,
+  "hci_initialization_error": true,
+  "camera_allocator_error": true,
+  "control_boot_completed_observed": true,
+  "standalone_eight_vcpu_guest": true,
+  "later_framebuffer_changed": false,
+  "window_manager_boot_animation_done": true,
+  "next_boot_b_verified": true,
+  "framework_boot_complete": true,
+  "launcher_process": true,
+  "systemui_process": true,
+  "launcher_focused_app": true,
+  "slot_a_boot_b_next_both_marked_successful": true,
+  "watchdog_fd_confirmed": true,
+  "ddp_pq_not_started": true,
+  "later_boot_complete_uptime_s": 117.05,
+  "cpu_cgroup_v1": true,
+  "memory_pids_cgroup_v2": true,
+  "watchdog_last_check_observed": true,
+  "stale_pstore": false,
+  "shell_reboot_requested": true,
+  "shell_reboot_logged": true,
+  "shutdown_stop_reason_error": false,
+  "shutdown_ioctl_seen": true,
+  "watchdog_same_process": true,
+  "cpu_wake_lock_seen_twice": true,
+  "suspend_success_count": 1,
+  "usb_last_uptime_s": 118.48,
+  "display_path_samples": [
+    {
+      "uptime_s": 20.31,
+      "boot_completed": false,
+      "suspend_count": 0,
+      "reset_state": "a3",
+      "pins": 3,
+      "dsi_en_bit": 0,
+      "rdma_changes": [
+        100,
+        100
+      ],
+      "line_wraps": [
+        3,
+        3
+      ],
+      "video_samples": 39,
+      "both_moving": true,
+      "counters": [
+        {
+          "pipe": 0,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 0,
+          "ends": 3,
+          "minimum": 63,
+          "maximum": 2400,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        },
+        {
+          "pipe": 1,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 0,
+          "ends": 3,
+          "minimum": 62,
+          "maximum": 2400,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        }
+      ],
+      "full_height_observed": true
+    },
+    {
+      "uptime_s": 54.1,
+      "boot_completed": true,
+      "suspend_count": 0,
+      "reset_state": "a3",
+      "pins": 3,
+      "dsi_en_bit": 0,
+      "rdma_changes": [
+        10,
+        10
+      ],
+      "line_wraps": [
+        4,
+        4
+      ],
+      "video_samples": 42,
+      "both_moving": false,
+      "counters": [
+        {
+          "pipe": 0,
+          "input_changes": 9,
+          "output_changes": 10,
+          "invalid": 0,
+          "zeros": 1,
+          "ends": 0,
+          "minimum": 0,
+          "maximum": 76,
+          "rdma_eof_abnormal": true,
+          "rdma_underflow": false,
+          "ovl_underflow": true
+        },
+        {
+          "pipe": 1,
+          "input_changes": 9,
+          "output_changes": 10,
+          "invalid": 0,
+          "zeros": 1,
+          "ends": 0,
+          "minimum": 0,
+          "maximum": 106,
+          "rdma_eof_abnormal": true,
+          "rdma_underflow": false,
+          "ovl_underflow": true
+        }
+      ],
+      "full_height_observed": false
+    },
+    {
+      "uptime_s": 87.01,
+      "boot_completed": true,
+      "suspend_count": 0,
+      "reset_state": "a3",
+      "pins": 3,
+      "dsi_en_bit": 0,
+      "rdma_changes": [
+        12,
+        12
+      ],
+      "line_wraps": [
+        4,
+        4
+      ],
+      "video_samples": 37,
+      "both_moving": true,
+      "counters": [
+        {
+          "pipe": 0,
+          "input_changes": 9,
+          "output_changes": 12,
+          "invalid": 0,
+          "zeros": 3,
+          "ends": 0,
+          "minimum": 0,
+          "maximum": 76,
+          "rdma_eof_abnormal": true,
+          "rdma_underflow": false,
+          "ovl_underflow": true
+        },
+        {
+          "pipe": 1,
+          "input_changes": 9,
+          "output_changes": 12,
+          "invalid": 0,
+          "zeros": 3,
+          "ends": 0,
+          "minimum": 0,
+          "maximum": 106,
+          "rdma_eof_abnormal": true,
+          "rdma_underflow": false,
+          "ovl_underflow": true
+        }
+      ],
+      "full_height_observed": false
+    },
+    {
+      "uptime_s": 115.65,
+      "boot_completed": true,
+      "suspend_count": 1,
+      "reset_state": "a3",
+      "pins": 3,
+      "dsi_en_bit": 0,
+      "rdma_changes": [
+        9,
+        9
+      ],
+      "line_wraps": [
+        3,
+        3
+      ],
+      "video_samples": 40,
+      "both_moving": false,
+      "counters": [
+        {
+          "pipe": 0,
+          "input_changes": 6,
+          "output_changes": 9,
+          "invalid": 0,
+          "zeros": 3,
+          "ends": 0,
+          "minimum": 0,
+          "maximum": 76,
+          "rdma_eof_abnormal": true,
+          "rdma_underflow": false,
+          "ovl_underflow": true
+        },
+        {
+          "pipe": 1,
+          "input_changes": 6,
+          "output_changes": 9,
+          "invalid": 0,
+          "zeros": 3,
+          "ends": 0,
+          "minimum": 0,
+          "maximum": 106,
+          "rdma_eof_abnormal": true,
+          "rdma_underflow": false,
+          "ovl_underflow": true
+        }
+      ],
+      "full_height_observed": false
+    }
+  ],
+  "lk_video_across_suspend": false,
+  "boot_display_samples": 45,
+  "boot_display_checked": 45,
+  "boot_display_full_range": 15,
+  "boot_display_window_s": [
+    20.74,
+    82.52
+  ],
+  "boot_display_first_bad_s": 42.2,
+  "additional_sleeps": [],
+  "guest_pmu_per_core": true,
+  "android_rtc_s2idle": true,
+  "alarmtimer_veto": false,
+  "alarmtimer_retried": false,
+  "usb_suspend_busy": false,
+  "usb_retention_path": true,
+  "usb_reenumerated_before_control": true,
+  "android_pm_service_pids_stable": true,
+  "android_pm_delta": 1,
+  "android_pm_idle_entries": [
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1
+  ],
+  "supervised_stop_mC": 84000,
+  "battery_stop_dC": 430,
+  "on_device_guard_samples": 91,
+  "guard_sample_source": "full",
+  "on_device_guard_peak_mC": 73413,
+  "on_device_guard_peak_battery_dC": 405,
+  "on_device_guard_spans_pm": true,
+  "extended_window_completed": false,
+  "network_receipt_present": false,
+  "touch_pm_states": [
+    "a3",
+    "a3"
+  ],
+  "android_pm_rtc_irq_delta": 1,
+  "android_pm_return_ms": 4256,
+  "android_pm_awake_ms": 34,
+  "key_irq_delta": [
+    0,
+    0
+  ],
+  "android_power_key_enabled": true,
+  "android_doze_power_button_cycle": false,
+  "deep_sleep_wake_verified": false,
+  "battery": [
+    {
+      "sysfs": {
+        "capacity": 99,
+        "temp": 396,
+        "voltage_now": 4383000,
+        "current_now": -70000,
+        "charge_counter": 3792000,
+        "charge_full": 3831000
+      },
+      "android": {
+        "level": 99,
+        "scale": 100,
+        "voltage": 4383,
+        "temperature": 396
+      },
+      "present": true
+    },
+    {
+      "sysfs": {
+        "capacity": 99,
+        "temp": 398,
+        "voltage_now": 4322000,
+        "current_now": -364000,
+        "charge_counter": 3792000,
+        "charge_full": 3831000
+      },
+      "android": {
+        "level": 99,
+        "scale": 100,
+        "voltage": 4322,
+        "temperature": 398
+      },
+      "present": true
+    },
+    {
+      "sysfs": {
+        "capacity": 99,
+        "temp": 404,
+        "voltage_now": 4389000,
+        "current_now": 0,
+        "charge_counter": 3792000,
+        "charge_full": 3831000
+      },
+      "android": {
+        "level": 99,
+        "scale": 100,
+        "voltage": 4389,
+        "temperature": 404
+      },
+      "present": true
+    }
+  ],
+  "battery_matches": 3,
+  "battery_label_verified": true,
+  "battery_exact_matches": 3,
+  "battery_temp_dC": [
+    396,
+    405
+  ],
+  "battery_temp_count": 93,
+  "usb_online_count": 93,
+  "usb_offline_count": 0,
+  "usb_powered_android": 3,
+  "power_manager_usb": true,
+  "usb_label_verified": true,
+  "thermal_battery_zone": true,
+  "thermal_battery_readings_c": [
+    39.600002,
+    40.4
+  ],
+  "thermal_battery_delta_dC": 1.0,
+  "usb_negotiation_verified": false,
+  "charging_control_verified": false,
+  "touch_registered": true,
+  "touch_spi_errors_timeouts_transfers": [
+    [
+      0,
+      0,
+      20492
+    ]
+  ],
+  "touch_direct_mapper_seen": true,
+  "touch_irq_counts": [
+    283,
+    976,
+    1155
+  ],
+  "touch_android_mapper": true,
+  "touch_10_slots_1080x2400": true,
+  "touch_direct": true,
+  "touch_early_log_available": false,
+  "touch_complete_pair_observed": false,
+  "touch_pair_count": 0,
+  "touch_syn_dropped": 0,
+  "touch_monitor_ms": 85137,
+  "ksu_kernel_35308": true,
+  "droidvm_root_policy": true,
+  "droidspaces_root_policy": true,
+  "interactive_grant_verified": false,
+  "kvm_io_smoke": true,
+  "vsock_both_directions": true,
+  "vsock_pci_ack_warnings": 2
+}
