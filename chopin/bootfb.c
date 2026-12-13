@@ -61,3 +61,132 @@ static int __init chopin_bootfb_init(void)
 	return 0;
 }
 arch_initcall(chopin_bootfb_init);
+
+/* Read the LK display engine only after checking MT6893 power and bus
+ * isolation. No interrupts, raw addresses, pixel data or register writes.
+ */
+#include <linux/delay.h>
+#include <linux/io.h>
+#include <linux/kobject.h>
+#include <linux/of.h>
+#include <linux/sysfs.h>
+#include <linux/sizes.h>
+
+static bool chopin_disp_on(void __iomem *spm)
+{
+	return (readl(spm + 0x16c) & readl(spm + 0x170) & BIT(20)) &&
+	       (readl(spm + 0x350) & 0x111f) == 0xd;
+}
+
+static bool chopin_disp_isolated(void __iomem *infra)
+{
+	return (readl(infra + 0x228) & BIT(6)) ||
+	       (readl(infra + 0x2ec) & 0x0f33d7c3) ||
+	       (readl(infra + 0xbc4) & BIT(21));
+}
+
+static unsigned int chopin_output(void __iomem *pio, int pin)
+{
+	return !!(readl(pio + 0x100 + 0x10 * (pin / 32)) & BIT(pin % 32));
+}
+
+struct chopin_path {
+	u32 enabled, source, pitch, changes, wraps, previous;
+};
+
+static void chopin_path_info(void __iomem *ovl, void __iomem *rdma,
+			     unsigned int pipe, struct chopin_path *p)
+{
+	u32 addr = readl(ovl + 0xf40);
+
+	p->enabled = (readl(ovl + 0xc) & 1) | ((readl(ovl + 0x2c) & 1) << 1) |
+		     ((readl(rdma + 0x10) & 1) << 2);
+	p->pitch = readl(ovl + 0x44) & 0xffff;
+	if (addr == LK_PRIMARY + pipe * 540 * 4)
+		p->source = 1;
+	else if (addr == LK_FB_RESERVE + pipe * 540 * 4)
+		p->source = 2;
+	p->previous = readl(rdma + 0x12c);
+}
+
+static ssize_t scanout_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
+{
+	static const phys_addr_t base[] = {
+		0x10006000, 0x10001000, 0x10005000, 0x14116000, 0x1400e000,
+		0x14000000, 0x14003000, 0x14100000, 0x14103000,
+	};
+	void __iomem *regs[ARRAY_SIZE(base)] = {};
+	struct chopin_path p[2] = {};
+	u32 power = 0, isolated = 1, gates = 0, dsi = 0, mode = 0, height = 0;
+	u32 cg0, cg1, cg2, pins, done = 0;
+	ssize_t ret = -ENOMEM;
+	int i, j;
+
+	for (i = 0; i < ARRAY_SIZE(base); i++) {
+		regs[i] = ioremap(base[i], SZ_4K);
+		if (!regs[i])
+			goto out;
+	}
+	pins = chopin_output(regs[2], 42) | (chopin_output(regs[2], 126) << 1) |
+	       (chopin_output(regs[2], 148) << 2);
+	power = chopin_disp_on(regs[0]);
+	isolated = chopin_disp_isolated(regs[1]);
+	if (!power || isolated)
+		goto report;
+	cg0 = readl(regs[3] + 0x100);
+	cg1 = readl(regs[3] + 0x110);
+	cg2 = readl(regs[3] + 0x1a0);
+	if (!(cg0 & BIT(30))) {
+		gates |= BIT(2);
+		dsi = !!(readl(regs[4] + 0x10) & BIT(1));
+		mode = readl(regs[4] + 0x14) & 3;
+		height = readl(regs[4] + 0x2c) & 0x7fff;
+	}
+	if (!(cg2 & BIT(0)))
+		gates |= BIT(3);
+	for (j = 0; j < 2; j++) {
+		if ((cg0 & BIT(j ? 20 : 2)) || (cg1 & BIT(8 + j)))
+			continue;
+		gates |= BIT(j);
+		chopin_path_info(regs[5 + j * 2], regs[6 + j * 2], j, &p[j]);
+	}
+	for (i = 0; i < 100 && (gates & 3); i++) {
+		usleep_range(450, 600);
+		if (!chopin_disp_on(regs[0]) || chopin_disp_isolated(regs[1]) ||
+		    cg0 != readl(regs[3] + 0x100) || cg1 != readl(regs[3] + 0x110))
+			break;
+		for (j = 0; j < 2; j++) {
+			u32 line;
+
+			if (!(gates & BIT(j)))
+				continue;
+			line = readl(regs[6 + j * 2] + 0x12c);
+			if (line <= LK_HEIGHT && p[j].previous <= LK_HEIGHT) {
+				p[j].changes += line != p[j].previous;
+				p[j].wraps += line < p[j].previous;
+			}
+			p[j].previous = line;
+		}
+		done++;
+	}
+report:
+	ret = sysfs_emit(buf, "power=%u isolated=%u pins=%u gates=%u dsi=%u mode=%u height=%u samples=%u left=%u,%u,%u,%u,%u right=%u,%u,%u,%u,%u\n",
+			 power, isolated, pins, gates, dsi, mode, height, done,
+			 p[0].enabled, p[0].source, p[0].pitch, p[0].changes, p[0].wraps,
+			 p[1].enabled, p[1].source, p[1].pitch, p[1].changes, p[1].wraps);
+out:
+	for (i = 0; i < ARRAY_SIZE(base); i++)
+		if (regs[i])
+			iounmap(regs[i]);
+	return ret;
+}
+
+static struct kobj_attribute chopin_scan = __ATTR(chopin_scanout, 0400, scanout_show, NULL);
+
+static int __init chopin_scan_init(void)
+{
+	if (!scanout_ready || !of_property_read_bool(of_root, "xiaomi,chopin-scanout-check"))
+		return 0;
+	return sysfs_create_file(firmware_kobj, &chopin_scan.attr);
+}
+late_initcall(chopin_scan_init);
