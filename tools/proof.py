@@ -61,6 +61,20 @@ if 'chopin /droidspaces {' in joined:
     report['ds_checks'] = sum(check.get(k)==1 for k in keys)
     report['ds_failed_or_missing'] = [k for k in keys if check.get(k)!=1]
     report['droidspaces'] = check.get('requirements_met') == 1
+vcpu = re.search(r'chopin /vm/linux KVM max_vcpus=(\d+) requested=(\d+)', text)
+if vcpu:
+    count = int(vcpu[2])
+    if not 1 <= count <= 8:
+        raise SystemExit("Unexpected vCPU request")
+    report['requested_vcpus'] = count
+    report['host_vcpu_limit'] = int(vcpu[1])
+    mask = re.search(r'chopin /vm/linux GUEST_CPU_TIMER_MASK=([0-9a-f]{2})\b', text)
+    report['timer_mask'] = mask[1] if mask else None
+    report['every_vcpu'] = bool(
+        mask and int(mask[1], 16) == (1 << count) - 1 and
+        f'GUEST_AFFINITY_PASS cpus={count} parent=0 child={count-1}' in text and
+        'chopin /vm/linux exit=0 signal=0' in text and report['linux_guest'] and
+        report['guest_shutdown'])
 if 'chopin thermal ' in text:
     from chopin_thermal import DOMAINS
     names = sorted('lvts-' + n for _, _, sensors in DOMAINS.values() for n in sensors)

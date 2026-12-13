@@ -1,4 +1,4 @@
-// One or two vCPUs, 192 MiB, GICv3 and an output-only polled PL011.
+// One to eight vCPUs, 192 MiB, GICv3 and an output-only polled PL011.
 // Only boot the local trusted test guest, with no shared disks or networking.
 #define _GNU_SOURCE
 #include <errno.h>
@@ -125,6 +125,10 @@ int main(void) {
   if (CHECK(ioctl(k, KVM_GET_API_VERSION, 0)) != KVM_API_VERSION)
     return 1;
   int vm = CHECK(ioctl(k, KVM_CREATE_VM, 0));
+  int maxcpus = CHECK(ioctl(vm, KVM_CHECK_EXTENSION, KVM_CAP_MAX_VCPUS));
+  printf("KVM max_vcpus=%d requested=%d\n", maxcpus, VCPUS);
+  if (maxcpus && maxcpus < VCPUS)
+    return 2;
   const size_t size = 0xc000000;
   unsigned char *ram = mmap(NULL, size, PROT_READ | PROT_WRITE,
                             MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
@@ -145,11 +149,11 @@ int main(void) {
   CHECK(ioctl(vm, KVM_ARM_PREFERRED_TARGET, &vi));
   vi.features[0] |= 1u << KVM_ARM_VCPU_PSCI_0_2;
   CHECK(ioctl(cpu, KVM_ARM_VCPU_INIT, &vi));
-  int secondary = -1;
-  if (VCPUS == 2) {
-    secondary = CHECK(ioctl(vm, KVM_CREATE_VCPU, 1));
-    vi.features[0] |= 1u << KVM_ARM_VCPU_POWER_OFF;
-    CHECK(ioctl(secondary, KVM_ARM_VCPU_INIT, &vi));
+  struct runner cores[VCPUS] = {{.fd = cpu}};
+  vi.features[0] |= 1u << KVM_ARM_VCPU_POWER_OFF;
+  for (int i = 1; i < VCPUS; i++) {
+    cores[i].fd = CHECK(ioctl(vm, KVM_CREATE_VCPU, i));
+    CHECK(ioctl(cores[i].fd, KVM_ARM_VCPU_INIT, &vi));
   }
   struct kvm_create_device d = {.type = KVM_DEV_TYPE_ARM_VGIC_V3};
   CHECK(ioctl(vm, KVM_CREATE_DEVICE, &d));
@@ -165,14 +169,16 @@ int main(void) {
   SET(regs.regs[0], 0x49e00000);
   int n = CHECK(ioctl(k, KVM_GET_VCPU_MMAP_SIZE, 0));
   alarm(20);
-  struct runner cores[] = {{cpu, n}, {secondary, n}};
-  pthread_t worker;
-  if (VCPUS == 2) {
-    int error = pthread_create(&worker, NULL, run_cpu, &cores[1]);
+  cores[0].size = n;
+  for (int i = 1; i < VCPUS; i++) {
+    pthread_t worker;
+    cores[i].size = n;
+    int error = pthread_create(&worker, NULL, run_cpu, &cores[i]);
     if (error) {
-      fprintf(stderr, "CPU1: %s\n", strerror(error));
+      fprintf(stderr, "CPU%d: %s\n", i, strerror(error));
       return 3;
     }
+    pthread_detach(worker);
   }
   run_cpu(&cores[0]);
   return 5;

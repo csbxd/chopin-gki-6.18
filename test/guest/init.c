@@ -23,16 +23,24 @@ int main(void) {
     reboot(RB_POWER_OFF);
     return 2;
   }
-  int status;
-  int p = fork();
-  if (!p) {
-    int id = VCPUS - 1;
-    if (!on_cpu(id) || usleep(75000) || sched_getcpu() != id)
-      _exit(1);
-    _exit(42);
+  pid_t children[VCPUS];
+  int passed = 0;
+  for (int id = 0; id < VCPUS; id++) {
+    children[id] = fork();
+    if (!children[id]) {
+      if (!on_cpu(id) || usleep(75000) || sched_getcpu() != id)
+        _exit(1);
+      _exit(42);
+    }
   }
-  if (p > 0 && waitpid(p, &status, 0) == p && WIFEXITED(status) &&
-      WEXITSTATUS(status) == 42 && sched_getcpu() == 0) {
+  for (int id = 0; id < VCPUS; id++) {
+    int status;
+    if (children[id] > 0 && waitpid(children[id], &status, 0) == children[id] &&
+        WIFEXITED(status) && WEXITSTATUS(status) == 42)
+      passed |= 1 << id;
+  }
+  dprintf(1, "GUEST_CPU_TIMER_MASK=%02x\n", passed);
+  if (passed == (1 << VCPUS) - 1 && sched_getcpu() == 0) {
     dprintf(1, "GUEST_AFFINITY_PASS cpus=%d parent=0 child=%d\n", VCPUS,
             VCPUS - 1);
     dprintf(1, "GUEST_TIMER_FORK_42_PASS %s\n", uts.release);

@@ -39,7 +39,7 @@ if [[ -n "${KSUD_BIN:-}" ]]; then
   done
 fi
 if [[ -n "${GUEST_IMAGE:-}" ]]; then
-  tools/guest-ram.sh
+  GUEST_OUT=local/vm tools/guest-ram.sh
   mkdir -p "$dir/vm"
   cp local/vm/{linux,ram.gz,virt.dtb} "$dir/vm/"
   cp "$GUEST_IMAGE" "$dir/vm/Image"

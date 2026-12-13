@@ -79,6 +79,10 @@ tools/stage-probe.py 的 --trial --native-bpf 试验在第一次切换到 Androi
 
 **暂勿刷入 experiments/mitee**　分支同时试用了通用 OP-TEE 客户端、MiTEE 设备树和看门狗驱动。实机未在规定时间内返回 USB。物理重启后，pstore 与之前的日志 SHA-256 相同，故没有把旧记录当成该轮结果。已恢复并校验 A 槽备份。main 恢复了第 8 份记录使用的板级配置和设备树。后续只应在有本地恢复手段时分别做单变量测试。没有修改可信固件、加密策略或密钥。
 
+**1 至 8 个 vCPU 的独立测试**　[6.18 宿主在 QEMU 中的 16 组测试](results/therm-qemu-vcpu.json) 使用第 33 次真机测试的同一份宿主内核，外层为两核 Cortex-A76 TCG，内层运行自编译的 ARM64 Linux 客户机。分别测试 nVHE 和 protected hVHE。逐核绑定子进程，等待定时器，检查返回码 42 和 CPU 编号，再执行 PSCI 关机。每组均检查 ksud、DroidSpaces 35 项及 Alpine 容器的数据读写和停止。protected hVHE 均报告 IOMMU 初始化失败，不能运行机密工作负载。另有 [ARM64 电脑通过原生 /dev/kvm 运行同一客户机的八组记录](results/arm-host-vcpu.json)。两组结果用于检查测试程序和虚拟化路径，手机上的运行记录另列。
+
+使用与下文诊断相同的 GUEST_IMAGE、DS_BIN、ALPINE_TAR、KSUD_BIN 和 RECOVERY_ABI 路径，在仓库根目录导出这些变量后运行 `tools/guest-matrix.sh local/therm/Image local/matrix`。原生 ARM64 开发机可以运行 `python3 tools/arm-host.py local/vm/Image`，仅使用自己编译的受信任测试客机。测试固件未提供联网和共享磁盘。
+
 **双核来宾**　用第 8 份记录的 Image 分别在 QEMU [nVHE](results/dual-qemu-nvhe.json) 和 [protected](results/dual-qemu-protected.json) 下创建两个 vCPU。来宾父进程固定在 CPU 0，子进程在 CPU 1 上完成定时唤醒，并将退出码 42 传给父进程。[红米双核实测](results/11-chopin-dual.json) 在同一内核上完成了上述测试，DroidSpaces 35/35、Alpine 读写、ksud 查询、UFS 和 USB 也都通过。第 8 份记录为单 vCPU 对照。GUEST_VCPUS 默认为 1，设为 2 时请重新制作 initramfs。
 
 JSON 中的布尔值表示有没有观察到相应的成功标记。未执行的探针也会显示 false。哈希来自本次打包使用的 Image。诊断 init 自身为 UID 0，不能据此推断 Android 应用能获得 Root。只有运行中的 Android 授权、su 及应用回归都通过，才算完成迁移。
