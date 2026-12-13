@@ -25,10 +25,13 @@ def stage_board(common):
     staged = False
     active = False
     try:
-        if os.getenv("VARIANT") == "trial":
+        if os.getenv("VARIANT") in ("chopin", "trial"):
             with bridge.open('xb') as target:
                 staged = True
-                target.write((source.parent / bridge.name).read_bytes())
+                body = (source.parent / bridge.name).read_text()
+                if os.getenv("VARIANT") == "chopin":
+                    body = body.replace("pr_info_ratelimited", "pr_debug_ratelimited")
+                target.write(body.encode())
             patches.append(source.parents[1] / "patches/ufs-mitee.patch")
         subprocess.run(["git","apply",*patches], cwd=common,check=True)
         active = True

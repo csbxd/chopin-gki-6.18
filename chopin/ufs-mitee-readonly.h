@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
- * Trial-only MT6893 compatibility for the existing MiTEE supplicant.
+ * Device tree gated MT6893 compatibility for the existing MiTEE supplicant.
  * The read protocol matches the board's drivers/char/rpmb/rpmb-mtk.c.
  * No provisioning or storage writes. No contents are logged.
  */

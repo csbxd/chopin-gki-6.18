@@ -61,8 +61,10 @@ def main():
     raw = gzip.decompress(a.kernel.read_bytes())
     if a.mitee:
         require(a.io and a.mode == "nvhe" and a.slot == "a", "use slot A, --io and nVHE")
-        require(b"xiaomi,chopin-mitee" in raw and b"chopin: single Android lab boot" in raw,
-                "expected a time-limited kernel with chopin MiTEE support")
+        require(b"xiaomi,chopin-mitee" in raw, "MiTEE not built")
+        if b"chopin: single Android lab boot" not in raw:
+            require(a.trial_watchdog and a.rpmb_readonly,
+                    "chopin development tests require bounded watchdog handoff and the read-only profile")
         require("androidboot.tee_type=1" in get(live,"/chosen","bootargs").split(),
                 "unexpected firmware")
         require(get(live,"/reserved-memory/mblock-11-tee-shm","compatible") == "mediatek,tee-shm",
