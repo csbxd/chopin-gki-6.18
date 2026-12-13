@@ -42,6 +42,12 @@
         auto src = std::string(graphic_path) + dest;
         CHECK(mount(src.c_str(), dest.c_str(), nullptr, MS_BIND, nullptr) == 0);
     }
+    const auto thermal = std::string(graphic_path) + "/vendor/etc/thermal_info_config.json";
+    if (access(thermal.c_str(), F_OK) == 0) {
+        CHECK(mount(thermal.c_str(), "/vendor/etc/thermal_info_config.json",
+                    nullptr, MS_BIND, nullptr) == 0);
+        LOG(INFO) << "chopin: LVTS trial config mounted";
+    }
     const char* ui = "/system/lib64/libui.so";
     CHECK(mount((std::string(graphic_path) + ui).c_str(), ui, nullptr, MS_BIND, nullptr) == 0);
     LOG(INFO) << "chopin: graphics test mounted";

@@ -1,0 +1,27 @@
+{
+  "trial": 32,
+  "android_kernel": "6.18.67-android17-6-maybe-dirty-4k",
+  "boot_sha256": "b8c12d996c36693f452732c990cfa7759ff1564966d995e0610930a9a4de1a8d",
+  "graphics_erofs_sha256": "a93badebf969ad460924ab999c239cc9b4f0238e59fb166a06e7b533efc23ede",
+  "libgallium_dri_sha256": "0a4e6abc7794efd923a8863662b6c472d4c21c49d48f80ef7adfca9c9c1f9b9c",
+  "selinux": "Enforcing",
+  "sample_uptime_s": [
+    26.39,
+    39.27,
+    49.88
+  ],
+  "same_surfaceflinger_and_system_server_pids": true,
+  "zygote_running": true,
+  "package_manager_ready": true,
+  "boot_completed_observed": false,
+  "thermal_hal_restarting": true,
+  "framebuffer_colors_sampled": [
+    1,
+    1,
+    1,
+    1
+  ],
+  "frames_changed": false,
+  "boot_animation_entered": true,
+  "system_server_waiting_for_thermal": true
+}

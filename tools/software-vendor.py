@@ -63,6 +63,14 @@ edit("etc/vintf/manifest.xml", [
 edit("etc/init/android.hardware.graphics.allocator@4.0-service-mediatek.rc", [
     ("allocator@4.0::IAllocator","allocator@2.0::IAllocator"),
 ])
+if "--lvts" in sys.argv[4:]:
+    import json
+    from chopin_thermal import hal_config
+    config = root / "etc/thermal_info_config.json"
+    if not (vendor / "etc/thermal_info_config.json").is_file():
+        raise SystemExit("Missing MediaTek thermal HAL configuration")
+    config.write_text(json.dumps(hal_config(), indent=2) + "\n")
+    config.chmod(0o644)
 # Use only the existing Android file contexts for Mesa.
 contexts = dest/"file_contexts"
 contexts.write_text(Path("out/soong/.intermediates/system/sepolicy/file_contexts.concat.tmp/android_common/gen/file_contexts.concat.tmp").read_text())

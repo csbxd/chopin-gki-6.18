@@ -39,6 +39,25 @@ static void report(const char *path) {
     printf("chopin %s %s", path, value);
   fclose(file);
 }
+static void temperatures(int phase) {
+  for (int i = 0; i < 64; i++) {
+    char path[128], name[48];
+    snprintf(path, sizeof(path), "/sys/class/thermal/thermal_zone%d/type", i);
+    FILE *f = fopen(path, "r");
+    if (!f) continue;
+    int ok = fscanf(f, "%47s", name);
+    fclose(f);
+    if (ok != 1 || strncmp(name, "lvts-", 5)) continue;
+    snprintf(path, sizeof(path), "/sys/class/thermal/thermal_zone%d/temp", i);
+    f = fopen(path, "r");
+    int temp;
+    if (f && fscanf(f, "%d", &temp) == 1)
+      printf("chopin thermal %d %s %d\n", phase, name, temp);
+    else
+      printf("chopin thermal %d %s unavailable\n", phase, name);
+    if (f) fclose(f);
+  }
+}
 static int namespace_test(void) {
   if (unshare(CLONE_NEWNS | CLONE_NEWNET | CLONE_NEWIPC | CLONE_NEWUTS |
               CLONE_NEWPID)) {
@@ -344,6 +363,7 @@ int main(void) {
   tee_version();
   report("/sys/class/watchdog/watchdog0/dev");
   report("/sys/class/block/sda/size");
+  temperatures(1);
   check("/kvm");
   if (!access("/vm/linux", X_OK))
     check("/vm/linux");
@@ -365,9 +385,11 @@ int main(void) {
       ds("stop");
     }
   }
+  temperatures(2);
   display();
   storage();
   usb();
+  temperatures(3);
   puts("chopin diagnostic complete");
   sleep(1);
   reboot(RB_AUTOBOOT);

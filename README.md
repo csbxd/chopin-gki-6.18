@@ -18,6 +18,12 @@
 
 在匹配的 Android 源码根目录，以和 legacy-ui.py 相同的命令清单运行 `python3 /path/to/tools/egl-test.py /path/to/libui.commands /path/to/softpipe/egl`。将生成的 egl-import 与该目录下的 Mesa 动态库、匹配的 libdrm.so 放在手机独立测试目录，仅对该进程设置 LD_LIBRARY_PATH 指向此目录。参数 `--linear` 和 `--padded` 使用专用 memfd，省略参数则走系统 AHardwareBuffer 分配器。测试不改系统图形服务。
 
+[第 31 次](results/31-ashmem.json) 和 [第 32 次](results/32-linear.json) 试验保留 SELinux Enforcing。该设备的 vendor API 等级为 30，gralloc.default 仍用 ashmem 字符设备。改用 libcutils 验证ashmem 与固定大小的 memfd 后，SurfaceFlinger 与 system_server 在三次采样中保持相同 PID。原分配器试图自行打开 fb0，系统拒绝了该操作。第 32 次将分配与最终写屏分开，只有 HWC 打开 fb0。Android 启动了开机动画服务，但四次帧缓冲读回均为同一纯色。system_server 正在等待温控服务，不能据此认定屏幕可用。
+
+工具 `tools/linear-fb.py` 接收同一 arm64 vendor gralloc.default 的四条 Soong 命令（gralloc.o、framebuffer.o、链接和 strip）及输出目录。目标文件为 graphics/linear/gralloc.default.so。独立 EGL 测试增加了 `--ashmem`，并检查 fd 对应的确实是字符设备。
+
+温控实验将 [MT6891-Mainline 的 LVTS 驱动](https://github.com/MT6891-Mainline/linux/blob/db705ec9e0791ddf3792f6dcd66daa8e9ae55f40/drivers/thermal/mediatek/lvts_thermal.c) 和配套绑定移植到 ACK。仅在诊断打包时显式传入 `--lvts` 才加入测温节点。Android 试验还需为 software-vendor.py 传入同名参数。仅声明片上温度，未移植电池温度、机身热敏电阻或主动调频散热。此配置只用于短时实验。
+
 [并发实测](results/22-chopin-concurrent.json) 在同一次 6.18.67 启动中运行了 DroidVM Alpine-KVM 和 DroidSpaces alpine-ds。DroidVM 运行原应用的守护进程及 crosvm，控制台客户端只改了隔离运行目录，测试盘是原 qcow2 的副本。记录到 /dev/kvm、VM 和两个独立 vCPU 的文件描述符。DroidSpaces 7.4.0 检查 35/35。两边的文件校验和 Python 运算均通过，执行前后确认同时运行，随后分别关机和停止。该轮运行试验内核。未从应用图形界面启动，未验证交互式 Root 授权。
 
 控制台测试依赖原有的已授权调试环境、已安装的管理器以及应用数据。设备原先即允许 ADB 以 UID 0 运行，su 命令的成功不单独证明普通应用可获授权。tools/android-proof.py 读取独立测试目录、实际打包的 boot.img 和 Image，校验内核载荷并输出允许公开的结果。工具不上传文件。

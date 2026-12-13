@@ -44,6 +44,7 @@ def main():
     p.add_argument("--rpmb-readonly", action="store_true",
                    help="test the MiTEE supplicant read-only transport")
     p.add_argument("--bootfb",action="store_true",help="use the measured LK scanout on 8 GiB units")
+    p.add_argument("--lvts", action="store_true", help="enable MT6893 AP/MCU thermal zones")
     a = p.parse_args()
     require(not a.rpmb_readonly or a.mitee, "read-only profile requires MiTEE")
     require(not a.trial_watchdog or a.mitee, "watchdog experiment requires the trial profile")
@@ -60,6 +61,15 @@ def main():
     require(get(live, "/reserved-memory/mblock-15-pstore", "reg", "x") ==
             "0 48090000 0 e0000", "pstore mismatch")
     raw = gzip.decompress(a.kernel.read_bytes())
+    if a.lvts:
+        import chopin_thermal
+        require(a.io and a.trial_watchdog and a.slot == "a", "LVTS trial profile required")
+        for domain in ("ap", "mcu"):
+            require(("mediatek,mt6893-lvts-" + domain).encode() in raw, "LVTS driver missing")
+        require(get(live, "/therm_ctrl@1100b000", "interrupts", "x") == "0 a9 4 0 aa 4",
+                "unexpected LVTS IRQs")
+        require(len(get(live, "/chosen", "atag,devinfo", "x").split()) >= 209,
+                "missing LVTS calibration")
     if a.bootfb:
         require(a.io and a.slot=="a", "expected verified LK slot")
         require(b"xiaomi,chopin-bootfb" in raw, "missing scanout support")
@@ -108,6 +118,12 @@ def main():
             merged_io = Path(td) / "io.dtb"
             run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", io, board / "io.dtso")
             overlays = [io]
+            if a.lvts:
+                thermal = Path(td) / "thermal.dtso"
+                thermal.write_text(chopin_thermal.overlay())
+                out = thermal.with_suffix(".dtbo")
+                run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", out, thermal)
+                overlays.append(out)
             if a.bootfb:
                 fb = Path(td) / "bootfb.dtbo"
                 run("dtc","-@", "-I","dts","-O","dtb","-o", fb,board / "bootfb.dtso")
@@ -139,6 +155,8 @@ def main():
         overlay.write_bytes(data[start:start+length])
         merged = Path(td) / "merged.dtb"
         run("fdtoverlay", "-i", dtb, "-o", merged, overlay)
+        if a.lvts:
+            chopin_thermal.verify(merged, get, require)
         if a.bootfb:
             require("xiaomi,chopin-bootfb" in run("fdtget","-p",merged,"/").split(),
                     "overlay did not survive DTBO")
