@@ -25,3 +25,10 @@
 第 61 至 62 轮的限时复测调整了测试脚本的门槛。电池在 39 °C 及以下即可开始下一轮，挂起操作要求全部 17 个温区低于 70 °C、电池低于 40 °C。手机和主机都在任一片上温区达到 75 °C 或电池达到 42 °C 时停止试验。内核温控和 ROM 的温度等级不变。这些是短时测量条件，不是持续负载的许可温度。
 
 第 63 轮起采用更积极的短时试验条件。开测时电池不高于 40.5 °C。进入待机测试前要求片上所有区域低于 75 °C，电池低于 41 °C。任一片上区域达到 80 °C 或电池达到 42 °C 就停止试验。只调整实验脚本，不提高内核或 ROM 的阈值。即使试验仍能继续，达到高温等级时也不能据此推断长期散热能力。
+
+## 带应用运行的验证
+
+1. 在保留 B 槽回退、短时看门狗和临时温度监控的 A 槽测试中，启动隔离的 DroidVM 副本。发出启动 Alpine-KVM 的命令后执行 `tools/lab-bridge.sh RUNTIME`，确认 br-lab、netbox 和 DHCP 均已就绪，再启动 alpine-ds。不能仅据启动命令成功认定网桥可用。
+2. 使用原有的控制台和容器助手完成文件校验和计算。先通过 `tools/lab-pause.py` 做应用级暂停、恢复。然后在两个环境都运行时执行 `tools/sleep-trial.sh CAPTURE CHECK --lab-guests RUNTIME`。CHECK 为本机编译的 ARM64 静态 `test/alarm-freeze.c`。运行目录必须是隔离副本。触发前同步文件系统。仅适用于受监督的测试数据。
+3. 重新连接后再次核对两个进程的 ID、内核启动时间字段和 KVM 文件描述符。分别保存文件校验与计算输出到 stack/vm-after-pm.log 和 stack/ds-after-pm.log。再用 `tools/lab-network.py` 进行双向校验，并正常关闭测试环境。分别运行 `tools/display-proof.py` 和 `tools/android-proof.py` 验证 Android 和应用证据。
+4. 保留温度和时间限制。用主机的 `tools/check-trial-temperature.sh` 检查开测条件。临时监控程序在设备端独立运行，测试端只能在已验证回退、两套温度监测和 watchdogd 均就绪的情况下请求短时挂起。试验结束后删除临时文件，恢复原始启动镜像。

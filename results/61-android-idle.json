@@ -82,6 +82,7 @@
   ],
   "on_device_guard_samples": 92,
   "on_device_guard_peak_mC": 70963,
+  "on_device_guard_peak_battery_dC": 392,
   "on_device_guard_spans_pm": true,
   "touch_pm_states": [
     "a1",

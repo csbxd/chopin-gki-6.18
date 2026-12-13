@@ -2,6 +2,23 @@
 
 面向国行 Redmi Note 10 Pro 5G（M2104K10AC，MT6891Z/CZA，8 GiB）的宿主内核实验。基于 Google [android17-6.18-lts](https://android.googlesource.com/kernel/common/+/3a182c7628ca5d85d08438b5772e0033a5a6b35a/) 6.18.67，KMI generation 6，4 KiB 页。仓库保存固定清单、补丁、驱动、构建及测试程序。原版源码按清单从 Google 获取。
 
+### lab8 真机状态
+
+**Android 17 首次在运行 DroidVM 和 DroidSpaces 时完成了定时 s2idle 和唤醒。两者恢复后继续工作。** 这是保留 CPU、集群和 USB PHY 电源的短时试验。尚未验证日用深度休眠、长时间稳定性或持续负载散热。
+
+| 验证 | 结果 |
+|---|---|
+| [第 60 轮独立诊断](results/60-suspend.json) | 八核均进入 s2idle。总用时 3999 毫秒，系统计时暂停 3978 毫秒。保留同一个 KVM vCPU，跨待机验证了寄存器、内存和执行位置。连接中的 USB 设备在唤醒后重新枚举。 |
+| [第 61 轮 Android](results/61-android-idle.json) | 单独测试 Android，RTC 唤醒一次，系统计时暂停 4782 毫秒。八个核心在待机前后分别通过客机 PMUv3 周期计数器启停测试。 |
+| [第 62 轮 Android](results/62-android-idle.json) | 网桥未及时就绪，错过待机窗口。两侧计算及应用级暂停恢复通过，但从虚拟机发起的 ping 失败，不记为网络通过。 |
+| [第 63 轮 Android](results/63-android-idle.json) | 请求启动 DroidVM 后先确认网桥和 DHCP，再启动容器。宿主待机 4347 毫秒，其中 CLOCK_MONOTONIC 前进 41 毫秒，八核均进入 s2idle。RTC 中断增加一次，USB 约 5.6 秒后重新连接。SystemServer、SurfaceFlinger 和 watchdogd 均未重启。SELinux Enforcing，su 为 UID 0，两应用的 BakaSU 现有授权通过。 |
+| [第 63 轮并发与网络](results/63-network.json) | DroidVM 的双 vCPU Alpine 与 DroidSpaces 7.4.0 的 alpine-ds 在宿主待机前后 PID 和进程启动时间相同。两端恢复后再次校验文件和计算得到 42，双向 4 次 ICMP 应答、1 MiB TCP 和 4800 字节 UDP 均符合预期。容器自检 35/35。应用级暂停约 877 毫秒时，容器继续工作。 |
+| [构建审计](results/idle-audit.json) | 清单 58 个项目和 99 项配置核对通过。与 lab7 对比，10,394 个导出符号和版本 CRC 没变化。与基线 GKI 相比仍有 6798 项 CRC 不同。不能直接复用已有通用或 4.14 模块。 |
+
+第 63 轮手机端监控读到的最高片上温度为 74.215 °C，电池最高 40.0 °C。脚本在片上 80 °C 或电池 42 °C 时停止，保留内核与 Android 温控。本轮 ADB 在开机 125.38 秒仍可用，随后脚本正常重启，两槽 boot 与原备份一致。待机由测试程序明确发起，自动休眠及充电管理仍需验证。未验证机密来宾或设备直通。触控在唤醒前后均停在 A1，手指操作、面板可见性、蓝牙 HCI 和相机仍待解决。
+
+见[待机适配记录和复现步骤](chopin/suspend.md)。PMUv3 测试需在生成 ramdisk 时设置 KVM_PMU_TEST=1，QEMU 可设置 HOST_CPUS=8 REQUIRE_PMU=1。测试分别覆盖[普通模式](results/pmu8-qemu-nvhe.json)和[保护模式](results/pmu8-qemu-protected.json)，后者仍报告 IOMMU 初始化错误。另有[原机 4.14 对照](results/pmu-control.json)。
+
 ### lab7 真机状态
 
 **同一份 6.18.67 内核在真机上完成了 Android 17 开机、KVM、DroidSpaces 和 root 验证，并注册了 CSOT 触控设备。仍限短时测试。** 本轮 Android 在运行到 123.37 秒时仍可通过 USB 检查，随后由脚本正常重启。两个 boot 分区均已恢复到原系统备份。

@@ -123,7 +123,13 @@ if (args.capture/'net.json').exists():
                                     resumed_before_network=True,
                                     observed_ms=int(pause['pause_observed_ms']))
         up = read("up.log")
-        extended['network_ready_before_start'] = 'Bridge and DHCP ready' in up
+        bridge = up.find('Bridge and DHCP ready')
+        started = re.search(r'"success"\s*:\s*true', up)
+        extended['network_ready_before_start'] = bool(
+            started and 0 <= bridge < started.start() and 'Auto-up pending' not in up)
+        if 'Auto-up pending' in up:
+            extended['bridge_confirmed_after_activation'] = bool(
+                started and bridge > started.end() and 'Bridge failed to activate' not in up)
         extended['started_first_try'] = ('RETRY' not in up and 'failed to start VM' not in up
                                         and bool(re.search(r'"success"\s*:\s*true', up)))
 print(json.dumps({

@@ -189,6 +189,7 @@ if files('pm-return.log'):
         if temps:
             report['on_device_guard_samples'] = len(temps)
             report['on_device_guard_peak_mC'] = max(int(x[1]) for x in temps)
+            report['on_device_guard_peak_battery_dC'] = max(int(x[2]) for x in temps)
             report['on_device_guard_spans_pm'] = (float(temps[0][0]) < float(first_pm[3].split()[0])
                 and float(temps[-1][0]) > float(last_pm[3].split()[0]) and 'stop ' not in guard[0])
     states = [x[7] for x in pair]
