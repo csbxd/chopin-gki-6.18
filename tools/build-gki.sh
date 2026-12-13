@@ -45,7 +45,13 @@ if [[ "$variant" == root || "$variant" == board || "$variant" == trial || "$vari
   printf '\nCONFIG_KSU=y\nCONFIG_KSU_TRACEPOINT_HOOK=y\n# CONFIG_KSU_DEBUG is not set\n' >> "$target/chopin_defconfig"
   prefix=(python3 "$root/tools/with-bakasu.py" "${BAKASU_SRC:?Set BAKASU_SRC to an external BakaSU clone path}")
 fi
-"${prefix[@]}" tools/bazel run --jobs="${JOBS:-16}" "${opts[@]}" //common:kernel_aarch64_dist -- --destdir="$dist"
+startup=()
+if [[ -n ${KLEAF_OUT:-} ]]; then
+  [[ $KLEAF_OUT == /* && $KLEAF_OUT != / ]] || { echo "Use an absolute KLEAF_OUT directory" >&2; exit 1; }
+  mkdir -p "$KLEAF_OUT"
+  startup+=(--output_root="$(realpath "$KLEAF_OUT")")
+fi
+"${prefix[@]}" tools/bazel "${startup[@]}" run --jobs="${JOBS:-16}" "${opts[@]}" //common:kernel_aarch64_dist -- --destdir="$dist"
 cd "$dist"
 test -s Image
 test -s vmlinux
