@@ -1,0 +1,37 @@
+{
+  "kernel": "6.18.67-android17-6-maybe-dirty-4k",
+  "boot_sha256": "03d2e842f4f98d656c45248faef2ccd1d51d4308ee5a02623f27abd2decfbc3d",
+  "image_sha256": "d62c4b43a7e57f672c5b9f70968547731126c3beada605550f8290a18ec4d562",
+  "selinux": "Enforcing",
+  "adb_and_su_root": true,
+  "uptime_seconds": [
+    34.81,
+    48.08,
+    58.78
+  ],
+  "same_sf_system_server": true,
+  "thermal_service_registered": true,
+  "framework_thermal_ready_observed": false,
+  "thermal_samples": 476,
+  "temperature_mC": [
+    46736,
+    63735
+  ],
+  "hot_stop": false,
+  "charging_extension_wait_observed": true,
+  "framebuffer_sampled_colors": [
+    1,
+    1,
+    1,
+    1
+  ],
+  "framebuffer_changed": false,
+  "panel_verified": false,
+  "boot_completed_observed": false,
+  "framework_zone_count": 0,
+  "enable_screen_requested": false,
+  "standard_health_registered_observed": false,
+  "hci_initialization_error": false,
+  "camera_allocator_error": true,
+  "control_boot_completed_observed": true
+}

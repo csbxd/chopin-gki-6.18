@@ -26,6 +26,10 @@
 
 [第 33 次真机测试](results/33-lvts.json) 使用上述 LVTS 补丁。17 个传感器各读取三次，均有变化，范围为 38.830 至 45.010 °C。该次为独立诊断环境，8 核在线，EL2 nVHE、双核 KVM Linux、DroidSpaces 35/35、Alpine、ksud 版本、UFS、MiTEE 版本查询、USB 枚举与帧缓冲读写通过。无内核 panic 或 WARN。测温数据仅验证传感器可读且有变化，绝对准确性、主动散热与休眠恢复尚未验证。
 
+[第 34 次](results/34-android-lvts.json) 真机 Android 已能注册 IThermal 服务，system_server 在等待依赖旧内核 sysfs 节点的 Lineage 充电扩展。标准 Health 服务与该扩展相互独立。
+
+[第 35 次](results/35-android-frames.json) 为软件渲染按需编译着色器，试验用的只读配置通过 `--no-lineage-charge` 省略当前没有内核支持的 Lineage 充电开关和快充扩展，标准 Health 服务仍注册。Android 框架报告温控就绪，17 个区域均返回数据，短时最高测得 67.542 °C。SystemUI 进程启动，系统请求启用显示屏。四次不同的 fb0 内容抽样得到 65、63、68、70 种颜色。还没有实体屏幕或桌面可用的证据。约第 61 秒仍未观察到开机完成。蓝牙 HCI、相机分配器和基带服务仍有异常。重启后 USB 短暂出现后断开，此次回退尚未核实。工具 `tools/display-proof.py` 默认要求记录完整，显式使用 `--allow-pending-return` 可以记录尚未核实回退的试验。
+
 [并发实测](results/22-chopin-concurrent.json) 在同一次 6.18.67 启动中运行了 DroidVM Alpine-KVM 和 DroidSpaces alpine-ds。DroidVM 运行原应用的守护进程及 crosvm，控制台客户端只改了隔离运行目录，测试盘是原 qcow2 的副本。记录到 /dev/kvm、VM 和两个独立 vCPU 的文件描述符。DroidSpaces 7.4.0 检查 35/35。两边的文件校验和 Python 运算均通过，执行前后确认同时运行，随后分别关机和停止。该轮运行试验内核。未从应用图形界面启动，未验证交互式 Root 授权。
 
 控制台测试依赖原有的已授权调试环境、已安装的管理器以及应用数据。设备原先即允许 ADB 以 UID 0 运行，su 命令的成功不单独证明普通应用可获授权。tools/android-proof.py 读取独立测试目录、实际打包的 boot.img 和 Image，校验内核载荷并输出允许公开的结果。工具不上传文件。
