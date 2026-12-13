@@ -1,0 +1,88 @@
+{
+  "all_timers_passed": false,
+  "trial_timer_passes": 2,
+  "image_sha256": "bdac320cb03fe251e66f5d4a4d5430d6864eeac91d0d26d5261c8b276ed425e6",
+  "boot_sha256": "8b1fe6c378a3b7e4163507c9f66d98787ea0bd378f0056fc7ca1b188030c24e7",
+  "uptime_s": 365.71,
+  "same_android_processes": true,
+  "cycles": [
+    {
+      "number": 1,
+      "start_ms": 107179,
+      "timekeeping_suspended_ms": 4923,
+      "elapsed_ms": 4971,
+      "rtc_wake": true,
+      "all_cpus": true,
+      "same_guest_processes": true,
+      "trial_timer_passed": true,
+      "android_alarm": {
+        "next_framework_wake_delta_ms": 1585492,
+        "last_wake_minus_resume_ms": null,
+        "retried_busy": false
+      },
+      "alarmtimer": {
+        "selected_minus_test_ms": 0.862,
+        "selected_test_deadline": true,
+        "kernel_delay_ms": 4976.225,
+        "rtc_programmed": true,
+        "rtc_fired": true
+      }
+    },
+    {
+      "number": 2,
+      "start_ms": 190936,
+      "timekeeping_suspended_ms": 2165,
+      "elapsed_ms": 2215,
+      "rtc_wake": true,
+      "all_cpus": true,
+      "same_guest_processes": true,
+      "trial_timer_passed": false,
+      "android_alarm": {
+        "next_framework_wake_delta_ms": 1501735,
+        "last_wake_minus_resume_ms": null,
+        "retried_busy": false
+      },
+      "alarmtimer": {
+        "selected_minus_test_ms": -2882.1,
+        "selected_test_deadline": false,
+        "kernel_delay_ms": 2092.416,
+        "rtc_programmed": true,
+        "rtc_fired": true
+      },
+      "saved_digest_pair_match": true,
+      "memory_bytes_per_guest": 33554432,
+      "digest_verified": true
+    },
+    {
+      "number": 3,
+      "start_ms": 285937,
+      "timekeeping_suspended_ms": 4166,
+      "elapsed_ms": 4213,
+      "rtc_wake": true,
+      "all_cpus": true,
+      "same_guest_processes": true,
+      "trial_timer_passed": true,
+      "android_alarm": {
+        "next_framework_wake_delta_ms": 1406734,
+        "last_wake_minus_resume_ms": null,
+        "retried_busy": false
+      },
+      "alarmtimer": {
+        "selected_minus_test_ms": 0.47,
+        "selected_test_deadline": true,
+        "kernel_delay_ms": 4976.557,
+        "rtc_programmed": true,
+        "rtc_fired": true
+      },
+      "saved_digest_pair_match": true,
+      "memory_bytes_per_guest": 33554432,
+      "digest_verified": true
+    }
+  ],
+  "guest_launches": 1,
+  "continuous_across_all_cycles": true,
+  "same_guests_last_two": true,
+  "verified_network_rounds": 3,
+  "on_device_temperature_samples": 320,
+  "maximum_temperature_gap_s": 5.96
+}

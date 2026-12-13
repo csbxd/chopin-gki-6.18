@@ -2,6 +2,19 @@
 
 面向国行 Redmi Note 10 Pro 5G（M2104K10AC，MT6891Z/CZA，8 GiB）的宿主内核实验。基于 Google [android17-6.18-lts](https://android.googlesource.com/kernel/common/+/3a182c7628ca5d85d08438b5772e0033a5a6b35a/) 6.18.67，KMI generation 6，4 KiB 页。仓库保存固定清单、补丁、驱动、构建及测试程序。原版源码按清单从 Google 获取。
 
+### lab14 真机状态
+
+**相同 boot 在红米上连续完成两次六分钟 Android 17 测试。** 内核接管了左右两块圆角图案缓冲区。两次启动共 111 次回读都与分配的地址相符，87 组启动采样和 20 个后续检查点均观测到双路完整扫描，未复现此前的卡死。结果只覆盖已采样的时间窗口，未验证实际面板观感或全天运行。
+
+| 轮次 | 双路同步等待次数 | 开机全高扫描 | 后续全高扫描 | 按测试定时器唤醒 |
+|---|---:|---:|---:|---:|
+| [93](results/93-android-joint.json) | 1 | 41/41 | 10/10 | [3/3](results/93-dwell.json) |
+| [94](results/94-android-joint.json) | 75 | 46/46 | 10/10 | [2/3](results/94-dwell.json) |
+
+第 94 轮的第二次待机由[更早的 BOOTTIME 闹钟](chopin/suspend.md)唤醒。六次唤醒后均通过两边的双向网络验证。每轮都保留同一组 DroidVM 和 DroidSpaces 进程，并在后两次待机前后核验各自 32 MiB 的驻留数据。另有独立八核 Linux 客机与两者并发启动后关机。详见[第 93 轮](results/93-network.json)和[第 94 轮](results/94-network.json)。
+
+根权限和应用授权、SELinux Enforcing、DroidSpaces 35/35、背光寄存器亮灭、八核 PMU 与逐核 IRQFD 均通过。用 `python3 tools/check-corner-runs.py 93 94` 对比两轮，详见[显示实验与失败对照](chopin/links.md)、[逐核检查](results/94-level.json)、[构建审计](results/joint-audit.json)。两轮仍各有两条 vsock PCI 确认警告。相机、蓝牙、完整充电管理和日用待机仍未通过。保留限时回退和看门狗。
+
 ### lab13 真机状态
 
 **限时试验的电池停测线已分两档。确认仅由电池放电时为 50 °C，接入 USB 或供电状态无法确认时为 45 °C。** 从控制系统开测要求不高于 44 °C，挂起前要求低于 44 °C。片上停测线仍为 84 °C。未修改充电策略或系统热关机阈值。详见[供电判据与模拟测试](chopin/suspend.md)。

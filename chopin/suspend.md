@@ -48,3 +48,11 @@
 以上修改仅作用于短时测试程序。原厂电源控制会在高温时降低充电电压，本实验内核只读取电量计和外部供电状态，尚不能验证同等的充电保护。详见[小米关于高温充电的说明](https://www.mi.com/global/support/faq/details/KA-07077/)。不把停测线用作主动加热的目标。保持原有电池 HAL 阈值和硬件保护。
 
 `tools/thermal-guard.sh` 每行记录 uptime、片上峰值（毫摄氏度）、电池温度和当次电池上限（后两项均为 0.1 °C）。`python3 test/guard.py` 用隔离文件验证 Shell 和 C 的边界。设置 ANDROID_SERIAL 后用 `python3 test/guard-android.py` 在 Android sh 中运行[模拟供电切换](../results/guard-android.json)，不修改实际传感器。
+
+## 直接核对唤醒定时器
+
+从第 92 轮开始，在设备端的挂起检查退出后立即截取最近的 PM 消息，再等 USB 重连。旧流程在主机恢复 ADB 后才抓取消息，可能被启动中的大量日志覆盖。第 91 轮第三次唤醒因这一项为空，保留 `kernel_evidence_complete=false` 和 `rtc_wake=null`。严格检查仍会拒绝这份记录。
+
+在时钟为 boot 的独立 tracefs 实例中，`tools/rtc-trace.sh CAPTURE N start` 仅开启 alarmtimer_suspend、rtc_set_alarm 和 rtc_timer_fired 三类事件。N 为 1 到 3，对应每次挂起。USB 重连后执行同一个脚本的 end 操作，删掉临时实例。不要同时修改全局跟踪状态。报告仅保留相对时间和比较结果。Android 框架下一次唤醒的时间不包含系统中的全部内核闹钟。检查器将内核 BOOTTIME 到期时间与测试实际设定的 5 秒计时器对齐，差值在 2 毫秒内才视为与该测试吻合。提前唤醒和闹钟忙时的重试分开记录。
+
+第 94 轮捕捉到提前唤醒。第二次测试在启动后 190936 毫秒记录设定 5000 毫秒，测试目标约在 195936 毫秒。内核在 190961 毫秒左右选择了到期时间为 193053.9 毫秒的 BOOTTIME 闹钟，提前约 2882 毫秒。随后记录的 RTC 触发时间为 193140 毫秒，系统服务最后一次唤醒时间为 193148 毫秒。本轮可以确认有更早的闹钟触发，不知道由哪个进程设置。不能据此推断其他轮次的提前唤醒来源。
