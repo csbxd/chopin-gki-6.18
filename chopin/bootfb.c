@@ -78,11 +78,17 @@ static bool chopin_disp_on(void __iomem *spm)
 	       (readl(spm + 0x350) & 0x111f) == 0xd;
 }
 
+/* MT6885 display hand-off has separate bus request and acknowledge bits.
+ * clk-mt6885-pg.c checks the ACK while asserting protection, not after
+ * release. Never touch MMSYS with a live request or a fully isolated MM bus.
+ */
+#define CHOPIN_DISP_MM_MASK 0x0f33d7c3
 static bool chopin_disp_isolated(void __iomem *infra)
 {
-	return (readl(infra + 0x228) & BIT(6)) ||
-	       (readl(infra + 0x2ec) & 0x0f33d7c3) ||
-	       (readl(infra + 0xbc4) & BIT(21));
+	return (readl(infra + 0x220) & BIT(6)) ||
+	       (readl(infra + 0x2d0) & CHOPIN_DISP_MM_MASK) ||
+	       (readl(infra + 0xbb4) & BIT(21)) ||
+	       (readl(infra + 0x2ec) & CHOPIN_DISP_MM_MASK) == CHOPIN_DISP_MM_MASK;
 }
 
 static unsigned int chopin_output(void __iomem *pio, int pin)
@@ -131,7 +137,14 @@ static ssize_t scanout_show(struct kobject *kobj, struct kobj_attribute *attr, c
 	       (chopin_output(regs[2], 148) << 2);
 	power = chopin_disp_on(regs[0]);
 	isolated = chopin_disp_isolated(regs[1]);
-	if (!power || isolated)
+	pr_info_ratelimited("chopin disp request=%x/%x/%x ack=%x/%x/%x\n",
+			    readl(regs[1] + 0x220) & BIT(6),
+			    readl(regs[1] + 0x2d0) & CHOPIN_DISP_MM_MASK,
+			    readl(regs[1] + 0xbb4) & BIT(21),
+			    readl(regs[1] + 0x228) & BIT(6),
+			    readl(regs[1] + 0x2ec) & CHOPIN_DISP_MM_MASK,
+			    readl(regs[1] + 0xbc4) & BIT(21));
+	if (!power || isolated || !chopin_disp_on(regs[0]))
 		goto report;
 	cg0 = readl(regs[3] + 0x100);
 	cg1 = readl(regs[3] + 0x110);

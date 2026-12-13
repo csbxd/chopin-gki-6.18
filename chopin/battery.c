@@ -12,6 +12,7 @@
 #include <linux/of.h>
 #include <linux/of_address.h>
 #include <linux/platform_device.h>
+#include <linux/sizes.h>
 #include <linux/power_supply.h>
 #include <linux/workqueue.h>
 
@@ -64,9 +65,9 @@ struct chopin_gauge {
 	bool valid;
 };
 
-static int read_measurement(struct chopin_gauge *fg, enum fg_field field, u16 *word)
+static int chopin_fifo_read(struct device *dev, void __iomem *b, u8 addr,
+			    u8 selector, bool wide, u16 *word)
 {
-	void __iomem *b = fg->base;
 	u16 status, low;
 	int ret;
 
@@ -83,28 +84,33 @@ static int read_measurement(struct chopin_gauge *fg, enum fg_field field, u16 *w
 	writew(0x8001, b + EXT_CONF);
 	writew(2, b + DELAY_LEN);
 	writew(CTRL_WRRD, b + CONTROL);
-	writew(FG_ADDR << 1, b + SLAVE_ADDR);
+	writew(addr << 1, b + SLAVE_ADDR);
 	writew(0x1ff, b + INTR_STAT);
 	writew(1, b + FIFO_CLR);
 	writew(1, b + TX_LEN);
-	writew(2, b + RX_LEN);
+	writew(wide ? 2 : 1, b + RX_LEN);
 	writew(2, b + TRANS_LEN);
 	/* The only transmitted byte is a standard measurement selector. */
-	writeb(fg_reg[field], b + DATA_PORT);
+	writeb(selector, b + DATA_PORT);
 	writew(1, b + START);
 	ret = readw_poll_timeout(b + INTR_STAT, status,
 				 status & (XFER_ERR | COMPLETE), 15, 30000);
 	if (ret || (status & XFER_ERR)) {
-		dev_err_ratelimited(fg->dev, "read %02x status=%x start=%x fifo=%x\n",
-				    fg_reg[field], status, readw(b + START),
+		dev_err_ratelimited(dev, "read %02x status=%x start=%x fifo=%x\n",
+				    selector, status, readw(b + START),
 				    readw(b + FIFO_STAT));
 		writew(1, b + SOFTRESET);
 		return ret ?: -EREMOTEIO;
 	}
 	low = readb(b + DATA_PORT);
-	*word = low | (readb(b + DATA_PORT) << 8);
+	*word = wide ? low | (readb(b + DATA_PORT) << 8) : low;
 	writew(status, b + INTR_STAT);
 	return 0;
+}
+
+static int read_measurement(struct chopin_gauge *fg, enum fg_field field, u16 *word)
+{
+	return chopin_fifo_read(fg->dev, fg->base, FG_ADDR, fg_reg[field], true, word);
 }
 
 static int sample_gauge(struct chopin_gauge *fg)
@@ -322,3 +328,66 @@ static struct platform_driver gauge_driver = {
 	},
 };
 builtin_platform_driver(gauge_driver);
+
+/* A second, opt-in diagnostic on the independent I2C6 bus. Select only
+ * LM36273 brightness/configuration registers, never fault latches, bias
+ * voltages, other I2C6 clients or DMA. Leave LK's pin configuration intact.
+ */
+static int chopin_bl_probe(struct platform_device *pdev)
+{
+	struct device *dev = &pdev->dev;
+	static const u8 sel[] = { 1, 2, 3, 4, 5, 8, 9 };
+	struct device_node *child;
+	struct resource *res;
+	void __iomem *base;
+	struct clk *clk;
+	u16 bytes[ARRAY_SIZE(sel)];
+	u32 addr;
+	int i, ret;
+
+	if (!of_machine_is_compatible("mediatek,MT6893"))
+		return -ENODEV;
+	child = of_get_compatible_child(dev->of_node, "mediatek,i2c_lcd_bias");
+	if (!child)
+		return -ENODEV;
+	ret = of_property_read_u32(child, "reg", &addr);
+	of_node_put(child);
+	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
+	if (ret || addr != 0x11 || !res || res->start != 0x11f01000 ||
+	    resource_size(res) != SZ_4K)
+		return -EINVAL;
+	base = devm_ioremap_resource(dev, res);
+	if (IS_ERR(base))
+		return PTR_ERR(base);
+	clk = devm_clk_get(dev, "main");
+	if (IS_ERR(clk))
+		return dev_err_probe(dev, PTR_ERR(clk), "I2C6 clock\n");
+	ret = clk_prepare_enable(clk);
+	if (ret)
+		return ret;
+	for (i = 0; i < ARRAY_SIZE(sel); i++) {
+		ret = chopin_fifo_read(dev, base, addr, sel[i], false, &bytes[i]);
+		if (ret)
+			break;
+	}
+	clk_disable_unprepare(clk);
+	if (ret)
+		return dev_err_probe(dev, ret, "I2C6 display telemetry failed\n");
+	dev_info(dev, "chopin light rev=%02x config=%02x/%02x level=%u enable=%02x bias=%02x\n",
+		 bytes[0], bytes[1], bytes[2], (bytes[3] & 7) | (bytes[4] << 3),
+		 bytes[5], bytes[6]);
+	return 0;
+}
+
+static const struct of_device_id bl_match[] = {
+	{ .compatible = "xiaomi,chopin-i2c6-observe" }, {}
+};
+
+static struct platform_driver bl_driver = {
+	.probe = chopin_bl_probe,
+	.driver = {
+		.name = "chopin-i2c6-observe",
+		.of_match_table = bl_match,
+	},
+};
+builtin_platform_driver(bl_driver);

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// MT6893 bring-up. Only own the gates used by UFS, USB, LVTS, battery telemetry and SPI0.
+// MT6893 bring-up. Only own the gates used by UFS, USB, LVTS, I2C and SPI0.
 // Top-level muxes and PLL rates remain as set by the boot firmware.
 #include <linux/clk-provider.h>
 #include <linux/platform_device.h>
@@ -22,6 +22,16 @@ static const struct mtk_gate wrap_c_gates[] = {
 static const struct mtk_clk_desc wrap_c_desc = {
 	.clks = wrap_c_gates,
 	.num_clks = ARRAY_SIZE(wrap_c_gates),
+};
+
+/* Original MT6885 IIC north AP wrapper uses the shared I2C0 parent. */
+static const struct mtk_gate wrap_n_gates[] = {
+	GATE_MTK(0, "chopin_i2c6_wrap", "chopin_i2c0", &wrap_c, 1, &mtk_clk_gate_ops_setclr),
+};
+
+static const struct mtk_clk_desc wrap_n_desc = {
+	.clks = wrap_n_gates,
+	.num_clks = ARRAY_SIZE(wrap_n_gates),
 };
 
 static const struct mtk_gate_regs bank1 = {
@@ -52,6 +62,7 @@ static const struct mtk_clk_desc chopin_desc = {
 };
 
 static const struct of_device_id chopin_match[] = {
+	{ .compatible = "xiaomi,chopin-iic-wrap-n", .data = &wrap_n_desc },
 	{ .compatible = "xiaomi,chopin-iic-wrap-c", .data = &wrap_c_desc },
 	{ .compatible = "xiaomi,chopin-infracfg-io", .data = &chopin_desc },
 	{}

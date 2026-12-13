@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+/plugin/;
+
+&imp_iic_wrap_n {
+	compatible = "xiaomi,chopin-iic-wrap-n", "syscon";
+	#clock-cells = <1>;
+	status = "okay";
+};
+
+&i2c6 {
+	compatible = "xiaomi,chopin-i2c6-observe";
+	clocks = <&imp_iic_wrap_n 0>;
+	clock-names = "main";
+	status = "okay";
+};
