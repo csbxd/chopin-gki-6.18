@@ -24,21 +24,20 @@
     config.info.lo_flags = LO_FLAGS_READ_ONLY | LO_FLAGS_AUTOCLEAR;
     CHECK(ioctl(loop, LOOP_CONFIGURE, &config) == 0);
     CHECK(mkdir(graphic_path, 0700) == 0);
-    const unsigned long flags = MS_RDONLY | MS_NOSUID | MS_NODEV;
+    const unsigned long flags = MS_RDONLY | MS_NODEV;
     if (mount(loop_path, graphic_path, "erofs", flags, nullptr) != 0) {
         PLOG(FATAL) << "chopin graphics EROFS mount";
     }
     close(loop);
     close(graphics_fd);
     unlink(loop_path);
-    for (const char* sub : {"/lib64/hw", "/bin/hw", "/etc/init"}) {
-        auto dir = std::string("/vendor") + sub;
-        auto lower = std::string("lowerdir=") + graphic_path + sub + ":" + dir;
-        if (mount("overlay", dir.c_str(), "overlay", flags, lower.c_str()) != 0) {
-            PLOG(FATAL) << "chopin graphics overlay " << dir;
-        }
-    }
-    for (const char* sub : {"/build.prop", "/etc/vintf/manifest.xml"}) {
+    // File-specific binds preserve normal vendor labels, in particular for
+    // the unrelated early Keymaster and Gatekeeper services.
+    for (const char* sub : {"/build.prop", "/etc/vintf/manifest.xml",
+                             "/etc/init/android.hardware.graphics.allocator@4.0-service-mediatek.rc",
+                             "/bin/hw/android.hardware.graphics.composer@2.3-service",
+                             "/bin/hw/android.hardware.graphics.allocator@4.0-service-mediatek",
+                             "/lib64/hw"}) {
         auto dest = std::string("/vendor") + sub;
         auto src = std::string(graphic_path) + sub;
         CHECK(mount(src.c_str(), dest.c_str(), nullptr, MS_BIND, nullptr) == 0);

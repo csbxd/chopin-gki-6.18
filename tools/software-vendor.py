@@ -14,12 +14,16 @@ for d in ("bin/hw","etc/init","etc/vintf","lib64/hw"):
     (root/d).mkdir(parents=True)
 for d in [root,*root.rglob("*")]:
     d.chmod(0o755)
+shutil.copytree(vendor/"lib64/hw",root/"lib64/hw",symlinks=True,dirs_exist_ok=True)
 for lib in (vk,mapper,alloclib):
     target=root/"lib64/hw"/lib.name
+    if target.is_symlink(): raise ValueError("refusing to overwrite symlink")
     shutil.copyfile(lib,target)
     target.chmod(0o644)
 for exe in (hwc,allocsvc):
-    target = root/"bin/hw"/exe.name
+    # Keep the installed rc and SELinux filename contract.
+    name = exe.name if exe == hwc else "android.hardware.graphics.allocator@4.0-service-mediatek"
+    target = root/"bin/hw"/name
     shutil.copyfile(exe,target)
     target.chmod(0o755)
 
@@ -41,7 +45,6 @@ edit("etc/vintf/manifest.xml", [
     ("@4.0::IAllocator/default","@2.0::IAllocator/default"),
 ])
 edit("etc/init/android.hardware.graphics.allocator@4.0-service-mediatek.rc", [
-    ("allocator@4.0-service-mediatek","allocator@2.0-service"),
     ("allocator@4.0::IAllocator","allocator@2.0::IAllocator"),
 ])
 subprocess.run(["out/host/linux-x86/bin/mkfs.erofs","--all-root",
