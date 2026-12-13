@@ -9,6 +9,13 @@ if [[ ${ANDROID_CGROUPS:-0} == 1 ]]; then
   : "${DS_BIN:?}" "${ALPINE_TAR:?}"
   profile=(-DANDROID_CGROUPS)
 fi
+case "${SLEEP_TRIAL:-}" in
+  '') ;;
+  alarm) profile+=(-DSLEEP_TRIAL=1) ;;
+  devices) profile+=(-DSLEEP_TRIAL=2) ;;
+  freeze) profile+=(-DSLEEP_TRIAL=3) ;;
+  *) echo 'Unknown SLEEP_TRIAL' >&2; exit 2 ;;
+esac
 files=(init kvm kvm-io)
 for name in "${files[@]}"; do
   "${CC:-aarch64-linux-gnu-gcc}" -static -Os -s -Wall -Werror "${profile[@]}" -march=armv8-a "test/$name.c" -o "$dir/$name"

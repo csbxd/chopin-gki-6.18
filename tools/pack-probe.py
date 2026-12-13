@@ -48,6 +48,7 @@ def main():
     p.add_argument("--power-key", action="store_true", help="test firmware MT6359 key handoff")
     p.add_argument("--gauge", action="store_true", help="enable read-only I2C0 fuel gauge")
     p.add_argument("--touch", action="store_true", help="opt in to CSOT K10A SPI0 touch")
+    p.add_argument("--rtc", action="store_true", help="MT6359 alarm with short suspend watchdog")
     p.add_argument("--usb-detect", action="store_true", help="monitor the MT6359 external supply input")
     a = p.parse_args()
     require(not a.rpmb_readonly or a.mitee, "read-only profile requires MiTEE")
@@ -65,6 +66,14 @@ def main():
     require(get(live, "/reserved-memory/mblock-15-pstore", "reg", "x") ==
             "0 48090000 0 e0000", "pstore mismatch")
     raw = gzip.decompress(a.kernel.read_bytes())
+    if a.rtc:
+        require(a.usb_detect and a.trial_watchdog and a.slot == "a", "supervised RTC trial only")
+        require(b"xiaomi,chopin-alarm-only" in raw and b"xiaomi,chopin-short-suspend" in raw,
+                "missing RTC or suspend watchdog support")
+        rtc = "/pwrap@10026000/mt6359-pmic/mt6359_rtc"
+        require(get(live, rtc, "compatible") == "mediatek,mt6359-rtc" and
+                get(live, rtc, "base", "x") == "580" and
+                get(live, rtc, "interrupts", "x") == "40 0", "unexpected MT6359 RTC")
     if a.touch:
         require(a.usb_detect and a.io, "touch requires the supervised USB profile")
         require(b"xiaomi,chopin-touch-spi" in raw and b"chopin-ts trim=" in raw,
@@ -172,6 +181,10 @@ def main():
             merged_io = Path(td) / "io.dtb"
             run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", io, board / "io.dtso")
             overlays = [io]
+            if a.rtc:
+                rtc_out = Path(td) / "rtc.dtbo"
+                run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", rtc_out, board / "rtc.dtso")
+                overlays.append(rtc_out)
             if a.touch:
                 touch = Path(td) / "touch.dtbo"
                 run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", touch, board / "touch.dtso")
@@ -232,6 +245,14 @@ def main():
         overlay.write_bytes(data[start:start+length])
         merged = Path(td) / "merged.dtb"
         run("fdtoverlay", "-i", dtb, "-o", merged, overlay)
+        if a.rtc:
+            for tree in (dtb, merged):
+                require(get(tree, rtc, "compatible") == "mediatek,mt6358-rtc" and
+                        get(tree, rtc, "interrupts", "x") == "40 0" and
+                        get(tree, rtc, "base", "x") == "580" and
+                        "xiaomi,chopin-alarm-only" in run("fdtget", "-p", tree, rtc).split() and
+                        "xiaomi,chopin-short-suspend" in
+                        run("fdtget", "-p", tree, "/toprgu@10007000").split(), "RTC profile lost")
         if a.touch:
             spi = "/spi0@1100a000"
             ts = spi + "/ts_novatek@0"

@@ -140,7 +140,39 @@ if 'chopin battery ' in text:
             for x in samples)
         report['gauge_samples'] = [{k: v for k, v in x.items() if k != 'cycle_count'}
                                    for x in samples]
+if 'chopin /sys/class/rtc/rtc0/name ' in text:
+    report['rtc_mt6359'] = 'mt6359-rtc' in text and 'registered as rtc0' in text
+    report['rtc_wake_enabled'] = 'chopin /sys/class/rtc/rtc0/device/power/wakeup enabled' in text
+    wdt = re.search(r'chopin rtc watchdog=(\d+)', text)
+    report['rtc_watchdog_seconds'] = int(wdt[1]) if wdt else 0
+    events = [tuple(map(int, e)) for e in re.findall(
+        r'chopin rtc event=(\d) cleared=(\d) delta=(-?\d+) elapsed_ms=(-?\d+)', text)]
+    report['rtc_elapsed_ms'] = [e[3] for e in events]
+    report['rtc_alarm'] = bool(report['rtc_mt6359'] and report['rtc_watchdog_seconds'] >= 20
+                               and events and events[0][:2] == (1, 1) and 2 <= events[0][2] <= 4
+                               and 900 <= events[0][3] < 4000 and 'chopin rtc alarm PASS' in text)
+    pm = re.search(r'chopin devices write=(\d) reset=(\d) elapsed_ms=(\d+)', text)
+    report['pm_device_test'] = bool(pm and pm[1] == pm[2] == '1' and 4900 <= int(pm[3]) < 15000
+                                    and 'PM: suspend exit' in text)
+    if pm:
+        report['pm_device_test_ms'] = int(pm[3])
+    sleep = re.search(r'chopin freeze write=(\d) before=(\d+) after=(\d+) '
+                      r'returned_ms=(\d+) awake_ms=(\d+)', text)
+    report['s2idle_rtc'] = False
+    if sleep:
+        ok, before, after, elapsed, awake = map(int, sleep.groups())
+        report.update(suspend_return_ms=elapsed, suspend_awake_ms=awake,
+                      suspend_success_delta=after-before)
+        report['s2idle_rtc'] = bool(report['rtc_alarm'] and len(events) == 2 and
+            events[1][:2] == (1, 1) and 4 <= events[1][2] <= 6 and ok and
+            after == before + 1 and 2500 <= elapsed <= 5500 and elapsed - awake > 2000 and
+            'PM: suspend entry (s2idle)' in text and 'PM: suspend exit' in text and
+            'chopin freeze RTC PASS' in text)
+    report['post_pm_kvm'] = text.find('chopin /kvm KVM guest exit=6 result=42 PASS') > max(
+        text.find('chopin freeze RTC PASS'), text.find('chopin devices write='), 0)
 if 'chopin-ts ' in text:
+    report['touch_late_states'] = re.findall(
+        r'chopin /sys/bus/spi/devices/spi0\.0/reset_state ([0-9a-f]{2})\b', text)
     ids = re.findall(r'chopin-ts trim=([0-9a-f]{2}:[0-9a-f]{6})', text)
     report['touch_spi_attempts'] = len(ids)
     report['touch_spi_all_high'] = bool(ids) and set(ids) == {'ff:ffffff'}

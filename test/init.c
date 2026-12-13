@@ -400,6 +400,9 @@ static void power_key(void) {
   printf("chopin pmic key_power=%d key_irqs=%d\n", registered, irqs);
 }
 
+#ifdef SLEEP_TRIAL
+#include "suspend.h"
+#endif
 int main(void) {
   if (getpid() != 1)
     return 2;
@@ -453,6 +456,9 @@ int main(void) {
   report("/sys/class/watchdog/watchdog0/dev");
   report("/sys/class/block/sda/size");
   temperatures(1);
+#ifdef SLEEP_TRIAL
+  suspend_trial();
+#endif
   check("/kvm");
   check("/kvm-io");
   if (!access("/vm/linux", X_OK))
@@ -493,6 +499,9 @@ int main(void) {
   storage();
   usb();
   temperatures(3);
+#ifdef SLEEP_TRIAL
+  report("/sys/bus/spi/devices/spi0.0/reset_state");
+#endif
   puts("chopin diagnostic complete");
   sleep(1);
   reboot(RB_AUTOBOOT);
