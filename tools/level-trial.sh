@@ -34,6 +34,7 @@ cleanup(){
 trap cleanup EXIT
 for variant in direct split;do
   defs=(-DKVM_IO_LEVEL -DKVM_LEVEL_AFFINITY)
+  if [[ ${KVM_IO_READBACK_SYNC:-0} == 1 ]];then defs+=(-DKVM_IO_READBACK_SYNC);fi
   if [[ $variant == direct ]];then defs+=(-DKVM_IO_DIRECT_EOI);fi
   "${CC:-aarch64-linux-gnu-gcc}" -march=armv8-a -static -Os -Wall -Wextra -Werror -s \
     "${defs[@]}" test/kvm-io.c -o "$tmp/$variant"

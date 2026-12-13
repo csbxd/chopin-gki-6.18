@@ -312,10 +312,19 @@ if files('scan-*.log'):
                         report['video_resumed_start_hex'] = resumed[1]
                     if m:
                         (t, idle, active), = m
+                        check(float(t) > 0 and int(idle) <= 1 and int(active) <= 1,
+                              'invalid video reset evidence')
+                        pre = [x for x in trace if x['uptime_s'] < float(t) and
+                               x['dsi_buffer_underrun'] and x['sweeping']]
+                        after = [x for x in trace if x['uptime_s'] > float(t)]
+                        report['sweeping_with_prior_error_before_retry_s'] = [x['uptime_s'] for x in pre]
+                        report['sweeping_after_retry_s'] = [x['uptime_s'] for x in after if x['sweeping']]
+                        report['sustained_full_range_after_retry'] = bool(
+                            len(after) >= 5 and len(late) >= 3 and
+                            all(x.get('sweeping', False) for x in after + late))
                         report.update(retry_time_s=float(t), video_idle=idle=='1',
                                       video_active=active=='1',
-                                      sweeps_after_retry=sum(x['sweeping'] for x in trace
-                                                             if x['uptime_s'] > float(t)))
+                                      sweeps_after_retry=sum(x['sweeping'] for x in after))
         if any('camera state=' in row for row in series):
             report['boot_camera_stopped_samples'] = sum(
                 'camera state=stopped' in row.splitlines() for row in series)

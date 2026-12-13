@@ -2,6 +2,17 @@
 
 面向国行 Redmi Note 10 Pro 5G（M2104K10AC，MT6891Z/CZA，8 GiB）的宿主内核实验。基于 Google [android17-6.18-lts](https://android.googlesource.com/kernel/common/+/3a182c7628ca5d85d08438b5772e0033a5a6b35a/) 6.18.67，KMI generation 6，4 KiB 页。仓库保存固定清单、补丁、驱动、构建及测试程序。原版源码按清单从 Google 获取。
 
+### lab13 真机状态
+
+**限时试验的电池停测线已分两档。确认仅由电池放电时为 50 °C，接入 USB 或供电状态无法确认时为 45 °C。** 从控制系统开测要求不高于 44 °C，挂起前要求低于 44 °C。片上停测线仍为 84 °C。未修改充电策略或系统热关机阈值。详见[供电判据与模拟测试](chopin/suspend.md)。
+
+| 轮次 | 手机端电池峰值 | 供电档采样 | 测试定时器唤醒 | 显示 |
+|---|---:|---:|---:|---|
+| [86](results/86-android-gates.json) | 41.4 °C | 313 | [3/3](results/86-dwell.json) | 查明继承的 DSI_START 为 0x10001 |
+| [87](results/87-android-strobe.json) | 42.9 °C | 324 | [2/3](results/87-dwell.json) | 完成一次视频停启，未恢复持续全屏扫描 |
+
+两次六分钟实测都在 USB 下完成。没有把电池加热到 50 °C。第 87 轮第二次待机提前唤醒。[双核 DroidVM 和容器](results/87-network.json)与[独立八核 Linux 客机](results/87-android-strobe.json)完成并发测试，DroidSpaces 检查 35/35。两轮各有三次唤醒后双向网络校验。另见[裸机共享内存读回对照](chopin/level.md)和[显示对照](chopin/display-bus.md)。持续显示和充电管理尚未完成，仍须使用限时回退。
+
 ### lab12 真机状态
 
 **在红米 6.18 上同时跑通 DroidVM 双 vCPU Alpine、独立八 vCPU Linux 客机和 DroidSpaces。锁屏亮灭时首次验证背光芯片的实际亮度变化。** 仍使用限时 A 槽镜像。日用启动、稳定显示、完整充电和无线外设仍在开发。

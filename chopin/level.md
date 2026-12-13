@@ -34,3 +34,11 @@
 第 83 轮还在 DroidVM 和 DroidSpaces 首次待机恢复后，在第二个独立 VM 上运行八个 vCPU 的 Linux 客机。工具 `tools/parallel-kvm.sh TRIAL GUEST` 复用已核对摘要的本地来宾目录，检查执行前后两个原进程的 PID、启动时间和 crosvm 的 KVM 文件描述符。八个客机 CPU 全部完成定时器检查，跨核父子进程得到 42，最后用 PSCI 关机。[记录](../results/83-android-wrr.json)里的时间窗口是两次宿主观察之间的间隔。该额外客机没有参与后续挂起。既有应用客机和容器持续到第三轮挂起之后。
 
 [第 84 轮](../results/84-level.json) 的 split 仍然在待机前后各通过 8/8。第一次 direct 批次通过 6/8，另有两个前置步骤没完成。请求 CPU3 的进程在能力枚举时退出 137，请求 CPU4 的进程在第二次读取共享字时未得到 65。两者都没有进入 SPI33 测试，不能算成中断通过，也不能直接归因为漏中断。在首次待机之后单独使用同一程序交替指定 CPU3、CPU4，各自 3 次均通过。第三次唤醒后 direct 通过 8/8。严格模式拒绝这批不完整的结果，`--report-incomplete` 才会生成带失败类别和独立复测计数的报告。
+
+## 读回对照
+
+第 87 轮的首批 direct 测试在请求 CPU7 的那次运行中，来宾已通过 MMIO 报告写入 65，宿主随后按地址读取时检查失败。第一次唤醒后，在同一宿主上交替运行两版程序。两版均使用 `-DKVM_IO_LEVEL -DKVM_LEVEL_AFFINITY -DKVM_IO_DIRECT_EOI`。基线使用 d305128 的 `test/kvm-io.c`，另一版增加 `-DKVM_IO_READBACK_SYNC`，在 KVM_RUN 返回后、宿主读取同一私有页之前，再对该缓存行做一次清理和失效。两版都保留原有的写入前同步、脏页位图和 SPI 检查。
+
+`tools/level-repeat.sh TRIAL ORIGINAL SYNC_READ` 每组依次运行基线、增加同步、增加同步、基线，共六组。只在第一个来宾网络检查完成、下次挂起之前运行。基线通过 11/12，另一次仍在读取 65 时失败。增加同步后通过 12/12。采样不足以证明问题完全消失。这里用的裸机来宾关闭了一级地址转换和缓存，不能用这一结果判断普通 Linux 来宾的数据一致性。
+
+第三次待机恢复后，使用原程序进行的 split 批次在请求 CPU6 时也出现一次相同的前置读回失败。设置 `KVM_IO_READBACK_SYNC=1`，在独立目录重跑 `tools/level-trial.sh` 的 after 阶段。增加同步后两条路径均在八个 CPU 上通过。保留[首批结果和单独复测](../results/87-level.json)，其中 all_trials_passed 仍为 false。

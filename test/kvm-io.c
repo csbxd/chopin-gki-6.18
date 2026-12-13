@@ -265,6 +265,12 @@ int main(void) {
   REQUIRE(!ioctl(vm, KVM_IRQFD, &irq));
   puts("IRQFD_SPI32_PENDING_CLEAR_PASS");
   expect_mmio(cpu, run, REPORT, 65);
+#ifdef KVM_IO_READBACK_SYNC
+  // A speculative fill can repopulate the clean host line between the
+  // first invalidation and the guest's non-cacheable store. Resynchronize
+  // this private test page after KVM_RUN as well as before it.
+  asm volatile("dc civac, %0\n dsb sy" ::"r"(mem + 2 * page) : "memory");
+#endif
   REQUIRE(*(volatile uint32_t *)(mem + 2 * page) == 65);
   dirty(vm, 2);
   dirty(vm, 0);

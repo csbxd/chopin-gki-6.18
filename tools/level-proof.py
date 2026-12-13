@@ -100,4 +100,39 @@ if args.trial:
             retries.append(dict(direct_passes=cpus, start_s=float(header.split()[0]),
                                 end_s=float(runs[-1].splitlines()[-1].split()[0])))
         report['separate_rechecks'] = retries
+    if (args.trial/'cache-pair.log').is_file():
+        header, *runs = (args.trial/'cache-pair.log').read_text().split('\ncase ')
+        pair = dict(row.split() for row in header.splitlines()[:2])
+        check(pair.get('original') == hashes['direct'] and
+              re.fullmatch('[a-f0-9]{64}', pair['sync_read']) and
+              pair['original'] != pair['sync_read'], 'cache test hashes')
+        check([run.splitlines()[0] for run in runs] ==
+              ['original','sync_read','sync_read','original']*6, 'cache pair order')
+        start = float(header.splitlines()[2].split()[0])
+        end = float(runs[-1].splitlines()[-1].split()[0])
+        check(report['before']['end_s'] < start < end < report['after']['start_s'],
+              'cache pair window')
+        outcomes = {k:dict(passed=0, second_shared_word_mismatch=0) for k in pair}
+        for run in runs:
+            kind = run.splitlines()[0]
+            rc, = re.findall(r'^rc=(\d+)$', run, re.M)
+            check('IRQFD_SPI32_PENDING_CLEAR_PASS\n' in run, 'missing IRQ baseline')
+            if rc == '1' and '*(volatile uint32_t *)(mem + 2 * page) == 65' in run:
+                outcomes[kind]['second_shared_word_mismatch'] += 1
+                continue
+            check(rc == '0' and 'LEVEL_CPU before=7\n' in run and
+                  'IRQFD_LEVEL_RESAMPLE_DEASSIGN_PASS\n' in run and
+                  'DIRTY_LOG_REPROTECT_PASS\n' in run and
+                  re.findall(r'^LEVEL_CPU round=(\d) cpu=7 poll=1$',run,re.M) == ['1','2'],
+                  'unclassified cache pair failure')
+            outcomes[kind]['passed'] += 1
+        report['readback_comparison'] = dict(
+            requested_cpu=7, hashes=pair, results=outcomes, window_s=[start,end])
+        if (args.trial/'with-sync/level-after.log').is_file():
+            followup, checksums = parse(args.trial/'with-sync/level-after.log', 'after')
+            check(checksums['direct'] == pair['sync_read'] and
+                  followup['start_s'] > report['after']['end_s'] and
+                  all(followup[k]['passed'] == list(range(8)) for k in ('direct','split')),
+                  'incomplete synchronized repeat')
+            report['readback_repeat'] = dict(binary_sha256=checksums, **followup)
 print(json.dumps(report, indent=2))
