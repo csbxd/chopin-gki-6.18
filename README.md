@@ -6,6 +6,12 @@
 
 当前可复核的真机诊断基线是 [chopin-6.18.67-lab1](https://github.com/csbxd/chopin-gki-6.18/tree/chopin-6.18.67-lab1)，对应[第 8 份记录](results/08-chopin-udc.json)。该版本完成了 CPU、真实 KVM 来宾、DroidSpaces、BakaSU 接口、存储识别和 USB 枚举。**Android 应用授权、图形桌面、无线和电话功能尚未在 6.18 验证。**
 
+## MiTEE 兼容实验
+
+本分支的 --mitee 选项仅适用于已确认 tee_type=1 的 8 GiB 国行 chopin。它使用 xiaomi,chopin-mitee 独立节点和该机固件的静态共享内存接口，保留 LK 创建 /firmware/android 的路径。驱动检查机型、启动标志、no-map 保留区、固件回复、内存类型、大小和边界。它不加载可信固件，不改变通用 linaro,optee-tz 设备的协商流程。看门狗仍由引导固件管理。
+
+[真机诊断记录](results/12-chopin-mitee.json) 证明设备注册、标准 TEE_IOC_VERSION 查询、双核 Linux KVM 及 Alpine 容器均通过。查询只能证实内核传输接口可用，Android 密钥服务和文件加密需另行测试。使用定时重启的 trial 构建，不能作为日常系统。
+
 ## 实验记录
 
 | 环境 | 已观察结果 | 边界 |

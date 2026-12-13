@@ -39,7 +39,9 @@ def main():
     p.add_argument("--mode", choices=("nvhe", "protected"), default="nvhe")
     p.add_argument("--ramdisk", type=Path, default=Path("local/probe.cpio.gz"))
     p.add_argument("--io", action="store_true", help="Use the board build with UFS and USB gates")
+    p.add_argument("--mitee", action="store_true", help="chopin static MiTEE test variant")
     a = p.parse_args()
+    board = Path(__file__).resolve().parents[1] / "chopin"
     mk = a.host / "system/tools/mkbootimg"
     avb = (sys.executable, a.host / "external/avb/avbtool.py")
     key = a.host / "avb-test.pem"
@@ -52,6 +54,14 @@ def main():
     require(get(live, "/reserved-memory/mblock-15-pstore", "reg", "x") ==
             "0 48090000 0 e0000", "pstore mismatch")
     raw = gzip.decompress(a.kernel.read_bytes())
+    if a.mitee:
+        require(a.io and a.mode == "nvhe" and a.slot == "a", "use slot A, --io and nVHE")
+        require(b"xiaomi,chopin-mitee" in raw and b"chopin: single Android lab boot" in raw,
+                "expected a time-limited kernel with chopin MiTEE support")
+        require("androidboot.tee_type=1" in get(live,"/chosen","bootargs").split(),
+                "unexpected firmware")
+        require(get(live,"/reserved-memory/mblock-11-tee-shm","compatible") == "mediatek,tee-shm",
+                "missing shared memory reservation")
     require(raw[56:60] == b"ARM\x64" and b"Linux version 6.18." in raw, "bad kernel")
     require(0x40080000 + max(len(raw), struct.unpack_from("<Q", raw, 16)[0])
             < 0x47c80000, "kernel overlaps DTB")
@@ -74,8 +84,13 @@ def main():
         if a.io:
             io = Path(td) / "io.dtbo"
             merged_io = Path(td) / "io.dtb"
-            run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", io, "chopin/io.dtso")
-            run("fdtoverlay", "-i", dtb, "-o", merged_io, io)
+            run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", io, board / "io.dtso")
+            overlays = [io]
+            if a.mitee:
+                tee = Path(td) / "mitee.dtbo"
+                run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", tee, board / "mitee.dtso")
+                overlays.append(tee)
+            run("fdtoverlay", "-i", dtb, "-o", merged_io, *overlays)
             run("fdtput", "-d", merged_io, "/mtu3_0@11200000", "extcon")
             args[args.index("--dtb")+1] = str(merged_io)
             dtb = merged_io
@@ -89,6 +104,14 @@ def main():
         overlay.write_bytes(data[start:start+length])
         merged = Path(td) / "merged.dtb"
         run("fdtoverlay", "-i", dtb, "-o", merged, overlay)
+        if a.mitee:
+            for tree in (dtb, merged):
+                require(get(tree, "/mitee", "compatible") == "xiaomi,chopin-mitee", "driver mismatch")
+                require(get(tree, "/mitee", "method") == "smc", "unexpected transport")
+                require(get(tree, "/toprgu@10007000", "compatible") == "mediatek,toprgu",
+                        "watchdog must remain on the firmware path")
+                require("firmware" not in run("fdtget", "-l", tree, "/").split(),
+                        "LK must retain its original firmware node creation")
         if a.io:
             for node, compatible in [
                 ("/ufshci@11270000","mediatek,mt8183-ufshci"),
