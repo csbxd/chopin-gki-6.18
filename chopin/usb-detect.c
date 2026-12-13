@@ -91,6 +91,7 @@ static int chopin_usb_probe(struct platform_device *pdev)
 	struct device *dev = &pdev->dev;
 	struct power_supply_config config = {};
 	struct platform_device *pmic;
+	struct mt6397_chip *chip;
 	struct device_node *np;
 	struct chopin_usb_supply *usb;
 	unsigned int id;
@@ -110,15 +111,26 @@ static int chopin_usb_probe(struct platform_device *pdev)
 	of_node_put(np);
 	if (!pmic)
 		return -EPROBE_DEFER;
-	if (!device_link_add(dev, &pmic->dev, DL_FLAG_AUTOREMOVE_CONSUMER) ||
-	    !device_is_bound(&pmic->dev)) {
-		put_device(&pmic->dev);
-		return -EPROBE_DEFER;
+	/* Keep the supplier bound while checking the MFD and acquiring its
+	 * regmap. The managed link orders later suspend and removal.
+	 */
+	device_lock(&pmic->dev);
+	ret = -EPROBE_DEFER;
+	if (device_is_bound(&pmic->dev)) {
+		chip = dev_get_drvdata(&pmic->dev);
+		if (!chip || chip->chip_id != MT6359_CHIP_ID || !chip->regmap)
+			ret = -ENODEV;
+		else if (!device_link_add(dev, &pmic->dev, DL_FLAG_AUTOREMOVE_CONSUMER))
+			ret = -EINVAL;
+		else {
+			usb->pmic = chip->regmap;
+			ret = 0;
+		}
 	}
-	usb->pmic = dev_get_regmap(pmic->dev.parent, NULL);
+	device_unlock(&pmic->dev);
 	put_device(&pmic->dev);
-	if (!usb->pmic)
-		return -ENODEV;
+	if (ret)
+		return dev_err_probe(dev, ret, "MT6359 supplier unavailable\n");
 
 	ret = regmap_read(usb->pmic, MT6359_SWCID, &id);
 	if (ret)
