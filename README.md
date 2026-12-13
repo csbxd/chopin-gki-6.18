@@ -16,6 +16,10 @@
 
 **第二轮真机**　[测试结果](results/03-chopin-nvhe.json) 来自同一台 8 GiB 手机。用相同签名的 PixelOS 17 整包完成另一槽的固件配套并验证后，以单次启动方式测试 A 槽。8 个 CPU 都进入 EL2，nVHE 模式工作。KVM API 12、MMIO 写回、Linux 来宾定时器和 PSCI 关机均通过，DroidSpaces 35 项及 Alpine 容器读写、启动、停止通过，ksud 返回 35308。UFS 单队列识别和 USB 资源窗口存在问题。本次未进入 Android 桌面。
 
+**存储和 USB**　启用 MediaTek 单队列兼容设置并拆分 MTU3 MAC、IPPC 寄存器窗口后，[真机 UFS 测试](results/04-chopin-ufs.json) 识别 sda、sdb、sdc 并读取 4096 字节扇区上的 GPT 签名。[第一次 protected 测试](results/05-chopin-protected.json) 中 ksud 等待随机数初始化超时。采用匹配板级接线的 T-PHY 补丁并延长查询超时后，[复测](results/06-chopin-usb.json) 在同一次真机启动中确认了 USB ACM 枚举、UFS、KVM Linux 来宾、DroidSpaces Alpine 和 ksud 接口。该轮使用提交 396917b 构建的内核。
+
+**隔离限制**　真机 protected hVHE 报告 IOMMU 驱动初始化失败，能运行普通来宾，不可用于机密工作负载。尚未验证设备直通和受保护来宾的隔离性。
+
 JSON 中的布尔值表示有没有观察到相应的成功标记。未执行的探针也会显示 false。哈希来自本次打包使用的 Image。诊断 init 自身为 UID 0，不能据此推断 Android 应用能获得 Root。只有运行中的 Android 授权、su 及应用回归都通过，才算完成迁移。
 
 ## 构建

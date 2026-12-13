@@ -39,6 +39,8 @@ for key, pattern in {
     report[key] = pattern in text
 report["ufs_gpt"] = bool(re.search(r'chopin UFS GPT sector=\d+ PASS',text))
 report["warnings"] = text.count('WARNING: CPU:')
+report["pkvm_iommu_error"] = "Failed to init iommu driver" in text
+report["ksud_timeout"] = "chopin /ksud exit=-1 signal=14" in text
 report["panic"] = "Kernel panic" in text
 if 'chopin /droidspaces {' in joined:
     check, _ = json.JSONDecoder().raw_decode('{' + joined.split('chopin /droidspaces {',1)[1])

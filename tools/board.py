@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 from pathlib import Path
 import subprocess
+import os
 
 @contextmanager
 def stage_board(common):
@@ -14,6 +15,9 @@ def stage_board(common):
     source = Path(__file__).resolve().parents[1] / 'chopin/clk-chopin.c'
     with driver.open('xb') as target:
         target.write(source.read_bytes())
+        if os.getenv("VARIANT") == "trial":
+            target.write(b"\n")
+            target.write((source.parent / "trial.c").read_bytes())
     patches = [source.parents[1] / "patches" / name for name in ("phy-chopin.patch","chopin-udc-name.patch")]
     active = False
     try:

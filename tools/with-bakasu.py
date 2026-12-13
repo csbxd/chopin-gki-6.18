@@ -44,7 +44,7 @@ KSU_BRANCH_NAME := pinned
     try:
         with config.open("a") as out: print(f'\nsource "{sub}/Kconfig"', file=out)
         with make.open("a") as out: print(f'\nobj-$(CONFIG_KSU) += {sub.relative_to("drivers")}/',file=out)
-        with stage_board(common) if os.getenv("VARIANT") == "board" else nullcontext():
+        with stage_board(common) if os.getenv("VARIANT") in ("board", "trial") else nullcontext():
             rc=subprocess.run(sys.argv[2:]).returncode
     finally:
         for path,content in saved.items(): path.write_bytes(content)

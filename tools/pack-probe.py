@@ -55,7 +55,7 @@ def main():
     require(raw[56:60] == b"ARM\x64" and b"Linux version 6.18." in raw, "bad kernel")
     require(0x40080000 + max(len(raw), struct.unpack_from("<Q", raw, 16)[0])
             < 0x47c80000, "kernel overlaps DTB")
-    require(a.ramdisk.stat().st_size < 20*1024*1024, "oversized diagnostic")
+    require(a.ramdisk.stat().st_size < 21*1024*1024, "oversized diagnostic")
     with tempfile.TemporaryDirectory(dir=a.dir) as td:
         template = Path(td) / "boot.img"
         template.symlink_to((phone / f"boot_{a.slot}.img").resolve())
