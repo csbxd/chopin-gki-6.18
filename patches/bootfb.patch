@@ -1,0 +1,25 @@
+diff --git a/drivers/of/of_reserved_mem.c b/drivers/of/of_reserved_mem.c
+index 1f5b6abf4..905ea06c2 100644
+--- a/drivers/of/of_reserved_mem.c
++++ b/drivers/of/of_reserved_mem.c
+@@ -29,6 +29,10 @@
+ 
+ #include "of_private.h"
+ 
++#ifdef CONFIG_COMMON_CLK_CHOPIN
++void __init chopin_reserve_scanout(unsigned long node, phys_addr_t base, phys_addr_t size);
++#endif
++
+ static struct reserved_mem reserved_mem_array[MAX_RESERVED_REGIONS] __initdata;
+ static struct reserved_mem *reserved_mem __refdata = reserved_mem_array;
+ static int total_reserved_mem_cnt = MAX_RESERVED_REGIONS;
+@@ -192,6 +196,9 @@ static int __init __reserved_mem_reserve_reg(unsigned long node,
+ 		size = dt_mem_next_cell(dt_root_size_cells, &prop);
+ 
+ 		if (size && early_init_dt_reserve_memory(base, size, nomap) == 0) {
++#ifdef CONFIG_COMMON_CLK_CHOPIN
++			chopin_reserve_scanout(node, base, size);
++#endif
+ 			/* Architecture specific contiguous memory fixup. */
+ 			if (of_flat_dt_is_compatible(node, "shared-dma-pool") &&
+ 			    of_get_flat_dt_prop(node, "reusable", NULL))

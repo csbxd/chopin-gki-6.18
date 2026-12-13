@@ -7,24 +7,33 @@ import os
 @contextmanager
 def stage_board(common):
     clocks = common / 'drivers/clk/mediatek'
+    fw = common / "drivers/firmware"
+    fb = fw / "chopin-bootfb.c"
+    fw_make = fw / "Makefile"
     driver = clocks / 'clk-chopin.c'
     debug = common / 'drivers/interconnect/debugfs-client.c'
     config = clocks / 'Kconfig'
     make = clocks / 'Makefile'
-    pristine = {f: f.read_bytes() for f in (config, make, debug)}
+    pristine = {f: f.read_bytes() for f in (config, make, debug, fw_make)}
     source = Path(__file__).resolve().parents[1] / 'chopin/clk-chopin.c'
     with driver.open('xb') as target:
         target.write(source.read_bytes())
         if os.getenv("VARIANT") == "trial":
             target.write(b"\n")
             target.write((source.parent / "trial.c").read_bytes())
-    patches = [source.parents[1] / "patches" / name for name in ("phy-chopin.patch","chopin-udc-name.patch","mitee-static.patch")]
+    patches = [source.parents[1] / "patches" / name for name in ("bootfb.patch","phy-chopin.patch","chopin-udc-name.patch","mitee-static.patch")]
     if os.getenv("VARIANT") == "trial":
         patches.append(source.parents[1] / "patches/tee-progress.patch")
     bridge = common / "drivers/ufs/core/ufs-mitee-readonly.h"
     staged = False
     active = False
+    fb_created = False
     try:
+        with fb.open('xb') as target:
+            fb_created = True
+            target.write((source.parent / "bootfb.c").read_bytes())
+        with fw_make.open('a') as target:
+            print("\nobj-$(CONFIG_COMMON_CLK_CHOPIN) += chopin-bootfb.o", file=target)
         if os.getenv("VARIANT") in ("chopin", "trial"):
             with bridge.open('xb') as target:
                 staged = True
@@ -51,6 +60,8 @@ config COMMON_CLK_CHOPIN
         for f, data in pristine.items():
             f.write_bytes(data)
         driver.unlink()
+        if fb_created:
+            fb.unlink()
         if staged:
             bridge.unlink()
         if active:
