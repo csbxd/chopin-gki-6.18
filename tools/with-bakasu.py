@@ -17,7 +17,7 @@ def git(*args):
 if git("rev-parse", sha).decode().strip() != sha or int(git("rev-list","--count",sha)) != 4608:
     sys.exit("Expected the complete pinned BakaSU history")
 
-common=Path("common")
+common=Path("common").resolve()
 drivers=common/"drivers"
 config=drivers/"Kconfig"
 make=drivers/"Makefile"
