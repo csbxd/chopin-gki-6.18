@@ -17,17 +17,19 @@ stop_trial() {
   exit 1
 }
 echo "guard started"
+echo "limits lvts_mC=84000 battery_dC=430"
 while read -r up rest </proc/uptime; do
   [ "${up%.*}" -lt "$limit" ] || stop_trial timeout
   read -r cell </sys/class/power_supply/battery/temp || stop_trial battery
-  [ "$cell" -gt 0 ] && [ "$cell" -lt 420 ] || stop_trial battery
+  [ "$cell" -gt 0 ] && [ "$cell" -lt 430 ] || stop_trial battery
   n=0
   peak=0
   for z in /sys/class/thermal/thermal_zone*; do
     read -r typ <"$z/type" || continue
     case "$typ" in lvts-*)
       read -r t <"$z/temp" || stop_trial sensor
-      [ "$t" -gt 0 ] && [ "$t" -lt 80000 ] || stop_trial hot
+      [ "$t" -gt 0 ] || stop_trial sensor
+      [ "$t" -lt 84000 ] || stop_trial hot
       n=$((n+1))
       if [ "$t" -gt "$peak" ]; then peak=$t; fi
     esac

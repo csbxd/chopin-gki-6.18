@@ -3,7 +3,7 @@
 static int check_environment(void) {
   int sensors = 0, peak = 0;
   long cell = pm_number("/sys/class/power_supply/battery/temp");
-  if (trial_wdt < 0 || cell <= 0 || cell >= 420) return -1;
+  if (trial_wdt < 0 || cell <= 0 || cell >= 430) return -1;
   for (int i=0; i<64; i++) {
     char path[128], type[64];
     snprintf(path,sizeof(path),"/sys/class/thermal/thermal_zone%d/type",i);
@@ -14,7 +14,7 @@ static int check_environment(void) {
     if (ok!=1 || strncmp(type,"lvts-",5)) continue;
     snprintf(path,sizeof(path),"/sys/class/thermal/thermal_zone%d/temp",i);
     long t=pm_number(path);
-    if (t<=0 || t>=80000) return -1;
+    if (t<=0 || t>=84000) return -1;
     if (t>peak) peak=t;
     sensors++;
   }

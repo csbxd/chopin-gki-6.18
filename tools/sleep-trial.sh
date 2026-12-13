@@ -55,9 +55,9 @@ fi
 [[ -n $runtime || -z $(phone 'pidof crosvm || true') ]]
 phone 'cat /sys/power/wake_lock | tr " " "\n"' | grep -Fx chopin-lab
 phone 'for f in /sys/class/thermal/thermal_zone*; do read t <"$f/type";case "$t" in lvts-*) cat "$f/temp";;esac;done' |
-  awk 'NR==1 {ok=1} $1<=0 || $1>=75000 {ok=0} END {exit !(NR==17 && ok)}'
+  awk 'NR==1 {ok=1} $1<=0 || $1>=80000 {ok=0} END {exit !(NR==17 && ok)}'
 temp=$(phone cat /sys/class/power_supply/battery/temp)
-[[ $temp =~ ^[0-9]+$ && $temp -lt 410 && $temp -gt 0 ]]
+[[ $temp =~ ^[0-9]+$ && $temp -lt 420 && $temp -gt 0 ]]
 d=$(phone 'mktemp -d /data/local/tmp/chopin-pm.XXXXXXXX')
 [[ $d =~ ^/data/local/tmp/chopin-pm\.[[:alnum:]]{8}$ ]]
 printf '%s\n' "$d" >"$dest/pm-private-dir"

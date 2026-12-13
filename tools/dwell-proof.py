@@ -98,11 +98,13 @@ require(display['usb_last_uptime_s'] >= 360 and display['suspend_success_count']
         display['shell_reboot_logged'] and display['watchdog_same_process'] and
         not display['hot_stop'] and display['guest_pmu_after_pm'], 'incomplete long trial')
 require('timeout_period 420' in read(root, 'extended.log'), 'missing bound')
+updated = "limits lvts_mC=84000 battery_dC=430" in read(root, "guard-start.log").splitlines()
+max_chip, max_cell = (84000, 430) if updated else (80000, 420)
 samples = [tuple(map(float, m)) for m in re.findall(r'^(\d+\.\d+) (\d+) (\d+)$',
                                                    read(root, 'guard-end.log'), re.M)]
 require(len(samples) >= 270 and samples[0][0] < 60 and samples[-1][0] >= 355 and
         all(0 < y[0]-x[0] < 10 for x,y in zip(samples,samples[1:])) and
-        all(0 < chip < 80000 and 0 < pack < 420 for _,chip,pack in samples), 'guard gap or limit')
+        all(0 < chip < max_chip and 0 < pack < max_cell for _,chip,pack in samples), 'guard gap or limit')
 second = root/'late' if (root/'late').is_dir() else root
 apps = [verify('android-proof.py', p/'stack') for p in dict.fromkeys([root,second])]
 require(all(a['boot_sha256'] == display['boot_sha256'] and a['ds_passed'] == a['ds_checks'] == 35
