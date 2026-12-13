@@ -127,6 +127,12 @@ if files("ticks.log"):
         report['cpu_wake_lock_seen_twice'] = all('chopin-lab' in v for v in (first, last))
         report['suspend_success_count'] = int(last[-1]) if last[-1].isdigit() else None
         report['usb_last_uptime_s'] = float(files('end.log')[0].splitlines()[-2].split()[0])
+if files('pmu.log'):
+    pmu = files('pmu.log')[0].splitlines()
+    check(pmu[:4] == [release, '_a', 'Enforcing', '0-7'], 'wrong PMU environment')
+    report['guest_pmu_per_core'] = (pmu[4:] == [
+        f'PMU cpu={i} advanced=1 stopped=1' for i in range(8)
+    ] + ['PMU_PASS cpus=8', 'rc=0'])
 if report['hot_stop'] and files('stack/kvm-fds.log'):
     fds = files('stack/kvm-fds.log')[0]
     cpus = sorted({int(v) for v in re.findall(r"anon_inode:kvm-vcpu:(\d+)", fds)})

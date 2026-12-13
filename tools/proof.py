@@ -142,6 +142,14 @@ if 'chopin battery ' in text:
             for x in samples)
         report['gauge_samples'] = [{k: v for k, v in x.items() if k != 'cycle_count'}
                                    for x in samples]
+if 'chopin /kvm-pmu ' in text:
+    pmu = re.findall(r'chopin /kvm-pmu PMU cpu=(\d+) advanced=1 stopped=1', text)
+    count = re.search(r'chopin /kvm-pmu PMU_PASS cpus=(\d+)', text)
+    report['pmu_passed_cpus'] = list(map(int, pmu))
+    report['pmu_cycle_counter'] = bool(count and pmu and
+        report['pmu_passed_cpus'] == list(range(int(count[1]))) and
+        report.get('online') == '0-' + str(int(count[1]) - 1) and
+        'chopin /kvm-pmu exit=0 signal=0' in text)
 if 'chopin held KVM' in text:
     held = text.find('chopin held KVM ready=42')
     resumed = text.find('chopin held KVM result=84 PASS')

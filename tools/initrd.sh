@@ -18,6 +18,7 @@ case "${SLEEP_TRIAL:-}" in
   *) echo 'Unknown SLEEP_TRIAL' >&2; exit 2 ;;
 esac
 files=(init kvm kvm-io)
+if [[ ${KVM_PMU_TEST:-0} == 1 ]]; then files+=(kvm-pmu); fi
 for name in "${files[@]}"; do
   "${CC:-aarch64-linux-gnu-gcc}" -static -Os -s -Wall -Werror "${profile[@]}" -march=armv8-a "test/$name.c" -o "$dir/$name"
   readelf -h "$dir/$name" | grep -q AArch64

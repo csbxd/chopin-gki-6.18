@@ -476,6 +476,8 @@ int main(void) {
 #endif
   check("/kvm");
   check("/kvm-io");
+  if (!access("/kvm-pmu", X_OK))
+    check("/kvm-pmu");
   if (!access("/vm/linux", X_OK))
     check("/vm/linux");
   check("namespaces");
