@@ -437,9 +437,9 @@ static const struct {
 	u32 bits;
 } chopin_links[] = {
 	{ 0xe9c, 0xea8, BIT(2) | BIT(4) | BIT(12) | BIT(14) | BIT(15) |
-			BIT(19) | BIT(20) | BIT(23) | BIT(25) | BIT(27) | BIT(30) },
-	{ 0xea0, 0xeac, BIT(13) },
-	{ 0xea4, 0xeb0, BIT(23) | BIT(24) | BIT(25) | BIT(26) | BIT(27) },
+			BIT(19) | BIT(20) | BIT(23) | BIT(25) | BIT(27) | BIT(30) | BIT(31) },
+	{ 0xea0, 0xeac, BIT(0) | BIT(13) },
+	{ 0xea4, 0xeb0, BIT(21) | BIT(22) | BIT(23) | BIT(24) | BIT(25) | BIT(26) | BIT(27) },
 	{ 0xe80, 0xe70, BIT(0) | BIT(3) | BIT(8) | BIT(17) | BIT(22) },
 	{ 0xe84, 0xe74, BIT(28) },
 	{ 0xe88, 0xe78, BIT(13) },
@@ -492,6 +492,64 @@ static int chopin_link_report(char *buf, int off, void __iomem **regs,
 	return off + sysfs_emit_at(buf, off, "\n");
 }
 
+static u32 chopin_mask_original[2];
+static bool chopin_mask_applied;
+
+/* No Linux-owned corner pattern buffers exist in this framebuffer path.
+ * Match the MT6885 driver's fallback by changing only POSTMASK_CFG.RELAY.
+ * Never read pattern data, supply a new DMA pointer or change the routing.
+ */
+static void chopin_mask_init(void __iomem **regs, struct chopin_path *p)
+{
+	int j;
+
+	for (j = 0; j < 2; j++) {
+		void __iomem *m = regs[15 + j];
+		u32 cfg = readl(m + 0x20);
+
+		chopin_mask_original[j] = cfg;
+		if (!(readl(m) & 1) || (cfg & 3) != 2 ||
+		    readl(m + 0x30) != (540U << 16 | LK_HEIGHT) ||
+		    p[j].source != 1 || p[j].enabled != 7 || p[j].pitch != LK_PITCH ||
+		    p[j].rdma_error || p[j].ovl_error || p[j].invalid || p[j].hi < 2300)
+			return;
+	}
+	if (!of_property_read_bool(of_root, "xiaomi,chopin-mask-relay") ||
+	    chopin_mask_original[0] != chopin_mask_original[1] ||
+	    readl(regs[13]) != 0x10009 || (readl(regs[13] + 8) & 14) ||
+	    !chopin_disp_on(regs[0]) || chopin_disp_isolated(regs[1]))
+		return;
+	for (j = 0; j < 2; j++)
+		writel(chopin_mask_original[j] | 1, regs[15 + j] + 0x20);
+	msleep(35);
+	for (j = 0; j < 2; j++) {
+		if (readl(regs[15 + j] + 0x20) != (chopin_mask_original[j] | 1)) {
+			writel(chopin_mask_original[0], regs[15] + 0x20);
+			writel(chopin_mask_original[1], regs[16] + 0x20);
+			return;
+		}
+	}
+	chopin_mask_applied = true;
+}
+
+static int chopin_mask_report(char *buf, int off, void __iomem **regs)
+{
+	int j;
+
+	off += sysfs_emit_at(buf, off, "mask applied=%u", chopin_mask_applied);
+	for (j = 0; j < 2; j++) {
+		void __iomem *m = regs[15 + j];
+		u32 addr = readl(m + 0x100), len = readl(m + 0x104);
+		u32 in_fb = addr >= LK_FB_RESERVE && len &&
+			    (u64)addr + len <= LK_FB_RESERVE + LK_FB_BYTES;
+
+		off += sysfs_emit_at(buf, off, " pipe%d=%x,%x,%x,%x,%x,%u,%u", j,
+				     chopin_mask_original[j], readl(m), readl(m + 0x20),
+				     readl(m + 0x30), readl(m + 0xc) & 0x1f17, len, in_fb);
+	}
+	return off + sysfs_emit_at(buf, off, "\n");
+}
+
 static ssize_t chopin_measure(char *buf, bool initial)
 {
 	static const phys_addr_t base[] = {
@@ -500,6 +558,7 @@ static ssize_t chopin_measure(char *buf, bool initial)
 		0x14001000, 0x14101000,
 		0x14118000, 0x14119000,
 		0x14124000, 0x14117000,
+		0x1400d000, 0x1410d000,
 	};
 	void __iomem *regs[ARRAY_SIZE(base)] = {};
 	struct chopin_link_stats stats[ARRAY_SIZE(chopin_links) * 32] = {};
@@ -512,8 +571,8 @@ static ssize_t chopin_measure(char *buf, bool initial)
 	int i, j;
 
 	of_property_read_u32(of_root, "xiaomi,chopin-display-bus", &bus);
-	links = buf && bus && of_property_read_bool(of_root, "xiaomi,chopin-links");
-	for (i = 0; i < ARRAY_SIZE(base) - (links ? 0 : bus ? 2 : 4); i++) {
+	links = bus && of_property_read_bool(of_root, "xiaomi,chopin-links");
+	for (i = 0; i < ARRAY_SIZE(base) - (links ? 0 : bus ? 4 : 6); i++) {
 		regs[i] = ioremap(base[i], SZ_4K);
 		if (!regs[i])
 			goto out;
@@ -616,6 +675,8 @@ static ssize_t chopin_measure(char *buf, bool initial)
 	    !chopin_disp_isolated(regs[1]) && (!initial ||
 	    (p[0].changes > 10 && p[1].changes > 10 && p[0].wraps && p[1].wraps))) {
 		chopin_ovl_handoff(regs, initial, p, bus);
+		if (initial && links && bus == 1 && !(cg0 & (BIT(26) | BIT(27))))
+			chopin_mask_init(regs, p);
 		if (initial && bus == 1 && !p[0].invalid && !p[1].invalid &&
 		    !p[0].rdma_error && !p[1].rdma_error &&
 		    !p[0].ovl_error && !p[1].ovl_error &&
@@ -646,8 +707,11 @@ report:
 			 p[1].enabled, p[1].source, p[1].pitch, p[1].changes, p[1].wraps);
 	if (links && done == 100 && gates == 15 && chopin_disp_on(regs[0]) &&
 	    !chopin_disp_isolated(regs[1]) && cg0 == readl(regs[3] + 0x100) &&
-	    cg1 == readl(regs[3] + 0x110))
+	    cg1 == readl(regs[3] + 0x110)) {
 		ret = chopin_link_report(buf, ret, regs, stats);
+		if (!(cg0 & (BIT(26) | BIT(27))))
+			ret = chopin_mask_report(buf, ret, regs);
+	}
 out:
 	for (i = 0; i < ARRAY_SIZE(base); i++)
 		if (regs[i])
