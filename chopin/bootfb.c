@@ -66,6 +66,9 @@ arch_initcall(chopin_bootfb_init);
  * isolation. Preserve the active video stream without touching DSI_EN.
  */
 #include <linux/delay.h>
+#include <linux/dma-mapping.h>
+#include <crypto/sha2.h>
+#include <linux/hex.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
 #include <linux/kobject.h>
@@ -494,6 +497,91 @@ static int chopin_link_report(char *buf, int off, void __iomem **regs,
 
 static u32 chopin_mask_original[2];
 static bool chopin_mask_applied;
+static bool chopin_corners_owned;
+static dma_addr_t chopin_corner_dma;
+
+/* K10A left and right masks are independent of the pixel buffer. LK's
+ * mask pointers are outside its framebuffer reservation. Switch only the
+ * two read addresses, to coherent pages retained for the life of scanout.
+ * Neither a user-provided address nor the old memory is dereferenced.
+ */
+static void chopin_own_corners(void __iomem **regs)
+{
+	static const char * const names[] = {
+		"xiaomi,chopin-corner-left", "xiaomi,chopin-corner-right",
+	};
+	static const char * const hashes[] = {
+		"745c4356e3fcf92b8a8432fd3762411d0e0e7f4392d81136197a6579a8b84860",
+		"c20961a0de253cac25213a92419e6382e89256d0dca33f783d47d09c2021698f",
+	};
+	static const u32 length[] = { 2099, 3388 };
+	const u8 *pattern[2];
+	u8 digest[SHA256_DIGEST_SIZE], want[SHA256_DIGEST_SIZE];
+	struct platform_device *owner;
+	u32 old[2], line;
+	u8 *area;
+	int j, n;
+
+	if (PAGE_SIZE != 4096 || readl(regs[13]) != 0x10009 ||
+	    (readl(regs[13] + 8) & 14) || (readl(regs[3] + 0x110) &
+	    (BIT(19) | BIT(23) | BIT(27) | BIT(31))))
+		return;
+	for (j = 0; j < 2; j++) {
+		/* POSTMASK0/1 are on port zero of LARB0/1 respectively. */
+		if (chopin_mask_original[j] != 0x146 ||
+		    readl(regs[15 + j] + 0x104) != length[j] ||
+		    (readl(regs[11 + j] + 0x380) & 0xff01))
+			return;
+		old[j] = readl(regs[15 + j] + 0x100);
+		pattern[j] = of_get_property(of_root, names[j], &n);
+		if (!pattern[j] || n != length[j] || hex2bin(want, hashes[j], sizeof(want)))
+			return;
+		sha256(pattern[j], n, digest);
+		if (memcmp(want, digest, sizeof(want)))
+			return;
+	}
+	owner = platform_device_register_simple("chopin-corners", PLATFORM_DEVID_NONE, NULL, 0);
+	if (IS_ERR(owner))
+		return;
+	if (dma_coerce_mask_and_coherent(&owner->dev, DMA_BIT_MASK(32)))
+		goto unregister;
+	area = dma_alloc_coherent(&owner->dev, 2 * PAGE_SIZE, &chopin_corner_dma, GFP_KERNEL);
+	if (!area)
+		goto unregister;
+	if (!IS_ALIGNED(chopin_corner_dma, PAGE_SIZE) ||
+	    chopin_corner_dma < 0x40000000 || chopin_corner_dma > 0xffffe000)
+		goto free;
+	for (j = 0; j < 2; j++)
+		memcpy(area + j * PAGE_SIZE, pattern[j], length[j]);
+	dma_wmb();
+	/* Both pipes must be well clear of the 139-line top/bottom masks. */
+	if (readl_poll_timeout(regs[6] + 0x12c, line, line > 500 && line < 1700,
+			       50, 40000))
+		goto free;
+	line = readl(regs[8] + 0x12c);
+	if (line <= 500 || line >= 1700 || !chopin_disp_on(regs[0]) ||
+	    chopin_disp_isolated(regs[1]))
+		goto free;
+	for (j = 0; j < 2; j++)
+		writel(lower_32_bits(chopin_corner_dma + j * PAGE_SIZE), regs[15 + j] + 0x100);
+	/* After either address write, hardware may cache a pointer. Retain
+	 * the pages even if readback fails and the old pointers are restored.
+	 */
+	msleep(40);
+	for (j = 0; j < 2; j++) {
+		if (readl(regs[15 + j] + 0x100) != chopin_corner_dma + j * PAGE_SIZE) {
+			writel(old[0], regs[15] + 0x100);
+			writel(old[1], regs[16] + 0x100);
+			return;
+		}
+	}
+	chopin_corners_owned = true;
+	return;
+free:
+	dma_free_coherent(&owner->dev, 2 * PAGE_SIZE, area, chopin_corner_dma);
+unregister:
+	platform_device_unregister(owner);
+}
 
 /* No Linux-owned corner pattern buffers exist in this framebuffer path.
  * Match the MT6885 driver's fallback by changing only POSTMASK_CFG.RELAY.
@@ -513,6 +601,11 @@ static void chopin_mask_init(void __iomem **regs, struct chopin_path *p)
 		    p[j].source != 1 || p[j].enabled != 7 || p[j].pitch != LK_PITCH ||
 		    p[j].rdma_error || p[j].ovl_error || p[j].invalid || p[j].hi < 2300)
 			return;
+	}
+	if (of_property_read_bool(of_root, "xiaomi,chopin-corner-left") &&
+	    !of_property_read_bool(of_root, "xiaomi,chopin-mask-relay")) {
+		chopin_own_corners(regs);
+		return;
 	}
 	if (!of_property_read_bool(of_root, "xiaomi,chopin-mask-relay") ||
 	    chopin_mask_original[0] != chopin_mask_original[1] ||
@@ -547,6 +640,11 @@ static int chopin_mask_report(char *buf, int off, void __iomem **regs)
 				     chopin_mask_original[j], readl(m), readl(m + 0x20),
 				     readl(m + 0x30), readl(m + 0xc) & 0x1f17, len, in_fb);
 	}
+	if (of_property_read_bool(of_root, "xiaomi,chopin-corner-left"))
+		off += sysfs_emit_at(buf, off, "\ncorners owned=%u verified=%u",
+				     chopin_corners_owned, chopin_corners_owned &&
+				     readl(regs[15] + 0x100) == chopin_corner_dma &&
+				     readl(regs[16] + 0x100) == chopin_corner_dma + PAGE_SIZE);
 	return off + sysfs_emit_at(buf, off, "\n");
 }
 
