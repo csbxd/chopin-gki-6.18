@@ -7,6 +7,7 @@
 #include <linux/vhost.h>
 #include <linux/virtio_config.h>
 #include <poll.h>
+#include <sched.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -279,6 +280,9 @@ int main(void) {
   puts("IOEVENTFD_MATCH_DEASSIGN_PASS");
 #ifdef KVM_IO_LEVEL
   REQUIRE(ioctl(kvm, KVM_CHECK_EXTENSION, KVM_CAP_IRQFD_RESAMPLE) == 1);
+#ifdef KVM_LEVEL_AFFINITY
+  printf("LEVEL_CPU before=%d\n", sched_getcpu());
+#endif
   int ack = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
   REQUIRE(ack >= 0);
   struct kvm_irqfd level = {.fd = in, .resamplefd = ack, .gsi = 1,
@@ -293,7 +297,11 @@ int main(void) {
     expect_mmio(cpu, run, REPORT, 0);
 #endif
     struct pollfd p = {.fd = ack, .events = POLLIN};
-    REQUIRE(poll(&p, 1, 500) == 1 && p.revents == POLLIN);
+    int ready = poll(&p, 1, 500);
+#ifdef KVM_LEVEL_AFFINITY
+    printf("LEVEL_CPU round=%d cpu=%d poll=%d\n", i+1, sched_getcpu(), ready);
+#endif
+    REQUIRE(ready == 1 && p.revents == POLLIN);
     REQUIRE(eventfd_read(ack, &count) == 0 && count == 1);
     expect_mmio(cpu, run, REPORT, 1023);
     printf("LEVEL_SPI33 round=%d resample=1 idle=1023\n", i+1);
