@@ -3,7 +3,24 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "${1:?usage: build-gki.sh PATH_TO_WORKSPACE [dist-dir]}"
-dist=$(realpath -m "${2:-$PWD/out/chopin-base}")
+variant=${VARIANT:-base}
+opts=()
+case "$variant" in
+  base) ;;
+  device)
+    target=chopin_gki618
+    if [[ -e "$target" && ! -f "$target/.generated-by-chopin" ]]; then
+      echo "Refusing to replace $target" >&2
+      exit 1
+    fi
+    mkdir -p "$target"
+    touch "$target/.generated-by-chopin"
+    cp "$root/chopin/"{BUILD.bazel,chopin_defconfig} "$target/"
+    opts+=(--defconfig_fragment=//$target:chopin_defconfig)
+    ;;
+  *) echo "Unknown VARIANT: $variant" >&2; exit 1;;
+esac
+dist=$(realpath -m "${2:-$PWD/out/chopin-$variant}")
 while read -r mode type sha path; do
   case "$path" in prebuilts/fuchsia_sdk|prebuilts/vmm|test/ltp|u-boot) continue;; esac
   actual=$(git -C "$path" rev-parse HEAD)
@@ -13,7 +30,7 @@ git -C common diff --exit-code HEAD --quiet
 test -x prebuilts/clang/host/linux-x86/clang-r596125/bin/clang
 test -x prebuilts/rust-toolchain/linux-x86/1.91.1.p4/bin/rustc
 mkdir -p "$dist"
-tools/bazel run --jobs="${JOBS:-16}" //common:kernel_aarch64_dist -- --destdir="$dist"
+tools/bazel run --jobs="${JOBS:-16}" "${opts[@]}" //common:kernel_aarch64_dist -- --destdir="$dist"
 cd "$dist"
 test -s Image
 test -s vmlinux

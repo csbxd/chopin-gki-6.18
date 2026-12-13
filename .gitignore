@@ -1,1 +1,12 @@
 local/
+__pycache__/
+*.pyc
+*.img
+*.dtb
+*.dtbo
+*.cpio*
+*.pem
+*.key
+*.bin
+*.log
+out/

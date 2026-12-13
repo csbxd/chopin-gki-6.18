@@ -1,0 +1,1 @@
+exports_files(["chopin_defconfig"], visibility = ["//visibility:public"])
