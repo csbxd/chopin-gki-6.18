@@ -34,3 +34,7 @@ if [[ ${REQUIRE_GUEST:-0} == 1 ]]; then
   grep -q 'chopin /vm/linux guest PSCI shutdown' "$log"
   grep -q 'chopin /vm/linux exit=0 signal=0' "$log"
 fi
+
+if [[ ${ANDROID_CGROUPS:-0} == 1 ]]; then
+  python3 tools/proof.py "$log" "$kernel" --expect hybrid_pass droidspaces >/dev/null
+fi

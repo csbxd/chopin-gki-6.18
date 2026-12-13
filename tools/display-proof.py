@@ -90,4 +90,17 @@ if files('finished.log'):
     report['slot_a_boot_b_next_both_marked_successful'] = (
         len(status)>5 and status[5]=='_a' and report.get('next_boot_b_verified',False) and
         len(re.findall(r'Parcel\(\s*00000000 00000001 ', final)) == 3)
+if files("wdt.log"):
+    initial = files("wdt.log")[0]
+    report["watchdog_fd_confirmed"] = ("boot=1 wdt=running" in initial and
+                                        "-> /dev/watchdog" in initial)
+    report["ddp_pq_not_started"] = all('init.svc.pq-2-2=' in s.splitlines() for s in snap)
+    if files("groups.log"):
+        groups = files("groups.log")[0].splitlines()
+        if len(groups) >= 4 and groups[1] == "1":
+            report["later_boot_complete_uptime_s"] = float(groups[0].split()[0])
+            report["cpu_cgroup_v1"] = any(' /dev/cpuctl cgroup ' in s for s in groups)
+            report["memory_pids_cgroup_v2"] = {'memory','pids'} <= set(groups[2].split())
+    report["watchdog_last_check_observed"] = any(
+        "boot=1 wdt=running" in s and "-> /dev/watchdog" in s for s in files("wdt-end.log"))
 print(json.dumps(report, indent=2))

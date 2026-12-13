@@ -168,6 +168,22 @@ static void storage(void) {
   close(fd);
 }
 
+#ifdef ANDROID_CGROUPS
+#define CPUGROUP "/dev/cpuctl/droidspaces/probe/"
+#define MEMGROUP "/sys/fs/cgroup/droidspaces/probe/"
+static long cpu_throttled(void) {
+  FILE *file = fopen(CPUGROUP "cpu.stat", "r");
+  if (!file) return -1;
+  char key[64];
+  long value, result = -1;
+  while (fscanf(file, "%63s %ld", key, &value) == 2) {
+    if (!strcmp(key, "nr_throttled")) result = value;
+  }
+  fclose(file);
+  return result;
+}
+#endif
+
 static int ds(const char *op) {
   int out = memfd_create("ds-report", MFD_CLOEXEC), status;
   if (out < 0)
@@ -182,10 +198,16 @@ static int ds(const char *op) {
     alarm(10);
     if (!strcmp(op, "start"))
       execl("/droidspaces", "droidspaces", "--name=probe", "--rootfs=/alpine",
+#ifdef ANDROID_CGROUPS
+            "--cpus=0.5",
+#endif
             "--memory=64M", "--pids-limit=32", "--net=none", "start", NULL);
     else if (!strcmp(op, "run"))
       execl("/droidspaces", "droidspaces", "--name=probe", "run", "/bin/sh",
             "-c",
+#ifdef ANDROID_CGROUPS
+            "i=0; while test $i -lt 25000; do i=$((i+1)); done; "
+#endif
             "test -f /etc/alpine-release && test -d /proc/1 && echo $((6*7)) "
             ">/tmp/result && read n </tmp/result && test \"$n\" = 42 && echo "
             "ALPINE_IO_42_PASS",
@@ -353,6 +375,12 @@ int main(void) {
   mkdir("/tmp", 01777);
   mkdir("/run", 0755);
   fs("devpts", "/dev/pts");
+#ifdef ANDROID_CGROUPS
+  mkdir("/dev/cpuctl", 0755);
+  if (mount("none", "/dev/cpuctl", "cgroup", MS_NOSUID | MS_NODEV | MS_NOEXEC,
+            "cpu"))
+    perror("Android cpu hierarchy");
+#endif
   fs("cgroup2", "/sys/fs/cgroup");
   fs("pstore", "/sys/fs/pstore");
   report("/sys/devices/system/cpu/online");
@@ -381,7 +409,19 @@ int main(void) {
     mkdir("/data", 0700);
     mkdir("/data/local", 0700);
     if (!ds("start")) {
+#ifdef ANDROID_CGROUPS
+      report(CPUGROUP "cpu.cfs_quota_us");
+      report(CPUGROUP "cpu.cfs_period_us");
+      report(MEMGROUP "memory.max");
+      report(MEMGROUP "memory.swap.max");
+      report(MEMGROUP "pids.max");
+      long start = cpu_throttled();
+#endif
       ds("run");
+#ifdef ANDROID_CGROUPS
+      long end = cpu_throttled();
+      printf("chopin CFS throttle before=%ld after=%ld\n", start, end);
+#endif
       ds("stop");
     }
   }

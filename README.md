@@ -8,6 +8,18 @@
 - [并发记录](results/38-concurrent.json) 使用同一 boot 镜像及内核。独立的 8 vCPU Linux 测试先完成调度、计时与关机。随后 DroidVM 的 crosvm 运行双 vCPU Alpine 客户机，与 DroidSpaces 7.4.0 的 Alpine 容器同时执行校验与 Python 运算。DroidSpaces 自检 35 项全通过。两者均正常退出。使用已授权的本地测试环境与复制的 VM 磁盘，未确认管理器图形界面的新授权流程。
 - 脱离上电监护前已恢复原系统的两个启动分区，并逐一校验。实验中仍有蓝牙 HCI、相机分配器和电话服务异常。图形栈使用 Mesa softpipe，尚未支持 Mali 加速。未完成持续负载、休眠、充电与机身温度验证。暂不提供日用刷机包。
 
+### 网络和看门狗试验
+
+[第 39 次真机启动](results/39-watchdogd.json) 使用 lab3 的内核和新增的 Android 试验配置。在 Android 中观察到 watchdogd 持有 /dev/watchdog，运行到 100.37 秒仍报告启动完成。此轮软件显示不启用依赖原厂 DDP 的画质增强服务。采集到 1,241 次片上测温，最高 63.596 °C。约第 104 秒 USB 断开，未取得最后一次看门狗采样和返回控制槽的证据。不能据此判定休眠恢复和长时运行已通过。
+
+[本轮的网络结果](results/39-network.json) 来自手机内部的两条独立虚拟网桥。第一次调用容器测试工具时本地路径错误，修正后在同一启动中重新运行。DroidVM 的双 vCPU Alpine 与 DroidSpaces 的 alpine-ds 各发起一次连接，每次双向校验 256 KiB TCP 数据和 1,200 字节 UDP 数据，共校验 1 MiB TCP、4,800 字节 UDP，4 个 ICMP 请求均获回复。测试前后确认任务并发，结束后确认两者停止。没有使用外部网络。该结果不代表手机 Wi-Fi 或蜂窝数据可用。
+
+容器内读取到 512 MiB 内存、256 个进程上限和 0 字节交换额度。Android 把 CPU 控制器单独挂载在 /dev/cpuctl，容器里没有 cpu.max，尚未核实手机上的 v1 配额。[QEMU nVHE](results/hybrid-qemu-nvhe.json) 和 [QEMU protected hVHE](results/hybrid-qemu-protected.json) 分别重建了 v1 CPU 与 v2 内存、PID 的混合层级。两次均观察到每 100,000 微秒分配 50,000 微秒 CPU，运行 Alpine 计算时内核的限流计数递增。
+
+- 设置 `ANDROID_CGROUPS=1` 后运行后文的 initrd.sh 和 qemu.sh 即可执行混合层级测试。保留原有 DS_BIN 和 ALPINE_TAR 等参数。
+- `tools/lab-network.py` 接受 `--console` 和 `--container`。前者是运行 VM 内部命令的本地 Python 助手，后者为容器命令助手。各接收一条命令并返回标准输出。只适用于两端已有独立内网 eth0 地址的受信任实验环境。
+- 只读实验文件系统可选 `--watchdogd --software-display-only`。watchdogd 使用 5 秒间隔与 25 秒余量，init 对本次试验设置 150 秒的服务上限。该限制无法保证机器休眠时能够唤醒。另有用于对照的 stage-probe.py 参数 `--awake-trial`，仅申请 210 秒 CPU 唤醒锁，未在第 39 次启动中启用。
+
 ### 启动完成的试验条件
 
 [第 37 次](results/37-watchdog.json) 选择 B 为下次启动槽后，开机动画仍在运行时发生看门狗复位。第 38 次使用相同的 LVTS 内核和只读 EROFS，并通过 stage-probe.py 的 `--no-bootanimation` 选项跳过动画，保留 Android 原有启动完成检查。该轮在运行约 68 秒时由测试机请求重启。内核日志记录了 shell 重启，B 槽系统报告的硬件启动原因仍为 Watchdog，复位来源还需要复核。

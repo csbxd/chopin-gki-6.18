@@ -60,7 +60,27 @@ end=read("end.log")
 verify(host[0] in end, "missing end-of-run identity")
 verify(re.search(r'"state"\s*:\s*"stopped"',end) and "NONE" in end,"guest cleanup missing")
 verify("Container 'alpine-ds' stopped" in read("ds-stop.log"),"container cleanup missing")
+extended = {}
+if (args.capture/'net.json').exists():
+    runs = json.loads(read('net.json'))
+    expected = [dict(initiator=a, receiver=b, tcp_bytes_each_way=262144, udp_bytes_each_way=1200,
+                     full_payload_verified=True, ping_received=2) for a,b in [('vm','ds'),('ds','vm')]]
+    verify(runs == expected, "missing bidirectional transfer receipts")
+    first, last = [read(name).splitlines() for name in ('net-start.log','net-end.log')]
+    verify(float(first[0].split()[0]) < float(last[0].split()[0]), "negative test duration")
+    verify(first[2] == last[2] and first[2].isdigit(), "crosvm changed during transfer")
+    extended['network'] = dict(icmp_replies=4, tcp_total_bytes=1048576, udp_total_bytes=4800,
+                               bidirectional_initiation=True, exact_bytes=True,
+                               both_after_boot=first[1] == last[1] == '1')
+    limits = read("limits.log")
+    verify(limits.splitlines()[:3] == ['536870912', '256', '0'],
+           "unexpected memory, process or swap limit")
+    extended['limits'] = dict(memory_bytes=536870912, pids=256, swap_bytes=0,
+                              seccomp_filter=bool(re.search(r'Seccomp:\s*2\b',limits)),
+                              devpts='CONTAINER_DEVPTS_OK' in limits,
+                              cpu_max_missing='cpu.max: No such file' in limits)
 print(json.dumps({
+    **extended,
     "image_sha256": hashlib.sha256(image).hexdigest(),
     "boot_sha256": hashlib.sha256(boot).hexdigest(),
     "kernel":host[0],"selinux":host[1],"adb_uid":int(host[2]),"su_uid":int(host[3]),

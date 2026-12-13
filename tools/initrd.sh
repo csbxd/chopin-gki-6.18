@@ -4,8 +4,13 @@ cd "$(dirname "$0")/.."
 dir=local/initrd
 if [[ -z "${CC:-}" && "$(uname -m)" == aarch64 ]]; then CC=gcc; fi
 mkdir -p "$dir"
+profile=()
+if [[ ${ANDROID_CGROUPS:-0} == 1 ]]; then
+  : "${DS_BIN:?}" "${ALPINE_TAR:?}"
+  profile=(-DANDROID_CGROUPS)
+fi
 for name in init kvm; do
-  "${CC:-aarch64-linux-gnu-gcc}" -static -Os -s -Wall -Werror -march=armv8-a "test/$name.c" -o "$dir/$name"
+  "${CC:-aarch64-linux-gnu-gcc}" -static -Os -s -Wall -Werror "${profile[@]}" -march=armv8-a "test/$name.c" -o "$dir/$name"
   readelf -h "$dir/$name" | grep -q AArch64
 done
 files=(init kvm)

@@ -75,6 +75,26 @@ if vcpu:
         f'GUEST_AFFINITY_PASS cpus={count} parent=0 child={count-1}' in text and
         'chopin /vm/linux exit=0 signal=0' in text and report['linux_guest'] and
         report['guest_shutdown'])
+if 'chopin CFS throttle' in text:
+    caps = {}
+    for label, path in {
+        'quota_us':'/dev/cpuctl/droidspaces/probe/cpu.cfs_quota_us',
+        'period_us':'/dev/cpuctl/droidspaces/probe/cpu.cfs_period_us',
+        'memory_bytes':'/sys/fs/cgroup/droidspaces/probe/memory.max',
+        'swap_bytes':'/sys/fs/cgroup/droidspaces/probe/memory.swap.max',
+        'pids':'/sys/fs/cgroup/droidspaces/probe/pids.max'
+    }.items():
+        match = re.search(r'chopin ' + re.escape(path) + r' (\d+)\b', text)
+        if match:
+            caps[label] = int(match[1])
+    expected = dict(quota_us=50000, period_us=100000, memory_bytes=67108864, swap_bytes=0, pids=32)
+    throttle = re.search(r'chopin CFS throttle before=(\d+) after=(\d+)', text)
+    report['hybrid_limits'] = caps
+    report['hybrid_pass'] = bool(caps == expected and throttle and
+                                 int(throttle[2]) > int(throttle[1]) and
+                                 report['alpine'] and report['alpine_stopped'])
+    if throttle:
+        report['nr_throttled'] = [int(throttle[1]), int(throttle[2])]
 if 'chopin thermal ' in text:
     from chopin_thermal import DOMAINS
     names = sorted('lvts-' + n for _, _, sensors in DOMAINS.values() for n in sensors)
