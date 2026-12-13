@@ -98,6 +98,8 @@ static unsigned int chopin_output(void __iomem *pio, int pin)
 
 struct chopin_path {
 	u32 enabled, source, pitch, changes, wraps, previous;
+	u32 last_in, in_changes, raw_changes, invalid, zeros, ends;
+	u32 lo, hi, rdma_error, ovl_error;
 };
 
 static void chopin_layer(void __iomem *ovl, int layers, unsigned int pipe,
@@ -188,6 +190,8 @@ static ssize_t chopin_measure(char *buf, bool initial)
 		gates |= BIT(j);
 		p[j].enabled = (readl(regs[6 + j * 2] + 0x10) & 1) << 2;
 		p[j].previous = readl(regs[6 + j * 2] + 0x12c);
+		p[j].last_in = readl(regs[6 + j * 2] + 0x124);
+		p[j].lo = U32_MAX;
 		chopin_layer(regs[5 + j * 2], 4, j, &p[j]);
 		if (!(cg0 & BIT(16 + j)))
 			chopin_layer(regs[9 + j], 2, j, &p[j]);
@@ -198,11 +202,29 @@ static ssize_t chopin_measure(char *buf, bool initial)
 		    cg0 != readl(regs[3] + 0x100) || cg1 != readl(regs[3] + 0x110))
 			break;
 		for (j = 0; j < 2; j++) {
-			u32 line;
+			u32 line, in, status;
 
 			if (!(gates & BIT(j)))
 				continue;
 			line = readl(regs[6 + j * 2] + 0x12c);
+			in = readl(regs[6 + j * 2] + 0x124);
+			p[j].in_changes += in != p[j].last_in;
+			p[j].last_in = in;
+			p[j].raw_changes += line != p[j].previous;
+			p[j].invalid += line > LK_HEIGHT;
+			p[j].zeros += !line;
+			p[j].ends += line == LK_HEIGHT;
+			p[j].lo = min(p[j].lo, line);
+			p[j].hi = max(p[j].hi, line);
+			/* Read only. Status bits may be latched from an earlier
+			 * frame. Do not acknowledge interrupts owned by firmware.
+			 */
+			status = readl(regs[6 + j * 2] + 4);
+			p[j].rdma_error |= (status >> 3) & 3;
+			status = readl(regs[5 + j * 2] + 8);
+			if (!(cg0 & BIT(16 + j)))
+				status |= readl(regs[9 + j] + 8);
+			p[j].ovl_error |= (status >> 2) & 1;
 			if (line <= LK_HEIGHT && p[j].previous <= LK_HEIGHT) {
 				p[j].changes += line != p[j].previous;
 				p[j].wraps += line < p[j].previous;
@@ -218,6 +240,14 @@ static ssize_t chopin_measure(char *buf, bool initial)
 		done++;
 	}
 report:
+	for (j = 0; j < 2 && done; j++) {
+		if (!(gates & BIT(j)))
+			continue;
+		pr_info_ratelimited("chopin pipe=%d in=%u raw=%u bad=%u zero=%u end=%u range=%u-%u err=%u/%u\n",
+				    j, p[j].in_changes, p[j].raw_changes, p[j].invalid,
+				    p[j].zeros, p[j].ends, p[j].lo, p[j].hi,
+				    p[j].rdma_error, p[j].ovl_error);
+	}
 	pr_info_ratelimited("chopin stream initial=%u start=%u busy=%u hs=%u wc=%u states=%x video=%u\n",
 			    initial, start, busy, hs, wc, states, video);
 	if (!buf) {
