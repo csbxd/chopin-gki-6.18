@@ -65,11 +65,21 @@ if 'chopin /kvm-io ' in text:
     exits = [x for x in io if x.startswith('MMIO addr=')]
     report['irqfd'] = ('IRQFD_SPI32_PENDING_CLEAR_PASS' in io and exits[:5] ==
                        ['MMIO addr=40000 data='+v for v in ('0','2a','1','0','41')])
-    report['ioeventfd'] = ('IOEVENTFD_MATCH_DEASSIGN_PASS' in io and exits[5:] ==
+    extra = exits[7:]
+    if extra:
+        report['irqfd_level_resample'] = (
+            report['kvm_capabilities'].get('IRQFD_RESAMPLE') == 1 and
+            extra == ['MMIO addr=40000 data='+v for v in
+                      ('2', '21', '0', '3ff', '21', '0', '3ff', '3ff')] and
+            [x for x in io if x.startswith('LEVEL_SPI33 ')] == [
+                f'LEVEL_SPI33 round={i} resample=1 idle=1023' for i in (1, 2)] and
+            'IRQFD_LEVEL_RESAMPLE_DEASSIGN_PASS' in io and 'exit=0 signal=0' in io)
+    report['ioeventfd'] = ('IOEVENTFD_MATCH_DEASSIGN_PASS' in io and exits[5:7] ==
                            ['MMIO addr=50000 data=4d','MMIO addr=50000 data=2a'])
     report['dirty_logging'] = ('DIRTY_LOG_REPROTECT_PASS' in io and
                                 report['dirty_page_masks'] == [0, 2, 0, 2, 0, 4, 0])
-    report['io_pass'] = ('exit=0 signal=0' in io and all(report[k] for k in
+    report['io_pass'] = ('exit=0 signal=0' in io and (not extra or report['irqfd_level_resample'])
+                         and all(report[k] for k in
         ('irqfd', 'ioeventfd', 'dirty_logging', 'vhost_net_negotiated', 'vhost_vsock_negotiated')))
 if 'chopin /droidspaces {' in joined:
     check, _ = json.JSONDecoder().raw_decode('{' + joined.split('chopin /droidspaces {',1)[1])

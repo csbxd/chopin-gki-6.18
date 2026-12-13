@@ -6,6 +6,7 @@
 #include <linux/kvm.h>
 #include <linux/vhost.h>
 #include <linux/virtio_config.h>
+#include <poll.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -75,6 +76,41 @@ asm(".pushsection .rodata\n"
     "str w0, [x3]\n" // nonmatching value must exit to userspace
     "mov w0, #42\n"
     "str w0, [x3]\n" // deassigned doorbell must exit too
+#ifdef KVM_IO_LEVEL
+    // SPI33 stays level-triggered. Enable Group 1 delivery at both ends.
+    "mov w0, #2\n"
+    "str w0, [x8, #0x84]\n"
+    "str w0, [x8, #0x104]\n"
+    "mov w0, #0x12\n"
+    "str w0, [x8]\n"
+    "dsb sy\n"
+    "mov x0, #255\n"
+    "msr ICC_PMR_EL1, x0\n"
+    "mov x0, #1\n"
+    "msr ICC_IGRPEN1_EL1, x0\n"
+    "msr ICC_CTLR_EL1, xzr\n"
+    "isb\n"
+    "ldr w0, [x5]\n" // SPI32 edge, SPI33 level
+    "str w0, [x1]\n"
+    ".rept 2\n"
+    "mrs x0, ICC_IAR1_EL1\n"
+    "dsb sy\n"
+#ifndef KVM_IO_DIRECT_EOI
+    "str w0, [x1]\n" // host checks that no resample was generated before EOI
+#endif
+    "msr ICC_EOIR1_EL1, x0\n"
+    "isb\n"
+#ifdef KVM_IO_DIRECT_EOI
+    "str w0, [x1]\n"
+#else
+    "str wzr, [x1]\n"
+#endif
+    "mrs x0, ICC_IAR1_EL1\n"
+    "str w0, [x1]\n" // 1023: no pending interrupt
+    ".endr\n"
+    "mrs x0, ICC_IAR1_EL1\n"
+    "str w0, [x1]\n" // detached irqfd must have no effect
+#endif
     "b .\n"
     "program_end:\n"
     ".popsection\n");
@@ -199,6 +235,9 @@ int main(void) {
   REG(regs.regs[5], DIST + 0xc08);
   REG(regs.regs[6], DIST + 0x284);
   REG(regs.regs[7], RAM + 2 * page);
+#ifdef KVM_IO_LEVEL
+  REG(regs.regs[8], DIST);
+#endif
   int n = ioctl(kvm, KVM_GET_VCPU_MMAP_SIZE, 0);
   REQUIRE(n > 0);
   struct kvm_run *run =
@@ -238,6 +277,36 @@ int main(void) {
   expect_mmio(cpu, run, DOORBELL, 42);
   REQUIRE(read(out, &count, sizeof(count)) == -1 && errno == EAGAIN);
   puts("IOEVENTFD_MATCH_DEASSIGN_PASS");
+#ifdef KVM_IO_LEVEL
+  REQUIRE(ioctl(kvm, KVM_CHECK_EXTENSION, KVM_CAP_IRQFD_RESAMPLE) == 1);
+  int ack = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+  REQUIRE(ack >= 0);
+  struct kvm_irqfd level = {.fd = in, .resamplefd = ack, .gsi = 1,
+                            .flags = KVM_IRQFD_FLAG_RESAMPLE};
+  REQUIRE(!ioctl(vm, KVM_IRQFD, &level));
+  expect_mmio(cpu, run, REPORT, 2);
+  for (int i = 0; i < 2; i++) {
+    REQUIRE(eventfd_write(in, 1) == 0);
+    expect_mmio(cpu, run, REPORT, 33);
+#ifndef KVM_IO_DIRECT_EOI
+    REQUIRE(eventfd_read(ack, &count) == -1 && errno == EAGAIN);
+    expect_mmio(cpu, run, REPORT, 0);
+#endif
+    struct pollfd p = {.fd = ack, .events = POLLIN};
+    REQUIRE(poll(&p, 1, 500) == 1 && p.revents == POLLIN);
+    REQUIRE(eventfd_read(ack, &count) == 0 && count == 1);
+    expect_mmio(cpu, run, REPORT, 1023);
+    printf("LEVEL_SPI33 round=%d resample=1 idle=1023\n", i+1);
+  }
+  level.flags = KVM_IRQFD_FLAG_DEASSIGN;
+  REQUIRE(!ioctl(vm, KVM_IRQFD, &level));
+  REQUIRE(eventfd_write(in, 1) == 0);
+  expect_mmio(cpu, run, REPORT, 1023);
+  REQUIRE(eventfd_read(in, &count) == 0 && count == 1);
+  REQUIRE(eventfd_read(ack, &count) == -1 && errno == EAGAIN);
+  close(ack);
+  puts("IRQFD_LEVEL_RESAMPLE_DEASSIGN_PASS");
+#endif
   alarm(0);
   munmap(run, n);
   close(in);

@@ -18,6 +18,7 @@ case "${SLEEP_TRIAL:-}" in
   *) echo 'Unknown SLEEP_TRIAL' >&2; exit 2 ;;
 esac
 files=(init kvm kvm-io)
+if [[ ${KVM_LEVEL_TEST:-0} == 1 ]]; then profile+=(-DKVM_IO_LEVEL); fi
 if [[ ${KVM_PMU_TEST:-0} == 1 ]]; then files+=(kvm-pmu); fi
 if [[ ${TOUCH_REPROBE:-0} == 1 && ${SLEEP_TRIAL:-} == usb-freeze ]]; then
   profile+=(-DTOUCH_REPROBE)
