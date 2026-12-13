@@ -10,7 +10,10 @@ tools = Path(__file__).resolve().parent
 parser = argparse.ArgumentParser()
 for name in ('capture', 'boot', 'image', 'previous'):
     parser.add_argument(name, type=Path)
-parser.add_argument('--require-continuity', action='store_true')
+mode = parser.add_mutually_exclusive_group()
+mode.add_argument('--require-continuity', action='store_true')
+mode.add_argument('--report-early', action='store_true',
+                  help='report verified earlier RTC wakes separately, never as timer passes')
 opt = parser.parse_args()
 root = opt.capture
 
@@ -55,11 +58,13 @@ def verify_cycle(folder, number):
     require(identity == current, 'guest process changed')
     status = read(folder, 'pm-return.log')
     m = re.search(r'armed_ms=5000 uptime_ms=(\d+) before=(\d+)\n'
-                  r'freeze_bytes=6 errno=0 after=(\d+) elapsed_ms=(\d+) awake_ms=(\d+) fired=1\nrc=0$', status)
+                  r'freeze_bytes=6 errno=0 after=(\d+) elapsed_ms=(\d+) awake_ms=(\d+) fired=([01])\nrc=([01])$', status)
     require(m, 'incomplete timerfd return')
-    start, prev, new, elapsed, active = map(int, m.groups())
-    require(prev == number-1 and new == number and 3000 < elapsed-active <= elapsed < 6500,
-            'wake duration or count')
+    start, prev, new, elapsed, active, fired, rc = map(int, m.groups())
+    passed = fired == 1 and rc == 0 and 3000 < elapsed-active <= elapsed < 6500
+    early = fired == 0 and rc == 1 and 0 < elapsed-active <= elapsed < 5000
+    require(prev == number-1 and new == number and (passed or (opt.report_early and early)),
+            'wake duration, timer or count')
     require(first <= float(before[3].split()[0]) <= start/1000
             < float(after[3].split()[0]) <= last, 'unordered sample')
     usage = [dict(re.findall(r'^cpu([0-7]) (\d+)$', '\n'.join(x), re.M)) for x in (before, after)]
@@ -71,6 +76,8 @@ def verify_cycle(folder, number):
         'PM: suspend exit')), 'RTC wake incomplete')
     result = dict(number=number, start_ms=start, timekeeping_suspended_ms=elapsed-active,
                   elapsed_ms=elapsed, rtc_wake=True, all_cpus=True, same_guest_processes=True)
+    if opt.report_early:
+        result['trial_timer_passed'] = passed
     if number > 1:
         mem = json.loads(read(folder, 'memory-result.json'))
         require(mem == {'bytes_each': 33554432, 'vm': True, 'ds': True}, 'memory mismatch')
@@ -116,7 +123,11 @@ require(services[0] == services[1] == services[2] and guests[1] == guests[2], 'r
 continuous = guests[0] == guests[1] and len(apps) == 1
 if opt.require_continuity:
     require(continuous, 'guests did not span all cycles')
-print(json.dumps(dict(image_sha256=display['image_sha256'], boot_sha256=display['boot_sha256'],
+extra = {}
+if opt.report_early:
+    require(any(not c['trial_timer_passed'] for c in cycles), 'no early wake')
+    extra = dict(all_timers_passed=False, trial_timer_passes=sum(c['trial_timer_passed'] for c in cycles))
+print(json.dumps(dict(**extra, image_sha256=display['image_sha256'], boot_sha256=display['boot_sha256'],
     uptime_s=display['usb_last_uptime_s'], same_android_processes=True, cycles=cycles,
     guest_launches=len(apps), continuous_across_all_cycles=continuous, same_guests_last_two=True,
     verified_network_rounds=len(apps)+2, on_device_temperature_samples=len(samples),

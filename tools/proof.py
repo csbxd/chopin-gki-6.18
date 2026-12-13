@@ -241,6 +241,12 @@ if 'chopin /sys/firmware/chopin_scanout ' in text:
         report['rdma_qos_verified'] = bool(len(applied) >= 4 and applied[0][:2] == ('1', '1')
             and 'chopin rdma QoS verified' in text and 'chopin rdma QoS readback mismatch' not in text
             and all(x[2:] == ('0','0') for x in applied[1:]))
+    from scan_metrics import read_pipes
+    metrics = read_pipes(joined)
+    if metrics:
+        report['display_pipe_observations'] = metrics
+        report['both_pipes_in_range'] = ([p['pipe'] for p in metrics[:8]] == [0, 1] * 4 and
+                                          all(p['invalid'] == 0 for p in metrics))
     report['display_bus_masks'] = [dict(request=m[:3], ack=m[3:]) for m in re.findall(
         r'chopin disp request=([a-f0-9]+)/([a-f0-9]+)/([a-f0-9]+) '
         r'ack=([a-f0-9]+)/([a-f0-9]+)/([a-f0-9]+)', text)]
