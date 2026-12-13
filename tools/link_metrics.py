@@ -65,7 +65,7 @@ def summarize(series):
 def compare(report):
     by_time = {s['uptime_s']:s for s in report.get('boot_bus_trace',[])}
     out = {}
-    for group in ('sweeping', 'stalled'):
+    for group in ('sweeping', 'stalled', 'sweeping_with_latched_error'):
         chosen = []
         flags = Counter()
         for snap in report.get('links',{}).get('samples',[]):
@@ -75,7 +75,10 @@ def compare(report):
             sweeping = bus['sweeping'] and not bus['dsi_buffer_underrun']
             stalled = (max(bus['maximum_lines']) <= 128 and bus['dsi_buffer_underrun']
                        and bus['dsi_input_unfinished'] and not bus['sweeping'])
-            if (sweeping if group == 'sweeping' else stalled):
+            labeled = {'sweeping': sweeping, 'stalled': stalled,
+                       'sweeping_with_latched_error': bus['sweeping'] and
+                       bus['dsi_buffer_underrun']}
+            if labeled[group]:
                 chosen.append(snap['counts'])
                 flags[snap['dsc_irq']] += 1
         if chosen:

@@ -1,0 +1,9781 @@
+{
+  "checkpoint_reboot_observed": false,
+  "kernel": "6.18.67-android17-6-maybe-dirty-4k",
+  "boot_sha256": "e487f0fe59a5d9e8451dc238e32b54087ed170428e0a55fe4807b12d5f7bddcf",
+  "image_sha256": "778d1d4c1bebe63bc4969b9b20b588b4074db35383e5344925e8b1d0d2fc8f38",
+  "selinux": "Enforcing",
+  "adb_and_su_root": true,
+  "empty_snapshots": 0,
+  "uptime_seconds": [
+    23.75,
+    35.22,
+    45.02,
+    47.45,
+    125.38
+  ],
+  "same_sf_system_server": true,
+  "thermal_service_registered": true,
+  "framework_thermal_ready_observed": true,
+  "thermal_samples": 1802,
+  "temperature_mC": [
+    47044,
+    71918
+  ],
+  "hot_stop": false,
+  "charging_extension_wait_observed": false,
+  "framebuffer_sampled_colors": [
+    1,
+    4,
+    7141,
+    7138
+  ],
+  "framebuffer_changed": true,
+  "panel_verified": false,
+  "boot_completed_observed": true,
+  "framework_zone_count": 17,
+  "enable_screen_requested": true,
+  "standard_health_registered_observed": true,
+  "hci_initialization_error": true,
+  "camera_allocator_error": true,
+  "control_boot_completed_observed": true,
+  "standalone_eight_vcpu_guest": true,
+  "later_framebuffer_changed": true,
+  "window_manager_boot_animation_done": true,
+  "next_boot_b_verified": true,
+  "framework_boot_complete": true,
+  "launcher_process": true,
+  "systemui_process": true,
+  "launcher_focused_app": true,
+  "slot_a_boot_b_next_both_marked_successful": true,
+  "watchdog_fd_confirmed": true,
+  "ddp_pq_not_started": true,
+  "later_boot_complete_uptime_s": 124.72,
+  "cpu_cgroup_v1": true,
+  "memory_pids_cgroup_v2": true,
+  "watchdog_last_check_observed": true,
+  "stale_pstore": false,
+  "shell_reboot_requested": true,
+  "shell_reboot_logged": true,
+  "shutdown_stop_reason_error": false,
+  "shutdown_ioctl_seen": true,
+  "watchdog_same_process": true,
+  "cpu_wake_lock_seen_twice": true,
+  "suspend_success_count": 0,
+  "usb_last_uptime_s": 126.12,
+  "display_path_samples": [
+    {
+      "uptime_s": 19.65,
+      "boot_completed": false,
+      "suspend_count": 0,
+      "reset_state": "a3",
+      "pins": 3,
+      "dsi_en_bit": 0,
+      "rdma_changes": [
+        100,
+        100
+      ],
+      "line_wraps": [
+        4,
+        4
+      ],
+      "video_samples": 36,
+      "both_moving": true,
+      "display_bus": {
+        "initial": false,
+        "mode": 1,
+        "ports": [
+          {
+            "pipe": 0,
+            "larb": 1,
+            "weight": 0,
+            "limit": 16191,
+            "smi_busy": 8,
+            "smi_request": 1,
+            "valid": 96,
+            "ready": 17,
+            "state_mask": 34,
+            "ovl_flags": 0
+          },
+          {
+            "pipe": 1,
+            "larb": 0,
+            "weight": 0,
+            "limit": 16191,
+            "smi_busy": 11,
+            "smi_request": 0,
+            "valid": 96,
+            "ready": 15,
+            "state_mask": 34,
+            "ovl_flags": 0
+          }
+        ],
+        "emi_mask": 786432,
+        "sodi_mask": 61440,
+        "dsi_buffer_underrun": false,
+        "dsi_input_unfinished": false
+      },
+      "bus_and_pipe_same_sample": true,
+      "ovl_policy_diff": [
+        0,
+        0
+      ],
+      "rdma_policy_diff": [
+        30,
+        31
+      ],
+      "counters": [
+        {
+          "pipe": 0,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 0,
+          "ends": 4,
+          "minimum": 41,
+          "maximum": 2400,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        },
+        {
+          "pipe": 1,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 0,
+          "ends": 4,
+          "minimum": 41,
+          "maximum": 2400,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        }
+      ],
+      "sweeping": true,
+      "full_height_observed": true
+    },
+    {
+      "uptime_s": 53.03,
+      "boot_completed": true,
+      "suspend_count": 0,
+      "reset_state": "a3",
+      "pins": 3,
+      "dsi_en_bit": 0,
+      "rdma_changes": [
+        100,
+        100
+      ],
+      "line_wraps": [
+        5,
+        5
+      ],
+      "video_samples": 45,
+      "both_moving": true,
+      "display_bus": {
+        "initial": false,
+        "mode": 1,
+        "ports": [
+          {
+            "pipe": 0,
+            "larb": 1,
+            "weight": 0,
+            "limit": 16191,
+            "smi_busy": 10,
+            "smi_request": 1,
+            "valid": 97,
+            "ready": 9,
+            "state_mask": 34,
+            "ovl_flags": 0
+          },
+          {
+            "pipe": 1,
+            "larb": 0,
+            "weight": 0,
+            "limit": 16191,
+            "smi_busy": 8,
+            "smi_request": 0,
+            "valid": 97,
+            "ready": 13,
+            "state_mask": 34,
+            "ovl_flags": 0
+          }
+        ],
+        "emi_mask": 786432,
+        "sodi_mask": 61440,
+        "dsi_buffer_underrun": true,
+        "dsi_input_unfinished": true
+      },
+      "bus_and_pipe_same_sample": true,
+      "ovl_policy_diff": [
+        0,
+        0
+      ],
+      "rdma_policy_diff": [
+        30,
+        31
+      ],
+      "counters": [
+        {
+          "pipe": 0,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 0,
+          "ends": 3,
+          "minimum": 32,
+          "maximum": 2400,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        },
+        {
+          "pipe": 1,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 0,
+          "ends": 3,
+          "minimum": 31,
+          "maximum": 2400,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        }
+      ],
+      "sweeping": true,
+      "full_height_observed": true
+    },
+    {
+      "uptime_s": 67.65,
+      "boot_completed": true,
+      "suspend_count": 0,
+      "reset_state": "a3",
+      "pins": 3,
+      "dsi_en_bit": 0,
+      "rdma_changes": [
+        100,
+        100
+      ],
+      "line_wraps": [
+        4,
+        4
+      ],
+      "video_samples": 38,
+      "both_moving": true,
+      "display_bus": {
+        "initial": false,
+        "mode": 1,
+        "ports": [
+          {
+            "pipe": 0,
+            "larb": 1,
+            "weight": 0,
+            "limit": 16191,
+            "smi_busy": 6,
+            "smi_request": 0,
+            "valid": 96,
+            "ready": 13,
+            "state_mask": 34,
+            "ovl_flags": 0
+          },
+          {
+            "pipe": 1,
+            "larb": 0,
+            "weight": 0,
+            "limit": 16191,
+            "smi_busy": 5,
+            "smi_request": 0,
+            "valid": 96,
+            "ready": 13,
+            "state_mask": 34,
+            "ovl_flags": 0
+          }
+        ],
+        "emi_mask": 786432,
+        "sodi_mask": 61440,
+        "dsi_buffer_underrun": true,
+        "dsi_input_unfinished": true
+      },
+      "bus_and_pipe_same_sample": true,
+      "ovl_policy_diff": [
+        0,
+        0
+      ],
+      "rdma_policy_diff": [
+        30,
+        31
+      ],
+      "counters": [
+        {
+          "pipe": 0,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 0,
+          "ends": 4,
+          "minimum": 37,
+          "maximum": 2400,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        },
+        {
+          "pipe": 1,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 0,
+          "ends": 4,
+          "minimum": 36,
+          "maximum": 2400,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        }
+      ],
+      "sweeping": true,
+      "full_height_observed": true
+    },
+    {
+      "uptime_s": 108.87,
+      "boot_completed": true,
+      "suspend_count": 0,
+      "reset_state": "a3",
+      "pins": 3,
+      "dsi_en_bit": 0,
+      "rdma_changes": [
+        100,
+        100
+      ],
+      "line_wraps": [
+        4,
+        4
+      ],
+      "video_samples": 42,
+      "both_moving": true,
+      "display_bus": {
+        "initial": false,
+        "mode": 1,
+        "ports": [
+          {
+            "pipe": 0,
+            "larb": 1,
+            "weight": 0,
+            "limit": 16191,
+            "smi_busy": 6,
+            "smi_request": 1,
+            "valid": 96,
+            "ready": 18,
+            "state_mask": 34,
+            "ovl_flags": 0
+          },
+          {
+            "pipe": 1,
+            "larb": 0,
+            "weight": 0,
+            "limit": 16191,
+            "smi_busy": 14,
+            "smi_request": 1,
+            "valid": 96,
+            "ready": 15,
+            "state_mask": 34,
+            "ovl_flags": 0
+          }
+        ],
+        "emi_mask": 786432,
+        "sodi_mask": 61440,
+        "dsi_buffer_underrun": true,
+        "dsi_input_unfinished": true
+      },
+      "bus_and_pipe_same_sample": true,
+      "ovl_policy_diff": [
+        0,
+        0
+      ],
+      "rdma_policy_diff": [
+        30,
+        31
+      ],
+      "counters": [
+        {
+          "pipe": 0,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 0,
+          "ends": 4,
+          "minimum": 32,
+          "maximum": 2400,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        },
+        {
+          "pipe": 1,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 0,
+          "ends": 4,
+          "minimum": 31,
+          "maximum": 2400,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        }
+      ],
+      "sweeping": true,
+      "full_height_observed": true
+    },
+    {
+      "uptime_s": 123.42,
+      "boot_completed": true,
+      "suspend_count": 0,
+      "reset_state": "a3",
+      "pins": 3,
+      "dsi_en_bit": 0,
+      "rdma_changes": [
+        100,
+        100
+      ],
+      "line_wraps": [
+        4,
+        4
+      ],
+      "video_samples": 34,
+      "both_moving": true,
+      "display_bus": {
+        "initial": false,
+        "mode": 1,
+        "ports": [
+          {
+            "pipe": 0,
+            "larb": 1,
+            "weight": 0,
+            "limit": 16191,
+            "smi_busy": 11,
+            "smi_request": 0,
+            "valid": 95,
+            "ready": 14,
+            "state_mask": 34,
+            "ovl_flags": 0
+          },
+          {
+            "pipe": 1,
+            "larb": 0,
+            "weight": 0,
+            "limit": 16191,
+            "smi_busy": 8,
+            "smi_request": 0,
+            "valid": 96,
+            "ready": 11,
+            "state_mask": 34,
+            "ovl_flags": 0
+          }
+        ],
+        "emi_mask": 786432,
+        "sodi_mask": 61440,
+        "dsi_buffer_underrun": true,
+        "dsi_input_unfinished": true
+      },
+      "bus_and_pipe_same_sample": true,
+      "ovl_policy_diff": [
+        0,
+        0
+      ],
+      "rdma_policy_diff": [
+        30,
+        31
+      ],
+      "counters": [
+        {
+          "pipe": 0,
+          "input_changes": 99,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 0,
+          "ends": 4,
+          "minimum": 32,
+          "maximum": 2400,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        },
+        {
+          "pipe": 1,
+          "input_changes": 100,
+          "output_changes": 100,
+          "invalid": 0,
+          "zeros": 0,
+          "ends": 4,
+          "minimum": 31,
+          "maximum": 2400,
+          "rdma_eof_abnormal": false,
+          "rdma_underflow": false,
+          "ovl_underflow": false
+        }
+      ],
+      "sweeping": true,
+      "full_height_observed": true
+    }
+  ],
+  "rdma_policy_samples": 5,
+  "rdma_policy_held": false,
+  "lk_video_across_suspend": false,
+  "links": {
+    "registers": {
+      "control": 65545,
+      "width": 23528504,
+      "height": 157223263,
+      "slice_width": 11731484,
+      "slice_height": 7798803,
+      "chunk": 540,
+      "mode": 65793,
+      "shadow": 35,
+      "mutex_enable": 1,
+      "mutex_sof": 65,
+      "mutex_mod": 639597559,
+      "mutex_mod2": 3
+    },
+    "triplet": [
+      "valid",
+      "ready",
+      "both"
+    ],
+    "samples": [
+      {
+        "up_s": 19.97,
+        "dsc_irq": 1,
+        "counts": {
+          "aal0_out": [
+            96,
+            15,
+            15
+          ],
+          "aal1_out": [
+            96,
+            8,
+            8
+          ],
+          "ccorr0_in": [
+            96,
+            13,
+            13
+          ],
+          "ccorr1_in": [
+            96,
+            8,
+            8
+          ],
+          "dither0_out": [
+            96,
+            15,
+            15
+          ],
+          "pq0_in": [
+            96,
+            15,
+            15
+          ],
+          "dither1_out": [
+            96,
+            7,
+            7
+          ],
+          "pq1_in": [
+            96,
+            7,
+            7
+          ],
+          "dsc_out": [
+            98,
+            9,
+            9
+          ],
+          "dsi0_mux_in": [
+            98,
+            9,
+            9
+          ],
+          "dsc_in0": [
+            96,
+            15,
+            15
+          ],
+          "gamma0_out": [
+            96,
+            14,
+            14
+          ],
+          "gamma1_out": [
+            96,
+            9,
+            9
+          ],
+          "merge0_out": [
+            0,
+            0,
+            0
+          ],
+          "mask0_out": [
+            96,
+            11,
+            11
+          ],
+          "mask1_out": [
+            96,
+            20,
+            20
+          ],
+          "merge0_left": [
+            0,
+            0,
+            0
+          ],
+          "pq0_to_mux": [
+            96,
+            9,
+            9
+          ],
+          "merge0_right": [
+            0,
+            0,
+            0
+          ],
+          "pq1_to_mux": [
+            96,
+            20,
+            20
+          ],
+          "rdma0_out": [
+            96,
+            10,
+            10
+          ],
+          "rdma0_in": [
+            94,
+            11,
+            9
+          ],
+          "rdma1_out": [
+            96,
+            18,
+            18
+          ],
+          "rdma1_in": [
+            96,
+            22,
+            22
+          ],
+          "dsc0_mux": [
+            96,
+            6,
+            6
+          ],
+          "dsc_in1": [
+            96,
+            18,
+            18
+          ],
+          "dsi0_mux_out": [
+            98,
+            11,
+            11
+          ],
+          "dsi0_in": [
+            98,
+            12,
+            12
+          ]
+        }
+      },
+      {
+        "up_s": 21.26,
+        "dsc_irq": 1,
+        "counts": {
+          "aal0_out": [
+            97,
+            15,
+            15
+          ],
+          "aal1_out": [
+            97,
+            21,
+            21
+          ],
+          "ccorr0_in": [
+            97,
+            16,
+            16
+          ],
+          "ccorr1_in": [
+            97,
+            18,
+            18
+          ],
+          "dither0_out": [
+            97,
+            16,
+            16
+          ],
+          "pq0_in": [
+            97,
+            16,
+            16
+          ],
+          "dither1_out": [
+            96,
+            22,
+            21
+          ],
+          "pq1_in": [
+            96,
+            22,
+            21
+          ],
+          "dsc_out": [
+            98,
+            11,
+            11
+          ],
+          "dsi0_mux_in": [
+            98,
+            11,
+            11
+          ],
+          "dsc_in0": [
+            97,
+            16,
+            16
+          ],
+          "gamma0_out": [
+            97,
+            16,
+            16
+          ],
+          "gamma1_out": [
+            97,
+            12,
+            12
+          ],
+          "merge0_out": [
+            0,
+            0,
+            0
+          ],
+          "mask0_out": [
+            97,
+            14,
+            14
+          ],
+          "mask1_out": [
+            97,
+            21,
+            21
+          ],
+          "merge0_left": [
+            0,
+            0,
+            0
+          ],
+          "pq0_to_mux": [
+            97,
+            15,
+            15
+          ],
+          "merge0_right": [
+            0,
+            0,
+            0
+          ],
+          "pq1_to_mux": [
+            97,
+            15,
+            15
+          ],
+          "rdma0_out": [
+            97,
+            12,
+            12
+          ],
+          "rdma0_in": [
+            95,
+            20,
+            18
+          ],
+          "rdma1_out": [
+            97,
+            19,
+            19
+          ],
+          "rdma1_in": [
+            97,
+            19,
+            19
+          ],
+          "dsc0_mux": [
+            97,
+            22,
+            22
+          ],
+          "dsc_in1": [
+            97,
+            16,
+            16
+          ],
+          "dsi0_mux_out": [
+            98,
+            10,
+            10
+          ],
+          "dsi0_in": [
+            98,
+            13,
+            13
+          ]
+        }
+      },
+      {
+        "up_s": 22.5,
+        "dsc_irq": 1,
+        "counts": {
+          "aal0_out": [
+            96,
+            13,
+            13
+          ],
+          "aal1_out": [
+            96,
+            13,
+            13
+          ],
+          "ccorr0_in": [
+            96,
+            12,
+            12
+          ],
+          "ccorr1_in": [
+            96,
+            15,
+            15
+          ],
+          "dither0_out": [
+            96,
+            17,
+            17
+          ],
+          "pq0_in": [
+            96,
+            17,
+            17
+          ],
+          "dither1_out": [
+            96,
+            12,
+            12
+          ],
+          "pq1_in": [
+            96,
+            12,
+            12
+          ],
+          "dsc_out": [
+            99,
+            11,
+            11
+          ],
+          "dsi0_mux_in": [
+            99,
+            11,
+            11
+          ],
+          "dsc_in0": [
+            96,
+            17,
+            17
+          ],
+          "gamma0_out": [
+            96,
+            16,
+            16
+          ],
+          "gamma1_out": [
+            96,
+            13,
+            13
+          ],
+          "merge0_out": [
+            0,
+            0,
+            0
+          ],
+          "mask0_out": [
+            96,
+            8,
+            8
+          ],
+          "mask1_out": [
+            96,
+            10,
+            10
+          ],
+          "merge0_left": [
+            0,
+            0,
+            0
+          ],
+          "pq0_to_mux": [
+            96,
+            8,
+            8
+          ],
+          "merge0_right": [
+            0,
+            0,
+            0
+          ],
+          "pq1_to_mux": [
+            96,
+            12,
+            12
+          ],
+          "rdma0_out": [
+            96,
+            10,
+            10
+          ],
+          "rdma0_in": [
+            96,
+            12,
+            12
+          ],
+          "rdma1_out": [
+            96,
+            7,
+            7
+          ],
+          "rdma1_in": [
+            96,
+            12,
+            12
+          ],
+          "dsc0_mux": [
+            96,
+            11,
+            11
+          ],
+          "dsc_in1": [
+            96,
+            12,
+            12
+          ],
+          "dsi0_mux_out": [
+            99,
+            14,
+            14
+          ],
+          "dsi0_in": [
+            99,
+            10,
+            10
+          ]
+        }
+      },
+      {
+        "up_s": 23.95,
+        "dsc_irq": 1,
+        "counts": {
+          "aal0_out": [
+            97,
+            12,
+            12
+          ],
+          "aal1_out": [
+            97,
+            15,
+            15
+          ],
+          "ccorr0_in": [
+            97,
+            16,
+            16
+          ],
+          "ccorr1_in": [
+            97,
+            15,
+            15
+          ],
+          "dither0_out": [
+            97,
+            16,
+            16
+          ],
+          "pq0_in": [
+            97,
+            16,
+            16
+          ],
+          "dither1_out": [
+            97,
+            14,
+            14
+          ],
+          "pq1_in": [
+            97,
+            14,
+            14
+          ],
+          "dsc_out": [
+            98,
+            11,
+            11
+          ],
+          "dsi0_mux_in": [
+            98,
+            11,
+            11
+          ],
+          "dsc_in0": [
+            97,
+            16,
+            16
+          ],
+          "gamma0_out": [
+            97,
+            15,
+            15
+          ],
+          "gamma1_out": [
+            97,
+            13,
+            13
+          ],
+          "merge0_out": [
+            0,
+            0,
+            0
+          ],
+          "mask0_out": [
+            97,
+            12,
+            12
+          ],
+          "mask1_out": [
+            97,
+            16,
+            16
+          ],
+          "merge0_left": [
+            0,
+            0,
+            0
+          ],
+          "pq0_to_mux": [
+            97,
+            10,
+            10
+          ],
+          "merge0_right": [
+            0,
+            0,
+            0
+          ],
+          "pq1_to_mux": [
+            97,
+            15,
+            15
+          ],
+          "rdma0_out": [
+            97,
+            20,
+            20
+          ],
+          "rdma0_in": [
+            97,
+            10,
+            10
+          ],
+          "rdma1_out": [
+            97,
+            17,
+            17
+          ],
+          "rdma1_in": [
+            97,
+            13,
+            13
+          ],
+          "dsc0_mux": [
+            97,
+            13,
+            13
+          ],
+          "dsc_in1": [
+            97,
+            15,
+            15
+          ],
+          "dsi0_mux_out": [
+            98,
+            9,
+            9
+          ],
+          "dsi0_in": [
+            98,
+            11,
+            11
+          ]
+        }
+      },
+      {
+        "up_s": 25.34,
+        "dsc_irq": 1,
+        "counts": {
+          "aal0_out": [
+            96,
+            11,
+            11
+          ],
+          "aal1_out": [
+            96,
+            21,
+            21
+          ],
+          "ccorr0_in": [
+            96,
+            9,
+            9
+          ],
+          "ccorr1_in": [
+            96,
+            19,
+            19
+          ],
+          "dither0_out": [
+            96,
+            11,
+            11
+          ],
+          "pq0_in": [
+            96,
+            11,
+            11
+          ],
+          "dither1_out": [
+            96,
+            18,
+            18
+          ],
+          "pq1_in": [
+            96,
+            18,
+            18
+          ],
+          "dsc_out": [
+            99,
+            9,
+            9
+          ],
+          "dsi0_mux_in": [
+            99,
+            9,
+            9
+          ],
+          "dsc_in0": [
+            96,
+            11,
+            11
+          ],
+          "gamma0_out": [
+            96,
+            10,
+            10
+          ],
+          "gamma1_out": [
+            96,
+            12,
+            12
+          ],
+          "merge0_out": [
+            0,
+            0,
+            0
+          ],
+          "mask0_out": [
+            96,
+            18,
+            18
+          ],
+          "mask1_out": [
+            96,
+            12,
+            12
+          ],
+          "merge0_left": [
+            0,
+            0,
+            0
+          ],
+          "pq0_to_mux": [
+            96,
+            18,
+            18
+          ],
+          "merge0_right": [
+            0,
+            0,
+            0
+          ],
+          "pq1_to_mux": [
+            96,
+            11,
+            11
+          ],
+          "rdma0_out": [
+            96,
+            17,
+            17
+          ],
+          "rdma0_in": [
+            96,
+            13,
+            13
+          ],
+          "rdma1_out": [
+            96,
+            16,
+            16
+          ],
+          "rdma1_in": [
+            96,
+            18,
+            18
+          ],
+          "dsc0_mux": [
+            96,
+            13,
+            13
+          ],
+          "dsc_in1": [
+            96,
+            18,
+            18
+          ],
+          "dsi0_mux_out": [
+            99,
+            7,
+            7
+          ],
+          "dsi0_in": [
+            99,
+            10,
+            10
+          ]
+        }
+      },
+      {
+        "up_s": 26.62,
+        "dsc_irq": 1,
+        "counts": {
+          "aal0_out": [
+            97,
+            15,
+            15
+          ],
+          "aal1_out": [
+            97,
+            13,
+            13
+          ],
+          "ccorr0_in": [
+            97,
+            17,
+            17
+          ],
+          "ccorr1_in": [
+            97,
+            13,
+            13
+          ],
+          "dither0_out": [
+            97,
+            12,
+            12
+          ],
+          "pq0_in": [
+            97,
+            12,
+            12
+          ],
+          "dither1_out": [
+            97,
+            13,
+            13
+          ],
+          "pq1_in": [
+            97,
+            13,
+            13
+          ],
+          "dsc_out": [
+            99,
+            10,
+            10
+          ],
+          "dsi0_mux_in": [
+            99,
+            10,
+            10
+          ],
+          "dsc_in0": [
+            97,
+            12,
+            12
+          ],
+          "gamma0_out": [
+            97,
+            14,
+            14
+          ],
+          "gamma1_out": [
+            97,
+            13,
+            13
+          ],
+          "merge0_out": [
+            0,
+            0,
+            0
+          ],
+          "mask0_out": [
+            97,
+            12,
+            12
+          ],
+          "mask1_out": [
+            97,
+            20,
+            20
+          ],
+          "merge0_left": [
+            0,
+            0,
+            0
+          ],
+          "pq0_to_mux": [
+            97,
+            12,
+            12
+          ],
+          "merge0_right": [
+            0,
+            0,
+            0
+          ],
+          "pq1_to_mux": [
+            97,
+            21,
+            21
+          ],
+          "rdma0_out": [
+            97,
+            14,
+            14
+          ],
+          "rdma0_in": [
+            96,
+            11,
+            10
+          ],
+          "rdma1_out": [
+            97,
+            18,
+            18
+          ],
+          "rdma1_in": [
+            96,
+            16,
+            15
+          ],
+          "dsc0_mux": [
+            97,
+            7,
+            7
+          ],
+          "dsc_in1": [
+            97,
+            17,
+            17
+          ],
+          "dsi0_mux_out": [
+            99,
+            11,
+            11
+          ],
+          "dsi0_in": [
+            99,
+            10,
+            10
+          ]
+        }
+      },
+      {
+        "up_s": 27.84,
+        "dsc_irq": 1,
+        "counts": {
+          "aal0_out": [
+            97,
+            17,
+            17
+          ],
+          "aal1_out": [
+            97,
+            14,
+            14
+          ],
+          "ccorr0_in": [
+            97,
+            19,
+            19
+          ],
+          "ccorr1_in": [
+            97,
+            16,
+            16
+          ],
+          "dither0_out": [
+            97,
+            17,
+            17
+          ],
+          "pq0_in": [
+            97,
+            17,
+            17
+          ],
+          "dither1_out": [
+            97,
+            16,
+            16
+          ],
+          "pq1_in": [
+            97,
+            16,
+            16
+          ],
+          "dsc_out": [
+            98,
+            7,
+            7
+          ],
+          "dsi0_mux_in": [
+            98,
+            7,
+            7
+          ],
+          "dsc_in0": [
+            97,
+            17,
+            17
+          ],
+          "gamma0_out": [
+            97,
+            17,
+            17
+          ],
+          "gamma1_out": [
+            97,
+            17,
+            17
+          ],
+          "merge0_out": [
+            0,
+            0,
+            0
+          ],
+          "mask0_out": [
+            97,
+            12,
+            12
+          ],
+          "mask1_out": [
+            97,
+            20,
+            20
+          ],
+          "merge0_left": [
+            0,
+            0,
+            0
+          ],
+          "pq0_to_mux": [
+            97,
+            12,
+            12
+          ],
+          "merge0_right": [
+            0,
+            0,
+            0
+          ],
+          "pq1_to_mux": [
+            97,
+            20,
+            20
+          ],
+          "rdma0_out": [
+            97,
+            8,
+            8
+          ],
+          "rdma0_in": [
+            96,
+            16,
+            15
+          ],
+          "rdma1_out": [
+            97,
+            17,
+            17
+          ],
+          "rdma1_in": [
+            97,
+            17,
+            17
+          ],
+          "dsc0_mux": [
+            97,
+            14,
+            14
+          ],
+          "dsc_in1": [
+            97,
+            15,
+            15
+          ],
+          "dsi0_mux_out": [
+            98,
+            9,
+            9
+          ],
+          "dsi0_in": [
+            98,
+            5,
+            5
+          ]
+        }
+      },
+      {
+        "up_s": 29.05,
+        "dsc_irq": 1,
+        "counts": {
+          "aal0_out": [
+            96,
+            15,
+            15
+          ],
+          "aal1_out": [
+            96,
+            14,
+            14
+          ],
+          "ccorr0_in": [
+            96,
+            10,
+            10
+          ],
+          "ccorr1_in": [
+            96,
+            11,
+            11
+          ],
+          "dither0_out": [
+            96,
+            13,
+            13
+          ],
+          "pq0_in": [
+            96,
+            13,
+            13
+          ],
+          "dither1_out": [
+            96,
+            14,
+            14
+          ],
+          "pq1_in": [
+            96,
+            14,
+            14
+          ],
+          "dsc_out": [
+            97,
+            5,
+            5
+          ],
+          "dsi0_mux_in": [
+            97,
+            5,
+            5
+          ],
+          "dsc_in0": [
+            96,
+            13,
+            13
+          ],
+          "gamma0_out": [
+            96,
+            14,
+            14
+          ],
+          "gamma1_out": [
+            96,
+            20,
+            20
+          ],
+          "merge0_out": [
+            0,
+            0,
+            0
+          ],
+          "mask0_out": [
+            96,
+            16,
+            16
+          ],
+          "mask1_out": [
+            96,
+            14,
+            14
+          ],
+          "merge0_left": [
+            0,
+            0,
+            0
+          ],
+          "pq0_to_mux": [
+            96,
+            15,
+            15
+          ],
+          "merge0_right": [
+            0,
+            0,
+            0
+          ],
+          "pq1_to_mux": [
+            96,
+            16,
+            16
+          ],
+          "rdma0_out": [
+            96,
+            16,
+            16
+          ],
+          "rdma0_in": [
+            96,
+            12,
+            12
+          ],
+          "rdma1_out": [
+            96,
+            18,
+            18
+          ],
+          "rdma1_in": [
+            96,
+            17,
+            17
+          ],
+          "dsc0_mux": [
+            96,
+            11,
+            11
+          ],
+          "dsc_in1": [
+            96,
+            15,
+            15
+          ],
+          "dsi0_mux_out": [
+            97,
+            12,
+            12
+          ],
+          "dsi0_in": [
+            97,
+            16,
+            16
+          ]
+        }
+      },
+      {
+        "up_s": 30.77,
+        "dsc_irq": 1,
+        "counts": {
+          "aal0_out": [
+            96,
+            12,
+            12
+          ],
+          "aal1_out": [
+            96,
+            20,
+            20
+          ],
+          "ccorr0_in": [
+            96,
+            13,
+            13
+          ],
+          "ccorr1_in": [
+            95,
+            23,
+            22
+          ],
+          "dither0_out": [
+            96,
+            13,
+            13
+          ],
+          "pq0_in": [
+            96,
+            13,
+            13
+          ],
+          "dither1_out": [
+            96,
+            20,
+            20
+          ],
+          "pq1_in": [
+            96,
+            20,
+            20
+          ],
+          "dsc_out": [
+            96,
+            17,
+            17
+          ],
+          "dsi0_mux_in": [
+            96,
+            17,
+            17
+          ],
+          "dsc_in0": [
+            96,
+            13,
+            13
+          ],
+          "gamma0_out": [
+            96,
+            13,
+            13
+          ],
+          "gamma1_out": [
+            96,
+            18,
+            18
+          ],
+          "merge0_out": [
+            0,
+            0,
+            0
+          ],
+          "mask0_out": [
+            96,
+            19,
+            19
+          ],
+          "mask1_out": [
+            96,
+            18,
+            18
+          ],
+          "merge0_left": [
+            0,
+            0,
+            0
+          ],
+          "pq0_to_mux": [
+            96,
+            18,
+            18
+          ],
+          "merge0_right": [
+            0,
+            0,
+            0
+          ],
+          "pq1_to_mux": [
+            96,
+            18,
+            18
+          ],
+          "rdma0_out": [
+            96,
+            22,
+            22
+          ],
+          "rdma0_in": [
+            95,
+            19,
+            18
+          ],
+          "rdma1_out": [
+            96,
+            14,
+            14
+          ],
+          "rdma1_in": [
+            96,
+            15,
+            15
+          ],
+          "dsc0_mux": [
+            96,
+            20,
+            20
+          ],
+          "dsc_in1": [
+            96,
+            18,
+            18
+          ],
+          "dsi0_mux_out": [
+            96,
+            7,
+            7
+          ],
+          "dsi0_in": [
+            96,
+            10,
+            10
+          ]
+        }
+      },
+      {
+        "up_s": 32.06,
+        "dsc_irq": 1,
+        "counts": {
+          "aal0_out": [
+            97,
+            15,
+            15
+          ],
+          "aal1_out": [
+            97,
+            17,
+            17
+          ],
+          "ccorr0_in": [
+            97,
+            13,
+            13
+          ],
+          "ccorr1_in": [
+            97,
+            15,
+            15
+          ],
+          "dither0_out": [
+            97,
+            9,
+            9
+          ],
+          "pq0_in": [
+            97,
+            9,
+            9
+          ],
+          "dither1_out": [
+            97,
+            18,
+            18
+          ],
+          "pq1_in": [
+            97,
+            18,
+            18
+          ],
+          "dsc_out": [
+            100,
+            10,
+            10
+          ],
+          "dsi0_mux_in": [
+            100,
+            10,
+            10
+          ],
+          "dsc_in0": [
+            97,
+            9,
+            9
+          ],
+          "gamma0_out": [
+            97,
+            12,
+            12
+          ],
+          "gamma1_out": [
+            97,
+            18,
+            18
+          ],
+          "merge0_out": [
+            0,
+            0,
+            0
+          ],
+          "mask0_out": [
+            97,
+            13,
+            13
+          ],
+          "mask1_out": [
+            97,
+            17,
+            17
+          ],
+          "merge0_left": [
+            0,
+            0,
+            0
+          ],
+          "pq0_to_mux": [
+            97,
+            12,
+            12
+          ],
+          "merge0_right": [
+            0,
+            0,
+            0
+          ],
+          "pq1_to_mux": [
+            97,
+            17,
+            17
+          ],
+          "rdma0_out": [
+            97,
+            14,
+            14
+          ],
+          "rdma0_in": [
+            96,
+            13,
+            12
+          ],
+          "rdma1_out": [
+            97,
+            13,
+            13
+          ],
+          "rdma1_in": [
+            97,
+            13,
+            13
+          ],
+          "dsc0_mux": [
+            97,
+            14,
+            14
+          ],
+          "dsc_in1": [
+            96,
+            13,
+            12
+          ],
+          "dsi0_mux_out": [
+            99,
+            9,
+            9
+          ],
+          "dsi0_in": [
+            99,
+            11,
+            11
+          ]
+        }
+      },
+      {
+        "up_s": 33.26,
+        "dsc_irq": 1,
+        "counts": {
+          "aal0_out": [
+            96,
+            17,
+            17
+          ],
+          "aal1_out": [
+            96,
+            12,
+            12
+          ],
+          "ccorr0_in": [
+            96,
+            17,
+            17
+          ],
+          "ccorr1_in": [
+            96,
+            11,
+            11
+          ],
+          "dither0_out": [
+            96,
+            15,
+            15
+          ],
+          "pq0_in": [
+            96,
+            15,
+            15
+          ],
+          "dither1_out": [
+            95,
+            13,
+            12
+          ],
+          "pq1_in": [
+            95,
+            13,
+            12
+          ],
+          "dsc_out": [
+            98,
+            7,
+            7
+          ],
+          "dsi0_mux_in": [
+            98,
+            7,
+            7
+          ],
+          "dsc_in0": [
+            96,
+            15,
+            15
+          ],
+          "gamma0_out": [
+            96,
+            16,
+            16
+          ],
+          "gamma1_out": [
+            96,
+            9,
+            9
+          ],
+          "merge0_out": [
+            0,
+            0,
+            0
+          ],
+          "mask0_out": [
+            96,
+            14,
+            14
+          ],
+          "mask1_out": [
+            96,
+            6,
+            6
+          ],
+          "merge0_left": [
+            0,
+            0,
+            0
+          ],
+          "pq0_to_mux": [
+            96,
+            13,
+            13
+          ],
+          "merge0_right": [
+            0,
+            0,
+            0
+          ],
+          "pq1_to_mux": [
+            96,
+            6,
+            6
+          ],
+          "rdma0_out": [
+            96,
+            15,
+            15
+          ],
+          "rdma0_in": [
+            95,
+            15,
+            14
+          ],
+          "rdma1_out": [
+            96,
+            10,
+            10
+          ],
+          "rdma1_in": [
+            96,
+            10,
+            10
+          ],
+          "dsc0_mux": [
+            96,
+            13,
+            13
+          ],
+          "dsc_in1": [
+            96,
+            13,
+            13
+          ],
+          "dsi0_mux_out": [
+            98,
+            9,
+            9
+          ],
+          "dsi0_in": [
+            98,
+            13,
+            13
+          ]
+        }
+      },
+      {
+        "up_s": 34.45,
+        "dsc_irq": 1,
+        "counts": {
+          "aal0_out": [
+            97,
+            14,
+            14
+          ],
+          "aal1_out": [
+            97,
+            11,
+            11
+          ],
+          "ccorr0_in": [
+            97,
+            13,
+            13
+          ],
+          "ccorr1_in": [
+            97,
+            13,
+            13
+          ],
+          "dither0_out": [
+            97,
+            14,
+            14
+          ],
+          "pq0_in": [
+            97,
+            14,
+            14
+          ],
+          "dither1_out": [
+            97,
+            13,
+            13
+          ],
+          "pq1_in": [
+            97,
+            13,
+            13
+          ],
+          "dsc_out": [
+            98,
+            11,
+            11
+          ],
+          "dsi0_mux_in": [
+            98,
+            11,
+            11
+          ],
+          "dsc_in0": [
+            97,
+            14,
+            14
+          ],
+          "gamma0_out": [
+            97,
+            14,
+            14
+          ],
+          "gamma1_out": [
+            97,
+            10,
+            10
+          ],
+          "merge0_out": [
+            0,
+            0,
+            0
+          ],
+          "mask0_out": [
+            97,
+            12,
+            12
+          ],
+          "mask1_out": [
+            97,
+            16,
+            16
+          ],
+          "merge0_left": [
+            0,
+            0,
+            0
+          ],
+          "pq0_to_mux": [
+            97,
+            11,
+            11
+          ],
+          "merge0_right": [
+            0,
+            0,
+            0
+          ],
+          "pq1_to_mux": [
+            97,
+            16,
+            16
+          ],
+          "rdma0_out": [
+            97,
+            8,
+            8
+          ],
+          "rdma0_in": [
+            97,
+            16,
+            16
+          ],
+          "rdma1_out": [
+            97,
+            13,
+            13
+          ],
+          "rdma1_in": [
+            97,
+            12,
+            12
+          ],
+          "dsc0_mux": [
+            97,
+            17,
+            17
+          ],
+          "dsc_in1": [
+            97,
+            15,
+            15
+          ],
+          "dsi0_mux_out": [
+            98,
+            13,
+            13
+          ],
+          "dsi0_in": [
+            98,
+            6,
+            6
+          ]
+        }
+      },
+      {
+        "up_s": 35.72,
+        "dsc_irq": 1,
+        "counts": {
+          "aal0_out": [
+            97,
+            10,
+            10
+          ],
+          "aal1_out": [
+            97,
+            13,
+            13
+          ],
+          "ccorr0_in": [
+            97,
+            11,
+            11
+          ],
+          "ccorr1_in": [
+            97,
+            11,
+            11
+          ],
+          "dither0_out": [
+            97,
+            13,
+            13
+          ],
+          "pq0_in": [
+            97,
+            13,
+            13
+          ],
+          "dither1_out": [
+            97,
+            13,
+            13
+          ],
+          "pq1_in": [
+            97,
+            13,
+            13
+          ],
+          "dsc_out": [
+            98,
+            6,
+            6
+          ],
+          "dsi0_mux_in": [
+            98,
+            6,
+            6
+          ],
+          "dsc_in0": [
+            97,
+            13,
+            13
+          ],
+          "gamma0_out": [
+            97,
+            15,
+            15
+          ],
+          "gamma1_out": [
+            97,
+            7,
+            7
+          ],
+          "merge0_out": [
+            0,
+            0,
+            0
+          ],
+          "mask0_out": [
+            97,
+            17,
+            17
+          ],
+          "mask1_out": [
+            97,
+            11,
+            11
+          ],
+          "merge0_left": [
+            0,
+            0,
+            0
+          ],
+          "pq0_to_mux": [
+            97,
+            17,
+            17
+          ],
+          "merge0_right": [
+            0,
+            0,
+            0
+          ],
+          "pq1_to_mux": [
+            97,
+            12,
+            12
+          ],
+          "rdma0_out": [
+            97,
+            15,
+            15
+          ],
+          "rdma0_in": [
+            97,
+            14,
+            14
+          ],
+          "rdma1_out": [
+            97,
+            12,
+            12
+          ],
+          "rdma1_in": [
+            97,
+            13,
+            13
+          ],
+          "dsc0_mux": [
+            97,
+            10,
+            10
+          ],
+          "dsc_in1": [
+            97,
+            15,
+            15
+          ],
+          "dsi0_mux_out": [
+            98,
+            8,
+            8
+          ],
+          "dsi0_in": [
+            98,
+            12,
+            12
+          ]
+        }
+      },
+      {
+        "up_s": 36.96,
+        "dsc_irq": 1,
+        "counts": {
+          "aal0_out": [
+            96,
+            20,
+            20
+          ],
+          "aal1_out": [
+            96,
+            13,
+            13
+          ],
+          "ccorr0_in": [
+            96,
+            20,
+            20
+          ],
+          "ccorr1_in": [
+            96,
+            12,
+            12
+          ],
+          "dither0_out": [
+            96,
+            15,
+            15
+          ],
+          "pq0_in": [
+            96,
+            15,
+            15
+          ],
+          "dither1_out": [
+            96,
+            13,
+            13
+          ],
+          "pq1_in": [
+            96,
+            13,
+            13
+          ],
+          "dsc_out": [
+            98,
+            16,
+            16
+          ],
+          "dsi0_mux_in": [
+            98,
+            16,
+            16
+          ],
+          "dsc_in0": [
+            96,
+            15,
+            15
+          ],
+          "gamma0_out": [
+            96,
+            19,
+            19
+          ],
+          "gamma1_out": [
+            96,
+            13,
+            13
+          ],
+          "merge0_out": [
+            0,
+            0,
+            0
+          ],
+          "mask0_out": [
+            96,
+            15,
+            15
+          ],
+          "mask1_out": [
+            96,
+            9,
+            9
+          ],
+          "merge0_left": [
+            0,
+            0,
+            0
+          ],
+          "pq0_to_mux": [
+            96,
+            13,
+            13
+          ],
+          "merge0_right": [
+            0,
+            0,
+            0
+          ],
+          "pq1_to_mux": [
+            96,
+            10,
+            10
+          ],
+          "rdma0_out": [
+            96,
+            18,
+            18
+          ],
+          "rdma0_in": [
+            96,
+            11,
+            11
+          ],
+          "rdma1_out": [
+            96,
+            15,
+            15
+          ],
+          "rdma1_in": [
+            96,
+            18,
+            18
+          ],
+          "dsc0_mux": [
+            95,
+            12,
+            11
+          ],
+          "dsc_in1": [
+            96,
+            12,
+            12
+          ],
+          "dsi0_mux_out": [
+            98,
+            11,
+            11
+          ],
+          "dsi0_in": [
+            98,
+            13,
+            13
+          ]
+        }
+      },
+      {
+        "up_s": 38.19,
+        "dsc_irq": 1,
+        "counts": {
+          "aal0_out": [
+            96,
+            12,
+            12
+          ],
+          "aal1_out": [
+            97,
+            18,
+            18
+          ],
+          "ccorr0_in": [
+            96,
+            11,
+            11
+          ],
+          "ccorr1_in": [
+            97,
+            17,
+            17
+          ],
+          "dither0_out": [
+            96,
+            8,
+            8
+          ],
+          "pq0_in": [
+            96,
+            8,
+            8
+          ],
+          "dither1_out": [
+            97,
+            19,
+            19
+          ],
+          "pq1_in": [
+            97,
+            19,
+            19
+          ],
+          "dsc_out": [
+            98,
+            13,
+            13
+          ],
+          "dsi0_mux_in": [
+            98,
+            13,
+            13
+          ],
+          "dsc_in0": [
+            96,
+            8,
+            8
+          ],
+          "gamma0_out": [
+            96,
+            10,
+            10
+          ],
+          "gamma1_out": [
+            97,
+            11,
+            11
+          ],
+          "merge0_out": [
+            0,
+            0,
+            0
+          ],
+          "mask0_out": [
+            96,
+            14,
+            14
+          ],
+          "mask1_out": [
+            96,
+            18,
+            18
+          ],
+          "merge0_left": [
+            0,
+            0,
+            0
+          ],
+          "pq0_to_mux": [
+            96,
+            13,
+            13
+          ],
+          "merge0_right": [
+            0,
+            0,
+            0
+          ],
+          "pq1_to_mux": [
+            96,
+            18,
+            18
+          ],
+          "rdma0_out": [
+            96,
+            14,
+            14
+          ],
+          "rdma0_in": [
+            95,
+            23,
+            22
+          ],
+          "rdma1_out": [
+            96,
+            14,
+            14
+          ],
+          "rdma1_in": [
+            96,
+            13,
+            13
+          ],
+          "dsc0_mux": [
+            96,
+            15,
+            15
+          ],
+          "dsc_in1": [
+            96,
+            13,
+            13
+          ],
+          "dsi0_mux_out": [
+            98,
+            10,
+            10
+          ],
+          "dsi0_in": [
+            98,
+            11,
+            11
+          ]
+        }
+      },
+      {
+        "up_s": 39.42,
+        "dsc_irq": 1,
+        "counts": {
+          "aal0_out": [
+            97,
+            15,
+            15
+          ],
+          "aal1_out": [
+            97,
+            17,
+            17
+          ],
+          "ccorr0_in": [
+            97,
+            13,
+            13
+          ],
+          "ccorr1_in": [
+            97,
+            17,
+            17
+          ],
+          "dither0_out": [
+            97,
+            11,
+            11
+          ],
+          "pq0_in": [
+            97,
+            11,
+            11
+          ],
+          "dither1_out": [
+            97,
+            16,
+            16
+          ],
+          "pq1_in": [
+            97,
+            16,
+            16
+          ],
+          "dsc_out": [
+            98,
+            9,
+            9
+          ],
+          "dsi0_mux_in": [
+            98,
+            9,
+            9
+          ],
+          "dsc_in0": [
+            97,
+            11,
+            11
+          ],
+          "gamma0_out": [
+            97,
+            13,
+            13
+          ],
+          "gamma1_out": [
+            97,
+            16,
+            16
+          ],
+          "merge0_out": [
+            0,
+            0,
+            0
+          ],
+          "mask0_out": [
+            97,
+            16,
+            16
+          ],
+          "mask1_out": [
+            97,
+            13,
+            13
+          ],
+          "merge0_left": [
+            0,
+            0,
+            0
+          ],
+          "pq0_to_mux": [
+            97,
+            14,
+            14
+          ],
+          "merge0_right": [
+            0,
+            0,
+            0
+          ],
+          "pq1_to_mux": [
+            97,
+            16,
+            16
+          ],
+          "rdma0_out": [
+            97,
+            20,
+            20
+          ],
+          "rdma0_in": [
+            95,
+            16,
+            14
+          ],
+          "rdma1_out": [
+            97,
+            17,
+            17
+          ],
+          "rdma1_in": [
+            97,
+            16,
+            16
+          ],
+          "dsc0_mux": [
+            97,
+            15,
+            15
+          ],
+          "dsc_in1": [
+            96,
+            13,
+            13
+          ],
+          "dsi0_mux_out": [
+            98,
+            6,
+            6
+          ],
+          "dsi0_in": [
+            98,
+            8,
+            8
+          ]
+        }
+      },
+      {
+        "up_s": 40.66,
+        "dsc_irq": 1,
+        "counts": {
+          "aal0_out": [
+            96,
+            13,
+            13
+          ],
+          "aal1_out": [
+            96,
+            8,
+            8
+          ],
+          "ccorr0_in": [
+            96,
+            15,
+            15
+          ],
+          "ccorr1_in": [
+            96,
+            8,
+            8
+          ],
+          "dither0_out": [
+            96,
+            21,
+            21
+          ],
+          "pq0_in": [
+            96,
+            21,
+            21
+          ],
+          "dither1_out": [
+            96,
+            13,
+            13
+          ],
+          "pq1_in": [
+            96,
+            13,
+            13
+          ],
+          "dsc_out": [
+            96,
+            8,
+            8
+          ],
+          "dsi0_mux_in": [
+            96,
+            8,
+            8
+          ],
+          "dsc_in0": [
+            96,
+            21,
+            21
+          ],
+          "gamma0_out": [
+            96,
+            16,
+            16
+          ],
+          "gamma1_out": [
+            96,
+            15,
+            15
+          ],
+          "merge0_out": [
+            0,
+            0,
+            0
+          ],
+          "mask0_out": [
+            95,
+            13,
+            13
+          ],
+          "mask1_out": [
+            96,
+            17,
+            17
+          ],
+          "merge0_left": [
+            0,
+            0,
+            0
+          ],
+          "pq0_to_mux": [
+            96,
+            13,
+            13
+          ],
+          "merge0_right": [
+            0,
+            0,
+            0
+          ],
+          "pq1_to_mux": [
+            96,
+            17,
+            17
+          ],
+          "rdma0_out": [
+            96,
+            10,
+            10
+          ],
+          "rdma0_in": [
+            95,
+            17,
+            16
+          ],
+          "rdma1_out": [
+            96,
+            14,
+            14
+          ],
+          "rdma1_in": [
+            96,
+            11,
+            11
+          ],
+          "dsc0_mux": [
+            96,
+            13,
+            13
+          ],
+          "dsc_in1": [
+            96,
+            11,
+            11
+          ],
+          "dsi0_mux_out": [
+            96,
+            12,
+            12
+          ],
+          "dsi0_in": [
+            96,
+            2,
+            2
+          ]
+        }
+      },
+      {
+        "up_s": 41.87,
+        "dsc_irq": 1,
+        "counts": {
+          "aal0_out": [
+            97,
+            14,
+            14
+          ],
+          "aal1_out": [
+            97,
+            16,
+            16
+          ],
+          "ccorr0_in": [
+            97,
+            15,
+            15
+          ],
+          "ccorr1_in": [
+            97,
+            15,
+            15
+          ],
+          "dither0_out": [
+            97,
+            15,
+            15
+          ],
+          "pq0_in": [
+            97,
+            15,
+            15
+          ],
+          "dither1_out": [
+            97,
+            17,
+            17
+          ],
+          "pq1_in": [
+            97,
+            17,
+            17
+          ],
+          "dsc_out": [
+            98,
+            13,
+            13
+          ],
+          "dsi0_mux_in": [
+            98,
+            13,
+            13
+          ],
+          "dsc_in0": [
+            97,
+            15,
+            15
+          ],
+          "gamma0_out": [
+            97,
+            12,
+            12
+          ],
+          "gamma1_out": [
+            97,
+            13,
+            13
+          ],
+          "merge0_out": [
+            0,
+            0,
+            0
+          ],
+          "mask0_out": [
+            97,
+            14,
+            14
+          ],
+          "mask1_out": [
+            97,
+            11,
+            11
+          ],
+          "merge0_left": [
+            0,
+            0,
+            0
+          ],
+          "pq0_to_mux": [
+            97,
+            14,
+            14
+          ],
+          "merge0_right": [
+            0,
+            0,
+            0
+          ],
+          "pq1_to_mux": [
+            97,
+            11,
+            11
+          ],
+          "rdma0_out": [
+            97,
+            13,
+            13
+          ],
+          "rdma0_in": [
+            97,
+            17,
+            17
+          ],
+          "rdma1_out": [
+            97,
+            10,
+            10
+          ],
+          "rdma1_in": [
+            97,
+            12,
+            12
+          ],
+          "dsc0_mux": [
+            97,
+            17,
+            17
+          ],
+          "dsc_in1": [
+            97,
+            9,
+            9
+          ],
+          "dsi0_mux_out": [
+            98,
+            6,
+            6
+          ],
+          "dsi0_in": [
+            98,
+            9,
+            9
+          ]
+        }
+      },
+      {
+        "up_s": 43.09,
+        "dsc_irq": 1,
+        "counts": {
+          "aal0_out": [
+            96,
+            15,
+            15
+          ],
+          "aal1_out": [
+            96,
+            8,
+            8
+          ],
+          "ccorr0_in": [
+            96,
+            18,
+            18
+          ],
+          "ccorr1_in": [
+            96,
+            12,
+            12
+          ],
+          "dither0_out": [
+            96,
+            22,
+            22
+          ],
+          "pq0_in": [
+            96,
+            22,
+            22
+          ],
+          "dither1_out": [
+            96,
+            11,
+            11
+          ],
+          "pq1_in": [
+            96,
+            11,
+            11
+          ],
+          "dsc_out": [
+            99,
+            7,
+            7
+          ],
+          "dsi0_mux_in": [
+            99,
+            7,
+            7
+          ],
+          "dsc_in0": [
+            96,
+            22,
+            22
+          ],
+          "gamma0_out": [
+            96,
+            17,
+            17
+          ],
+          "gamma1_out": [
+            96,
+            16,
+            16
+          ],
+          "merge0_out": [
+            0,
+            0,
+            0
+          ],
+          "mask0_out": [
+            96,
+            11,
+            11
+          ],
+          "mask1_out": [
+            96,
+            21,
+            21
+          ],
+          "merge0_left": [
+            0,
+            0,
+            0
+          ],
+          "pq0_to_mux": [
+            96,
+            13,
+            13
+          ],
+          "merge0_right": [
+            0,
+            0,
+            0
+          ],
+          "pq1_to_mux": [
+            96,
+            21,
+            21
+          ],
+          "rdma0_out": [
+            96,
+            12,
+            12
+          ],
+          "rdma0_in": [
+            96,
+            16,
+            16
+          ],
+          "rdma1_out": [
+            96,
+            18,
+            18
+          ],
+          "rdma1_in": [
+            96,
+            21,
+            21
+          ],
+          "dsc0_mux": [
+            96,
+            13,
+            13
+          ],
+          "dsc_in1": [
+            96,
+            19,
+            19
+          ],
+          "dsi0_mux_out": [
+            99,
+            12,
+            12
+          ],
+          "dsi0_in": [
+            98,
+            10,
+            10
+          ]
+        }
+      },
+      {
+        "up_s": 44.32,
+        "dsc_irq": 1,
+        "counts": {
+          "aal0_out": [
+            98,
+            12,
+            12
+          ],
+          "aal1_out": [
+            98,
+            14,
+            14
+          ],
+          "ccorr0_in": [
+            98,
+            13,
+            13
+          ],
+          "ccorr1_in": [
+            98,
+            14,
+            14
+          ],
+          "dither0_out": [
+            98,
+            14,
+            14
+          ],
+          "pq0_in": [
+            98,
+            14,
+            14
+          ],
+          "dither1_out": [
+            98,
+            18,
+            18
+          ],
+          "pq1_in": [
+            98,
+            18,
+            18
+          ],
+          "dsc_out": [
+            99,
+            8,
+            8
+          ],
+          "dsi0_mux_in": [
+            99,
+            8,
+            8
+          ],
+          "dsc_in0": [
+            98,
+            14,
+            14
+          ],
+          "gamma0_out": [
+            98,
+            11,
+            11
+          ],
+          "gamma1_out": [
+            98,
+            17,
+            17
+          ],
+          "merge0_out": [
+            0,
+            0,
+            0
+          ],
+          "mask0_out": [
+            98,
+            20,
+            20
+          ],
+          "mask1_out": [
+            98,
+            17,
+            17
+          ],
+          "merge0_left": [
+            0,
+            0,
+            0
+          ],
+          "pq0_to_mux": [
+            98,
+            18,
+            18
+          ],
+          "merge0_right": [
+            0,
+            0,
+            0
+          ],
+          "pq1_to_mux": [
+            98,
+            17,
+            17
+          ],
+          "rdma0_out": [
+            98,
+            20,
+            20
+          ],
+          "rdma0_in": [
+            97,
+            19,
+            18
+          ],
+          "rdma1_out": [
+            98,
+            20,
+            20
+          ],
+          "rdma1_in": [
+            98,
+            20,
+            20
+          ],
+          "dsc0_mux": [
+            98,
+            20,
+            20
+          ],
+          "dsc_in1": [
+            98,
+            19,
+            19
+          ],
+          "dsi0_mux_out": [
+            99,
+            9,
+            9
+          ],
+          "dsi0_in": [
+            99,
+            14,
+            14
+          ]
+        }
+      },
+      {
+        "up_s": 45.58,
+        "dsc_irq": 1,
+        "counts": {
+          "aal0_out": [
+            96,
+            22,
+            22
+          ],
+          "aal1_out": [
+            96,
+            10,
+            10
+          ],
+          "ccorr0_in": [
+            96,
+            25,
+            25
+          ],
+          "ccorr1_in": [
+            96,
+            10,
+            10
+          ],
+          "dither0_out": [
+            96,
+            21,
+            21
+          ],
+          "pq0_in": [
+            96,
+            21,
+            21
+          ],
+          "dither1_out": [
+            96,
+            11,
+            11
+          ],
+          "pq1_in": [
+            96,
+            11,
+            11
+          ],
+          "dsc_out": [
+            96,
+            7,
+            7
+          ],
+          "dsi0_mux_in": [
+            96,
+            7,
+            7
+          ],
+          "dsc_in0": [
+            96,
+            21,
+            21
+          ],
+          "gamma0_out": [
+            96,
+            22,
+            22
+          ],
+          "gamma1_out": [
+            96,
+            12,
+            12
+          ],
+          "merge0_out": [
+            0,
+            0,
+            0
+          ],
+          "mask0_out": [
+            96,
+            15,
+            15
+          ],
+          "mask1_out": [
+            96,
+            17,
+            17
+          ],
+          "merge0_left": [
+            0,
+            0,
+            0
+          ],
+          "pq0_to_mux": [
+            96,
+            15,
+            15
+          ],
+          "merge0_right": [
+            0,
+            0,
+            0
+          ],
+          "pq1_to_mux": [
+            96,
+            17,
+            17
+          ],
+          "rdma0_out": [
+            96,
+            13,
+            13
+          ],
+          "rdma0_in": [
+            95,
+            11,
+            10
+          ],
+          "rdma1_out": [
+            96,
+            19,
+            19
+          ],
+          "rdma1_in": [
+            96,
+            20,
+            20
+          ],
+          "dsc0_mux": [
+            95,
+            12,
+            12
+          ],
+          "dsc_in1": [
+            96,
+            16,
+            16
+          ],
+          "dsi0_mux_out": [
+            96,
+            4,
+            4
+          ],
+          "dsi0_in": [
+            96,
+            10,
+            10
+          ]
+        }
+      },
+      {
+        "up_s": 47.51,
+        "dsc_irq": 1,
+        "counts": {
+          "aal0_out": [
+            95,
+            16,
+            16
+          ],
+          "aal1_out": [
+            95,
+            12,
+            12
+          ],
+          "ccorr0_in": [
+            95,
+            17,
+            17
+          ],
+          "ccorr1_in": [
+            95,
+            12,
+            12
+          ],
+          "dither0_out": [
+            95,
+            17,
+            17
+          ],
+          "pq0_in": [
+            95,
+            17,
+            17
+          ],
+          "dither1_out": [
+            95,
+            11,
+            11
+          ],
+          "pq1_in": [
+            95,
+            11,
+            11
+          ],
+          "dsc_out": [
+            96,
+            9,
+            9
+          ],
+          "dsi0_mux_in": [
+            96,
+            9,
+            9
+          ],
+          "dsc_in0": [
+            95,
+            17,
+            17
+          ],
+          "gamma0_out": [
+            95,
+            15,
+            15
+          ],
+          "gamma1_out": [
+            95,
+            14,
+            14
+          ],
+          "merge0_out": [
+            0,
+            0,
+            0
+          ],
+          "mask0_out": [
+            95,
+            9,
+            9
+          ],
+          "mask1_out": [
+            95,
+            13,
+            13
+          ],
+          "merge0_left": [
+            0,
+            0,
+            0
+          ],
+          "pq0_to_mux": [
+            95,
+            9,
+            9
+          ],
+          "merge0_right": [
+            0,
+            0,
+            0
+          ],
+          "pq1_to_mux": [
+            95,
+            14,
+            14
+          ],
+          "rdma0_out": [
+            95,
+            13,
+            13
+          ],
+          "rdma0_in": [
+            95,
+            16,
+            16
+          ],
+          "rdma1_out": [
+            95,
+            12,
+            12
+          ],
+          "rdma1_in": [
+            95,
+            12,
+            12
+          ],
+          "dsc0_mux": [
+            95,
+            15,
+            15
+          ],
+          "dsc_in1": [
+            95,
+            12,
+            12
+          ],
+          "dsi0_mux_out": [
+            96,
+            8,
+            8
+          ],
+          "dsi0_in": [
+            96,
+            9,
+            9
+          ]
+        }
+      },
+      {
+        "up_s": 49.34,
+        "dsc_irq": 9,
+        "counts": {
+          "aal0_out": [
+            95,
+            17,
+            17
+          ],
+          "aal1_out": [
+            96,
+            15,
+            15
+          ],
+          "ccorr0_in": [
+            96,
+            18,
+            18
+          ],
+          "ccorr1_in": [
+            96,
+            8,
+            8
+          ],
+          "dither0_out": [
+            96,
+            13,
+            13
+          ],
+          "pq0_in": [
+            96,
+            13,
+            13
+          ],
+          "dither1_out": [
+            96,
+            16,
+            16
+          ],
+          "pq1_in": [
+            96,
+            16,
+            16
+          ],
+          "dsc_out": [
+            98,
+            8,
+            8
+          ],
+          "dsi0_mux_in": [
+            98,
+            8,
+            8
+          ],
+          "dsc_in0": [
+            96,
+            13,
+            13
+          ],
+          "gamma0_out": [
+            96,
+            16,
+            16
+          ],
+          "gamma1_out": [
+            96,
+            13,
+            13
+          ],
+          "merge0_out": [
+            0,
+            0,
+            0
+          ],
+          "mask0_out": [
+            96,
+            15,
+            15
+          ],
+          "mask1_out": [
+            96,
+            11,
+            11
+          ],
+          "merge0_left": [
+            0,
+            0,
+            0
+          ],
+          "pq0_to_mux": [
+            96,
+            14,
+            14
+          ],
+          "merge0_right": [
+            0,
+            0,
+            0
+          ],
+          "pq1_to_mux": [
+            96,
+            9,
+            9
+          ],
+          "rdma0_out": [
+            96,
+            15,
+            15
+          ],
+          "rdma0_in": [
+            95,
+            16,
+            15
+          ],
+          "rdma1_out": [
+            96,
+            10,
+            10
+          ],
+          "rdma1_in": [
+            96,
+            10,
+            10
+          ],
+          "dsc0_mux": [
+            96,
+            19,
+            19
+          ],
+          "dsc_in1": [
+            96,
+            11,
+            11
+          ],
+          "dsi0_mux_out": [
+            98,
+            10,
+            10
+          ],
+          "dsi0_in": [
+            98,
+            7,
+            7
+          ]
+        }
+      },
+      {
+        "up_s": 51.22,
+        "dsc_irq": 9,
+        "counts": {
+          "aal0_out": [
+            96,
+            12,
+            12
+          ],
+          "aal1_out": [
+            96,
+            16,
+            16
+          ],
+          "ccorr0_in": [
+            96,
+            14,
+            14
+          ],
+          "ccorr1_in": [
+            96,
+            19,
+            19
+          ],
+          "dither0_out": [
+            96,
+            13,
+            13
+          ],
+          "pq0_in": [
+            96,
+            13,
+            13
+          ],
+          "dither1_out": [
+            96,
+            16,
+            16
+          ],
+          "pq1_in": [
+            96,
+            16,
+            16
+          ],
+          "dsc_out": [
+            96,
+            13,
+            13
+          ],
+          "dsi0_mux_in": [
+            96,
+            13,
+            13
+          ],
+          "dsc_in0": [
+            96,
+            13,
+            13
+          ],
+          "gamma0_out": [
+            96,
+            11,
+            11
+          ],
+          "gamma1_out": [
+            96,
+            11,
+            11
+          ],
+          "merge0_out": [
+            0,
+            0,
+            0
+          ],
+          "mask0_out": [
+            96,
+            15,
+            15
+          ],
+          "mask1_out": [
+            96,
+            13,
+            13
+          ],
+          "merge0_left": [
+            0,
+            0,
+            0
+          ],
+          "pq0_to_mux": [
+            96,
+            15,
+            15
+          ],
+          "merge0_right": [
+            0,
+            0,
+            0
+          ],
+          "pq1_to_mux": [
+            96,
+            13,
+            13
+          ],
+          "rdma0_out": [
+            96,
+            21,
+            21
+          ],
+          "rdma0_in": [
+            95,
+            14,
+            13
+          ],
+          "rdma1_out": [
+            96,
+            14,
+            14
+          ],
+          "rdma1_in": [
+            96,
+            14,
+            14
+          ],
+          "dsc0_mux": [
+            96,
+            10,
+            10
+          ],
+          "dsc_in1": [
+            96,
+            15,
+            15
+          ],
+          "dsi0_mux_out": [
+            96,
+            6,
+            6
+          ],
+          "dsi0_in": [
+            96,
+            9,
+            9
+          ]
+        }
+      },
+      {
+        "up_s": 53.14,
+        "dsc_irq": 9,
+        "counts": {
+          "aal0_out": [
+            96,
+            12,
+            12
+          ],
+          "aal1_out": [
+            96,
+            14,
+            14
+          ],
+          "ccorr0_in": [
+            96,
+            14,
+            14
+          ],
+          "ccorr1_in": [
+            96,
+            15,
+            15
+          ],
+          "dither0_out": [
+            96,
+            14,
+            14
+          ],
+          "pq0_in": [
+            96,
+            14,
+            14
+          ],
+          "dither1_out": [
+            96,
+            11,
+            11
+          ],
+          "pq1_in": [
+            96,
+            11,
+            11
+          ],
+          "dsc_out": [
+            98,
+            14,
+            14
+          ],
+          "dsi0_mux_in": [
+            98,
+            14,
+            14
+          ],
+          "dsc_in0": [
+            96,
+            14,
+            14
+          ],
+          "gamma0_out": [
+            96,
+            13,
+            13
+          ],
+          "gamma1_out": [
+            96,
+            17,
+            17
+          ],
+          "merge0_out": [
+            0,
+            0,
+            0
+          ],
+          "mask0_out": [
+            96,
+            15,
+            15
+          ],
+          "mask1_out": [
+            96,
+            12,
+            12
+          ],
+          "merge0_left": [
+            0,
+            0,
+            0
+          ],
+          "pq0_to_mux": [
+            96,
+            14,
+            14
+          ],
+          "merge0_right": [
+            0,
+            0,
+            0
+          ],
+          "pq1_to_mux": [
+            96,
+            13,
+            13
+          ],
+          "rdma0_out": [
+            96,
+            16,
+            16
+          ],
+          "rdma0_in": [
+            94,
+            20,
+            18
+          ],
+          "rdma1_out": [
+            96,
+            15,
+            15
+          ],
+          "rdma1_in": [
+            96,
+            14,
+            14
+          ],
+          "dsc0_mux": [
+            96,
+            15,
+            15
+          ],
+          "dsc_in1": [
+            96,
+            14,
+            14
+          ],
+          "dsi0_mux_out": [
+            98,
+            5,
+            5
+          ],
+          "dsi0_in": [
+            98,
+            6,
+            6
+          ]
+        }
+      },
+      {
+        "up_s": 55.13,
+        "dsc_irq": 9,
+        "counts": {
+          "aal0_out": [
+            95,
+            16,
+            16
+          ],
+          "aal1_out": [
+            95,
+            9,
+            9
+          ],
+          "ccorr0_in": [
+            95,
+            17,
+            17
+          ],
+          "ccorr1_in": [
+            95,
+            14,
+            14
+          ],
+          "dither0_out": [
+            95,
+            15,
+            15
+          ],
+          "pq0_in": [
+            95,
+            15,
+            15
+          ],
+          "dither1_out": [
+            95,
+            11,
+            11
+          ],
+          "pq1_in": [
+            95,
+            11,
+            11
+          ],
+          "dsc_out": [
+            96,
+            10,
+            10
+          ],
+          "dsi0_mux_in": [
+            96,
+            10,
+            10
+          ],
+          "dsc_in0": [
+            95,
+            15,
+            15
+          ],
+          "gamma0_out": [
+            95,
+            15,
+            15
+          ],
+          "gamma1_out": [
+            95,
+            14,
+            14
+          ],
+          "merge0_out": [
+            0,
+            0,
+            0
+          ],
+          "mask0_out": [
+            95,
+            17,
+            17
+          ],
+          "mask1_out": [
+            95,
+            12,
+            12
+          ],
+          "merge0_left": [
+            0,
+            0,
+            0
+          ],
+          "pq0_to_mux": [
+            95,
+            15,
+            15
+          ],
+          "merge0_right": [
+            0,
+            0,
+            0
+          ],
+          "pq1_to_mux": [
+            95,
+            12,
+            12
+          ],
+          "rdma0_out": [
+            95,
+            14,
+            14
+          ],
+          "rdma0_in": [
+            94,
+            14,
+            13
+          ],
+          "rdma1_out": [
+            95,
+            16,
+            16
+          ],
+          "rdma1_in": [
+            95,
+            15,
+            15
+          ],
+          "dsc0_mux": [
+            95,
+            13,
+            13
+          ],
+          "dsc_in1": [
+            95,
+            13,
+            13
+          ],
+          "dsi0_mux_out": [
+            96,
+            7,
+            7
+          ],
+          "dsi0_in": [
+            96,
+            13,
+            13
+          ]
+        }
+      },
+      {
+        "up_s": 56.81,
+        "dsc_irq": 9,
+        "counts": {
+          "aal0_out": [
+            96,
+            10,
+            10
+          ],
+          "aal1_out": [
+            96,
+            16,
+            16
+          ],
+          "ccorr0_in": [
+            96,
+            11,
+            11
+          ],
+          "ccorr1_in": [
+            96,
+            15,
+            15
+          ],
+          "dither0_out": [
+            96,
+            15,
+            15
+          ],
+          "pq0_in": [
+            96,
+            15,
+            15
+          ],
+          "dither1_out": [
+            96,
+            12,
+            12
+          ],
+          "pq1_in": [
+            96,
+            12,
+            12
+          ],
+          "dsc_out": [
+            96,
+            10,
+            10
+          ],
+          "dsi0_mux_in": [
+            96,
+            10,
+            10
+          ],
+          "dsc_in0": [
+            96,
+            15,
+            15
+          ],
+          "gamma0_out": [
+            96,
+            13,
+            13
+          ],
+          "gamma1_out": [
+            96,
+            12,
+            12
+          ],
+          "merge0_out": [
+            0,
+            0,
+            0
+          ],
+          "mask0_out": [
+            96,
+            13,
+            13
+          ],
+          "mask1_out": [
+            96,
+            12,
+            12
+          ],
+          "merge0_left": [
+            0,
+            0,
+            0
+          ],
+          "pq0_to_mux": [
+            96,
+            15,
+            15
+          ],
+          "merge0_right": [
+            0,
+            0,
+            0
+          ],
+          "pq1_to_mux": [
+            96,
+            12,
+            12
+          ],
+          "rdma0_out": [
+            96,
+            12,
+            12
+          ],
+          "rdma0_in": [
+            95,
+            11,
+            10
+          ],
+          "rdma1_out": [
+            96,
+            14,
+            14
+          ],
+          "rdma1_in": [
+            96,
+            14,
+            14
+          ],
+          "dsc0_mux": [
+            96,
+            5,
+            5
+          ],
+          "dsc_in1": [
+            96,
+            15,
+            15
+          ],
+          "dsi0_mux_out": [
+            96,
+            7,
+            7
+          ],
+          "dsi0_in": [
+            96,
+            9,
+            9
+          ]
+        }
+      },
+      {
+        "up_s": 58.25,
+        "dsc_irq": 9,
+        "counts": {
+          "aal0_out": [
+            97,
+            9,
+            9
+          ],
+          "aal1_out": [
+            97,
+            16,
+            16
+          ],
+          "ccorr0_in": [
+            97,
+            14,
+            14
+          ],
+          "ccorr1_in": [
+            97,
+            11,
+            11
+          ],
+          "dither0_out": [
+            97,
+            9,
+            9
+          ],
+          "pq0_in": [
+            97,
+            9,
+            9
+          ],
+          "dither1_out": [
+            97,
+            18,
+            18
+          ],
+          "pq1_in": [
+            97,
+            18,
+            18
+          ],
+          "dsc_out": [
+            98,
+            10,
+            10
+          ],
+          "dsi0_mux_in": [
+            98,
+            10,
+            10
+          ],
+          "dsc_in0": [
+            97,
+            9,
+            9
+          ],
+          "gamma0_out": [
+            97,
+            8,
+            8
+          ],
+          "gamma1_out": [
+            97,
+            21,
+            21
+          ],
+          "merge0_out": [
+            0,
+            0,
+            0
+          ],
+          "mask0_out": [
+            97,
+            19,
+            19
+          ],
+          "mask1_out": [
+            97,
+            23,
+            23
+          ],
+          "merge0_left": [
+            0,
+            0,
+            0
+          ],
+          "pq0_to_mux": [
+            97,
+            18,
+            18
+          ],
+          "merge0_right": [
+            0,
+            0,
+            0
+          ],
+          "pq1_to_mux": [
+            97,
+            22,
+            22
+          ],
+          "rdma0_out": [
+            97,
+            17,
+            17
+          ],
+          "rdma0_in": [
+            95,
+            14,
+            11
+          ],
+          "rdma1_out": [
+            97,
+            18,
+            17
+          ],
+          "rdma1_in": [
+            97,
+            17,
+            16
+          ],
+          "dsc0_mux": [
+            97,
+            14,
+            13
+          ],
+          "dsc_in1": [
+            97,
+            16,
+            15
+          ],
+          "dsi0_mux_out": [
+            98,
+            12,
+            11
+          ],
+          "dsi0_in": [
+            98,
+            13,
+            12
+          ]
+        }
+      },
+      {
+        "up_s": 59.48,
+        "dsc_irq": 9,
+        "counts": {
+          "aal0_out": [
+            97,
+            11,
+            11
+          ],
+          "aal1_out": [
+            97,
+            16,
+            16
+          ],
+          "ccorr0_in": [
+            97,
+            11,
+            11
+          ],
+          "ccorr1_in": [
+            97,
+            19,
+            19
+          ],
+          "dither0_out": [
+            97,
+            13,
+            13
+          ],
+          "pq0_in": [
+            97,
+            13,
+            13
+          ],
+          "dither1_out": [
+            97,
+            16,
+            16
+          ],
+          "pq1_in": [
+            97,
+            16,
+            16
+          ],
+          "dsc_out": [
+            98,
+            15,
+            15
+          ],
+          "dsi0_mux_in": [
+            98,
+            15,
+            15
+          ],
+          "dsc_in0": [
+            97,
+            13,
+            13
+          ],
+          "gamma0_out": [
+            97,
+            11,
+            11
+          ],
+          "gamma1_out": [
+            97,
+            17,
+            17
+          ],
+          "merge0_out": [
+            0,
+            0,
+            0
+          ],
+          "mask0_out": [
+            97,
+            16,
+            16
+          ],
+          "mask1_out": [
+            97,
+            12,
+            12
+          ],
+          "merge0_left": [
+            0,
+            0,
+            0
+          ],
+          "pq0_to_mux": [
+            97,
+            17,
+            17
+          ],
+          "merge0_right": [
+            0,
+            0,
+            0
+          ],
+          "pq1_to_mux": [
+            97,
+            13,
+            13
+          ],
+          "rdma0_out": [
+            97,
+            14,
+            14
+          ],
+          "rdma0_in": [
+            95,
+            19,
+            17
+          ],
+          "rdma1_out": [
+            97,
+            11,
+            11
+          ],
+          "rdma1_in": [
+            96,
+            13,
+            12
+          ],
+          "dsc0_mux": [
+            97,
+            19,
+            19
+          ],
+          "dsc_in1": [
+            97,
+            13,
+            13
+          ],
+          "dsi0_mux_out": [
+            98,
+            13,
+            13
+          ],
+          "dsi0_in": [
+            98,
+            8,
+            8
+          ]
+        }
+      },
+      {
+        "up_s": 60.73,
+        "dsc_irq": 9,
+        "counts": {
+          "aal0_out": [
+            99,
+            15,
+            15
+          ],
+          "aal1_out": [
+            99,
+            14,
+            14
+          ],
+          "ccorr0_in": [
+            99,
+            17,
+            17
+          ],
+          "ccorr1_in": [
+            99,
+            13,
+            13
+          ],
+          "dither0_out": [
+            99,
+            20,
+            20
+          ],
+          "pq0_in": [
+            99,
+            20,
+            20
+          ],
+          "dither1_out": [
+            99,
+            13,
+            13
+          ],
+          "pq1_in": [
+            99,
+            13,
+            13
+          ],
+          "dsc_out": [
+            98,
+            8,
+            7
+          ],
+          "dsi0_mux_in": [
+            98,
+            8,
+            7
+          ],
+          "dsc_in0": [
+            99,
+            20,
+            20
+          ],
+          "gamma0_out": [
+            99,
+            14,
+            14
+          ],
+          "gamma1_out": [
+            99,
+            15,
+            15
+          ],
+          "merge0_out": [
+            0,
+            0,
+            0
+          ],
+          "mask0_out": [
+            99,
+            16,
+            16
+          ],
+          "mask1_out": [
+            99,
+            15,
+            15
+          ],
+          "merge0_left": [
+            0,
+            0,
+            0
+          ],
+          "pq0_to_mux": [
+            99,
+            15,
+            15
+          ],
+          "merge0_right": [
+            0,
+            0,
+            0
+          ],
+          "pq1_to_mux": [
+            99,
+            15,
+            15
+          ],
+          "rdma0_out": [
+            99,
+            14,
+            14
+          ],
+          "rdma0_in": [
+            97,
+            19,
+            17
+          ],
+          "rdma1_out": [
+            99,
+            17,
+            17
+          ],
+          "rdma1_in": [
+            99,
+            14,
+            14
+          ],
+          "dsc0_mux": [
+            99,
+            18,
+            18
+          ],
+          "dsc_in1": [
+            99,
+            17,
+            17
+          ],
+          "dsi0_mux_out": [
+            99,
+            9,
+            9
+          ],
+          "dsi0_in": [
+            99,
+            9,
+            9
+          ]
+        }
+      },
+      {
+        "up_s": 61.96,
+        "dsc_irq": 9,
+        "counts": {
+          "aal0_out": [
+            96,
+            17,
+            17
+          ],
+          "aal1_out": [
+            96,
+            10,
+            10
+          ],
+          "ccorr0_in": [
+            96,
+            16,
+            16
+          ],
+          "ccorr1_in": [
+            96,
+            8,
+            8
+          ],
+          "dither0_out": [
+            96,
+            8,
+            8
+          ],
+          "pq0_in": [
+            96,
+            8,
+            8
+          ],
+          "dither1_out": [
+            96,
+            12,
+            12
+          ],
+          "pq1_in": [
+            96,
+            12,
+            12
+          ],
+          "dsc_out": [
+            97,
+            10,
+            10
+          ],
+          "dsi0_mux_in": [
+            97,
+            10,
+            10
+          ],
+          "dsc_in0": [
+            96,
+            8,
+            8
+          ],
+          "gamma0_out": [
+            96,
+            14,
+            14
+          ],
+          "gamma1_out": [
+            96,
+            13,
+            13
+          ],
+          "merge0_out": [
+            0,
+            0,
+            0
+          ],
+          "mask0_out": [
+            96,
+            10,
+            10
+          ],
+          "mask1_out": [
+            96,
+            13,
+            13
+          ],
+          "merge0_left": [
+            0,
+            0,
+            0
+          ],
+          "pq0_to_mux": [
+            96,
+            8,
+            8
+          ],
+          "merge0_right": [
+            0,
+            0,
+            0
+          ],
+          "pq1_to_mux": [
+            96,
+            17,
+            17
+          ],
+          "rdma0_out": [
+            96,
+            11,
+            11
+          ],
+          "rdma0_in": [
+            96,
+            14,
+            14
+          ],
+          "rdma1_out": [
+            96,
+            8,
+            8
+          ],
+          "rdma1_in": [
+            96,
+            14,
+            14
+          ],
+          "dsc0_mux": [
+            96,
+            11,
+            11
+          ],
+          "dsc_in1": [
+            96,
+            13,
+            13
+          ],
+          "dsi0_mux_out": [
+            97,
+            10,
+            10
+          ],
+          "dsi0_in": [
+            97,
+            10,
+            10
+          ]
+        }
+      },
+      {
+        "up_s": 63.28,
+        "dsc_irq": 9,
+        "counts": {
+          "aal0_out": [
+            96,
+            18,
+            18
+          ],
+          "aal1_out": [
+            96,
+            14,
+            14
+          ],
+          "ccorr0_in": [
+            96,
+            21,
+            21
+          ],
+          "ccorr1_in": [
+            96,
+            11,
+            11
+          ],
+          "dither0_out": [
+            96,
+            20,
+            20
+          ],
+          "pq0_in": [
+            96,
+            20,
+            20
+          ],
+          "dither1_out": [
+            96,
+            12,
+            12
+          ],
+          "pq1_in": [
+            96,
+            12,
+            12
+          ],
+          "dsc_out": [
+            98,
+            5,
+            5
+          ],
+          "dsi0_mux_in": [
+            98,
+            5,
+            5
+          ],
+          "dsc_in0": [
+            96,
+            20,
+            20
+          ],
+          "gamma0_out": [
+            96,
+            16,
+            16
+          ],
+          "gamma1_out": [
+            96,
+            14,
+            14
+          ],
+          "merge0_out": [
+            0,
+            0,
+            0
+          ],
+          "mask0_out": [
+            96,
+            21,
+            21
+          ],
+          "mask1_out": [
+            96,
+            16,
+            16
+          ],
+          "merge0_left": [
+            0,
+            0,
+            0
+          ],
+          "pq0_to_mux": [
+            96,
+            22,
+            22
+          ],
+          "merge0_right": [
+            0,
+            0,
+            0
+          ],
+          "pq1_to_mux": [
+            96,
+            15,
+            15
+          ],
+          "rdma0_out": [
+            96,
+            19,
+            19
+          ],
+          "rdma0_in": [
+            96,
+            15,
+            15
+          ],
+          "rdma1_out": [
+            96,
+            20,
+            20
+          ],
+          "rdma1_in": [
+            96,
+            18,
+            18
+          ],
+          "dsc0_mux": [
+            96,
+            15,
+            15
+          ],
+          "dsc_in1": [
+            96,
+            11,
+            11
+          ],
+          "dsi0_mux_out": [
+            98,
+            10,
+            10
+          ],
+          "dsi0_in": [
+            98,
+            12,
+            12
+          ]
+        }
+      },
+      {
+        "up_s": 64.47,
+        "dsc_irq": 9,
+        "counts": {
+          "aal0_out": [
+            97,
+            13,
+            13
+          ],
+          "aal1_out": [
+            97,
+            13,
+            13
+          ],
+          "ccorr0_in": [
+            97,
+            15,
+            15
+          ],
+          "ccorr1_in": [
+            97,
+            11,
+            11
+          ],
+          "dither0_out": [
+            97,
+            12,
+            12
+          ],
+          "pq0_in": [
+            97,
+            12,
+            12
+          ],
+          "dither1_out": [
+            97,
+            13,
+            13
+          ],
+          "pq1_in": [
+            97,
+            13,
+            13
+          ],
+          "dsc_out": [
+            99,
+            8,
+            8
+          ],
+          "dsi0_mux_in": [
+            99,
+            8,
+            8
+          ],
+          "dsc_in0": [
+            97,
+            12,
+            12
+          ],
+          "gamma0_out": [
+            97,
+            13,
+            13
+          ],
+          "gamma1_out": [
+            97,
+            12,
+            12
+          ],
+          "merge0_out": [
+            0,
+            0,
+            0
+          ],
+          "mask0_out": [
+            97,
+            17,
+            17
+          ],
+          "mask1_out": [
+            97,
+            13,
+            13
+          ],
+          "merge0_left": [
+            0,
+            0,
+            0
+          ],
+          "pq0_to_mux": [
+            97,
+            16,
+            16
+          ],
+          "merge0_right": [
+            0,
+            0,
+            0
+          ],
+          "pq1_to_mux": [
+            97,
+            13,
+            13
+          ],
+          "rdma0_out": [
+            97,
+            16,
+            16
+          ],
+          "rdma0_in": [
+            96,
+            10,
+            9
+          ],
+          "rdma1_out": [
+            97,
+            17,
+            17
+          ],
+          "rdma1_in": [
+            97,
+            14,
+            14
+          ],
+          "dsc0_mux": [
+            97,
+            13,
+            13
+          ],
+          "dsc_in1": [
+            97,
+            15,
+            15
+          ],
+          "dsi0_mux_out": [
+            99,
+            13,
+            13
+          ],
+          "dsi0_in": [
+            99,
+            14,
+            14
+          ]
+        }
+      },
+      {
+        "up_s": 65.69,
+        "dsc_irq": 9,
+        "counts": {
+          "aal0_out": [
+            98,
+            16,
+            16
+          ],
+          "aal1_out": [
+            98,
+            18,
+            18
+          ],
+          "ccorr0_in": [
+            98,
+            10,
+            10
+          ],
+          "ccorr1_in": [
+            98,
+            15,
+            15
+          ],
+          "dither0_out": [
+            98,
+            15,
+            15
+          ],
+          "pq0_in": [
+            98,
+            15,
+            15
+          ],
+          "dither1_out": [
+            98,
+            13,
+            13
+          ],
+          "pq1_in": [
+            98,
+            13,
+            13
+          ],
+          "dsc_out": [
+            98,
+            10,
+            10
+          ],
+          "dsi0_mux_in": [
+            98,
+            10,
+            10
+          ],
+          "dsc_in0": [
+            98,
+            15,
+            15
+          ],
+          "gamma0_out": [
+            98,
+            17,
+            17
+          ],
+          "gamma1_out": [
+            98,
+            8,
+            8
+          ],
+          "merge0_out": [
+            0,
+            0,
+            0
+          ],
+          "mask0_out": [
+            97,
+            17,
+            16
+          ],
+          "mask1_out": [
+            98,
+            14,
+            14
+          ],
+          "merge0_left": [
+            0,
+            0,
+            0
+          ],
+          "pq0_to_mux": [
+            97,
+            16,
+            15
+          ],
+          "merge0_right": [
+            0,
+            0,
+            0
+          ],
+          "pq1_to_mux": [
+            98,
+            14,
+            14
+          ],
+          "rdma0_out": [
+            98,
+            19,
+            19
+          ],
+          "rdma0_in": [
+            96,
+            19,
+            17
+          ],
+          "rdma1_out": [
+            98,
+            14,
+            14
+          ],
+          "rdma1_in": [
+            98,
+            12,
+            12
+          ],
+          "dsc0_mux": [
+            98,
+            15,
+            15
+          ],
+          "dsc_in1": [
+            98,
+            8,
+            8
+          ],
+          "dsi0_mux_out": [
+            98,
+            9,
+            9
+          ],
+          "dsi0_in": [
+            98,
+            8,
+            8
+          ]
+        }
+      },
+      {
+        "up_s": 66.88,
+        "dsc_irq": 9,
+        "counts": {
+          "aal0_out": [
+            96,
+            12,
+            12
+          ],
+          "aal1_out": [
+            96,
+            18,
+            18
+          ],
+          "ccorr0_in": [
+            96,
+            11,
+            11
+          ],
+          "ccorr1_in": [
+            96,
+            17,
+            17
+          ],
+          "dither0_out": [
+            96,
+            14,
+            14
+          ],
+          "pq0_in": [
+            96,
+            14,
+            14
+          ],
+          "dither1_out": [
+            96,
+            14,
+            14
+          ],
+          "pq1_in": [
+            96,
+            14,
+            14
+          ],
+          "dsc_out": [
+            99,
+            10,
+            10
+          ],
+          "dsi0_mux_in": [
+            99,
+            10,
+            10
+          ],
+          "dsc_in0": [
+            96,
+            14,
+            14
+          ],
+          "gamma0_out": [
+            96,
+            14,
+            14
+          ],
+          "gamma1_out": [
+            96,
+            14,
+            14
+          ],
+          "merge0_out": [
+            0,
+            0,
+            0
+          ],
+          "mask0_out": [
+            96,
+            9,
+            9
+          ],
+          "mask1_out": [
+            96,
+            18,
+            18
+          ],
+          "merge0_left": [
+            0,
+            0,
+            0
+          ],
+          "pq0_to_mux": [
+            96,
+            9,
+            9
+          ],
+          "merge0_right": [
+            0,
+            0,
+            0
+          ],
+          "pq1_to_mux": [
+            96,
+            18,
+            18
+          ],
+          "rdma0_out": [
+            96,
+            11,
+            11
+          ],
+          "rdma0_in": [
+            95,
+            11,
+            10
+          ],
+          "rdma1_out": [
+            96,
+            10,
+            10
+          ],
+          "rdma1_in": [
+            96,
+            11,
+            11
+          ],
+          "dsc0_mux": [
+            96,
+            14,
+            14
+          ],
+          "dsc_in1": [
+            96,
+            12,
+            12
+          ],
+          "dsi0_mux_out": [
+            99,
+            8,
+            8
+          ],
+          "dsi0_in": [
+            99,
+            6,
+            6
+          ]
+        }
+      },
+      {
+        "up_s": 68.13,
+        "dsc_irq": 9,
+        "counts": {
+          "aal0_out": [
+            96,
+            15,
+            15
+          ],
+          "aal1_out": [
+            96,
+            19,
+            19
+          ],
+          "ccorr0_in": [
+            96,
+            13,
+            13
+          ],
+          "ccorr1_in": [
+            96,
+            15,
+            15
+          ],
+          "dither0_out": [
+            96,
+            12,
+            12
+          ],
+          "pq0_in": [
+            96,
+            12,
+            12
+          ],
+          "dither1_out": [
+            96,
+            17,
+            17
+          ],
+          "pq1_in": [
+            96,
+            17,
+            17
+          ],
+          "dsc_out": [
+            97,
+            8,
+            8
+          ],
+          "dsi0_mux_in": [
+            97,
+            8,
+            8
+          ],
+          "dsc_in0": [
+            96,
+            12,
+            12
+          ],
+          "gamma0_out": [
+            96,
+            15,
+            15
+          ],
+          "gamma1_out": [
+            96,
+            19,
+            19
+          ],
+          "merge0_out": [
+            0,
+            0,
+            0
+          ],
+          "mask0_out": [
+            96,
+            15,
+            15
+          ],
+          "mask1_out": [
+            96,
+            21,
+            21
+          ],
+          "merge0_left": [
+            0,
+            0,
+            0
+          ],
+          "pq0_to_mux": [
+            96,
+            16,
+            16
+          ],
+          "merge0_right": [
+            0,
+            0,
+            0
+          ],
+          "pq1_to_mux": [
+            96,
+            21,
+            21
+          ],
+          "rdma0_out": [
+            96,
+            18,
+            18
+          ],
+          "rdma0_in": [
+            95,
+            17,
+            16
+          ],
+          "rdma1_out": [
+            96,
+            15,
+            15
+          ],
+          "rdma1_in": [
+            96,
+            12,
+            12
+          ],
+          "dsc0_mux": [
+            96,
+            14,
+            14
+          ],
+          "dsc_in1": [
+            96,
+            14,
+            14
+          ],
+          "dsi0_mux_out": [
+            97,
+            11,
+            11
+          ],
+          "dsi0_in": [
+            97,
+            5,
+            5
+          ]
+        }
+      },
+      {
+        "up_s": 69.38,
+        "dsc_irq": 9,
+        "counts": {
+          "aal0_out": [
+            96,
+            11,
+            11
+          ],
+          "aal1_out": [
+            96,
+            12,
+            12
+          ],
+          "ccorr0_in": [
+            96,
+            9,
+            9
+          ],
+          "ccorr1_in": [
+            96,
+            12,
+            12
+          ],
+          "dither0_out": [
+            96,
+            11,
+            11
+          ],
+          "pq0_in": [
+            96,
+            11,
+            11
+          ],
+          "dither1_out": [
+            96,
+            11,
+            11
+          ],
+          "pq1_in": [
+            96,
+            11,
+            11
+          ],
+          "dsc_out": [
+            97,
+            11,
+            11
+          ],
+          "dsi0_mux_in": [
+            97,
+            11,
+            11
+          ],
+          "dsc_in0": [
+            96,
+            11,
+            11
+          ],
+          "gamma0_out": [
+            96,
+            10,
+            10
+          ],
+          "gamma1_out": [
+            96,
+            13,
+            13
+          ],
+          "merge0_out": [
+            0,
+            0,
+            0
+          ],
+          "mask0_out": [
+            96,
+            17,
+            17
+          ],
+          "mask1_out": [
+            96,
+            13,
+            13
+          ],
+          "merge0_left": [
+            0,
+            0,
+            0
+          ],
+          "pq0_to_mux": [
+            96,
+            17,
+            17
+          ],
+          "merge0_right": [
+            0,
+            0,
+            0
+          ],
+          "pq1_to_mux": [
+            96,
+            14,
+            14
+          ],
+          "rdma0_out": [
+            96,
+            13,
+            13
+          ],
+          "rdma0_in": [
+            94,
+            17,
+            15
+          ],
+          "rdma1_out": [
+            96,
+            15,
+            15
+          ],
+          "rdma1_in": [
+            96,
+            15,
+            15
+          ],
+          "dsc0_mux": [
+            96,
+            18,
+            18
+          ],
+          "dsc_in1": [
+            96,
+            16,
+            16
+          ],
+          "dsi0_mux_out": [
+            97,
+            7,
+            7
+          ],
+          "dsi0_in": [
+            97,
+            11,
+            11
+          ]
+        }
+      },
+      {
+        "up_s": 70.63,
+        "dsc_irq": 9,
+        "counts": {
+          "aal0_out": [
+            97,
+            10,
+            10
+          ],
+          "aal1_out": [
+            97,
+            18,
+            18
+          ],
+          "ccorr0_in": [
+            97,
+            12,
+            12
+          ],
+          "ccorr1_in": [
+            97,
+            20,
+            20
+          ],
+          "dither0_out": [
+            97,
+            11,
+            11
+          ],
+          "pq0_in": [
+            97,
+            11,
+            11
+          ],
+          "dither1_out": [
+            97,
+            19,
+            19
+          ],
+          "pq1_in": [
+            97,
+            19,
+            19
+          ],
+          "dsc_out": [
+            98,
+            12,
+            12
+          ],
+          "dsi0_mux_in": [
+            98,
+            12,
+            12
+          ],
+          "dsc_in0": [
+            97,
+            11,
+            11
+          ],
+          "gamma0_out": [
+            97,
+            9,
+            9
+          ],
+          "gamma1_out": [
+            97,
+            17,
+            17
+          ],
+          "merge0_out": [
+            0,
+            0,
+            0
+          ],
+          "mask0_out": [
+            97,
+            17,
+            17
+          ],
+          "mask1_out": [
+            97,
+            16,
+            16
+          ],
+          "merge0_left": [
+            0,
+            0,
+            0
+          ],
+          "pq0_to_mux": [
+            97,
+            16,
+            16
+          ],
+          "merge0_right": [
+            0,
+            0,
+            0
+          ],
+          "pq1_to_mux": [
+            97,
+            17,
+            17
+          ],
+          "rdma0_out": [
+            97,
+            22,
+            22
+          ],
+          "rdma0_in": [
+            95,
+            21,
+            19
+          ],
+          "rdma1_out": [
+            97,
+            10,
+            10
+          ],
+          "rdma1_in": [
+            97,
+            10,
+            10
+          ],
+          "dsc0_mux": [
+            97,
+            19,
+            19
+          ],
+          "dsc_in1": [
+            97,
+            14,
+            14
+          ],
+          "dsi0_mux_out": [
+            98,
+            5,
+            5
+          ],
+          "dsi0_in": [
+            98,
+            11,
+            11
+          ]
+        }
+      },
+      {
+        "up_s": 71.92,
+        "dsc_irq": 9,
+        "counts": {
+          "aal0_out": [
+            96,
+            11,
+            11
+          ],
+          "aal1_out": [
+            96,
+            17,
+            17
+          ],
+          "ccorr0_in": [
+            96,
+            9,
+            9
+          ],
+          "ccorr1_in": [
+            96,
+            14,
+            14
+          ],
+          "dither0_out": [
+            96,
+            12,
+            12
+          ],
+          "pq0_in": [
+            96,
+            12,
+            12
+          ],
+          "dither1_out": [
+            96,
+            21,
+            21
+          ],
+          "pq1_in": [
+            96,
+            21,
+            21
+          ],
+          "dsc_out": [
+            98,
+            10,
+            10
+          ],
+          "dsi0_mux_in": [
+            98,
+            10,
+            10
+          ],
+          "dsc_in0": [
+            96,
+            12,
+            12
+          ],
+          "gamma0_out": [
+            96,
+            12,
+            12
+          ],
+          "gamma1_out": [
+            96,
+            12,
+            12
+          ],
+          "merge0_out": [
+            0,
+            0,
+            0
+          ],
+          "mask0_out": [
+            96,
+            15,
+            15
+          ],
+          "mask1_out": [
+            96,
+            15,
+            15
+          ],
+          "merge0_left": [
+            0,
+            0,
+            0
+          ],
+          "pq0_to_mux": [
+            96,
+            16,
+            16
+          ],
+          "merge0_right": [
+            0,
+            0,
+            0
+          ],
+          "pq1_to_mux": [
+            96,
+            16,
+            16
+          ],
+          "rdma0_out": [
+            96,
+            21,
+            21
+          ],
+          "rdma0_in": [
+            95,
+            13,
+            12
+          ],
+          "rdma1_out": [
+            96,
+            17,
+            17
+          ],
+          "rdma1_in": [
+            96,
+            13,
+            13
+          ],
+          "dsc0_mux": [
+            96,
+            10,
+            10
+          ],
+          "dsc_in1": [
+            96,
+            17,
+            17
+          ],
+          "dsi0_mux_out": [
+            98,
+            10,
+            10
+          ],
+          "dsi0_in": [
+            98,
+            10,
+            10
+          ]
+        }
+      },
+      {
+        "up_s": 73.11,
+        "dsc_irq": 9,
+        "counts": {
+          "aal0_out": [
+            97,
+            17,
+            17
+          ],
+          "aal1_out": [
+            97,
+            15,
+            15
+          ],
+          "ccorr0_in": [
+            97,
+            16,
+            16
+          ],
+          "ccorr1_in": [
+            97,
+            14,
+            14
+          ],
+          "dither0_out": [
+            97,
+            15,
+            15
+          ],
+          "pq0_in": [
+            97,
+            15,
+            15
+          ],
+          "dither1_out": [
+            97,
+            19,
+            19
+          ],
+          "pq1_in": [
+            97,
+            19,
+            19
+          ],
+          "dsc_out": [
+            98,
+            7,
+            7
+          ],
+          "dsi0_mux_in": [
+            98,
+            7,
+            7
+          ],
+          "dsc_in0": [
+            97,
+            15,
+            15
+          ],
+          "gamma0_out": [
+            97,
+            16,
+            16
+          ],
+          "gamma1_out": [
+            97,
+            17,
+            17
+          ],
+          "merge0_out": [
+            0,
+            0,
+            0
+          ],
+          "mask0_out": [
+            97,
+            21,
+            21
+          ],
+          "mask1_out": [
+            97,
+            13,
+            13
+          ],
+          "merge0_left": [
+            0,
+            0,
+            0
+          ],
+          "pq0_to_mux": [
+            97,
+            20,
+            20
+          ],
+          "merge0_right": [
+            0,
+            0,
+            0
+          ],
+          "pq1_to_mux": [
+            97,
+            13,
+            13
+          ],
+          "rdma0_out": [
+            97,
+            17,
+            17
+          ],
+          "rdma0_in": [
+            97,
+            14,
+            14
+          ],
+          "rdma1_out": [
+            97,
+            18,
+            18
+          ],
+          "rdma1_in": [
+            97,
+            17,
+            17
+          ],
+          "dsc0_mux": [
+            97,
+            16,
+            16
+          ],
+          "dsc_in1": [
+            97,
+            17,
+            17
+          ],
+          "dsi0_mux_out": [
+            98,
+            11,
+            11
+          ],
+          "dsi0_in": [
+            98,
+            6,
+            6
+          ]
+        }
+      },
+      {
+        "up_s": 74.35,
+        "dsc_irq": 9,
+        "counts": {
+          "aal0_out": [
+            96,
+            17,
+            17
+          ],
+          "aal1_out": [
+            96,
+            17,
+            17
+          ],
+          "ccorr0_in": [
+            96,
+            17,
+            17
+          ],
+          "ccorr1_in": [
+            96,
+            18,
+            18
+          ],
+          "dither0_out": [
+            96,
+            14,
+            14
+          ],
+          "pq0_in": [
+            96,
+            14,
+            14
+          ],
+          "dither1_out": [
+            95,
+            18,
+            17
+          ],
+          "pq1_in": [
+            95,
+            18,
+            17
+          ],
+          "dsc_out": [
+            97,
+            10,
+            10
+          ],
+          "dsi0_mux_in": [
+            97,
+            10,
+            10
+          ],
+          "dsc_in0": [
+            96,
+            14,
+            14
+          ],
+          "gamma0_out": [
+            96,
+            16,
+            16
+          ],
+          "gamma1_out": [
+            96,
+            17,
+            17
+          ],
+          "merge0_out": [
+            0,
+            0,
+            0
+          ],
+          "mask0_out": [
+            96,
+            18,
+            18
+          ],
+          "mask1_out": [
+            96,
+            12,
+            12
+          ],
+          "merge0_left": [
+            0,
+            0,
+            0
+          ],
+          "pq0_to_mux": [
+            96,
+            16,
+            16
+          ],
+          "merge0_right": [
+            0,
+            0,
+            0
+          ],
+          "pq1_to_mux": [
+            96,
+            11,
+            11
+          ],
+          "rdma0_out": [
+            96,
+            15,
+            15
+          ],
+          "rdma0_in": [
+            95,
+            18,
+            17
+          ],
+          "rdma1_out": [
+            96,
+            8,
+            8
+          ],
+          "rdma1_in": [
+            96,
+            10,
+            10
+          ],
+          "dsc0_mux": [
+            96,
+            20,
+            20
+          ],
+          "dsc_in1": [
+            96,
+            10,
+            10
+          ],
+          "dsi0_mux_out": [
+            97,
+            12,
+            12
+          ],
+          "dsi0_in": [
+            97,
+            10,
+            10
+          ]
+        }
+      },
+      {
+        "up_s": 75.61,
+        "dsc_irq": 9,
+        "counts": {
+          "aal0_out": [
+            96,
+            12,
+            12
+          ],
+          "aal1_out": [
+            96,
+            13,
+            13
+          ],
+          "ccorr0_in": [
+            96,
+            13,
+            13
+          ],
+          "ccorr1_in": [
+            96,
+            14,
+            14
+          ],
+          "dither0_out": [
+            96,
+            11,
+            11
+          ],
+          "pq0_in": [
+            96,
+            11,
+            11
+          ],
+          "dither1_out": [
+            96,
+            11,
+            11
+          ],
+          "pq1_in": [
+            96,
+            11,
+            11
+          ],
+          "dsc_out": [
+            96,
+            15,
+            15
+          ],
+          "dsi0_mux_in": [
+            96,
+            15,
+            15
+          ],
+          "dsc_in0": [
+            96,
+            11,
+            11
+          ],
+          "gamma0_out": [
+            96,
+            10,
+            10
+          ],
+          "gamma1_out": [
+            96,
+            14,
+            14
+          ],
+          "merge0_out": [
+            0,
+            0,
+            0
+          ],
+          "mask0_out": [
+            96,
+            15,
+            15
+          ],
+          "mask1_out": [
+            96,
+            10,
+            10
+          ],
+          "merge0_left": [
+            0,
+            0,
+            0
+          ],
+          "pq0_to_mux": [
+            96,
+            15,
+            15
+          ],
+          "merge0_right": [
+            0,
+            0,
+            0
+          ],
+          "pq1_to_mux": [
+            96,
+            11,
+            11
+          ],
+          "rdma0_out": [
+            96,
+            17,
+            17
+          ],
+          "rdma0_in": [
+            96,
+            10,
+            10
+          ],
+          "rdma1_out": [
+            96,
+            14,
+            14
+          ],
+          "rdma1_in": [
+            96,
+            11,
+            11
+          ],
+          "dsc0_mux": [
+            96,
+            15,
+            15
+          ],
+          "dsc_in1": [
+            96,
+            17,
+            17
+          ],
+          "dsi0_mux_out": [
+            96,
+            11,
+            11
+          ],
+          "dsi0_in": [
+            96,
+            12,
+            12
+          ]
+        }
+      },
+      {
+        "up_s": 76.85,
+        "dsc_irq": 9,
+        "counts": {
+          "aal0_out": [
+            96,
+            12,
+            12
+          ],
+          "aal1_out": [
+            96,
+            15,
+            15
+          ],
+          "ccorr0_in": [
+            96,
+            11,
+            11
+          ],
+          "ccorr1_in": [
+            96,
+            15,
+            15
+          ],
+          "dither0_out": [
+            96,
+            10,
+            10
+          ],
+          "pq0_in": [
+            96,
+            10,
+            10
+          ],
+          "dither1_out": [
+            96,
+            13,
+            13
+          ],
+          "pq1_in": [
+            96,
+            13,
+            13
+          ],
+          "dsc_out": [
+            98,
+            10,
+            10
+          ],
+          "dsi0_mux_in": [
+            98,
+            10,
+            10
+          ],
+          "dsc_in0": [
+            96,
+            10,
+            10
+          ],
+          "gamma0_out": [
+            96,
+            12,
+            12
+          ],
+          "gamma1_out": [
+            96,
+            15,
+            15
+          ],
+          "merge0_out": [
+            0,
+            0,
+            0
+          ],
+          "mask0_out": [
+            96,
+            9,
+            9
+          ],
+          "mask1_out": [
+            95,
+            17,
+            16
+          ],
+          "merge0_left": [
+            0,
+            0,
+            0
+          ],
+          "pq0_to_mux": [
+            96,
+            8,
+            8
+          ],
+          "merge0_right": [
+            0,
+            0,
+            0
+          ],
+          "pq1_to_mux": [
+            95,
+            14,
+            13
+          ],
+          "rdma0_out": [
+            96,
+            13,
+            13
+          ],
+          "rdma0_in": [
+            95,
+            14,
+            13
+          ],
+          "rdma1_out": [
+            96,
+            15,
+            15
+          ],
+          "rdma1_in": [
+            96,
+            14,
+            14
+          ],
+          "dsc0_mux": [
+            96,
+            15,
+            15
+          ],
+          "dsc_in1": [
+            96,
+            11,
+            11
+          ],
+          "dsi0_mux_out": [
+            98,
+            12,
+            12
+          ],
+          "dsi0_in": [
+            98,
+            10,
+            10
+          ]
+        }
+      },
+      {
+        "up_s": 78.09,
+        "dsc_irq": 9,
+        "counts": {
+          "aal0_out": [
+            97,
+            16,
+            16
+          ],
+          "aal1_out": [
+            97,
+            20,
+            20
+          ],
+          "ccorr0_in": [
+            97,
+            15,
+            15
+          ],
+          "ccorr1_in": [
+            97,
+            19,
+            19
+          ],
+          "dither0_out": [
+            97,
+            17,
+            17
+          ],
+          "pq0_in": [
+            97,
+            17,
+            17
+          ],
+          "dither1_out": [
+            97,
+            19,
+            19
+          ],
+          "pq1_in": [
+            97,
+            19,
+            19
+          ],
+          "dsc_out": [
+            99,
+            6,
+            6
+          ],
+          "dsi0_mux_in": [
+            99,
+            6,
+            6
+          ],
+          "dsc_in0": [
+            97,
+            17,
+            17
+          ],
+          "gamma0_out": [
+            97,
+            14,
+            14
+          ],
+          "gamma1_out": [
+            97,
+            13,
+            13
+          ],
+          "merge0_out": [
+            0,
+            0,
+            0
+          ],
+          "mask0_out": [
+            96,
+            23,
+            22
+          ],
+          "mask1_out": [
+            97,
+            17,
+            17
+          ],
+          "merge0_left": [
+            0,
+            0,
+            0
+          ],
+          "pq0_to_mux": [
+            96,
+            23,
+            22
+          ],
+          "merge0_right": [
+            0,
+            0,
+            0
+          ],
+          "pq1_to_mux": [
+            97,
+            16,
+            16
+          ],
+          "rdma0_out": [
+            97,
+            26,
+            26
+          ],
+          "rdma0_in": [
+            94,
+            19,
+            16
+          ],
+          "rdma1_out": [
+            97,
+            23,
+            23
+          ],
+          "rdma1_in": [
+            97,
+            18,
+            18
+          ],
+          "dsc0_mux": [
+            96,
+            15,
+            14
+          ],
+          "dsc_in1": [
+            97,
+            16,
+            16
+          ],
+          "dsi0_mux_out": [
+            99,
+            16,
+            16
+          ],
+          "dsi0_in": [
+            99,
+            8,
+            8
+          ]
+        }
+      },
+      {
+        "up_s": 79.31,
+        "dsc_irq": 9,
+        "counts": {
+          "aal0_out": [
+            96,
+            15,
+            15
+          ],
+          "aal1_out": [
+            96,
+            6,
+            6
+          ],
+          "ccorr0_in": [
+            96,
+            14,
+            14
+          ],
+          "ccorr1_in": [
+            96,
+            7,
+            7
+          ],
+          "dither0_out": [
+            96,
+            14,
+            14
+          ],
+          "pq0_in": [
+            96,
+            14,
+            14
+          ],
+          "dither1_out": [
+            96,
+            10,
+            10
+          ],
+          "pq1_in": [
+            96,
+            10,
+            10
+          ],
+          "dsc_out": [
+            98,
+            4,
+            4
+          ],
+          "dsi0_mux_in": [
+            98,
+            4,
+            4
+          ],
+          "dsc_in0": [
+            96,
+            14,
+            14
+          ],
+          "gamma0_out": [
+            96,
+            15,
+            15
+          ],
+          "gamma1_out": [
+            96,
+            10,
+            10
+          ],
+          "merge0_out": [
+            0,
+            0,
+            0
+          ],
+          "mask0_out": [
+            96,
+            12,
+            12
+          ],
+          "mask1_out": [
+            96,
+            13,
+            13
+          ],
+          "merge0_left": [
+            0,
+            0,
+            0
+          ],
+          "pq0_to_mux": [
+            96,
+            12,
+            12
+          ],
+          "merge0_right": [
+            0,
+            0,
+            0
+          ],
+          "pq1_to_mux": [
+            96,
+            11,
+            11
+          ],
+          "rdma0_out": [
+            96,
+            10,
+            10
+          ],
+          "rdma0_in": [
+            95,
+            15,
+            14
+          ],
+          "rdma1_out": [
+            96,
+            17,
+            17
+          ],
+          "rdma1_in": [
+            96,
+            16,
+            16
+          ],
+          "dsc0_mux": [
+            96,
+            10,
+            10
+          ],
+          "dsc_in1": [
+            96,
+            19,
+            19
+          ],
+          "dsi0_mux_out": [
+            98,
+            10,
+            10
+          ],
+          "dsi0_in": [
+            98,
+            10,
+            10
+          ]
+        }
+      },
+      {
+        "up_s": 80.53,
+        "dsc_irq": 9,
+        "counts": {
+          "aal0_out": [
+            96,
+            10,
+            10
+          ],
+          "aal1_out": [
+            96,
+            15,
+            15
+          ],
+          "ccorr0_in": [
+            96,
+            12,
+            12
+          ],
+          "ccorr1_in": [
+            96,
+            18,
+            18
+          ],
+          "dither0_out": [
+            96,
+            9,
+            9
+          ],
+          "pq0_in": [
+            96,
+            9,
+            9
+          ],
+          "dither1_out": [
+            96,
+            16,
+            16
+          ],
+          "pq1_in": [
+            96,
+            16,
+            16
+          ],
+          "dsc_out": [
+            97,
+            6,
+            6
+          ],
+          "dsi0_mux_in": [
+            97,
+            6,
+            6
+          ],
+          "dsc_in0": [
+            96,
+            9,
+            9
+          ],
+          "gamma0_out": [
+            96,
+            9,
+            9
+          ],
+          "gamma1_out": [
+            96,
+            22,
+            22
+          ],
+          "merge0_out": [
+            0,
+            0,
+            0
+          ],
+          "mask0_out": [
+            96,
+            19,
+            19
+          ],
+          "mask1_out": [
+            96,
+            23,
+            23
+          ],
+          "merge0_left": [
+            0,
+            0,
+            0
+          ],
+          "pq0_to_mux": [
+            96,
+            19,
+            19
+          ],
+          "merge0_right": [
+            0,
+            0,
+            0
+          ],
+          "pq1_to_mux": [
+            96,
+            23,
+            23
+          ],
+          "rdma0_out": [
+            96,
+            17,
+            17
+          ],
+          "rdma0_in": [
+            95,
+            22,
+            21
+          ],
+          "rdma1_out": [
+            96,
+            20,
+            20
+          ],
+          "rdma1_in": [
+            96,
+            19,
+            19
+          ],
+          "dsc0_mux": [
+            96,
+            20,
+            20
+          ],
+          "dsc_in1": [
+            96,
+            15,
+            15
+          ],
+          "dsi0_mux_out": [
+            97,
+            14,
+            14
+          ],
+          "dsi0_in": [
+            97,
+            5,
+            5
+          ]
+        }
+      },
+      {
+        "up_s": 81.79,
+        "dsc_irq": 9,
+        "counts": {
+          "aal0_out": [
+            97,
+            20,
+            20
+          ],
+          "aal1_out": [
+            97,
+            11,
+            11
+          ],
+          "ccorr0_in": [
+            97,
+            20,
+            20
+          ],
+          "ccorr1_in": [
+            96,
+            13,
+            12
+          ],
+          "dither0_out": [
+            97,
+            16,
+            16
+          ],
+          "pq0_in": [
+            97,
+            16,
+            16
+          ],
+          "dither1_out": [
+            96,
+            11,
+            10
+          ],
+          "pq1_in": [
+            96,
+            11,
+            10
+          ],
+          "dsc_out": [
+            98,
+            15,
+            15
+          ],
+          "dsi0_mux_in": [
+            98,
+            15,
+            15
+          ],
+          "dsc_in0": [
+            97,
+            16,
+            16
+          ],
+          "gamma0_out": [
+            97,
+            20,
+            20
+          ],
+          "gamma1_out": [
+            97,
+            12,
+            12
+          ],
+          "merge0_out": [
+            0,
+            0,
+            0
+          ],
+          "mask0_out": [
+            97,
+            15,
+            15
+          ],
+          "mask1_out": [
+            97,
+            15,
+            15
+          ],
+          "merge0_left": [
+            0,
+            0,
+            0
+          ],
+          "pq0_to_mux": [
+            97,
+            16,
+            16
+          ],
+          "merge0_right": [
+            0,
+            0,
+            0
+          ],
+          "pq1_to_mux": [
+            97,
+            14,
+            14
+          ],
+          "rdma0_out": [
+            97,
+            17,
+            17
+          ],
+          "rdma0_in": [
+            96,
+            20,
+            19
+          ],
+          "rdma1_out": [
+            97,
+            14,
+            14
+          ],
+          "rdma1_in": [
+            97,
+            18,
+            18
+          ],
+          "dsc0_mux": [
+            97,
+            19,
+            19
+          ],
+          "dsc_in1": [
+            97,
+            12,
+            12
+          ],
+          "dsi0_mux_out": [
+            98,
+            10,
+            10
+          ],
+          "dsi0_in": [
+            98,
+            7,
+            7
+          ]
+        }
+      }
+    ]
+  },
+  "postmask_windows": 52,
+  "postmask_initial": {
+    "applied": false,
+    "pipes": [
+      {
+        "initial": 326,
+        "enabled": true,
+        "config": 326,
+        "relay": false,
+        "dram_mode": true,
+        "width": 540,
+        "height": 2400,
+        "irq": 7,
+        "pattern_length": 2099,
+        "in_lk_fb": false
+      },
+      {
+        "initial": 326,
+        "enabled": true,
+        "config": 326,
+        "relay": false,
+        "dram_mode": true,
+        "width": 540,
+        "height": 2400,
+        "irq": 7,
+        "pattern_length": 3388,
+        "in_lk_fb": false
+      }
+    ]
+  },
+  "postmask_final": {
+    "applied": false,
+    "pipes": [
+      {
+        "initial": 326,
+        "enabled": true,
+        "config": 326,
+        "relay": false,
+        "dram_mode": true,
+        "width": 540,
+        "height": 2400,
+        "irq": 1031,
+        "pattern_length": 2099,
+        "in_lk_fb": false
+      },
+      {
+        "initial": 326,
+        "enabled": true,
+        "config": 326,
+        "relay": false,
+        "dram_mode": true,
+        "width": 540,
+        "height": 2400,
+        "irq": 1031,
+        "pattern_length": 3388,
+        "in_lk_fb": false
+      }
+    ]
+  },
+  "postmask_irq_values": [
+    7,
+    1031
+  ],
+  "postmask_relay_verified": false,
+  "boot_bus_trace": [
+    {
+      "uptime_s": 19.97,
+      "initial": false,
+      "mode": 1,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 6,
+          "smi_request": 0,
+          "valid": 94,
+          "ready": 9,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 9,
+          "smi_request": 0,
+          "valid": 96,
+          "ready": 16,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": false,
+      "dsi_input_unfinished": false,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 21.26,
+      "initial": false,
+      "mode": 1,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 6,
+          "smi_request": 0,
+          "valid": 95,
+          "ready": 14,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 9,
+          "smi_request": 2,
+          "valid": 97,
+          "ready": 10,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": false,
+      "dsi_input_unfinished": false,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 22.5,
+      "initial": false,
+      "mode": 1,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 14,
+          "smi_request": 1,
+          "valid": 96,
+          "ready": 20,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 12,
+          "smi_request": 1,
+          "valid": 96,
+          "ready": 19,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": false,
+      "dsi_input_unfinished": false,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 23.95,
+      "initial": false,
+      "mode": 1,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 9,
+          "smi_request": 1,
+          "valid": 97,
+          "ready": 16,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 9,
+          "smi_request": 0,
+          "valid": 97,
+          "ready": 18,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": false,
+      "dsi_input_unfinished": false,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 25.34,
+      "initial": false,
+      "mode": 1,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 10,
+          "smi_request": 2,
+          "valid": 96,
+          "ready": 16,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 6,
+          "smi_request": 0,
+          "valid": 96,
+          "ready": 9,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": false,
+      "dsi_input_unfinished": false,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 26.62,
+      "initial": false,
+      "mode": 1,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 6,
+          "smi_request": 0,
+          "valid": 96,
+          "ready": 11,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 10,
+          "smi_request": 0,
+          "valid": 96,
+          "ready": 12,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": false,
+      "dsi_input_unfinished": false,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 27.84,
+      "initial": false,
+      "mode": 1,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 11,
+          "smi_request": 0,
+          "valid": 96,
+          "ready": 12,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 16,
+          "smi_request": 1,
+          "valid": 97,
+          "ready": 13,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": false,
+      "dsi_input_unfinished": false,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 29.05,
+      "initial": false,
+      "mode": 1,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 9,
+          "smi_request": 2,
+          "valid": 96,
+          "ready": 9,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 8,
+          "smi_request": 1,
+          "valid": 96,
+          "ready": 10,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": false,
+      "dsi_input_unfinished": false,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 30.77,
+      "initial": false,
+      "mode": 1,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 6,
+          "smi_request": 0,
+          "valid": 95,
+          "ready": 13,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 4,
+          "smi_request": 0,
+          "valid": 96,
+          "ready": 10,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": false,
+      "dsi_input_unfinished": false,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 32.06,
+      "initial": false,
+      "mode": 1,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 9,
+          "smi_request": 0,
+          "valid": 96,
+          "ready": 11,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 11,
+          "smi_request": 0,
+          "valid": 97,
+          "ready": 15,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": false,
+      "dsi_input_unfinished": false,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 33.26,
+      "initial": false,
+      "mode": 1,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 10,
+          "smi_request": 0,
+          "valid": 95,
+          "ready": 20,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 12,
+          "smi_request": 1,
+          "valid": 96,
+          "ready": 16,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": false,
+      "dsi_input_unfinished": false,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 34.45,
+      "initial": false,
+      "mode": 1,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 9,
+          "smi_request": 0,
+          "valid": 97,
+          "ready": 16,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 12,
+          "smi_request": 0,
+          "valid": 97,
+          "ready": 19,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": false,
+      "dsi_input_unfinished": false,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 35.72,
+      "initial": false,
+      "mode": 1,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 7,
+          "smi_request": 0,
+          "valid": 97,
+          "ready": 17,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 9,
+          "smi_request": 0,
+          "valid": 97,
+          "ready": 17,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": false,
+      "dsi_input_unfinished": false,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 36.96,
+      "initial": false,
+      "mode": 1,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 10,
+          "smi_request": 1,
+          "valid": 96,
+          "ready": 11,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 14,
+          "smi_request": 0,
+          "valid": 96,
+          "ready": 20,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": false,
+      "dsi_input_unfinished": false,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 38.19,
+      "initial": false,
+      "mode": 1,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 8,
+          "smi_request": 0,
+          "valid": 95,
+          "ready": 11,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 6,
+          "smi_request": 0,
+          "valid": 96,
+          "ready": 16,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": false,
+      "dsi_input_unfinished": false,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 39.42,
+      "initial": false,
+      "mode": 1,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 7,
+          "smi_request": 0,
+          "valid": 95,
+          "ready": 12,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 10,
+          "smi_request": 0,
+          "valid": 97,
+          "ready": 18,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": false,
+      "dsi_input_unfinished": false,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 40.66,
+      "initial": false,
+      "mode": 1,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 10,
+          "smi_request": 0,
+          "valid": 94,
+          "ready": 15,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 13,
+          "smi_request": 0,
+          "valid": 96,
+          "ready": 13,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": false,
+      "dsi_input_unfinished": false,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 41.87,
+      "initial": false,
+      "mode": 1,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 9,
+          "smi_request": 0,
+          "valid": 97,
+          "ready": 20,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 9,
+          "smi_request": 1,
+          "valid": 97,
+          "ready": 14,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": false,
+      "dsi_input_unfinished": false,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 43.09,
+      "initial": false,
+      "mode": 1,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 11,
+          "smi_request": 1,
+          "valid": 96,
+          "ready": 9,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 11,
+          "smi_request": 0,
+          "valid": 96,
+          "ready": 11,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": false,
+      "dsi_input_unfinished": false,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 44.32,
+      "initial": false,
+      "mode": 1,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 10,
+          "smi_request": 1,
+          "valid": 97,
+          "ready": 18,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 5,
+          "smi_request": 0,
+          "valid": 97,
+          "ready": 9,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": false,
+      "dsi_input_unfinished": false,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 45.58,
+      "initial": false,
+      "mode": 1,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 9,
+          "smi_request": 0,
+          "valid": 95,
+          "ready": 8,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 12,
+          "smi_request": 0,
+          "valid": 96,
+          "ready": 22,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": false,
+      "dsi_input_unfinished": false,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 47.51,
+      "initial": false,
+      "mode": 1,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 14,
+          "smi_request": 1,
+          "valid": 95,
+          "ready": 19,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 6,
+          "smi_request": 0,
+          "valid": 95,
+          "ready": 19,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": false,
+      "dsi_input_unfinished": false,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 49.34,
+      "initial": false,
+      "mode": 1,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 8,
+          "smi_request": 0,
+          "valid": 95,
+          "ready": 17,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 10,
+          "smi_request": 0,
+          "valid": 96,
+          "ready": 16,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": true,
+      "dsi_input_unfinished": true,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 51.22,
+      "initial": false,
+      "mode": 1,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 6,
+          "smi_request": 0,
+          "valid": 95,
+          "ready": 14,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 9,
+          "smi_request": 1,
+          "valid": 96,
+          "ready": 15,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": true,
+      "dsi_input_unfinished": true,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 53.14,
+      "initial": false,
+      "mode": 1,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 8,
+          "smi_request": 1,
+          "valid": 94,
+          "ready": 12,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 10,
+          "smi_request": 1,
+          "valid": 96,
+          "ready": 15,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": true,
+      "dsi_input_unfinished": true,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 55.13,
+      "initial": false,
+      "mode": 1,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 11,
+          "smi_request": 1,
+          "valid": 94,
+          "ready": 15,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 13,
+          "smi_request": 2,
+          "valid": 95,
+          "ready": 17,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": true,
+      "dsi_input_unfinished": true,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 56.81,
+      "initial": false,
+      "mode": 1,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 13,
+          "smi_request": 2,
+          "valid": 95,
+          "ready": 13,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 9,
+          "smi_request": 0,
+          "valid": 96,
+          "ready": 10,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": true,
+      "dsi_input_unfinished": true,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 58.25,
+      "initial": false,
+      "mode": 1,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 6,
+          "smi_request": 0,
+          "valid": 96,
+          "ready": 14,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 8,
+          "smi_request": 0,
+          "valid": 98,
+          "ready": 14,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": true,
+      "dsi_input_unfinished": true,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 59.48,
+      "initial": false,
+      "mode": 1,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 11,
+          "smi_request": 1,
+          "valid": 95,
+          "ready": 16,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 8,
+          "smi_request": 0,
+          "valid": 96,
+          "ready": 12,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": true,
+      "dsi_input_unfinished": true,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 60.73,
+      "initial": false,
+      "mode": 1,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 14,
+          "smi_request": 0,
+          "valid": 97,
+          "ready": 17,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 13,
+          "smi_request": 1,
+          "valid": 99,
+          "ready": 16,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": true,
+      "dsi_input_unfinished": true,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 61.96,
+      "initial": false,
+      "mode": 1,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 12,
+          "smi_request": 0,
+          "valid": 96,
+          "ready": 17,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 4,
+          "smi_request": 0,
+          "valid": 96,
+          "ready": 7,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": true,
+      "dsi_input_unfinished": true,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 63.28,
+      "initial": false,
+      "mode": 1,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 4,
+          "smi_request": 0,
+          "valid": 96,
+          "ready": 9,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 13,
+          "smi_request": 1,
+          "valid": 96,
+          "ready": 10,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": true,
+      "dsi_input_unfinished": true,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 64.47,
+      "initial": false,
+      "mode": 1,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 5,
+          "smi_request": 0,
+          "valid": 96,
+          "ready": 14,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 12,
+          "smi_request": 0,
+          "valid": 97,
+          "ready": 15,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": true,
+      "dsi_input_unfinished": true,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 65.69,
+      "initial": false,
+      "mode": 1,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 17,
+          "smi_request": 1,
+          "valid": 96,
+          "ready": 19,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 10,
+          "smi_request": 0,
+          "valid": 98,
+          "ready": 16,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": true,
+      "dsi_input_unfinished": true,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 66.88,
+      "initial": false,
+      "mode": 1,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 5,
+          "smi_request": 0,
+          "valid": 95,
+          "ready": 16,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 9,
+          "smi_request": 0,
+          "valid": 96,
+          "ready": 16,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": true,
+      "dsi_input_unfinished": true,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 68.13,
+      "initial": false,
+      "mode": 1,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 11,
+          "smi_request": 0,
+          "valid": 95,
+          "ready": 9,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 6,
+          "smi_request": 0,
+          "valid": 96,
+          "ready": 10,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": true,
+      "dsi_input_unfinished": true,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 69.38,
+      "initial": false,
+      "mode": 1,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 12,
+          "smi_request": 0,
+          "valid": 94,
+          "ready": 22,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 9,
+          "smi_request": 0,
+          "valid": 96,
+          "ready": 13,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": true,
+      "dsi_input_unfinished": true,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 70.63,
+      "initial": false,
+      "mode": 1,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 9,
+          "smi_request": 3,
+          "valid": 95,
+          "ready": 19,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 10,
+          "smi_request": 1,
+          "valid": 97,
+          "ready": 20,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": true,
+      "dsi_input_unfinished": true,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 71.92,
+      "initial": false,
+      "mode": 1,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 11,
+          "smi_request": 1,
+          "valid": 95,
+          "ready": 14,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 11,
+          "smi_request": 0,
+          "valid": 96,
+          "ready": 14,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": true,
+      "dsi_input_unfinished": true,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 73.11,
+      "initial": false,
+      "mode": 1,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 9,
+          "smi_request": 0,
+          "valid": 97,
+          "ready": 11,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 12,
+          "smi_request": 0,
+          "valid": 97,
+          "ready": 11,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": true,
+      "dsi_input_unfinished": true,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 74.35,
+      "initial": false,
+      "mode": 1,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 11,
+          "smi_request": 1,
+          "valid": 95,
+          "ready": 13,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 14,
+          "smi_request": 0,
+          "valid": 96,
+          "ready": 18,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": true,
+      "dsi_input_unfinished": true,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 75.61,
+      "initial": false,
+      "mode": 1,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 13,
+          "smi_request": 0,
+          "valid": 96,
+          "ready": 19,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 7,
+          "smi_request": 0,
+          "valid": 96,
+          "ready": 15,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": true,
+      "dsi_input_unfinished": true,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 76.85,
+      "initial": false,
+      "mode": 1,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 7,
+          "smi_request": 0,
+          "valid": 95,
+          "ready": 15,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 11,
+          "smi_request": 0,
+          "valid": 96,
+          "ready": 12,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": true,
+      "dsi_input_unfinished": true,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 78.09,
+      "initial": false,
+      "mode": 1,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 13,
+          "smi_request": 0,
+          "valid": 95,
+          "ready": 21,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 10,
+          "smi_request": 0,
+          "valid": 97,
+          "ready": 10,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": true,
+      "dsi_input_unfinished": true,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 79.31,
+      "initial": false,
+      "mode": 1,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 10,
+          "smi_request": 0,
+          "valid": 95,
+          "ready": 11,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 10,
+          "smi_request": 1,
+          "valid": 96,
+          "ready": 16,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": true,
+      "dsi_input_unfinished": true,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 80.53,
+      "initial": false,
+      "mode": 1,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 7,
+          "smi_request": 0,
+          "valid": 95,
+          "ready": 16,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 11,
+          "smi_request": 0,
+          "valid": 96,
+          "ready": 15,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": true,
+      "dsi_input_unfinished": true,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    },
+    {
+      "uptime_s": 81.79,
+      "initial": false,
+      "mode": 1,
+      "ports": [
+        {
+          "pipe": 0,
+          "larb": 1,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 10,
+          "smi_request": 0,
+          "valid": 96,
+          "ready": 14,
+          "state_mask": 34,
+          "ovl_flags": 0
+        },
+        {
+          "pipe": 1,
+          "larb": 0,
+          "weight": 0,
+          "limit": 16191,
+          "smi_busy": 11,
+          "smi_request": 0,
+          "valid": 97,
+          "ready": 18,
+          "state_mask": 34,
+          "ovl_flags": 0
+        }
+      ],
+      "emi_mask": 786432,
+      "sodi_mask": 61440,
+      "dsi_buffer_underrun": true,
+      "dsi_input_unfinished": true,
+      "maximum_lines": [
+        2400,
+        2400
+      ],
+      "sweeping": true
+    }
+  ],
+  "link_comparison": {
+    "sweeping": {
+      "windows": 22,
+      "irq_histogram": {
+        "1": 22
+      },
+      "medians": {
+        "rdma0_in": [
+          96.0,
+          15.5,
+          14.0
+        ],
+        "rdma1_in": [
+          96.0,
+          15.5,
+          15.0
+        ],
+        "rdma0_out": [
+          96.0,
+          14.0,
+          14.0
+        ],
+        "rdma1_out": [
+          96.0,
+          15.5,
+          15.5
+        ],
+        "ccorr0_in": [
+          96.0,
+          14.0,
+          14.0
+        ],
+        "ccorr1_in": [
+          96.5,
+          13.5,
+          13.5
+        ],
+        "aal0_out": [
+          96.0,
+          15.0,
+          15.0
+        ],
+        "aal1_out": [
+          96.5,
+          13.5,
+          13.5
+        ],
+        "gamma0_out": [
+          96.0,
+          14.5,
+          14.5
+        ],
+        "gamma1_out": [
+          96.5,
+          13.0,
+          13.0
+        ],
+        "mask0_out": [
+          96.0,
+          14.0,
+          14.0
+        ],
+        "mask1_out": [
+          96.0,
+          16.5,
+          16.5
+        ],
+        "dither0_out": [
+          96.0,
+          15.0,
+          15.0
+        ],
+        "dither1_out": [
+          96.0,
+          13.5,
+          13.5
+        ],
+        "pq0_in": [
+          96.0,
+          15.0,
+          15.0
+        ],
+        "pq1_in": [
+          96.0,
+          13.5,
+          13.5
+        ],
+        "merge0_left": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "merge0_right": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "merge0_out": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "pq0_to_mux": [
+          96.0,
+          13.0,
+          13.0
+        ],
+        "pq1_to_mux": [
+          96.0,
+          16.0,
+          16.0
+        ],
+        "dsc0_mux": [
+          96.0,
+          13.0,
+          13.0
+        ],
+        "dsc_in0": [
+          96.0,
+          15.0,
+          15.0
+        ],
+        "dsc_in1": [
+          96.0,
+          15.0,
+          15.0
+        ],
+        "dsc_out": [
+          98.0,
+          9.0,
+          9.0
+        ],
+        "dsi0_mux_in": [
+          98.0,
+          9.0,
+          9.0
+        ],
+        "dsi0_mux_out": [
+          98.0,
+          9.0,
+          9.0
+        ],
+        "dsi0_in": [
+          98.0,
+          10.0,
+          10.0
+        ]
+      }
+    },
+    "sweeping_with_latched_error": {
+      "windows": 25,
+      "irq_histogram": {
+        "9": 25
+      },
+      "medians": {
+        "rdma0_in": [
+          95,
+          15,
+          15
+        ],
+        "rdma1_in": [
+          96,
+          14,
+          14
+        ],
+        "rdma0_out": [
+          96,
+          16,
+          16
+        ],
+        "rdma1_out": [
+          96,
+          15,
+          15
+        ],
+        "ccorr0_in": [
+          96,
+          14,
+          14
+        ],
+        "ccorr1_in": [
+          96,
+          14,
+          14
+        ],
+        "aal0_out": [
+          96,
+          13,
+          13
+        ],
+        "aal1_out": [
+          96,
+          15,
+          15
+        ],
+        "gamma0_out": [
+          96,
+          14,
+          14
+        ],
+        "gamma1_out": [
+          96,
+          14,
+          14
+        ],
+        "mask0_out": [
+          96,
+          16,
+          16
+        ],
+        "mask1_out": [
+          96,
+          13,
+          13
+        ],
+        "dither0_out": [
+          96,
+          13,
+          13
+        ],
+        "dither1_out": [
+          96,
+          13,
+          13
+        ],
+        "pq0_in": [
+          96,
+          13,
+          13
+        ],
+        "pq1_in": [
+          96,
+          13,
+          13
+        ],
+        "merge0_left": [
+          0,
+          0,
+          0
+        ],
+        "merge0_right": [
+          0,
+          0,
+          0
+        ],
+        "merge0_out": [
+          0,
+          0,
+          0
+        ],
+        "pq0_to_mux": [
+          96,
+          16,
+          16
+        ],
+        "pq1_to_mux": [
+          96,
+          14,
+          14
+        ],
+        "dsc0_mux": [
+          96,
+          15,
+          15
+        ],
+        "dsc_in0": [
+          96,
+          13,
+          13
+        ],
+        "dsc_in1": [
+          96,
+          14,
+          14
+        ],
+        "dsc_out": [
+          98,
+          10,
+          10
+        ],
+        "dsi0_mux_in": [
+          98,
+          10,
+          10
+        ],
+        "dsi0_mux_out": [
+          98,
+          10,
+          10
+        ],
+        "dsi0_in": [
+          98,
+          9,
+          9
+        ]
+      }
+    }
+  },
+  "bus_sample_count": 52,
+  "bus_mode": 1,
+  "bus_config_consistent": true,
+  "first_downstream_stall_s": null,
+  "downstream_stalls_observed": 0,
+  "sweeps_after_boot": 2,
+  "sweep_checks_after_boot": 2,
+  "boot_camera_stopped_samples": 0,
+  "boot_camera_unset_samples": 0,
+  "rdma_policy_boot_matches": 0,
+  "boot_display_samples": 47,
+  "boot_display_checked": 47,
+  "boot_display_full_range": 47,
+  "boot_display_window_s": [
+    19.97,
+    81.79
+  ],
+  "boot_display_first_bad_s": null,
+  "additional_sleeps": [],
+  "guest_pmu_per_core": true,
+  "supervised_stop_mC": 84000,
+  "battery_stop_dC": 500,
+  "powered_stop_dC": 450,
+  "guard_sample_source": "full",
+  "on_device_guard_samples": 104,
+  "on_device_guard_peak_mC": 71749,
+  "on_device_guard_peak_battery_dC": 402,
+  "discharge_limit_samples": 0,
+  "powered_limit_samples": 104,
+  "maximum_temperature_gap_s": 1.21,
+  "key_irq_delta": [
+    0,
+    0
+  ],
+  "android_power_key_enabled": true,
+  "android_doze_power_button_cycle": false,
+  "deep_sleep_wake_verified": false,
+  "battery": [
+    {
+      "sysfs": {
+        "capacity": 99,
+        "temp": 395,
+        "voltage_now": 4379000,
+        "current_now": -84000,
+        "charge_counter": 3802000,
+        "charge_full": 3841000
+      },
+      "android": {
+        "level": 99,
+        "scale": 100,
+        "voltage": 4379,
+        "temperature": 395
+      },
+      "present": true
+    },
+    {
+      "sysfs": {
+        "capacity": 99,
+        "temp": 396,
+        "voltage_now": 4336000,
+        "current_now": -356000,
+        "charge_counter": 3802000,
+        "charge_full": 3841000
+      },
+      "android": {
+        "level": 99,
+        "scale": 100,
+        "voltage": 4336,
+        "temperature": 396
+      },
+      "present": true
+    },
+    {
+      "sysfs": {
+        "capacity": 99,
+        "temp": 402,
+        "voltage_now": 4397000,
+        "current_now": -7000,
+        "charge_counter": 3802000,
+        "charge_full": 3841000
+      },
+      "android": {
+        "level": 99,
+        "scale": 100,
+        "voltage": 4397,
+        "temperature": 402
+      },
+      "present": true
+    }
+  ],
+  "battery_matches": 3,
+  "battery_label_verified": true,
+  "battery_exact_matches": 3,
+  "battery_temp_dC": [
+    395,
+    402
+  ],
+  "battery_temp_count": 106,
+  "usb_online_count": 106,
+  "usb_offline_count": 0,
+  "usb_powered_android": 3,
+  "power_manager_usb": true,
+  "usb_label_verified": true,
+  "thermal_battery_zone": true,
+  "thermal_battery_readings_c": [
+    39.5,
+    40.2
+  ],
+  "thermal_battery_delta_dC": 0.0,
+  "usb_negotiation_verified": false,
+  "charging_control_verified": false,
+  "touch_registered": false,
+  "touch_android_mapper": true,
+  "touch_10_slots_1080x2400": true,
+  "touch_direct": true,
+  "touch_early_log_available": false,
+  "touch_complete_pair_observed": false,
+  "touch_pair_count": 0,
+  "touch_syn_dropped": 0,
+  "touch_monitor_ms": 85123,
+  "ksu_kernel_35308": true,
+  "droidvm_root_policy": true,
+  "droidspaces_root_policy": true,
+  "interactive_grant_verified": false,
+  "kvm_io_smoke": true,
+  "vsock_both_directions": true,
+  "vsock_pci_ack_warnings": 2
+}

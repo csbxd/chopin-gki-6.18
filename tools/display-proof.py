@@ -250,6 +250,16 @@ if files('scan-*.log'):
             report['links'] = links
         masks = [m for x in series + files('scan-*.log') if (m := read_masks(x))]
         if masks:
+            corner_samples = [match.groups() for x in series + files('scan-*.log')
+                              if (match := re.search(r'^corners owned=([01]) verified=([01])$', x, re.M))]
+            if corner_samples:
+                report['corner_samples'] = len(corner_samples)
+                report['corner_buffers_verified'] = bool(
+                    len(corner_samples) == len(masks) == len(series) + len(files('scan-*.log')) and
+                    all(state == ('1','1') for state in corner_samples) and
+                    all(not m['applied'] and all(p['enabled'] and p['config'] == 0x146 and
+                        p['initial'] == 0x146 and p['pattern_length'] == size
+                        for p,size in zip(m['pipes'],(2099,3388))) for m in masks))
             report['postmask_windows'] = len(masks)
             report['postmask_initial'] = masks[0]
             report['postmask_final'] = masks[-1]

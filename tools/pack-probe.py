@@ -29,6 +29,24 @@ def prop(args, name):
     return args[args.index("--" + name) + 1]
 
 
+def corner_patterns(directory):
+    """Extract only the two pinned K10A byte arrays from a local Xiaomi tree."""
+    data = {}
+    for side, count, header, digest in (
+        ('left', 2099, '7274c5fbe1ced4f3d60600061e7ee107ea90f98d7c59ee6cd0d384c0e2665184',
+         '745c4356e3fcf92b8a8432fd3762411d0e0e7f4392d81136197a6579a8b84860'),
+        ('right', 3388, 'dc1a47eeadd492347c74068b1bc8ed7c13a531ab41bca187b75f736957726b85',
+         'c20961a0de253cac25213a92419e6382e89256d0dca33f783d47d09c2021698f')):
+        content = (directory/f'mtk_data_hw_roundedpattern_k10a_{side[0]}.h').read_bytes()
+        require(hashlib.sha256(content).hexdigest() == header, 'unexpected K10A corner source')
+        array = content.decode().split(f'top_rc_pattern_{side[0]}[] = {{')[1].split('}')[0]
+        value = bytes(int(x, 16) for x in re.findall(r'0x[0-9a-fA-F]+', array))
+        require(len(value) == count and hashlib.sha256(value).hexdigest() == digest,
+                'unexpected K10A corner payload')
+        data['xiaomi,chopin-corner-'+side] = value
+    return data
+
+
 def main():
     os.umask(0o077)
     p = argparse.ArgumentParser()
@@ -59,6 +77,7 @@ def main():
     p.add_argument("--display-bus", choices=bus_modes, help="isolate MT6893 display bus handoff")
     p.add_argument("--links", action="store_true", help="sample MT6885 display path handshakes")
     p.add_argument("--mask-relay", action="store_true", help="bypass unowned DRAM corner masks")
+    p.add_argument("--corner-patterns", type=Path, help="local K10A pattern header directory")
     p.add_argument("--video-once", action="store_true", help="bounded post-stall video restart")
     p.add_argument("--usb-detect", action="store_true", help="monitor the MT6359 external supply input")
     a = p.parse_args()
@@ -77,6 +96,12 @@ def main():
     require(get(live, "/reserved-memory/mblock-15-pstore", "reg", "x") ==
             "0 48090000 0 e0000", "pstore mismatch")
     raw = gzip.decompress(a.kernel.read_bytes())
+    patterns = {}
+    if a.corner_patterns:
+        require(a.links and not a.mask_relay and a.display_bus == "observe" and
+                a.slot == 'a' and not a.video_once and b'xiaomi,chopin-corner-left' in raw and
+                b'corners owned=' in raw, 'need independent corner buffer support')
+        patterns = corner_patterns(a.corner_patterns)
     if a.mask_relay:
         require(a.links and a.display_bus == "observe" and not a.video_once and a.slot == 'a' and
                 b'xiaomi,chopin-mask-relay' in raw and b'mask applied=' in raw,
@@ -231,6 +256,7 @@ def main():
                 bus_file.with_suffix(".dts").write_text(
                     "/dts-v1/; /plugin/; &{/} { xiaomi,chopin-display-bus = <" +
                     str(bus_modes[a.display_bus]) + ">; " +
+                    ''.join(f"{key} = [{value.hex(' ')}]; " for key,value in patterns.items()) +
                     ("xiaomi,chopin-links; " if a.links else "") +
                     ("xiaomi,chopin-mask-relay; " if a.mask_relay else "") +
                     ("xiaomi,chopin-video-once; " if a.video_once else "") + "};\n")
@@ -327,6 +353,12 @@ def main():
         require(("xiaomi,chopin-rdma-qos" in run("fdtget", "-p", merged, "/").split())
                 == a.rdma_qos, "incorrect RDMA profile")
         bus_prop = "xiaomi,chopin-display-bus"
+        names = run("fdtget", "-p", merged, "/").split()
+        require({k for k in names if k.startswith('xiaomi,chopin-corner-')} == set(patterns),
+                "wrong set of corner patterns")
+        for key,value in patterns.items():
+            require(bytes(int(x,16) for x in get(merged, '/', key, 'bx').split()) == value,
+                    "changed corner data in merged device tree")
         require(("xiaomi,chopin-mask-relay" in run("fdtget", "-p", merged, "/").split())
                 == a.mask_relay, "unexpected postmask handoff")
         require(("xiaomi,chopin-links" in run("fdtget", "-p", merged, "/").split()) == a.links,
@@ -335,6 +367,12 @@ def main():
             for tree in live, merged:
                 for j in range(2):
                     node = f'/disp_postmask@14{j}0d000'
+                    if patterns:
+                        port = get(tree, node, "iommus", "u").split()
+                        require(len(port) == 2 and port[1] == str(j*32) and
+                                get(tree, node, "mediatek,larb", "u") ==
+                                get(tree, f"/smi_larb{j}@1411{8+j}000", "phandle", "u"),
+                                'unknown corner memory port')
                     require(get(tree, node, 'reg', 'x') == f'0 14{j}0d000 0 1000' and
                             get(tree, node, 'compatible').split() ==
                             [f'mediatek,disp_postmask{j}', 'mediatek,mt6885-disp-postmask'],
