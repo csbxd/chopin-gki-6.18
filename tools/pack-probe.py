@@ -94,7 +94,7 @@ def main():
                 ("/ufshci@11270000","mediatek,mt8183-ufshci"),
                 ("/ufs_mphy@11fa0000","mediatek,mt8183-ufsphy"),
                 ("/mtu3_0@11200000","mediatek,mtu3")]:
-                require(get(merged,node,"compatible")==compatible, node)
+                require(compatible in get(merged,node,"compatible").split(), node)
                 require(get(merged,node,"status")=="okay", node)
             for dev, phy in [("/ufshci@11270000","/ufs_mphy@11fa0000"),
                              ("/mtu3_0@11200000","/t-phy@11e40000/usb-phy@0")]:
