@@ -428,6 +428,70 @@ static void chopin_try_video(void __iomem **regs, struct chopin_path *p)
 		!!(readl(dsi + 0xc) & BIT(31)));
 }
 
+/* MT6885 MMSYS DL_VALID/READY pairs, ordered from RDMA to DSI.
+ * These are snapshots, not hardware transfer counters. Field values can
+ * change between MMIO reads. Never sample the image or command payload.
+ */
+static const struct {
+	u16 valid, ready;
+	u32 bits;
+} chopin_links[] = {
+	{ 0xe9c, 0xea8, BIT(2) | BIT(4) | BIT(12) | BIT(14) | BIT(15) |
+			BIT(19) | BIT(20) | BIT(23) | BIT(25) | BIT(27) | BIT(30) },
+	{ 0xea0, 0xeac, BIT(13) },
+	{ 0xea4, 0xeb0, BIT(23) | BIT(24) | BIT(25) | BIT(26) | BIT(27) },
+	{ 0xe80, 0xe70, BIT(0) | BIT(3) | BIT(8) | BIT(17) | BIT(22) },
+	{ 0xe84, 0xe74, BIT(28) },
+	{ 0xe88, 0xe78, BIT(13) },
+};
+
+struct chopin_link_stats {
+	u8 valid, ready, both;
+};
+
+static void chopin_sample_links(void __iomem *mm, struct chopin_link_stats *stats)
+{
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(chopin_links); i++) {
+		u32 v = readl(mm + chopin_links[i].valid);
+		u32 r = readl(mm + chopin_links[i].ready);
+		u32 mask = chopin_links[i].bits;
+
+		while (mask) {
+			u32 b = mask & -mask;
+			struct chopin_link_stats *s = &stats[i * 32 + __ffs(b)];
+
+			s->valid += !!(v & b);
+			s->ready += !!(r & b);
+			s->both += !!(v & r & b);
+			mask &= mask - 1;
+		}
+	}
+}
+
+static int chopin_link_report(char *buf, int off, void __iomem **regs,
+			      struct chopin_link_stats *stats)
+{
+	void __iomem *dsc = regs[13], *mutex = regs[14];
+	int i;
+
+	off += sysfs_emit_at(buf, off, "link dsc=%x irq=%x wh=%x/%x slice=%x/%x chunk=%x mode=%x shadow=%x ",
+			     readl(dsc), readl(dsc + 8) & 15, readl(dsc + 0x18),
+			     readl(dsc + 0x1c), readl(dsc + 0x20), readl(dsc + 0x24),
+			     readl(dsc + 0x28), readl(dsc + 0x30), readl(dsc + 0x200));
+	off += sysfs_emit_at(buf, off, "mutex=%x/%x/%x/%x", readl(mutex + 0x20),
+			     readl(mutex + 0x2c), readl(mutex + 0x30), readl(mutex + 0x34));
+	for (i = 0; i < ARRAY_SIZE(chopin_links) * 32; i++) {
+		struct chopin_link_stats *s = &stats[i];
+
+		if (chopin_links[i / 32].bits & BIT(i % 32))
+			off += sysfs_emit_at(buf, off, " %d=%u,%u,%u", i, s->valid,
+					     s->ready, s->both);
+	}
+	return off + sysfs_emit_at(buf, off, "\n");
+}
+
 static ssize_t chopin_measure(char *buf, bool initial)
 {
 	static const phys_addr_t base[] = {
@@ -435,8 +499,11 @@ static ssize_t chopin_measure(char *buf, bool initial)
 		0x14000000, 0x14003000, 0x14100000, 0x14103000,
 		0x14001000, 0x14101000,
 		0x14118000, 0x14119000,
+		0x14124000, 0x14117000,
 	};
 	void __iomem *regs[ARRAY_SIZE(base)] = {};
+	struct chopin_link_stats stats[ARRAY_SIZE(chopin_links) * 32] = {};
+	bool links;
 	struct chopin_path p[2] = {};
 	u32 power = 0, isolated = 1, gates = 0, dsi = 0, mode = 0, height = 0;
 	u32 cg0, cg1, cg2, pins, done = 0, bus = 0;
@@ -445,7 +512,8 @@ static ssize_t chopin_measure(char *buf, bool initial)
 	int i, j;
 
 	of_property_read_u32(of_root, "xiaomi,chopin-display-bus", &bus);
-	for (i = 0; i < ARRAY_SIZE(base) - (bus ? 0 : 2); i++) {
+	links = buf && bus && of_property_read_bool(of_root, "xiaomi,chopin-links");
+	for (i = 0; i < ARRAY_SIZE(base) - (links ? 0 : bus ? 2 : 4); i++) {
 		regs[i] = ioremap(base[i], SZ_4K);
 		if (!regs[i])
 			goto out;
@@ -470,6 +538,7 @@ static ssize_t chopin_measure(char *buf, bool initial)
 	cg0 = readl(regs[3] + 0x100);
 	cg1 = readl(regs[3] + 0x110);
 	cg2 = readl(regs[3] + 0x1a0);
+	links = links && !(cg0 & BIT(19)) && !(cg1 & BIT(12));
 	if (!(cg0 & BIT(30))) {
 		gates |= BIT(2);
 		dsi = !!(readl(regs[4] + 0x10) & BIT(1));
@@ -499,6 +568,8 @@ static ssize_t chopin_measure(char *buf, bool initial)
 		if (!chopin_disp_on(regs[0]) || chopin_disp_isolated(regs[1]) ||
 		    cg0 != readl(regs[3] + 0x100) || cg1 != readl(regs[3] + 0x110))
 			break;
+		if (links)
+			chopin_sample_links(regs[3], stats);
 		for (j = 0; j < 2; j++) {
 			u32 line, in, status;
 
@@ -573,6 +644,10 @@ report:
 			 power, isolated, pins, gates, dsi, mode, height, done,
 			 p[0].enabled, p[0].source, p[0].pitch, p[0].changes, p[0].wraps,
 			 p[1].enabled, p[1].source, p[1].pitch, p[1].changes, p[1].wraps);
+	if (links && done == 100 && gates == 15 && chopin_disp_on(regs[0]) &&
+	    !chopin_disp_isolated(regs[1]) && cg0 == readl(regs[3] + 0x100) &&
+	    cg1 == readl(regs[3] + 0x110))
+		ret = chopin_link_report(buf, ret, regs, stats);
 out:
 	for (i = 0; i < ARRAY_SIZE(base); i++)
 		if (regs[i])
