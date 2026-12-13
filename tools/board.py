@@ -21,8 +21,15 @@ def stage_board(common):
     patches = [source.parents[1] / "patches" / name for name in ("phy-chopin.patch","chopin-udc-name.patch","mitee-static.patch")]
     if os.getenv("VARIANT") == "trial":
         patches.append(source.parents[1] / "patches/tee-progress.patch")
+    bridge = common / "drivers/ufs/core/ufs-mitee-readonly.h"
+    staged = False
     active = False
     try:
+        if os.getenv("VARIANT") == "trial":
+            with bridge.open('xb') as target:
+                staged = True
+                target.write((source.parent / bridge.name).read_bytes())
+            patches.append(source.parents[1] / "patches/ufs-mitee.patch")
         subprocess.run(["git","apply",*patches], cwd=common,check=True)
         active = True
         with config.open('a') as f:
@@ -41,5 +48,7 @@ config COMMON_CLK_CHOPIN
         for f, data in pristine.items():
             f.write_bytes(data)
         driver.unlink()
+        if staged:
+            bridge.unlink()
         if active:
             subprocess.run(["git","apply","-R",*patches],cwd=common,check=True)
