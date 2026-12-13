@@ -14,6 +14,8 @@
 | [QEMU virt](results/02-qemu.json)，root | KVM_RUN 读回 42，管理器附带的 ksud 查询得到 35308。DroidSpaces 启动 Alpine，验证文件读写和计算后停止 | 外层为 QEMU TCG。这个结果不证明真机 EL2、Android su 或硬件可用 |
 | board，[nVHE](results/board-qemu-nvhe.json) 和 [protected](results/board-qemu-protected.json) | 两种模式均通过 KVM 指令、Linux 6.18.67 来宾启动、定时器、fork、PSCI 关机、DroidSpaces 35 项、Alpine 读写及 ksud 查询，内核警告数为零 | QEMU 不包含手机 UFS、USB 和电源硬件 |
 
+**第二轮真机**　[测试结果](results/03-chopin-nvhe.json) 来自同一台 8 GiB 手机。用相同签名的 PixelOS 17 整包完成另一槽的固件配套并验证后，以单次启动方式测试 A 槽。8 个 CPU 都进入 EL2，nVHE 模式工作。KVM API 12、MMIO 写回、Linux 来宾定时器和 PSCI 关机均通过，DroidSpaces 35 项及 Alpine 容器读写、启动、停止通过，ksud 返回 35308。UFS 单队列识别和 USB 资源窗口存在问题。本次未进入 Android 桌面。
+
 JSON 中的布尔值表示有没有观察到相应的成功标记。未执行的探针也会显示 false。哈希来自本次打包使用的 Image。诊断 init 自身为 UID 0，不能据此推断 Android 应用能获得 Root。只有运行中的 Android 授权、su 及应用回归都通过，才算完成迁移。
 
 ## 构建
