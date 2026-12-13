@@ -1,0 +1,105 @@
+{
+  "vm": {
+    "arch": "aarch64",
+    "checks": {
+      "cgroup_limits": {
+        "controllers": [
+          "cpuset",
+          "cpu",
+          "io",
+          "memory",
+          "hugetlb",
+          "pids",
+          "dmem"
+        ],
+        "limits": {}
+      },
+      "durable_file": {
+        "bytes": 4194304,
+        "fsync_rename_mmap": true
+      },
+      "events": true,
+      "fd_passing": true,
+      "fuse_open": true,
+      "ipv6_loopback": true,
+      "private_tun": true,
+      "processes": {
+        "affinity": [
+          0,
+          1
+        ],
+        "fork_wait": 42,
+        "pid1": true,
+        "uid": 0
+      },
+      "pseudo_terminal": true,
+      "timers": true,
+      "tun_open": true,
+      "virtual_disk": {
+        "block": true,
+        "network": true,
+        "vda_bytes": 4294967296,
+        "virtio_ids": [
+          1,
+          2
+        ]
+      },
+      "vm_cgroup_child": {
+        "applicable": true,
+        "child_joined": true,
+        "cleaned": true,
+        "memory": 67108864,
+        "pids": 8
+      }
+    },
+    "python": "3.14.11",
+    "release": "7.3.8-0-virt"
+  },
+  "ds": {
+    "arch": "aarch64",
+    "checks": {
+      "cgroup_limits": {
+        "controllers": [
+          "memory",
+          "pids"
+        ],
+        "limits": {
+          "memory.max": "536870912",
+          "memory.swap.max": "0",
+          "pids.max": "256"
+        }
+      },
+      "durable_file": {
+        "bytes": 4194304,
+        "fsync_rename_mmap": true
+      },
+      "events": true,
+      "fd_passing": true,
+      "fuse_open": true,
+      "ipv6_loopback": true,
+      "private_tun": true,
+      "processes": {
+        "affinity": [
+          0
+        ],
+        "fork_wait": 42,
+        "pid1": true,
+        "uid": 0
+      },
+      "pseudo_terminal": true,
+      "timers": true,
+      "tun_open": true,
+      "virtual_disk": {
+        "block": false,
+        "network": false,
+        "vda_bytes": null,
+        "virtio_ids": []
+      },
+      "vm_cgroup_child": {
+        "applicable": false
+      }
+    },
+    "python": "3.14.11",
+    "release": "6.18.67-android17-6-maybe-dirty-4k"
+  }
+}

@@ -14,6 +14,14 @@ a=record(239,158)
 b=record(158,239)
 assert host['validate'](a)==a
 assert host['validate'](b)==b
+host['check_pair'](b,0)
+host['check_pair'](record(158,159),1)
+for current,other in ((0,record(158,159)),(1,b),(1,a),(0,a),(1,record(158,175))):
+    try:
+        host['check_pair'](other,current)
+    except RuntimeError:
+        continue
+    raise SystemExit('unexpected slot layout accepted')
 armed=host['once'](a)
 assert armed==record(31,158)
 assert [i for i in range(28) if a[i]!=armed[i]]==[12]

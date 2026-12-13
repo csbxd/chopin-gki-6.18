@@ -1,0 +1,33 @@
+{
+  "boot_sequence": [
+    "A",
+    "B",
+    "A"
+  ],
+  "kernel": "6.18.67-android17-6-maybe-dirty-4k",
+  "control": "4.14.357-openela-gbad4c12c5092-dirty",
+  "verified_boot_partitions": 12,
+  "stopped_before_switch": true,
+  "automatic_guest_launch": true,
+  "persisted_bytes_each": 1048576,
+  "content_verified_on_b_and_a": true,
+  "files_removed": true,
+  "window_s": [
+    108.98,
+    520.89
+  ],
+  "unchanged_guest_processes": true,
+  "continuous_samples": 31,
+  "startup_lock_expired": true,
+  "explicit_guest_restart": true,
+  "verified_after_restart_s": 676.64,
+  "network_rounds": 5,
+  "icmp_received": 20,
+  "tcp_verified_bytes": 5242880,
+  "udp_verified_bytes": 24000,
+  "full_scan_samples": 34,
+  "android_processes_continuous": true,
+  "guard_samples": 647,
+  "max_chip_mC": 69468,
+  "max_cell_dC": 391
+}

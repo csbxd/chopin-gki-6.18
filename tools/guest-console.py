@@ -10,6 +10,8 @@ import time
 
 if len(sys.argv) != 2:
     sys.exit("usage: guest-console.py COMMAND")
+if len(sys.argv[1].encode()) > 1800 or '\n' in sys.argv[1] or '\r' in sys.argv[1]:
+    sys.exit('Serial command exceeds one bounded line. Send a checked file in pieces.')
 adb = ['adb', '-s', os.environ['ANDROID_SERIAL']]
 if subprocess.check_output(adb + ['shell', 'getprop', 'ro.product.device'],
                            text=True, timeout=5).strip() != 'chopin':

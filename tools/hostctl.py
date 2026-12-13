@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import shlex
 import struct
+import tempfile
 import subprocess as sp
 import sys
 import time
@@ -69,6 +70,16 @@ def once(pending):
     return validate(bytes(data)+struct.pack('<I',zlib.crc32(data)))
 
 
+def check_pair(record,current):
+    # A's handoff selects B with seven tries. A successful B boot resets
+    # the B retry count to one on this ROM. Neither state has a pending OTA.
+    require(current in (0,1),'invalid current slot')
+    validate(record)
+    expected = bytes([158,0,159 if current else 239,0])
+    require(record[:4] == b'_a\0\0' and record[12:16] == expected,
+            'unexpected successful slot layout')
+
+
 def replace_record(before, new):
     validate(before)
     validate(new)
@@ -115,8 +126,9 @@ def check_installed(archive, backup):
             require(actual==wanted, f'{part}_{side} changed, refusing to switch')
     record=meta()
     current=int(slot=='_b')
-    require(state()==[1,current,2,0,1,1] and record[12:16]==bytes([158,0,239,0]) and
-            meta()==record, 'need B selected, both successful, no merge')
+    check_pair(record,current)
+    require(state()==[1,current,2,0,1,1] and meta()==record,
+            'need B selected, both successful, no merge')
     print('verified',slot,release,'next=_b','both_bootable=1','paired_partitions=12',flush=True)
     return slot,image,control
 
@@ -159,14 +171,24 @@ def verify():
 def start():
     daemon()
     vm,ds=guests()
+    def bridge():
+        return shell("ip -4 -o address show dev br-lab 2>/dev/null |grep -q ' inet ' && pidof bridgedhcp "
+                     ">/dev/null && pidof netbox >/dev/null && echo ready || true")=='ready'
+    # The daemon accepts requests before it finishes restoring the saved bridge.
+    ready=0
+    for _ in range(30):
+        ready=ready+1 if bridge() else 0
+        if ready>=2:
+            break
+        time.sleep(.5)
     if vm=='stopped':
-        shell(f'{VM} up {VM_NAME}',timeout=30)
+        require(ready>=2, 'saved bridge not ready before VM startup')
+        if guests()[0]=='stopped':
+            shell(f'{VM} up {VM_NAME}',timeout=30)
     else:
         require(vm=='running','guest already transitioning')
     for _ in range(32):
-        if (guests()[0]=='running' and
-            shell("ip -4 -o address show dev br-lab |grep -q ' inet ' && pidof bridgedhcp "
-                  ">/dev/null && pidof netbox >/dev/null && echo ready || true")=='ready'):
+        if guests()[0]=='running' and bridge():
             break
         time.sleep(.5)
     else:
@@ -176,11 +198,37 @@ def start():
     for attempt in range(5):
         try:
             verify()
-            return
+            break
         except (RuntimeError,sp.SubprocessError):
             if attempt==4:
                 raise
             time.sleep(2)
+    if shell('getprop ro.boot.slot_suffix')=='_a':
+        prepare_guest_devices()
+
+
+def prepare_guest_devices():
+    """Make the guest features available for this lab run only."""
+    require(shell('cat /sys/firmware/chopin_session').startswith('active=1 stopping=0 '),
+            'VM host is not active')
+    vm_cmd=('set -e; test "$(hostname)" = alpine-vm; test -b /dev/vda; '
+            'modprobe fuse; modprobe tun; '
+            'if ! test -c /dev/fuse || ! test -c /dev/net/tun;then mdev -s;fi; '
+            'test -c /dev/fuse; test -c /dev/net/tun; '
+            'mountpoint -q /sys/fs/cgroup || mount -t cgroup2 -o nodev,nosuid,noexec none /sys/fs/cgroup; '
+            'test -r /sys/fs/cgroup/cgroup.controllers')
+    sp.run([TOOLS/'guest-console.py',vm_cmd],check=True,timeout=18)
+    # Restrict changes to the dedicated DS namespace and its loopback device.
+    ns=shell('readlink /proc/self/ns/net')
+    require(re.fullmatch(r'net:\[\d+\]',ns),'unrecognized Android network namespace')
+    ds_cmd=('set -e; test "$(hostname)" = alpine-ds; '
+            'guest_ns=$(readlink /proc/self/ns/net); test -n "$guest_ns"; '
+            f'test "$guest_ns" != {shlex.quote(ns)}; '
+            'f=/proc/sys/net/ipv6/conf/lo/disable_ipv6; '
+            'if [ "$(cat "$f")" = 1 ]; then echo 0 >"$f"; fi; '
+            'ip -6 -o addr show dev lo |grep -q "::1/128"')
+    sp.run([TOOLS/'container-exec.sh',ds_cmd],check=True,timeout=12)
+    print('VM devices and cgroup2 ready, container IPv6 loopback ready',flush=True)
 
 
 def stop():
@@ -212,7 +260,8 @@ def enter(image,control,capture):
     require(not capture.exists() and capture.parent.is_dir(),'need a fresh log directory')
     admit()
     before=meta()
-    require(state()==[1,1,2,0,1,1] and before[12:16]==bytes([158,0,239,0]),'not on control B')
+    check_pair(before,1)
+    require(state()==[1,1,2,0,1,1],'not on control B')
     shell('sync')
     require(meta()==before,'metadata changed before selection')
     try:
@@ -256,7 +305,11 @@ def main():
         shell('sync')
         adb('reboot')
     elif opt.action=='enter':
-        require(slot=='_b' and opt.capture,'enter requires B and --capture')
+        require(slot=='_b','enter requires B')
+        if not opt.capture:
+            private=opt.archive.resolve().parent
+            opt.capture=Path(tempfile.mkdtemp(prefix='chopin-session-',dir=private))/'boot'
+        print('private session record:',opt.capture.resolve(),flush=True)
         enter(image,control,opt.capture.resolve())
         if opt.with_lab:
             start()

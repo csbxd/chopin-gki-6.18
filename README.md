@@ -2,6 +2,18 @@
 
 面向国行 Redmi Note 10 Pro 5G（M2104K10AC，MT6891Z/CZA，8 GiB）的宿主内核实验。基于 Google [android17-6.18-lts](https://android.googlesource.com/kernel/common/+/3a182c7628ca5d85d08438b5772e0033a5a6b35a/) 6.18.67，KMI generation 6，4 KiB 页。仓库保存固定清单、补丁、驱动、构建及测试程序。原版源码按清单从 Google 获取。
 
+### lab16 真机状态
+
+**已验证从 A 槽 6.18 宿主回到 B 槽 4.14，再用一条命令重新进入 A 并启动原虚拟机和容器。** 这次往返未重刷镜像，两个来宾各自的 1 MiB 测试文件在两次重启后都通过了摘要校验。普通重启仍然回到 B。已安装且有匹配备份的设备可参考[操作与回退说明](chopin/reentry.md)。
+
+| 验证 | 结果 |
+|---|---|
+| [两次重启与再次激活](results/96-reentry.json) | 12 个启动相关分区散列核对通过。再次进入 A 后的 31 次连续采样中，原应用和 Android 框架进程保持不变，跨过启动唤醒锁期限。随后单独冷启两个来宾，原文件与网络再次验证通过。 |
+| [来宾能力](results/96-runtime.json) | 双 vCPU 硬件 KVM、4 GiB virtio 磁盘、virtio 网卡。两边通过文件同步、mmap、进程间通信、定时器、TUN 接口创建及 IPv6 回环。DroidSpaces 的内存上限为 512 MiB，PID 上限为 256。 |
+| 网络 | 本地来宾双向 TCP 和 UDP 共五轮，ICMP 收到 20 个回复。仍未接通外网，未验证 USB 设备直通。 |
+
+此版本复用 lab15 内核。CPU 保持常醒，仍有 Wi-Fi、相机、蓝牙等限制。
+
 ### lab15 真机状态
 
 **已在 6.18 上启动原应用目录中的 DroidVM Alpine-KVM 和 DroidSpaces alpine-ds，并保持运行超过原先的六分钟限制。** [宿主模式](chopin/session.md)经启动检查和激活后没有固定结束时间。当前使用 A 槽，普通重启会回到 B 槽 4.14。该模式保持 CPU 常醒，服务于运行中的虚拟机，不能作为日用待机测试结果。
