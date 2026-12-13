@@ -62,8 +62,8 @@ static int __init chopin_bootfb_init(void)
 }
 arch_initcall(chopin_bootfb_init);
 
-/* Read the LK display engine only after checking MT6893 power and bus
- * isolation. No interrupts, raw addresses, pixel data or register writes.
+/* Inspect the LK display only after checking MT6893 power and bus
+ * isolation. The optional adoption happens at init, never in a sysfs read.
  */
 #include <linux/delay.h>
 #include <linux/io.h>
@@ -100,31 +100,47 @@ struct chopin_path {
 	u32 enabled, source, pitch, changes, wraps, previous;
 };
 
-static void chopin_path_info(void __iomem *ovl, void __iomem *rdma,
-			     unsigned int pipe, struct chopin_path *p)
+static void chopin_layer(void __iomem *ovl, int layers, unsigned int pipe,
+			 struct chopin_path *p)
 {
-	u32 addr = readl(ovl + 0xf40);
+	u32 sources = readl(ovl + 0x2c);
+	int i;
 
-	p->enabled = (readl(ovl + 0xc) & 1) | ((readl(ovl + 0x2c) & 1) << 1) |
-		     ((readl(rdma + 0x10) & 1) << 2);
-	p->pitch = readl(ovl + 0x44) & 0xffff;
-	if (addr == LK_PRIMARY + pipe * 540 * 4)
-		p->source = 1;
-	else if (addr == LK_FB_RESERVE + pipe * 540 * 4)
-		p->source = 2;
-	p->previous = readl(rdma + 0x12c);
+	if (!(readl(ovl + 0xc) & 1))
+		return;
+	p->enabled |= 1;
+	for (i = 0; i < layers; i++) {
+		u32 addr, size, pitch;
+
+		if (!(sources & BIT(i)))
+			continue;
+		p->enabled |= 2;
+		addr = readl(ovl + 0xf40 + i * 0x20);
+		size = readl(ovl + 0x38 + i * 0x20);
+		pitch = readl(ovl + 0x44 + i * 0x20) & 0xffff;
+		if (size != (LK_HEIGHT << 16 | 540) || pitch != LK_PITCH)
+			continue;
+		p->pitch = pitch;
+		if (addr == LK_PRIMARY + pipe * 540 * 4)
+			p->source = 1;
+		else if (!p->source && addr == LK_FB_RESERVE + pipe * 540 * 4)
+			p->source = 2;
+		else if (!p->source && addr == LK_PRIMARY)
+			p->source = 3;
+	}
 }
 
-static ssize_t scanout_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
+static ssize_t chopin_measure(char *buf, bool adopt)
 {
 	static const phys_addr_t base[] = {
 		0x10006000, 0x10001000, 0x10005000, 0x14116000, 0x1400e000,
-		0x14000000, 0x14003000, 0x14100000, 0x14103000,
+		0x14000000, 0x14003000, 0x14100000, 0x14103000,\n		0x14001000, 0x14101000,
 	};
 	void __iomem *regs[ARRAY_SIZE(base)] = {};
 	struct chopin_path p[2] = {};
 	u32 power = 0, isolated = 1, gates = 0, dsi = 0, mode = 0, height = 0;
 	u32 cg0, cg1, cg2, pins, done = 0;
+	u32 start = 0, busy = 0, hs = 0, wc = 0, video = 0, states = 0;
 	ssize_t ret = -ENOMEM;
 	int i, j;
 
@@ -154,6 +170,10 @@ static ssize_t scanout_show(struct kobject *kobj, struct kobj_attribute *attr, c
 		dsi = !!(readl(regs[4] + 0x10) & BIT(1));
 		mode = readl(regs[4] + 0x14) & 3;
 		height = readl(regs[4] + 0x2c) & 0x7fff;
+		start = readl(regs[4]) & 1;
+		busy = !!(readl(regs[4] + 0xc) & BIT(31));
+		hs = readl(regs[4] + 0x104) & 1;
+		wc = readl(regs[4] + 0x1c) & 0x7fff;
 	}
 	if (!(cg2 & BIT(0)))
 		gates |= BIT(3);
@@ -161,7 +181,11 @@ static ssize_t scanout_show(struct kobject *kobj, struct kobj_attribute *attr, c
 		if ((cg0 & BIT(j ? 20 : 2)) || (cg1 & BIT(8 + j)))
 			continue;
 		gates |= BIT(j);
-		chopin_path_info(regs[5 + j * 2], regs[6 + j * 2], j, &p[j]);
+		p[j].enabled = (readl(regs[6 + j * 2] + 0x10) & 1) << 2;
+		p[j].previous = readl(regs[6 + j * 2] + 0x12c);
+		chopin_layer(regs[5 + j * 2], 4, j, &p[j]);
+		if (!(cg0 & BIT(16 + j)))
+			chopin_layer(regs[9 + j], 2, j, &p[j]);
 	}
 	for (i = 0; i < 100 && (gates & 3); i++) {
 		usleep_range(450, 600);
@@ -180,6 +204,12 @@ static ssize_t scanout_show(struct kobject *kobj, struct kobj_attribute *attr, c
 			}
 			p[j].previous = line;
 		}
+		if (gates & BIT(2)) {
+			u32 state = readl(regs[4] + 0x164) & 0xff;
+
+			states |= state;
+			video += state == BIT(5);
+		}
 		done++;
 	}
 report:
@@ -194,12 +224,22 @@ out:
 	return ret;
 }
 
+static ssize_t scanout_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
+{
+	return chopin_measure(buf, false);
+}
+
 static struct kobj_attribute chopin_scan = __ATTR(chopin_scanout, 0400, scanout_show, NULL);
 
 static int __init chopin_scan_init(void)
 {
 	if (!scanout_ready || !of_property_read_bool(of_root, "xiaomi,chopin-scanout-check"))
 		return 0;
+	if (of_property_read_bool(of_root, "xiaomi,chopin-adopt-dsi") &&
+	    !of_property_read_string(of_chosen, "bootargs", &args) &&
+	    strstr(args, "panel_name=dsi_k10a_42_02_0b_dsc_vdo") &&
+	    strstr(args, "mtk_drm.panel_opt=0x53,0x42,"))
+		chopin_measure(NULL, true);
 	return sysfs_create_file(firmware_kobj, &chopin_scan.attr);
 }
 late_initcall(chopin_scan_init);
