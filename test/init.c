@@ -264,6 +264,9 @@ int main(void) {
   report("/sys/devices/system/cpu/online");
   report("/sys/fs/cgroup/cgroup.controllers");
   report("/sys/class/misc/kvm/dev");
+  report("/sys/class/tee/tee0/implementation_id");
+  report("/sys/class/tee/teepriv0/dev");
+  report("/sys/class/watchdog/watchdog0/dev");
   report("/sys/class/block/sda/size");
   check("/kvm");
   if (!access("/vm/linux", X_OK))

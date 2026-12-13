@@ -11,5 +11,12 @@
   "kvm_device_stage1": false,
   "avb_hashtree_disabled": true,
   "userspace_trial": true,
+  "second_stage": true,
+  "optee_registered": false,
+  "tee_supplicant_failure": true,
+  "vold_started": true,
+  "keystore2_started": true,
+  "keystore_wait_seen": true,
+  "zygote_started": false,
   "timed_restart": false
 }
