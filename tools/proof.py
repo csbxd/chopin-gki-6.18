@@ -241,7 +241,24 @@ if 'chopin /sys/firmware/chopin_scanout ' in text:
         report['rdma_qos_verified'] = bool(len(applied) >= 4 and applied[0][:2] == ('1', '1')
             and 'chopin rdma QoS verified' in text and 'chopin rdma QoS readback mismatch' not in text
             and all(x[2:] == ('0','0') for x in applied[1:]))
-    from scan_metrics import read_pipes
+    from scan_metrics import read_bus, read_pipes
+    if bus := read_bus(text):
+        report['display_bus'] = bus
+        mode = bus[0]['mode']
+        report['display_bus_complete'] = (
+            len(bus) >= 4 and bus[0]['initial'] and not any(x['initial'] for x in bus[1:])
+            and all(x['mode'] == mode for x in bus))
+        report['bus_observe_only'] = (mode == 1 and 'chopin bus readback' not in text)
+        if mode in (2, 3):
+            def settings(x):
+                return [(p['weight'], p['limit']) for p in x['ports']]
+            init = settings(bus[0])
+            expected = ([(max(w, 7), max(n, 24)) for w, n in init] if mode == 2 else init)
+            emi = bus[0]['emi_mask'] if mode == 2 else 0xc0000
+            report['bus_setting_changed'] = expected != init or emi != bus[0]['emi_mask']
+            report['bus_config_verified'] = bool(report['display_bus_complete'] and
+                re.findall(r'chopin bus readback mode=(\d) ok=(\d)', text) == [(str(mode),'1')]
+                and all(settings(x) == expected and x['emi_mask'] == emi for x in bus[1:]))
     metrics = read_pipes(joined)
     if metrics:
         report['display_pipe_observations'] = metrics

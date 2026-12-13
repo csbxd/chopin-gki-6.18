@@ -128,7 +128,7 @@ if files("ticks.log"):
         report['suspend_success_count'] = int(last[-1]) if last[-1].isdigit() else None
         report['usb_last_uptime_s'] = float(files('end.log')[0].splitlines()[-2].split()[0])
 if files('scan-*.log'):
-    from scan_metrics import read_pipes
+    from scan_metrics import read_bus, read_pipes
     report['display_path_samples'] = []
     for capture in files('scan-*.log'):
         rows = capture.splitlines()
@@ -149,6 +149,8 @@ if files('scan-*.log'):
             rdma_changes=[left, right], line_wraps=[lw, rw], video_samples=int(stream[1]),
             both_moving=moving))
         details = read_pipes(capture)
+        if bus := read_bus(capture):
+            report['display_path_samples'][-1]['display_bus'] = bus[-1]
         policy = re.search(r'chopin ovl initial=0 apply=0 diff=([0-9a-f]+)/([0-9a-f]+)', capture)
         if policy:
             report['display_path_samples'][-1]['ovl_policy_diff'] = [
@@ -181,6 +183,10 @@ if files('scan-*.log'):
         report.get('suspend_success_count') == complete[-1]['suspend_count'])
     if files('scan-series.txt'):
         series = files('scan-series.txt')[0].split('sample up=')[1:]
+        if any('chopin bus initial=' in row for row in series):
+            report['boot_bus_trace'] = [
+                dict(uptime_s=float(row.split()[0]), **snap)
+                for row in series for snap in read_bus(row)]
         if any('camera state=' in row for row in series):
             report['boot_camera_stopped_samples'] = sum(
                 'camera state=stopped' in row.splitlines() for row in series)

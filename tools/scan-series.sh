@@ -14,5 +14,8 @@ while read -r now rest </proc/uptime; do
   cat /sys/firmware/chopin_scanout || exit 4
   printf "camera state=%s\n" "$(getprop init.svc.camerahalserver)"
   dmesg | grep -E "chopin stream initial=0 |chopin pipe=|chopin ovl initial=0 |chopin rdma initial=0 " | tail -5
+  if [ -e /proc/device-tree/xiaomi,chopin-display-bus ]; then
+    dmesg | grep -E "chopin fetch pipe=|chopin bus initial=0 " | tail -3
+  fi
   sleep .9
 done'

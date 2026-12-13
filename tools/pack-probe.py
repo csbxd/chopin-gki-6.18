@@ -53,6 +53,8 @@ def main():
     p.add_argument("--scanout-check", action="store_true", help="sample the LK dual display path")
     p.add_argument("--light-check", action="store_true", help="read K10A backlight status over I2C6")
     p.add_argument("--rdma-qos", action="store_true", help="MT6893 direct-link display request policy")
+    bus_modes = {"observe": 1, "larb": 2, "urgent": 3}
+    p.add_argument("--display-bus", choices=bus_modes, help="isolate MT6893 display bus handoff")
     p.add_argument("--usb-detect", action="store_true", help="monitor the MT6359 external supply input")
     a = p.parse_args()
     require(not a.rpmb_readonly or a.mitee, "read-only profile requires MiTEE")
@@ -70,6 +72,10 @@ def main():
     require(get(live, "/reserved-memory/mblock-15-pstore", "reg", "x") ==
             "0 48090000 0 e0000", "pstore mismatch")
     raw = gzip.decompress(a.kernel.read_bytes())
+    if a.display_bus:
+        require(a.light_check and a.trial_watchdog and not a.rdma_qos and
+                b"xiaomi,chopin-display-bus" in raw and b"chopin bus readback" in raw,
+                "display bus tests require an independent supervised profile")
     if a.rdma_qos:
         require(a.light_check and b"xiaomi,chopin-rdma-qos" in raw and
                 b"chopin rdma QoS verified" in raw, "need paired 2L direct-link support")
@@ -198,6 +204,14 @@ def main():
             merged_io = Path(td) / "io.dtb"
             run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", io, board / "io.dtso")
             overlays = [io]
+            if a.display_bus:
+                bus = Path(td)/"display-bus"
+                bus.with_suffix(".dts").write_text(
+                    "/dts-v1/; /plugin/; &{/} { xiaomi,chopin-display-bus = <" +
+                    str(bus_modes[a.display_bus]) + ">; };\n")
+                run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", bus.with_suffix(".dtbo"),
+                    bus.with_suffix(".dts"))
+                overlays.append(bus.with_suffix(".dtbo"))
             if a.rdma_qos:
                 rdma = Path(td) / "rdma.dtbo"
                 run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", rdma, board / "rdma.dtso")
@@ -280,7 +294,28 @@ def main():
         run("fdtoverlay", "-i", dtb, "-o", merged, overlay)
         require(("xiaomi,chopin-rdma-qos" in run("fdtget", "-p", merged, "/").split())
                 == a.rdma_qos, "incorrect RDMA profile")
-        if a.rdma_qos:
+        bus_prop = "xiaomi,chopin-display-bus"
+        require((bus_prop in run("fdtget", "-p", merged, "/").split()) ==
+                bool(a.display_bus), "incorrect bus profile")
+        if a.display_bus:
+            require(get(merged, "/", bus_prop, "u") == str(bus_modes[a.display_bus]),
+                    "wrong bus mode")
+            for tree in live, merged:
+                for pipe in range(2):
+                    index = 1-pipe
+                    node = f"/disp_ovl@14{pipe}01000"
+                    larb = f"/smi_larb{index}@1411{8+index}000"
+                    ports = get(tree, node, "iommus", "u").split()
+                    require(get(tree, larb, "compatible").split() ==
+                            [f"mediatek,smi_larb{index}", "mediatek,smi_larb"] and
+                            get(tree, larb, "reg", "x") == f"0 1411{8+index}000 0 1000" and
+                            get(tree, larb, "mediatek,larb-id", "u") == str(index) and
+                            get(tree, node, "mediatek,larb", "u") == get(tree, larb, "phandle", "u")
+                            and get(tree, node, "mediatek,smi-id", "u") == str(index) and
+                            len(ports) == 4 and ports[0] == ports[2] and
+                            ports[1::2] == [str(32*index+p) for p in (6, 3)],
+                            "unrecognized MT6893 2L bus path")
+        if a.rdma_qos or a.display_bus:
             for tree in (live, merged):
                 for pipe in range(2):
                     node = f"/disp_ovl@14{pipe}01000"
