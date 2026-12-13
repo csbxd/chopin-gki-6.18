@@ -259,14 +259,15 @@ if 'chopin /sys/firmware/chopin_scanout ' in text:
             len(bus) >= 4 and bus[0]['initial'] and not any(x['initial'] for x in bus[1:])
             and all(x['mode'] == mode for x in bus))
         report['bus_observe_only'] = (mode == 1 and 'chopin bus readback' not in text)
-        if mode in (2, 3):
+        if mode == 2:
             def settings(x):
                 return [(p['weight'], p['limit']) for p in x['ports']]
             init = settings(bus[0])
-            expected = ([(max(w, 7), max(n, 24)) for w, n in init] if mode == 2 else init)
-            emi = bus[0]['emi_mask'] if mode == 2 else 0xc0000
+            expected = [(7, 0x3f3f)] * 2
+            emi = 0xc0000
             report['bus_setting_changed'] = expected != init or emi != bus[0]['emi_mask']
             report['bus_config_verified'] = bool(report['display_bus_complete'] and
+                init == [(0, 0x3f3f)] * 2 and bus[0]['emi_mask'] == emi and
                 re.findall(r'chopin bus readback mode=(\d) ok=(\d)', text) == [(str(mode),'1')]
                 and all(settings(x) == expected and x['emi_mask'] == emi for x in bus[1:]))
     metrics = read_pipes(joined)

@@ -53,7 +53,7 @@ def main():
     p.add_argument("--scanout-check", action="store_true", help="sample the LK dual display path")
     p.add_argument("--light-check", action="store_true", help="read K10A backlight status over I2C6")
     p.add_argument("--rdma-qos", action="store_true", help="MT6893 direct-link display request policy")
-    bus_modes = {"observe": 1, "larb": 2, "urgent": 3}
+    bus_modes = {"observe": 1, "larb": 2}
     p.add_argument("--display-bus", choices=bus_modes, help="isolate MT6893 display bus handoff")
     p.add_argument("--usb-detect", action="store_true", help="monitor the MT6359 external supply input")
     a = p.parse_args()

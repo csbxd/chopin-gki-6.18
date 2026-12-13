@@ -194,11 +194,11 @@ static void chopin_bus_handoff(void __iomem **regs, struct chopin_path *p,
 	void __iomem *emi = regs[3] + 0xf8;
 	const u32 sel = BIT(0) | BIT(2), halt = BIT(18) | BIT(19);
 	u32 mask = sel | halt, saved = readl(emi) & mask;
-	u32 w[2], n[2], next_w[2], next_n[2];
+	u32 w[2], n[2];
 	bool good = true;
 	int i;
 
-	if (!mode || mode > 3 || (readl(regs[3] + 0x110) &
+	if (!mode || mode > 2 || (readl(regs[3] + 0x110) &
 	    (BIT(19) | BIT(23) | BIT(27) | BIT(31))))
 		return;
 	for (i = 0; i < 2; i++) {
@@ -206,9 +206,12 @@ static void chopin_bus_handoff(void __iomem **regs, struct chopin_path *p,
 
 		w[i] = readl(larb + 0x118);
 		n[i] = readl(larb + 0x218);
-		next_w[i] = w[i] < 7 ? 7 : w[i];
-		next_n[i] = n[i] && n[i] < 24 ? 24 : n[i];
-		if (w[i] > 7 || n[i] > 63 || !n[i] ||
+		if (initial)
+			pr_info("chopin arbitration pipe=%d priority=%x throttle=%x burst=%u smi_id=%u\n",
+				i, readl(larb + 0x20), readl(larb + 0x24),
+				(readl(regs[9 + i] + 0x1f4) >> 28) & 1,
+				readl(regs[9 + i] + 0x24) & 1);
+		if (w[i] || n[i] != 0x3f3f || saved != halt ||
 		    p[i].lo >= 2400 || p[i].hi < 2300 || p[i].rdma_error ||
 		    p[i].ovl_error || p[i].invalid)
 			good = false;
@@ -223,30 +226,18 @@ static void chopin_bus_handoff(void __iomem **regs, struct chopin_path *p,
 	if (!initial || !good || mode == 1 ||
 	    of_property_read_bool(of_root, "xiaomi,chopin-rdma-qos"))
 		return;
-	if (mode == 2) {
-		for (i = 0; i < 2; i++) {
-			void __iomem *larb = regs[12 - i];
-
-			if (w[i] != next_w[i])
-				writel(next_w[i], larb + 0x118);
-			if (n[i] != next_n[i])
-				writel(next_n[i], larb + 0x218);
-		}
+	/* Port 6 WRR only. Preserve both 6-bit limits in OSTD as handed off.
+	 * Refuse the write unless both sides match the observed LK state.
+	 */
+	for (i = 0; i < 2; i++)
+		writel(7, regs[12 - i] + 0x118);
+	for (i = 0; i < 2; i++)
+		if (readl(regs[12 - i] + 0x118) != 7 ||
+		    readl(regs[12 - i] + 0x218) != n[i])
+			good = false;
+	if (!good)
 		for (i = 0; i < 2; i++)
-			if (readl(regs[12 - i] + 0x118) != next_w[i] ||
-			    readl(regs[12 - i] + 0x218) != next_n[i])
-				good = false;
-		if (!good)
-			for (i = 0; i < 2; i++) {
-				writel(w[i], regs[12 - i] + 0x118);
-				writel(n[i], regs[12 - i] + 0x218);
-			}
-	} else if (saved != halt) {
-		writel((readl(emi) & ~mask) | halt, emi);
-		good = (readl(emi) & mask) == halt;
-		if (!good)
-			writel((readl(emi) & ~mask) | saved, emi);
-	}
+			writel(w[i], regs[12 - i] + 0x118);
 	pr_info("chopin bus readback mode=%u ok=%u\n", mode, good);
 }
 
