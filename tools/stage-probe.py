@@ -85,6 +85,14 @@ if native_bpf:
                  MS_NOEXEC | MS_NOSUID | MS_NODEV, nullptr) == 0);
     LOG(INFO) << "chopin trial: network stack uses uname";
 '''
+if "--graphics" in sys.argv[3:]:
+    if not (trial and native_bpf):
+        sys.exit("Graphics profile needs --trial --native-bpf")
+    text = text.replace("#include <linux/fs.h>", "#include <linux/fs.h>\n#include <linux/loop.h>")
+    first = "    if (ForceNormalBoot(cmdline, bootconfig)) {"
+    assert text.count(first)==1
+    text = text.replace(first, '    int graphics_fd = open("/chopin-graphics.erofs", O_RDONLY | O_CLOEXEC);\n    CHECK(graphics_fd >= 0);\n'+first)
+    checkpoint += (Path(__file__).resolve().parents[1]/"chopin"/"graphics-init.inc").read_text()
 text = text.replace(marker, checkpoint + marker)
 (out/'init.cpp').write_text(text)
 def replace_arg(cmd, option, name):

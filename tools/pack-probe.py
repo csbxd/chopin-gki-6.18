@@ -43,6 +43,7 @@ def main():
     p.add_argument("--trial-watchdog", action="store_true", help="bounded boot watchdog handoff")
     p.add_argument("--rpmb-readonly", action="store_true",
                    help="test the MiTEE supplicant read-only transport")
+    p.add_argument("--bootfb",action="store_true",help="use the measured LK scanout on 8 GiB units")
     a = p.parse_args()
     require(not a.rpmb_readonly or a.mitee, "read-only profile requires MiTEE")
     require(not a.trial_watchdog or a.mitee, "watchdog experiment requires the trial profile")
@@ -59,6 +60,15 @@ def main():
     require(get(live, "/reserved-memory/mblock-15-pstore", "reg", "x") ==
             "0 48090000 0 e0000", "pstore mismatch")
     raw = gzip.decompress(a.kernel.read_bytes())
+    if a.bootfb:
+        require(a.io and a.slot=="a", "expected verified LK slot")
+        require(b"xiaomi,chopin-bootfb" in raw, "missing scanout support")
+        require(get(live,"/reserved-memory/mblock-17-framebuffer","reg","x") ==
+                "0 78d20000 0 27e0000", "unrecognized framebuffer reservation")
+        log = (phone / "lk-display.log").read_text(errors="replace")
+        for half in (0,540):
+            expected=f"off(x={half}, y=0), dst(0, 0, 540, 2400),pitch=4352,fmt=eBGRA8888, addr=7a10c000"
+            require(any("layer=0" in l and expected in l for l in log.splitlines()),"LK scanout mismatch")
     if a.mitee:
         require(a.io and a.mode == "nvhe" and a.slot == "a", "use slot A, --io and nVHE")
         require(b"xiaomi,chopin-mitee" in raw, "MiTEE not built")
@@ -93,6 +103,10 @@ def main():
             merged_io = Path(td) / "io.dtb"
             run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", io, board / "io.dtso")
             overlays = [io]
+            if a.bootfb:
+                fb = Path(td) / "bootfb.dtbo"
+                run("dtc","-@", "-I","dts","-O","dtb","-o", fb,board / "bootfb.dtso")
+                overlays.append(fb)
             if a.mitee:
                 tee = Path(td) / "mitee.dtbo"
                 run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", tee, board / "mitee.dtso")
@@ -120,6 +134,9 @@ def main():
         overlay.write_bytes(data[start:start+length])
         merged = Path(td) / "merged.dtb"
         run("fdtoverlay", "-i", dtb, "-o", merged, overlay)
+        if a.bootfb:
+            require("xiaomi,chopin-bootfb" in run("fdtget","-p",merged,"/").split(),
+                    "overlay did not survive DTBO")
         if a.mitee:
             for tree in (dtb, merged):
                 require(get(tree, "/mitee", "compatible") == "xiaomi,chopin-mitee", "driver mismatch")

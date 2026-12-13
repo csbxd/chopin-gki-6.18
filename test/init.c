@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <glob.h>
+#include <linux/fb.h>
 #include <linux/fs.h>
 #include <linux/tee.h>
 #include <sched.h>
@@ -245,6 +246,58 @@ out:
     perror("chdir");
 }
 
+// Verify a narrow RGB test stripe, then put back the original pixels.
+static void display(void) {
+  struct fb_var_screeninfo var;
+  struct fb_fix_screeninfo fix;
+  if (access("/proc/device-tree/xiaomi,chopin-bootfb", F_OK))
+    return;
+  int fd = open("/dev/fb0", O_RDWR | O_CLOEXEC);
+  if (fd < 0) {
+    perror("chopin fb0");
+    return;
+  }
+  if (ioctl(fd, FBIOGET_VSCREENINFO, &var) ||
+      ioctl(fd, FBIOGET_FSCREENINFO, &fix)) {
+    perror("chopin framebuffer query");
+    close(fd);
+    return;
+  }
+  printf("chopin fb0 %ux%u bpp=%u stride=%u\n", var.xres, var.yres,
+         var.bits_per_pixel, fix.line_length);
+  if (var.xres != 1080 || var.yres != 2400 || var.bits_per_pixel != 32 ||
+      fix.line_length < 4320 || fix.line_length > 8192 ||
+      fix.smem_len < fix.line_length * 2400 || var.xoffset || var.yoffset) {
+    puts("chopin unexpected framebuffer geometry");
+    close(fd);
+    return;
+  }
+  size_t bytes = fix.line_length * 96;
+  unsigned char *old = malloc(bytes), *bars = malloc(bytes),
+                *readback = malloc(bytes);
+  if (old && bars && readback && pread(fd, old, bytes, 0) == (ssize_t)bytes) {
+    memcpy(bars, old, bytes);
+    for (int y = 0; y < 96; y++) {
+      unsigned int *row = (void *)(bars + fix.line_length * y);
+      for (int x = 0; x < 1080; x++)
+        row[x] = 0xff000000U | (0xffU << ((x / 360) * 8));
+    }
+    int ok = pwrite(fd, bars, bytes, 0) == (ssize_t)bytes &&
+             pread(fd, readback, bytes, 0) == (ssize_t)bytes &&
+             !memcmp(bars, readback, bytes);
+    sleep(1);
+    int restored = pwrite(fd, old, bytes, 0) == (ssize_t)bytes &&
+                   pread(fd, readback, bytes, 0) == (ssize_t)bytes &&
+                   !memcmp(old, readback, bytes);
+    printf("chopin fb0 stripe_readback=%d restored=%d\n", ok, restored);
+  } else
+    perror("chopin fb0 capture");
+  free(old);
+  free(bars);
+  free(readback);
+  close(fd);
+}
+
 int main(void) {
   if (getpid() != 1)
     return 2;
@@ -312,6 +365,7 @@ int main(void) {
       ds("stop");
     }
   }
+  display();
   storage();
   usb();
   puts("chopin diagnostic complete");

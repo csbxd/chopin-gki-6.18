@@ -1,0 +1,49 @@
+"""Create a read-only Android vendor overlay from matching AOSP build products."""
+from pathlib import Path
+import sys
+import shutil
+import subprocess
+
+names, hwc, dest = (Path(a).resolve() for a in sys.argv[1:4])
+vk, _, mapper, allocsvc, alloclib = map(Path, names.read_text().splitlines())
+out = Path("out/target/product/chopin")
+vendor = out/"vendor"
+root = dest/"tree"
+root.mkdir(parents=True, exist_ok=False)
+for d in ("bin/hw","etc/init","etc/vintf","lib64/hw"):
+    (root/d).mkdir(parents=True)
+for d in [root,*root.rglob("*")]:
+    d.chmod(0o755)
+for lib in (vk,mapper,alloclib):
+    target=root/"lib64/hw"/lib.name
+    shutil.copyfile(lib,target)
+    target.chmod(0o644)
+for exe in (hwc,allocsvc):
+    target = root/"bin/hw"/exe.name
+    shutil.copyfile(exe,target)
+    target.chmod(0o755)
+
+def edit(name, changes):
+    text = (vendor/name).read_text()
+    for a,b in changes:
+        if text.count(a)!=1:
+            raise SystemExit(f"Expected one {a} in {name}")
+        text=text.replace(a,b)
+    (root/name).write_text(text)
+    (root/name).chmod(0o644)
+
+edit("build.prop", [
+    ("ro.hardware.egl=meow\n","ro.hardware.egl=angle\nro.hardware.gralloc=default\n"),
+    ("ro.hardware.vulkan=mali\n","ro.hardware.vulkan=pastel\n"),
+])
+edit("etc/vintf/manifest.xml", [
+    ("@4.0::IMapper/default","@2.0::IMapper/default"),
+    ("@4.0::IAllocator/default","@2.0::IAllocator/default"),
+])
+edit("etc/init/android.hardware.graphics.allocator@4.0-service-mediatek.rc", [
+    ("allocator@4.0-service-mediatek","allocator@2.0-service"),
+    ("allocator@4.0::IAllocator","allocator@2.0::IAllocator"),
+])
+subprocess.run(["out/host/linux-x86/bin/mkfs.erofs","--all-root",
+    "--file-contexts="+str(out/"obj/ETC/file_contexts.bin_intermediates/file_contexts.bin"),
+    "--mount-point=/vendor","-T0",dest/"graphics.erofs",root],check=True)
