@@ -15,8 +15,15 @@ for feature in PRINTK TTY SERIAL_AMBA_PL011 SERIAL_AMBA_PL011_CONSOLE \
   ARM_PSCI_FW ARM_ARCH_TIMER ARM_AMBA COMPAT_32BIT_TIME; do
   "${cfg[@]}" -e "$feature"
 done
+extra=()
+if [[ ${GUEST_VSOCK:-0} == 1 ]]; then
+  extra=(NET UNIX PCI PCI_MSI PCI_HOST_GENERIC ARM_GIC_V3_ITS VIRTIO_MENU
+         VIRTIO VIRTIO_PCI VIRTIO_MMIO VSOCKETS VIRTIO_VSOCKETS
+         SERIAL_8250 SERIAL_8250_CONSOLE SERIAL_OF_PLATFORM)
+  for feature in "${extra[@]}"; do "${cfg[@]}" -e "$feature"; done
+fi
 build olddefconfig
-for feature in PRINTK SERIAL_AMBA_PL011_CONSOLE BLK_DEV_INITRD RD_GZIP BINFMT_ELF ARM_GIC_V3; do
+for feature in PRINTK SERIAL_AMBA_PL011_CONSOLE BLK_DEV_INITRD RD_GZIP BINFMT_ELF ARM_GIC_V3 "${extra[@]}"; do
   grep -qx "CONFIG_$feature=y" "$out/.config" || { echo "Missing $feature" >&2; exit 1; }
 done
 build Image
