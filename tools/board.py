@@ -15,6 +15,8 @@ def stage_board(common):
     idle = common / 'drivers/cpuidle/chopin-idle.c'
     idle_make = idle.parent / 'Makefile'
     idle_created = False
+    session = fw / 'chopin-session.c'
+    session_created = False
     touch_make = touch.parent / 'Makefile'
     touch_created = False
     frame = touch.parent / 'chopin-touch-frame.h'
@@ -63,11 +65,14 @@ def stage_board(common):
             target.write((source.parent / 'usb-detect.c').read_bytes())
         with battery_make.open('a') as target:
             print("\nobj-$(CONFIG_COMMON_CLK_CHOPIN) += chopin-battery.o chopin-usb-detect.o", file=target)
+        with session.open('xb') as target:
+            session_created = True
+            target.write((source.parent / session.name).read_bytes())
         with fb.open('xb') as target:
             fb_created = True
             target.write((source.parent / "bootfb.c").read_bytes())
         with fw_make.open('a') as target:
-            print("\nobj-$(CONFIG_COMMON_CLK_CHOPIN) += chopin-bootfb.o", file=target)
+            print("\nobj-$(CONFIG_COMMON_CLK_CHOPIN) += chopin-bootfb.o chopin-session.o", file=target)
         if os.getenv("VARIANT") in ("chopin", "trial"):
             with bridge.open('xb') as target:
                 staged = True
@@ -104,6 +109,8 @@ config COMMON_CLK_CHOPIN
             usb_detect.unlink()
         if battery_created:
             battery.unlink()
+        if session_created:
+            session.unlink()
         if fb_created:
             fb.unlink()
         if staged:
