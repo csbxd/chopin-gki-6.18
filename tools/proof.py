@@ -229,16 +229,18 @@ if 'chopin /sys/firmware/chopin_scanout ' in text:
                                   for i,s,f,g,r,t in initial]
         diffs = re.findall(r'chopin ovl initial=(\d) apply=(\d) diff=([0-9a-f]+)/([0-9a-f]+)', text)
         report['ovl_direct_differences'] = [[int(a,16), int(b,16)] for _,_,a,b in diffs]
-        report['ovl_applied'] = bool(diffs and diffs[0][:2] == ('1','1'))
-        report['ovl_verified'] = (report['ovl_applied'] and
-            'chopin ovl QoS verified' in text and 'chopin ovl QoS readback mismatch' not in text
-            and len(diffs) >= 4 and all(x[2:] == ('0', '0') for x in diffs[1:]))
-    from scan_metrics import read_pipes
-    metrics = read_pipes(joined)
-    if metrics:
-        report['display_pipe_observations'] = metrics
-        report['both_pipes_in_range'] = ([p['pipe'] for p in metrics[:8]] == [0, 1] * 4 and
-                                          all(p['invalid'] == 0 for p in metrics))
+        report['ovl_matches_direct_link'] = (len(diffs) >= 4 and
+            all(x[1:] == ('0', '0', '0') for x in diffs))
+    gmc = re.findall(r'chopin gmc pipe=([01]) size=(\d+),(\d+) pre=([0-9a-f]+) ultra=([0-9a-f]+) '
+                     r'req=([0-9a-f]+) urgent=([0-9a-f]+)', text)
+    if gmc:
+        report['rdma_gmc_initial'] = [dict(pipe=int(i), width=int(w), height=int(h),
+            pre=pre, ultra=ultra, req=req, urgent=urgent) for i,w,h,pre,ultra,req,urgent in gmc]
+        applied = re.findall(r'chopin rdma initial=(\d) apply=(\d) diff=([0-9a-f]+)/([0-9a-f]+)', text)
+        report['rdma_field_differences'] = [[int(a,16), int(b,16)] for _,_,a,b in applied]
+        report['rdma_qos_verified'] = bool(len(applied) >= 4 and applied[0][:2] == ('1', '1')
+            and 'chopin rdma QoS verified' in text and 'chopin rdma QoS readback mismatch' not in text
+            and all(x[2:] == ('0','0') for x in applied[1:]))
     report['display_bus_masks'] = [dict(request=m[:3], ack=m[3:]) for m in re.findall(
         r'chopin disp request=([a-f0-9]+)/([a-f0-9]+)/([a-f0-9]+) '
         r'ack=([a-f0-9]+)/([a-f0-9]+)/([a-f0-9]+)', text)]

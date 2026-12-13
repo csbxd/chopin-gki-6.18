@@ -13,5 +13,5 @@ cat /proc/uptime
 cat /sys/power/suspend_stats/success
 cat /sys/bus/spi/devices/spi0.0/reset_state
 cat /sys/firmware/chopin_scanout || exit 3
-dmesg | grep -E "chopin stream initial=0 |chopin eint19 input=|chopin pipe=|chopin ovl initial=0 " | tail -5
+dmesg | grep -E "chopin stream initial=0 |chopin eint19 input=|chopin pipe=|chopin ovl initial=0 " | tail -6
 '

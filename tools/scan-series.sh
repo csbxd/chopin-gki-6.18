@@ -12,6 +12,6 @@ while read -r now rest </proc/uptime; do
   set -- $(cat /proc/stat | head -1)
   printf "sample up=%s blank=%s boot=%s cpu=%s,%s,%s,%s\n" "$now" "$blank" "$(getprop sys.boot_completed)" "$2" "$3" "$4" "$5"
   cat /sys/firmware/chopin_scanout || exit 4
-  dmesg | grep -E "chopin stream initial=0 |chopin pipe=|chopin ovl initial=0 " | tail -4
+  dmesg | grep -E "chopin stream initial=0 |chopin pipe=|chopin ovl initial=0 " | tail -5
   sleep .9
 done'

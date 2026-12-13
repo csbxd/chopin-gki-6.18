@@ -153,9 +153,17 @@ if files('scan-*.log'):
         if policy:
             report['display_path_samples'][-1]['ovl_policy_diff'] = [
                 int(part, 16) for part in policy.groups()]
+        rdma = re.search(r'chopin rdma initial=0 apply=0 diff=([0-9a-f]+)/([0-9a-f]+)', capture)
+        if rdma:
+            report['display_path_samples'][-1]['rdma_policy_diff'] = [
+                int(part, 16) for part in rdma.groups()]
         if [x['pipe'] for x in details] == [0, 1]:
             report['display_path_samples'][-1]['counters'] = details
     report['display_path_samples'].sort(key=lambda sample: sample['uptime_s'])
+    if any('rdma_policy_diff' in x for x in report['display_path_samples']):
+        report['rdma_policy_held'] = all(
+            x.get('rdma_policy_diff') == [0,0] and x.get('ovl_policy_diff') == [0,0]
+            for x in report['display_path_samples'])
     if any('counters' in s for s in report['display_path_samples']):
         for s in report['display_path_samples']:
             paths = s.get('counters', [])
@@ -171,6 +179,9 @@ if files('scan-*.log'):
         report.get('suspend_success_count') == complete[-1]['suspend_count'])
     if files('scan-series.txt'):
         series = files('scan-series.txt')[0].split('sample up=')[1:]
+        if any('chopin rdma initial=' in row for row in series):
+            report['rdma_policy_boot_matches'] = sum(
+                'chopin rdma initial=0 apply=0 diff=0/0' in row for row in series)
         clean = []
         for row in series:
             t = re.match(r'(\d+\.\d+) blank=(\d+) boot=(\d*) cpu=', row)
