@@ -39,7 +39,15 @@ def main():
     p.add_argument("--mode", choices=("nvhe", "protected"), default="nvhe")
     p.add_argument("--ramdisk", type=Path, default=Path("local/probe.cpio.gz"))
     p.add_argument("--io", action="store_true", help="Use the board build with UFS and USB gates")
+    experiment = p.add_mutually_exclusive_group()
+    experiment.add_argument("--tee-only", action="store_true")
+    experiment.add_argument("--watchdog-only", action="store_true")
     a = p.parse_args()
+    if not a.io or a.mode != "nvhe":
+        p.error("Split trials use the same --io nVHE baseline")
+    profile = "tee" if a.tee_only else "watchdog" if a.watchdog_only else "control"
+    a.dir = a.dir / profile
+    board = Path(__file__).resolve().parents[1] / "chopin"
     mk = a.host / "system/tools/mkbootimg"
     avb = (sys.executable, a.host / "external/avb/avbtool.py")
     key = a.host / "avb-test.pem"
@@ -52,6 +60,11 @@ def main():
     require(get(live, "/reserved-memory/mblock-15-pstore", "reg", "x") ==
             "0 48090000 0 e0000", "pstore mismatch")
     raw = gzip.decompress(a.kernel.read_bytes())
+    require(b"chopin: single Android lab boot" in raw, "expected trial timer")
+    config = (a.kernel.parent / "kernel_aarch64_dot_config").read_text().splitlines()
+    for feature in ("CONFIG_OPTEE=y", "CONFIG_TEE=y", "CONFIG_MEDIATEK_WATCHDOG=y",
+                    "# CONFIG_OPTEE_INSECURE_LOAD_IMAGE is not set"):
+        require(feature in config, feature)
     require(raw[56:60] == b"ARM\x64" and b"Linux version 6.18." in raw, "bad kernel")
     require(0x40080000 + max(len(raw), struct.unpack_from("<Q", raw, 16)[0])
             < 0x47c80000, "kernel overlaps DTB")
@@ -74,8 +87,16 @@ def main():
         if a.io:
             io = Path(td) / "io.dtbo"
             merged_io = Path(td) / "io.dtb"
-            run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", io, "chopin/io.dtso")
-            run("fdtoverlay", "-i", dtb, "-o", merged_io, io)
+            run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", io, board/"io.dtso")
+            overlays = [io]
+            if profile != "control":
+                if profile == "tee":
+                    require("androidboot.tee_type=1" in get(live, "/chosen", "bootargs").split(),
+                            "unrecognized firmware")
+                option = Path(td) / "extra.dtbo"
+                run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", option, board/(profile+".dtso"))
+                overlays.append(option)
+            run("fdtoverlay", "-i", dtb, "-o", merged_io, *overlays)
             run("fdtput", "-d", merged_io, "/mtu3_0@11200000", "extcon")
             args[args.index("--dtb")+1] = str(merged_io)
             dtb = merged_io
@@ -89,6 +110,20 @@ def main():
         overlay.write_bytes(data[start:start+length])
         merged = Path(td) / "merged.dtb"
         run("fdtoverlay", "-i", dtb, "-o", merged, overlay)
+        for tree in (dtb, merged):
+            def prop_or_empty(node, key):
+                try:
+                    return subprocess.check_output(["fdtget", "-t", "s", tree, node, key],
+                                                   text=True, stderr=subprocess.DEVNULL).strip()
+                except subprocess.CalledProcessError:
+                    return ""
+            wdt = get(tree, "/toprgu@10007000", "compatible")
+            expected_wdt = "mediatek,mt6589-wdt" if a.watchdog_only else "mediatek,toprgu"
+            require(wdt == expected_wdt, "unexpected watchdog binding")
+            tee = prop_or_empty("/firmware/optee", "compatible")
+            require(tee == ("linaro,optee-tz" if a.tee_only else ""), "unexpected TEE binding")
+            if a.tee_only:
+                require(get(tree, "/firmware/optee", "method") == "smc", "unexpected conduit")
         if a.io:
             for node, compatible in [
                 ("/ufshci@11270000","mediatek,mt8183-ufshci"),

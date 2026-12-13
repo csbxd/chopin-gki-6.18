@@ -1,5 +1,7 @@
 # chopin · Android 17 / Linux 6.18
 
+**分支 experiments/split-boot 仅用于离线实验。不要直接刷入。** 上一轮同时启用 OP-TEE 与看门狗后手机没有按时重启。此分支使用相同的 trial 内核、同一 ramdisk 和同一底层设备树生成 control、tee、watchdog 三份镜像，禁止同时绑定两者。三份产物的启动头（除 DTB 长度）、内核、ramdisk、基础设备树与叠加 DTBO 后的设备树均已对照检查，仅保留各自预期的节点差异。未在真机上验证这三份新镜像。tools/isolation-test.py 接收三份镜像的上级目录和对应槽位的 DTBO 文件，验证设备树里没有其他改动。正常开发请使用 main。
+
 面向国行 Redmi Note 10 Pro 5G（M2104K10AC，MT6891Z/CZA，8 GiB）的宿主内核实验。基于 Google [android17-6.18-lts](https://android.googlesource.com/kernel/common/+/3a182c7628ca5d85d08438b5772e0033a5a6b35a/) 6.18.67，KMI generation 6，4 KiB 页。仓库保存固定清单、补丁、驱动、构建及测试程序。原版源码按清单从 Google 获取。
 
 **阶段为真机 initramfs 验证。没有可日用的 6.18 ROM。** 诊断程序是 PID 1，结束后自动重启。请勿用它覆盖日用启动镜像。刷写、槽位控制、原始日志、厂商固件、用户数据、签名密钥、管理器和第三方二进制均不入库。
