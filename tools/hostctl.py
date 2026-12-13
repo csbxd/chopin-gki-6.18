@@ -181,10 +181,12 @@ def start():
         if ready>=2:
             break
         time.sleep(.5)
+    started_here=False
     if vm=='stopped':
         require(ready>=2, 'saved bridge not ready before VM startup')
         if guests()[0]=='stopped':
             shell(f'{VM} up {VM_NAME}',timeout=30)
+            started_here=True
     else:
         require(vm=='running','guest already transitioning')
     for _ in range(32):
@@ -204,10 +206,10 @@ def start():
                 raise
             time.sleep(2)
     if shell('getprop ro.boot.slot_suffix')=='_a':
-        prepare_guest_devices()
+        prepare_guest_devices(started_here)
 
 
-def prepare_guest_devices():
+def prepare_guest_devices(started_here=False):
     """Make the guest features available for this lab run only."""
     require(shell('cat /sys/firmware/chopin_session').startswith('active=1 stopping=0 '),
             'VM host is not active')
@@ -218,6 +220,16 @@ def prepare_guest_devices():
             'mountpoint -q /sys/fs/cgroup || mount -t cgroup2 -o nodev,nosuid,noexec none /sys/fs/cgroup; '
             'test -r /sys/fs/cgroup/cgroup.controllers')
     sp.run([TOOLS/'guest-console.py',vm_cmd],check=True,timeout=18)
+    if started_here:
+        # This lab's disk image has no battery-backed virtual RTC. Only
+        # advance this newly booted VM, and only if both hosts agree.
+        android=int(shell('date +%s'))
+        if abs(android-int(time.time()))<60:
+            clock=('set -e; test "$(hostname)" = alpine-vm; test -b /dev/vda; '
+                   'test "$(uname -r)" != "'+shell('uname -r')+'"; '
+                   f'if [ "$(cut -d. -f1 /proc/uptime)" -lt 180 ] && [ "$(date +%s)" -lt {android-120} ]; '
+                   f'then date -u -s @{android} >/dev/null; fi')
+            sp.run([TOOLS/'guest-console.py',clock],check=True,timeout=18)
     # Restrict changes to the dedicated DS namespace and its loopback device.
     ns=shell('readlink /proc/self/ns/net')
     require(re.fullmatch(r'net:\[\d+\]',ns),'unrecognized Android network namespace')
