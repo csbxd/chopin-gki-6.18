@@ -22,7 +22,7 @@ while read -r up rest </proc/uptime; do
     read -r typ <"$z/type" || continue
     case "$typ" in lvts-*)
       read -r t <"$z/temp" || stop_trial sensor
-      [ "$t" -gt 0 ] && [ "$t" -lt 72000 ] || stop_trial hot
+      [ "$t" -gt 0 ] && [ "$t" -lt 75000 ] || stop_trial hot
       n=$((n+1))
       if [ "$t" -gt "$peak" ]; then peak=$t; fi
     esac

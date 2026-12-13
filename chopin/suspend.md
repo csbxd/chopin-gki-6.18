@@ -20,4 +20,6 @@
 - USB 供电保持策略仅适用于明确标注的 chopin 外设模式和 s2idle。正常运行时电源管理、主机模式与深层挂起沿用原流程。USB 连接会重新枚举，不能假定现有 ADB 会话不断线。
 - 使用 `SLEEP_TRIAL=usb-freeze` 生成独立诊断 ramdisk，再按 [触控文档](touch.md) 添加机主自备的已校验触控固件。先验证两秒 RTC 闹钟，随后创建一个真正的 ARM64 KVM 客机，在首次 MMIO 退出后保留同一个虚拟机及 vCPU，定时挂起宿主四秒。恢复时，客机用先前的寄存器值和内存值算出 84。之后再测八核 Linux 客机、容器、存储和 root。QEMU 没有该机型的设备树，验证的是相同 vCPU 的两次执行，未模拟实体待机。
 - 用 `tools/proof.py` 的 `--previous` 排除陈旧 pstore，再用 `--rtc-window BEGIN END` 指定电脑记录的启动前后 Unix 秒，时间窗最长 180 秒。对本轮要求 `--expect rtc_time_in_window rtc_pm_cycle s2idle_rtc idle_all_cpus held_vcpu_across_freeze usb_suspend_restore post_pm_kvm`。第 56 轮只证明 PM 流程返回，后两项计时的差值为零。
-- Android 使用独立的 `test/alarm-freeze.c`，以 CLOCK_BOOTTIME_ALARM 定时触发，保留 Android 自己的闹钟队列。主机在确认 B 槽回退、开机完成、SELinux Enforcing、应用负载停止、看门狗运行和温度余量后执行 `tools/sleep-trial.sh`。手机端临时运行 `tools/thermal-guard.sh`，每秒检查全部 17 个温区及电池，72 °C 片上温度、42 °C 电池温度或运行到 132 秒时要求重启。脚本随本次启动结束，不注册开机服务。
+- Android 使用独立的 `test/alarm-freeze.c`，以 CLOCK_BOOTTIME_ALARM 定时触发，保留 Android 自己的闹钟队列。主机在确认 B 槽回退、开机完成、SELinux Enforcing、应用负载停止、看门狗运行和温度余量后执行 `tools/sleep-trial.sh`。手机端临时运行 `tools/thermal-guard.sh`，每秒检查全部 17 个温区及电池，75 °C 片上温度、42 °C 电池温度或运行到 132 秒时要求重启。脚本随本次启动结束，不注册开机服务。
+
+第 60 轮之后的限时复测调整了测试脚本的门槛。电池在 39 °C 及以下即可开始下一轮，挂起操作要求全部 17 个温区低于 70 °C、电池低于 40 °C。手机和主机都在任一片上温区达到 75 °C 或电池达到 42 °C 时停止试验。内核温控和 ROM 的温度等级不变。这些是短时测量条件，不是持续负载的许可温度。
