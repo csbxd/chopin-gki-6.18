@@ -2,6 +2,19 @@
 
 面向国行 Redmi Note 10 Pro 5G（M2104K10AC，MT6891Z/CZA，8 GiB）的宿主内核实验。基于 Google [android17-6.18-lts](https://android.googlesource.com/kernel/common/+/3a182c7628ca5d85d08438b5772e0033a5a6b35a/) 6.18.67，KMI generation 6，4 KiB 页。仓库保存固定清单、补丁、驱动、构建及测试程序。原版源码按清单从 Google 获取。
 
+**lab5 已在真机上读到电池电量、电压和温度，并验证 DroidVM 暂停和恢复。仍是限时实验内核。** 本版保留 6.18.67 / Android 17、原系统加密数据、SELinux Enforcing 和已有的 root 授权。运行时使用 simpledrm、Mesa softpipe 和限时唤醒锁。尚不能用于日常开机。
+
+- [第 43 次独立诊断](results/43-gauge.json) 通过 I²C0 读取 TI BQ27Z561。三次容量均为 100%，电压 4.373–4.378 V，电池温度 33.1 °C。原 4.14 在此次试验前后分别报告电压 4.379 V 和 4.375 V，温度均为 33.2 °C。数值接近只用于合理性检查。
+- [第 44 次 Android](results/44-android-gauge.json) 的内核读数有效，但 HAL 无权读取通用 sysfs 标签下的新节点。Android 报告未检测到电池。测试用 DroidVM 的虚拟网络也未就绪，此轮没有通过虚拟化并发测试。
+- [第 45 次 Android](results/45-android-battery.json) 使用原有平台电池节点。Android 的 Health HAL 能通过已有 sysfs_batteryinfo 标签访问设备。三次电量、电压和温度同时匹配内核，USB 可用至 124.55 秒。没有添加 SELinux 例外。Android 仍报告 USB 未供电、健康未知，读取电量不等于已验证充电控制。蓝牙 HCI 和相机分配器仍有异常。
+- [第 45 次并发检查](results/45-network.json) 在启动测试前保留并移走了隔离副本的旧运行时目录，原应用、磁盘及网络配置未更改。等待网桥和 DHCP 就绪后首次启动成功。DroidVM 的双 vCPU KVM 虚拟机暂停期间，DroidSpaces 仍完成文件校验与 Python 运算，恢复后 crosvm 进程不变。随后两端发起的 TCP、UDP 和 ICMP 全部通过。独立的八核 KVM 客户机在本轮也通过了逐核测试。
+
+仅在 lab4 配置上显式添加 `--gauge` 才启用电池测量。打包时检查机型、I²C0 寄存器、时钟和电量计节点。试验独占 I²C0，经 FIFO 发出只读测量的寄存器选择字节，不使用 APDMA，不写充电设置。此配置下该总线的充电扩展和协议芯片没有被接管。请勿用于长期充放电。
+
+`tools/lab-bridge.sh` 检查 A 槽试验中的专用 br-lab 网桥和守护进程，`tools/lab-pause.py` 使用 DroidVM 原有命令暂停和恢复隔离客户机，并在暂停时执行容器检查。两者都依赖本机已有的授权测试环境。此轮成功仅覆盖一次从干净运行目录启动，尚未验证所有重启后自动恢复情形。
+
+### lab4 电源键与存储进展
+
 **lab4 已在红米真机上完成 Android 17 启动、实体电源键响应和虚拟化网络测试。只用于有人看护的短时试验。** 试验使用限时 CPU 唤醒锁和带超时的 watchdogd。已恢复两个原始启动分区，实测系统为 PixelOS 17。实体面板是否正常显示、触控、深度休眠恢复、充电和部分外设仍未通过验收。请勿用作日常系统。
 
 - [第 41 次诊断](results/41-power-key.json) 验证了 MT6359 按键注册和两个 IRQ、8 vCPU Linux 来宾的逐核定时器、DroidSpaces 35/35、Alpine 容器及 ksud 版本。以半核额度执行容器内计算，调度器实际限流次数从 0 增至 5。

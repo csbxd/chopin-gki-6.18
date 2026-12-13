@@ -145,4 +145,35 @@ if files("pmic.log"):
                   r'reason=WAKE_REASON_POWER_BUTTON', cause, re.S) and
         'mLastSleepReason=power_button' in keylog)
     report['deep_sleep_wake_verified'] = False
+if files('gauge*.log'):
+    series = []
+    for data in files('gauge*.log'):
+        reading = {key: int(x) for key,x in re.findall(
+            r'^(capacity|temp|voltage_now|current_now|charge_counter|charge_full) (-?[0-9]+)$',
+            data, re.M)}
+        framework = {key: int(x) for key,x in re.findall(
+            r'^\s*(level|scale|temperature|voltage): (-?[0-9]+)$', data, re.M)}
+        series.append(dict(sysfs=reading, android=framework, present='present: true' in data))
+    report['battery'] = series
+    report['battery_matches'] = sum(
+        len(sample['sysfs']) == 6 and len(sample['android']) == 4 and sample['present']
+        and sample['android']['scale'] == 100
+        and abs(sample['sysfs']['capacity'] - sample['android']['level']) <= 1
+        and abs(sample['sysfs']['temp'] - sample['android']['temperature']) <= 10
+        and abs(sample['sysfs']['voltage_now'] // 1000 - sample['android']['voltage']) <= 100
+        and 2500 <= sample['android']['voltage'] < 4900 for sample in series)
+    report['battery_label_verified'] = any(
+        all(re.search(r'sysfs_batteryinfo:s0.*?/battery/' + name + r'$', capture, re.M)
+            for name in ('temp','voltage_now','capacity')) for capture in files('gauge-state.txt'))
+    report['battery_exact_matches'] = sum(
+        len(sample['sysfs']) == 6 and len(sample['android']) == 4 and sample['present']
+        and sample['android']['scale'] == 100
+        and sample['sysfs']['capacity'] == sample['android']['level']
+        and sample['sysfs']['temp'] == sample['android']['temperature']
+        and sample['sysfs']['voltage_now'] == sample['android']['voltage'] * 1000
+        and 2500 <= sample['android']['voltage'] < 4900 for sample in series)
+    temps = [int(v) for v in re.findall(r'^cell_tenths (-?\d+)$', watch, re.M)]
+    if temps:
+        report['battery_temp_dC'] = [min(temps),max(temps)]
+        report['battery_temp_count'] = len(temps)
 print(json.dumps(report, indent=2))

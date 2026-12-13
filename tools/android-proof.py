@@ -88,6 +88,19 @@ if (args.capture/'net.json').exists():
                and v1.get('pids.max') == '256', 'cgroup values differ on the host')
         extended['limits'].update(cpu_v1_quota_us=int(v1['cpu.cfs_quota_us']),
                                   cpu_v1_period_us=int(v1['cpu.cfs_period_us']))
+    if (args.capture/'pause.json').exists():
+        pause = json.loads(read('pause.json'))
+        verify(pause.get("suspended") is True and pause.get("resumed") is True and
+               pause.get("same_crosvm") is True and pause.get("container_hash") is True and
+               pause.get("container_compute") == 42 and pause.get("pause_observed_ms", 0) >= 500,
+               "pause/resume check incomplete")
+        extended['vm_pause'] = dict(same_crosvm=True, container_check_during_pause=True,
+                                    resumed_before_network=True,
+                                    observed_ms=int(pause['pause_observed_ms']))
+        up = read("up.log")
+        extended['network_ready_before_start'] = 'Bridge and DHCP ready' in up
+        extended['started_first_try'] = ('RETRY' not in up and 'failed to start VM' not in up
+                                        and bool(re.search(r'"success"\s*:\s*true', up)))
 print(json.dumps({
     **extended,
     "image_sha256": hashlib.sha256(image).hexdigest(),
