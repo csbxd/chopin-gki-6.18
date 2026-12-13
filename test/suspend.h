@@ -3,6 +3,7 @@
 #include <linux/rtc.h>
 #include <linux/watchdog.h>
 #include <poll.h>
+#include <sys/socket.h>
 #include <time.h>
 
 #define RTC_BASE "/sys/class/rtc/rtc0/"
@@ -79,10 +80,45 @@ static int test_alarm(int rtc, int sleep_now) {
           elapsed >= (delay - 1) * 1000 - 100 && elapsed < (delay + 2) * 1000) ? 0 : -1;
 }
 
+static int hold_vcpu(pid_t *child) {
+  int s[2], status;
+  if (socketpair(AF_UNIX, SOCK_STREAM, 0, s)) return -1;
+  *child = fork();
+  if (!*child) {
+    close(s[0]);
+    if (dup2(s[1], STDIN_FILENO) < 0) _exit(127);
+    close(s[1]);
+    execl("/kvm", "/kvm", "--hold", NULL);
+    _exit(127);
+  }
+  close(s[1]);
+  char token;
+  if (*child > 0 && read(s[0], &token, 1) == 1 && token == 'R') {
+    puts("chopin held KVM ready=42");
+    return s[0];
+  }
+  close(s[0]);
+  if (*child > 0) waitpid(*child, &status, 0);
+  return -1;
+}
+
+static void resume_vcpu(int fd, pid_t child) {
+  int status;
+  int sent = send(fd, "G", 1, MSG_NOSIGNAL) == 1;
+  close(fd);
+  if (waitpid(child, &status, 0) == child && status == 0 && sent)
+    puts("chopin held KVM continued");
+}
+
 static void suspend_trial(void) {
+  pid_t child;
+  int held = -1;
   if (access("/proc/device-tree/pwrap@10026000/mt6359-pmic/mt6359_rtc/xiaomi,chopin-alarm-only", F_OK) ||
-      access("/proc/device-tree/toprgu@10007000/xiaomi,chopin-short-suspend", F_OK))
+      access("/proc/device-tree/toprgu@10007000/xiaomi,chopin-short-suspend", F_OK)) {
+    held = hold_vcpu(&child);
+    if (held >= 0) resume_vcpu(held, child);
     return;
+  }
   report(RTC_BASE "name");
   report(RTC_BASE "since_epoch");
   report(RTC_BASE "device/power/wakeup");
@@ -106,6 +142,8 @@ static void suspend_trial(void) {
   if (test_alarm(rtc, 0)) goto out;
   puts("chopin rtc alarm PASS");
   if (ioctl(wdt, WDIOC_KEEPALIVE, 0)) goto out;
+  held = hold_vcpu(&child);
+  if (held < 0) goto out;
   if (SLEEP_TRIAL == 2) {
     if (attr("/sys/power/pm_test", "devices")) goto out;
     long start = pm_ms(CLOCK_MONOTONIC);
@@ -122,6 +160,7 @@ static void suspend_trial(void) {
   }
 out:
   if (wdt >= 0) ioctl(wdt, WDIOC_KEEPALIVE, 0);
+  if (held >= 0) resume_vcpu(held, child);
   close(rtc);
   report(TOUCH_STATE);
 }

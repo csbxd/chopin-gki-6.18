@@ -9,6 +9,8 @@ parser = argparse.ArgumentParser()
 parser.add_argument('log', type=Path)
 parser.add_argument('image', type=Path, help='uncompressed Image')
 parser.add_argument('--previous', type=Path, help='reject a stale pstore record')
+parser.add_argument('--rtc-window', type=int, nargs=2, metavar=('BEGIN', 'END'),
+                    help='host Unix seconds bounding the diagnostic boot')
 parser.add_argument('--expect', nargs='*', default=[])
 args = parser.parse_args()
 raw = args.log.read_bytes()
@@ -140,7 +142,19 @@ if 'chopin battery ' in text:
             for x in samples)
         report['gauge_samples'] = [{k: v for k, v in x.items() if k != 'cycle_count'}
                                    for x in samples]
+if 'chopin held KVM' in text:
+    held = text.find('chopin held KVM ready=42')
+    resumed = text.find('chopin held KVM result=84 PASS')
+    report['held_vcpu'] = 0 <= held < resumed < text.find('chopin held KVM continued')
+    report['held_vcpu_across_freeze'] = (report['held_vcpu'] and
+        held < text.find('chopin rtc armed=4 freeze=1') < text.find('chopin freeze RTC PASS') < resumed)
 if 'chopin /sys/class/rtc/rtc0/name ' in text:
+    stamp = re.search(r'chopin /sys/class/rtc/rtc0/since_epoch (\d+)', text)
+    if args.rtc_window:
+        begin, end = args.rtc_window
+        if not 0 < end - begin <= 180:
+            raise SystemExit("Invalid RTC observation window")
+        report['rtc_time_in_window'] = bool(stamp and begin <= int(stamp[1]) <= end)
     report['rtc_mt6359'] = 'mt6359-rtc' in text and 'registered as rtc0' in text
     report['rtc_wake_enabled'] = 'chopin /sys/class/rtc/rtc0/device/power/wakeup enabled' in text
     wdt = re.search(r'chopin rtc watchdog=(\d+)', text)
@@ -168,8 +182,9 @@ if 'chopin /sys/class/rtc/rtc0/name ' in text:
             after == before + 1 and 2500 <= elapsed <= 5500 and elapsed - awake > 2000 and
             'PM: suspend entry (s2idle)' in text and 'PM: suspend exit' in text and
             'chopin freeze RTC PASS' in text)
-    report['post_pm_kvm'] = text.find('chopin /kvm KVM guest exit=6 result=42 PASS') > max(
-        text.find('chopin freeze RTC PASS'), text.find('chopin devices write='), 0)
+    report['post_pm_kvm'] = ((report['s2idle_rtc'] or report['pm_device_test']) and
+        text.find('chopin /kvm KVM guest exit=6 result=42 PASS') > max(
+            text.find('chopin freeze RTC PASS'), text.find('chopin devices write='), 0))
 if 'chopin-ts ' in text:
     report['touch_late_states'] = re.findall(
         r'chopin /sys/bus/spi/devices/spi0\.0/reset_state ([0-9a-f]{2})\b', text)
