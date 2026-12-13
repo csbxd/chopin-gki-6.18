@@ -353,6 +353,9 @@ static void chopin_layer(void __iomem *ovl, int layers, unsigned int pipe,
 }
 
 static DEFINE_MUTEX(chopin_scan_lock);
+static u32 chopin_lk_start;
+#define CHOPIN_DSI_START BIT(0)
+#define CHOPIN_VM_CMD_START BIT(16)
 
 /*
  * One attempt on the exact dual-pipe failure observed in round 82. The
@@ -381,8 +384,17 @@ static void chopin_try_video(void __iomem **regs, struct chopin_path *p)
 	start = readl(dsi);
 	ctrl = readl(dsi + 0x10);
 	irq = readl(dsi + 0xc);
+	/* Xiaomi mtk_dsi_vm_start() sets VM_CMD_START on a rising edge.
+	 * LK can leave that strobe high while streaming. Compare with the
+	 * working handoff; do not replay it when restarting the video.
+	 */
+	pr_info("chopin video state handoff=%x start=%x cmd_done=%u\n",
+		chopin_lk_start, start, !!(irq & BIT(5)));
 	if ((mode & (BIT(20) | BIT(17) | BIT(16) | 3)) != 1 ||
-	    start != 1 || (ctrl & (BIT(4) | BIT(2) | BIT(0))) ||
+	    start != chopin_lk_start ||
+	    (start != CHOPIN_DSI_START &&
+	     start != (CHOPIN_DSI_START | CHOPIN_VM_CMD_START)) ||
+	    (ctrl & (BIT(4) | BIT(2) | BIT(0))) ||
 	    (irq & 0x80005000) != 0x80005000) {
 		pr_info("chopin video skip mode=%x start=%x ctrl=%x irq=%x\n",
 			mode, start, ctrl, irq & 0x80005000);
@@ -397,6 +409,10 @@ static void chopin_try_video(void __iomem **regs, struct chopin_path *p)
 		pr_info("chopin video skip porch\n");
 		return;
 	}
+	if (readl(dsi) != start || readl(dsi + 0x14) != mode) {
+		pr_info("chopin video skip changed\n");
+		return;
+	}
 	writel(mode & ~3U, dsi + 0x14);
 	writel(0, dsi);
 	rc = readl_poll_timeout(dsi + 0xc, status, !(status & BIT(31)), 20, 35000);
@@ -405,8 +421,9 @@ static void chopin_try_video(void __iomem **regs, struct chopin_path *p)
 		pr_err("chopin video mode restore failed\n");
 		return;
 	}
-	writel(1, dsi);
+	writel(CHOPIN_DSI_START, dsi);
 	msleep(45);
+	pr_info("chopin video resumed start=%x\n", readl(dsi));
 	pr_info("chopin video retry idle=%u active=%u\n", !rc,
 		!!(readl(dsi + 0xc) & BIT(31)));
 }
@@ -528,6 +545,11 @@ static ssize_t chopin_measure(char *buf, bool initial)
 	    !chopin_disp_isolated(regs[1]) && (!initial ||
 	    (p[0].changes > 10 && p[1].changes > 10 && p[0].wraps && p[1].wraps))) {
 		chopin_ovl_handoff(regs, initial, p, bus);
+		if (initial && bus == 1 && !p[0].invalid && !p[1].invalid &&
+		    !p[0].rdma_error && !p[1].rdma_error &&
+		    !p[0].ovl_error && !p[1].ovl_error &&
+		    p[0].hi >= 2300 && p[1].hi >= 2300)
+			chopin_lk_start = readl(regs[4]);
 		if (!buf && !initial && bus == 1 &&
 		    !of_property_read_bool(of_root, "xiaomi,chopin-rdma-qos"))
 			chopin_try_video(regs, p);
