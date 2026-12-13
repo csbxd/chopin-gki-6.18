@@ -28,6 +28,9 @@ extern const unsigned char pmu_code[], pmu_end[];
 asm(".pushsection .rodata\n"
     ".balign 4\npmu_code:\n"
     "mov x3, #0x80000000\n"
+    "msr pmcntenclr_el0, x3\n"
+    "msr pmccfiltr_el0, xzr\n"  // create the virtual cycle event on older KVM too
+    "isb\n"
     "msr pmcntenset_el0, x3\n"
     "mov x4, #5\n"  // reset the guest cycle counter, enable counting
     "msr pmcr_el0, x4\n"
@@ -113,7 +116,7 @@ int main(void) {
   setbuf(stdout, NULL);
   cpu_set_t allowed;
   REQUIRE(!sched_getaffinity(0, sizeof(allowed), &allowed));
-  int count=0, status;
+  int count=0, failed=0, status;
   for (int i=0; i<CPU_SETSIZE; i++) {
     if (!CPU_ISSET(i, &allowed)) continue;
     pid_t p = fork();
@@ -126,10 +129,14 @@ int main(void) {
       puts("PMU_UNAVAILABLE");
       return 77;
     }
-    if (WEXITSTATUS(status)) return 1;
+    if (WEXITSTATUS(status)) failed++;
     count++;
   }
   REQUIRE(count > 0);
+  if (failed) {
+    printf("PMU_FAILED cpus=%d failed=%d\n", count, failed);
+    return 1;
+  }
   printf("PMU_PASS cpus=%d\n", count);
   return 0;
 }

@@ -59,8 +59,8 @@
   "namespaces": true,
   "native_chopin": false,
   "nr_throttled": [
-    5,
-    25
+    7,
+    46
   ],
   "online": "0-7",
   "panic": false,
