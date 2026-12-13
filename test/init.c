@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <glob.h>
 #include <linux/fs.h>
+#include <linux/tee.h>
 #include <sched.h>
 #include <signal.h>
 #include <stdio.h>
@@ -107,6 +108,27 @@ static void check(const char *name) {
          WIFEXITED(status) ? WEXITSTATUS(status) : -1,
          WIFSIGNALED(status) ? WTERMSIG(status) : 0);
 }
+// Query the transport, without opening a trusted application session.
+static void tee_version(void) {
+  struct tee_ioctl_version_data version = {0};
+  if (access("/sys/class/tee/tee0", F_OK))
+    return;
+  int fd = open("/dev/tee0", O_RDONLY | O_CLOEXEC);
+  if (fd < 0) {
+    perror("chopin tee0");
+    return;
+  }
+  if (ioctl(fd, TEE_IOC_VERSION, &version)) {
+    perror("chopin TEE_IOC_VERSION");
+  } else if (version.impl_id == TEE_IMPL_ID_OPTEE &&
+             (version.gen_caps & TEE_GEN_CAP_GP)) {
+    puts("chopin OP-TEE version ioctl PASS");
+  } else {
+    puts("chopin unexpected TEE implementation");
+  }
+  close(fd);
+}
+
 static void storage(void) {
   if (access("/proc/device-tree/ufshci@11270000", F_OK))
     return;
@@ -266,6 +288,7 @@ int main(void) {
   report("/sys/class/misc/kvm/dev");
   report("/sys/class/tee/tee0/implementation_id");
   report("/sys/class/tee/teepriv0/dev");
+  tee_version();
   report("/sys/class/watchdog/watchdog0/dev");
   report("/sys/class/block/sda/size");
   check("/kvm");

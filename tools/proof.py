@@ -8,9 +8,13 @@ import re
 parser = argparse.ArgumentParser()
 parser.add_argument('log', type=Path)
 parser.add_argument('image', type=Path, help='uncompressed Image')
+parser.add_argument('--previous', type=Path, help='reject a stale pstore record')
 parser.add_argument('--expect', nargs='*', default=[])
 args = parser.parse_args()
-text = args.log.read_bytes().decode('utf8', errors='replace')
+raw = args.log.read_bytes()
+if args.previous and args.previous.read_bytes() == raw:
+    raise SystemExit("Identical previous pstore record, ignoring stale evidence")
+text = raw.decode("utf8", errors="replace")
 lines = re.sub(r'^\[\s*[0-9.]+\]\[\s*T\d+\] ', '', text,
                flags=re.M).splitlines()
 joined = ''.join(lines)
@@ -34,6 +38,8 @@ for key, pattern in {
     "namespaces": "chopin namespaces exit=0 signal=0",
     "alpine": "chopin ds-run ALPINE_IO_42_PASS",
     "alpine_stopped": "chopin ds-stop status=0",
+    "tee_version_ioctl": "chopin OP-TEE version ioctl PASS",
+    "mitee_registered": "chopin: MiTEE static transport registered",
     "usb_enumerated": "/state configured",
     "end": "chopin diagnostic complete",
 }.items():
