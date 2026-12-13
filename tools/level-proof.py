@@ -92,7 +92,7 @@ if args.trial:
                 mask = int(run.splitlines()[0], 16)
                 check(mask in [1 << i for i in range(8)], 'recheck mask')
                 cpu = mask.bit_length()-1
-                check('rc=0\n' in run and f'LEVEL_CPU before={cpu}\n' in run and
+                check('rc=0' in run.splitlines() and f'LEVEL_CPU before={cpu}\n' in run and
                       'IRQFD_LEVEL_RESAMPLE_DEASSIGN_PASS\n' in run and
                       re.findall(r'LEVEL_CPU round=(\d) cpu=(\d) poll=(\d)', run)
                       == [('1', str(cpu), '1'),('2', str(cpu), '1')], 'recheck failed')

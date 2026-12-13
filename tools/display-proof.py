@@ -502,6 +502,12 @@ if files("pmic.log"):
     press, release_irq = (key_counts(keylog, n) for n in (48, 50))
     check(len(press) >= 2 and len(release_irq) >= 2, 'need both PMIC IRQs')
     report['key_irq_delta'] = [press[-1]-press[0], release_irq[-1]-release_irq[0]]
+    if manual := files('key-manual.log'):
+        # PowerManager.WAKE_REASON_POWER_BUTTON = 1 in the Android 17 build.
+        report['physical_power_button_wake_observed'] = (
+            report['key_irq_delta'] == [1,1] and
+            'mLastWakeReason=1' in manual[0].splitlines() and
+            'mWakefulness=Awake' in keylog)
     info = '\n'.join(files('key-android.log'))
     report['android_power_key_enabled'] = 'mtk-pmic-keys' in info and 'Enabled: true' in info
     cause = '\n'.join(files('key-wake.log'))
