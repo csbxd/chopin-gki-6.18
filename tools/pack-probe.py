@@ -86,7 +86,7 @@ def main():
     board = Path(__file__).resolve().parents[1] / "chopin"
     mk = a.host / "system/tools/mkbootimg"
     avb = (sys.executable, a.host / "external/avb/avbtool.py")
-    key = a.host / "avb-test.pem"
+    signing_key = a.host / "avb-test.pem"
     a.dir.mkdir(parents=True, exist_ok=True)
     img = a.dir / "boot.img"
     phone = Path("local/phone")
@@ -234,7 +234,7 @@ def main():
     with tempfile.TemporaryDirectory(dir=a.dir) as td:
         template = Path(td) / "boot.img"
         template.symlink_to((phone / f"boot_{a.slot}.img").resolve())
-        run(*avb, "verify_image", "--image", template, "--key", key)
+        run(*avb, "verify_image", "--image", template, "--key", signing_key)
         info = run(*avb, "info_image", "--image", template)
         rollback = re.search(r"Rollback Index:\s+(\d+)", info)[1]
         unpack = (sys.executable, mk/"unpack_bootimg.py", "--format", "mkbootimg")
@@ -356,8 +356,8 @@ def main():
         names = run("fdtget", "-p", merged, "/").split()
         require({k for k in names if k.startswith('xiaomi,chopin-corner-')} == set(patterns),
                 "wrong set of corner patterns")
-        for key,value in patterns.items():
-            require(bytes(int(x,16) for x in get(merged, '/', key, 'bx').split()) == value,
+        for prop_name,value in patterns.items():
+            require(bytes(int(x,16) for x in get(merged, '/', prop_name, 'bx').split()) == value,
                     "changed corner data in merged device tree")
         require(("xiaomi,chopin-mask-relay" in run("fdtget", "-p", merged, "/").split())
                 == a.mask_relay, "unexpected postmask handoff")
@@ -586,9 +586,9 @@ def main():
         run(sys.executable, mk/"mkbootimg.py", *args, "--output", img)
         run(*avb, "add_hash_footer", "--image", img, "--partition_name", "boot",
             "--partition_size", str(template.stat().st_size), "--rollback_index", rollback,
-            "--key", key, "--algorithm", "SHA256_RSA2048", "--hash_algorithm", "sha256",
+            "--key", signing_key, "--algorithm", "SHA256_RSA2048", "--hash_algorithm", "sha256",
             "--prop", "com.android.build.boot.os_version:17")
-        print(run(*avb, "verify_image", "--image", img, "--key", key))
+        print(run(*avb, "verify_image", "--image", img, "--key", signing_key))
         check = shlex.split(run(*unpack, "--boot_img", img, "--out", Path(td)/"check"))
         for part in ("kernel","ramdisk","dtb"):
             require(Path(prop(check,part)).read_bytes() == Path(prop(args,part)).read_bytes(),part)
