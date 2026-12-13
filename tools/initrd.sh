@@ -38,6 +38,13 @@ if [[ -n "${KSUD_BIN:-}" ]]; then
     cp "$RECOVERY_ABI/$i" "$dir/$i"; files+=("$i")
   done
 fi
+if [[ -n "${GUEST_IMAGE:-}" ]]; then
+  tools/guest-ram.sh
+  mkdir -p "$dir/vm"
+  cp local/vm/{linux,ram.gz,virt.dtb} "$dir/vm/"
+  cp "$GUEST_IMAGE" "$dir/vm/Image"
+  files+=(vm vm/linux vm/ram.gz vm/virt.dtb vm/Image)
+fi
 cd "$dir"
 touch -h -d @0 "${files[@]}"
 printf '%s\n' "${files[@]}" | cpio -o -H newc -R 0:0 --reproducible |gzip -n >../probe.cpio.gz

@@ -24,3 +24,8 @@ if [[ ${REQUIRE_KSU:-0} == 1 ]]; then
   grep -q 'chopin /ksud Kernel Version: 35308' "$log"
   grep -q 'chopin /ksud exit=0 signal=0' "$log"
 fi
+if [[ ${REQUIRE_GUEST:-0} == 1 ]]; then
+  grep -q 'chopin /vm/linux GUEST_TIMER_FORK_42_PASS' "$log"
+  grep -q 'chopin /vm/linux guest PSCI shutdown' "$log"
+  grep -q 'chopin /vm/linux exit=0 signal=0' "$log"
+fi

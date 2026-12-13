@@ -70,6 +70,12 @@ static void check(const char *name) {
     dup2(1, 2);
     close(pipefd[1]);
     alarm(8);
+    if (!strcmp(name, "/vm/linux")) {
+      if (chdir("/vm"))
+        _exit(127);
+      execl(name, name, NULL);
+      _exit(127);
+    }
     if (!strcmp(name, "namespaces"))
       _exit(namespace_test());
     if (!strcmp(name, "/ksud")) {
@@ -258,6 +264,8 @@ int main(void) {
   report("/sys/class/misc/kvm/dev");
   report("/sys/class/block/sda/size");
   check("/kvm");
+  if (!access("/vm/linux", X_OK))
+    check("/vm/linux");
   check("namespaces");
   if (!access("/ksud", X_OK))
     check("/ksud");

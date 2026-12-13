@@ -28,6 +28,8 @@ for key, pattern in {
 for key, pattern in {
     "native_chopin": "Machine model: MT6891Z/CZA",
     "kvm": "chopin /kvm KVM guest exit=6 result=42 PASS",
+    "linux_guest": "chopin /vm/linux GUEST_TIMER_FORK_42_PASS",
+    "guest_shutdown": "chopin /vm/linux guest PSCI shutdown",
     "namespaces": "chopin namespaces exit=0 signal=0",
     "alpine": "chopin ds-run ALPINE_IO_42_PASS",
     "alpine_stopped": "chopin ds-stop status=0",

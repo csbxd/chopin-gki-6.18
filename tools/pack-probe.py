@@ -33,6 +33,7 @@ def main():
     os.umask(0o077)
     p = argparse.ArgumentParser()
     p.add_argument("kernel", type=Path, help="Kleaf Image.gz")
+    p.add_argument("--slot", choices=("a","b"), required=True, help="Template and DTBO slot")
     p.add_argument("--host", type=Path, default=Path("local/host"))
     p.add_argument("--dir", type=Path, default=Path("local/diagnostic"))
     p.add_argument("--mode", choices=("nvhe", "protected"), default="nvhe")
@@ -57,7 +58,7 @@ def main():
     require(a.ramdisk.stat().st_size < 20*1024*1024, "oversized diagnostic")
     with tempfile.TemporaryDirectory(dir=a.dir) as td:
         template = Path(td) / "boot.img"
-        template.symlink_to((phone / "boot_b.img").resolve())
+        template.symlink_to((phone / f"boot_{a.slot}.img").resolve())
         run(*avb, "verify_image", "--image", template, "--key", key)
         info = run(*avb, "info_image", "--image", template)
         rollback = re.search(r"Rollback Index:\s+(\d+)", info)[1]
@@ -78,8 +79,8 @@ def main():
             run("fdtput", "-d", merged_io, "/mtu3_0@11200000", "extcon")
             args[args.index("--dtb")+1] = str(merged_io)
             dtb = merged_io
-        # Test the actual overlay from slot B, keeping LK's fixups intact.
-        data = (phone / "dtbo_b.img").read_bytes()
+        # Test the actual overlay from the same slot, keeping LK's fixups intact.
+        data = (phone / f"dtbo_{a.slot}.img").read_bytes()
         magic, size, hdr, entry, count, off = struct.unpack_from(">6I", data)
         require((magic,hdr,entry,count,off)==(0xd7b7ab1e,32,32,1,32), "unexpected DT table")
         length, start = struct.unpack_from(">2I", data, off)

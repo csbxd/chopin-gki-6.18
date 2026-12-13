@@ -12,6 +12,7 @@
 | Google 原版，QEMU virt | nVHE、protected 模式均完成 KVM_RUN | 缺少 PID、IPC 和用户命名空间，容器要求不满足 |
 | [第 1 次真机](results/01-chopin.json)，device | 原有 v2 容器、DTB 和 DTBO 交给 LK，成功进入 6.18.67，CPU 0–7 上线。DroidSpaces 7.4.0 自检 35/35，子进程在新 PID 空间为 1，隔离挂载成功，自动返回原系统 | 测试槽保留 gz 和 gz-log，全部 CPU 从 EL1 进入，KVM 不可用。两个 interconnect debugfs 警告。此轮未运行 Alpine、Root、存储和 USB 探针 |
 | [QEMU virt](results/02-qemu.json)，root | KVM_RUN 读回 42，管理器附带的 ksud 查询得到 35308。DroidSpaces 启动 Alpine，验证文件读写和计算后停止 | 外层为 QEMU TCG。这个结果不证明真机 EL2、Android su 或硬件可用 |
+| board，[nVHE](results/board-qemu-nvhe.json) 和 [protected](results/board-qemu-protected.json) | 两种模式均通过 KVM 指令、Linux 6.18.67 来宾启动、定时器、fork、PSCI 关机、DroidSpaces 35 项、Alpine 读写及 ksud 查询，内核警告数为零 | QEMU 不包含手机 UFS、USB 和电源硬件 |
 
 JSON 中的布尔值表示有没有观察到相应的成功标记。未执行的探针也会显示 false。哈希来自本次打包使用的 Image。诊断 init 自身为 UID 0，不能据此推断 Android 应用能获得 Root。只有运行中的 Android 授权、su 及应用回归都通过，才算完成迁移。
 
@@ -40,23 +41,30 @@ VARIANT=board tools/build-gki.sh "$work/kernel"
 
 ## 验证
 
+测试分两级。test/kvm.c 直接运行一段 AArch64 代码并检查 MMIO 写回。test/guest/linux.c 为可信的本地 Linux 测试镜像提供单个 vCPU、192 MiB RAM、GICv3 和只输出的串口。测试来宾不接触任何磁盘或网络。来宾 PID 1 验证子进程通过定时器唤醒并返回 42，然后利用 PSCI 关机。
+
 Linux arm64 可直接用 GCC，x86_64 请安装 aarch64-linux-gnu-gcc 和对应静态 libc。需要 cpio、gzip、binutils、QEMU arm64。所有私有输入放在被忽略的 local 目录。仅测试 KVM 时可省略 DS_BIN 和其他可选变量。
 
 ```bash
-DS_BIN=local/droidspaces ALPINE_TAR=local/alpine.tar.gz \
+# 在编译机上编译独立的 KVM 来宾，再将生成的 Image 放入测试机的 local/vm/ 下
+tools/guest-kernel.sh "$work/kernel" "$work/guest-out"
+mkdir -p local/vm
+cp "$work/guest-out/arch/arm64/boot/Image" local/vm/
+
+GUEST_IMAGE=local/vm/Image DS_BIN=local/droidspaces ALPINE_TAR=local/alpine.tar.gz \
   KSUD_BIN=local/ksud RECOVERY_ABI=local/abi tools/initrd.sh
-export REQUIRE_DS=1 REQUIRE_ALPINE=1 REQUIRE_KSU=1
+export REQUIRE_GUEST=1 REQUIRE_DS=1 REQUIRE_ALPINE=1 REQUIRE_KSU=1
 for mode in nvhe protected; do
-  MODE=$mode LOG="local/$mode.log" tools/qemu.sh "$work/kernel/out/chopin-root/Image"
+  MODE=$mode LOG="local/$mode.log" tools/qemu.sh "$work/kernel/out/chopin-board/Image"
 done
-python3 tools/proof.py local/nvhe.log "$work/kernel/out/chopin-root/Image" \
-  --expect kvm droidspaces ksud alpine alpine_stopped
+python3 tools/proof.py local/nvhe.log "$work/kernel/out/chopin-board/Image" \
+  --expect kvm linux_guest guest_shutdown droidspaces ksud alpine alpine_stopped
 ```
 
 - DS_BIN 为静态 ARM64 [DroidSpaces](https://github.com/ravindu644/Droidspaces-OSS) 程序。可选 Alpine 压缩包需要包含 ./bin/busybox、musl 和 /etc 下的版本、用户、组文件。容器测试限制 64 MiB、32 个进程，网络模式 none。
 - KSUD_BIN 为已验签管理器 APK 的 lib/arm64-v8a/libksud.so。RECOVERY_ABI 需要对应 Recovery 的 system/bin/linker64 和 system/lib64 下的 libc、libdl、liblog、libm、libc++。
 - 真机 Android 回归设置 ANDROID_SERIAL 和 ANDROID_NDK_HOME 后运行 tools/android-tests.sh。需要已授权 Root 的 adb shell。
-- tools/backup.sh 只备份启动相关分区。打包诊断还需本机 /sys/firmware/fdt 保存为 local/phone/live.dtb，Android 源码树里的 system/tools/mkbootimg、external/avb/avbtool.py 及与模板匹配的本地实验签名文件。tools/pack-probe.py 只接受本次机型布局，校验引导头、内存、保留区、DTBO 叠加、AVB 和回读结果。它不会刷写手机。AOSP 测试密钥只适用于实验，不提供生产级信任保证。
+- tools/backup.sh 只备份启动相关分区。打包诊断还需本机 /sys/firmware/fdt 保存为 local/phone/live.dtb，Android 源码树里的 system/tools/mkbootimg、external/avb/avbtool.py 及与模板匹配的本地实验签名文件。tools/pack-probe.py 使用 --slot a 或 --slot b 选择同槽模板和 DTBO，--io 启用板级设备树。脚本只接受本次机型布局，校验引导头、内存、保留区、DTBO 叠加、AVB 和回读结果。它不会刷写手机。AOSP 测试密钥只适用于实验，不提供生产级信任保证。
 
 ## 参考
 
