@@ -149,6 +149,10 @@ if files('scan-*.log'):
             rdma_changes=[left, right], line_wraps=[lw, rw], video_samples=int(stream[1]),
             both_moving=moving))
         details = read_pipes(capture)
+        policy = re.search(r'chopin ovl initial=0 apply=0 diff=([0-9a-f]+)/([0-9a-f]+)', capture)
+        if policy:
+            report['display_path_samples'][-1]['ovl_policy_diff'] = [
+                int(part, 16) for part in policy.groups()]
         if [x['pipe'] for x in details] == [0, 1]:
             report['display_path_samples'][-1]['counters'] = details
     report['display_path_samples'].sort(key=lambda sample: sample['uptime_s'])

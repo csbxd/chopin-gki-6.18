@@ -52,6 +52,7 @@ def main():
     p.add_argument("--idle-wfi", action="store_true", help="arm64 WFI and per-CPU tick freeze")
     p.add_argument("--scanout-check", action="store_true", help="sample the LK dual display path")
     p.add_argument("--light-check", action="store_true", help="read K10A backlight status over I2C6")
+    p.add_argument("--ovl-qos", action="store_true", help="MT6893 direct-link display request policy")
     p.add_argument("--usb-detect", action="store_true", help="monitor the MT6359 external supply input")
     a = p.parse_args()
     require(not a.rpmb_readonly or a.mitee, "read-only profile requires MiTEE")
@@ -69,6 +70,9 @@ def main():
     require(get(live, "/reserved-memory/mblock-15-pstore", "reg", "x") ==
             "0 48090000 0 e0000", "pstore mismatch")
     raw = gzip.decompress(a.kernel.read_bytes())
+    if a.ovl_qos:
+        require(a.light_check and b"xiaomi,chopin-ovl-qos" in raw and
+                b"chopin ovl QoS verified" in raw, "need paired 2L direct-link support")
     if a.light_check:
         require(a.scanout_check and b"xiaomi,chopin-i2c6-observe" in raw and
                 b"xiaomi,chopin-iic-wrap-n" in raw, "missing K10A backlight support")
@@ -194,6 +198,10 @@ def main():
             merged_io = Path(td) / "io.dtb"
             run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", io, board / "io.dtso")
             overlays = [io]
+            if a.ovl_qos:
+                ovl = Path(td) / "ovl.dtbo"
+                run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", ovl, board / "ovl.dtso")
+                overlays.append(ovl)
             if a.light_check:
                 light = Path(td) / "light.dtbo"
                 run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", light, board / "light.dtso")
@@ -270,6 +278,15 @@ def main():
         overlay.write_bytes(data[start:start+length])
         merged = Path(td) / "merged.dtb"
         run("fdtoverlay", "-i", dtb, "-o", merged, overlay)
+        require(("xiaomi,chopin-ovl-qos" in run("fdtget", "-p", merged, "/").split())
+                == a.ovl_qos, "incorrect OVL profile")
+        if a.ovl_qos:
+            for tree in (live, merged):
+                for pipe in range(2):
+                    node = f"/disp_ovl@14{pipe}01000"
+                    require(get(tree, node, "compatible").split() ==
+                            [f"mediatek,disp_ovl{pipe}_2l", "mediatek,mt6885-disp-ovl"],
+                            "unrecognized two-layer path")
         if a.light_check:
             bus6 = "/i2c6@11F01000"
             wrapper6 = "/imp_iic_wrap_n@11f02000"

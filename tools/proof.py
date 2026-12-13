@@ -222,6 +222,17 @@ if light := re.search(r'chopin light rev=([a-f0-9]{2}) config=([a-f0-9]{2})/([a-
                             level=int(light[4]), enable=light[5], bias=light[6])
     report['light_active'] = light[5] == '17' and 0 < int(light[4]) <= 2047
 if 'chopin /sys/firmware/chopin_scanout ' in text:
+    initial = re.findall(r'chopin 2l pipe=([01]) src=([0-3]) fifo=([0-9a-f]+) gmc=([0-9a-f]+) '
+                         r'req=([0-9a-f]+) rdma=([0-9a-f]+)', text)
+    if initial:
+        report['ovl_initial'] = [dict(pipe=int(i), layers=int(s), fifo=f, gmc=g, issue=r, rdma=t)
+                                  for i,s,f,g,r,t in initial]
+        diffs = re.findall(r'chopin ovl initial=(\d) apply=(\d) diff=([0-9a-f]+)/([0-9a-f]+)', text)
+        report['ovl_direct_differences'] = [[int(a,16), int(b,16)] for _,_,a,b in diffs]
+        report['ovl_applied'] = bool(diffs and diffs[0][:2] == ('1','1'))
+        report['ovl_verified'] = (report['ovl_applied'] and
+            'chopin ovl QoS verified' in text and 'chopin ovl QoS readback mismatch' not in text
+            and len(diffs) >= 4 and all(x[2:] == ('0', '0') for x in diffs[1:]))
     from scan_metrics import read_pipes
     metrics = read_pipes(joined)
     if metrics:
