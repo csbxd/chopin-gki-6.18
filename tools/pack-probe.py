@@ -1,0 +1,106 @@
+"""Package a local 8 GiB chopin-only diagnostic. Never distributes LK or DT data."""
+import argparse
+import gzip
+import hashlib
+import os
+from pathlib import Path
+import re
+import shlex
+import struct
+import subprocess
+import sys
+import tempfile
+
+
+def run(*args):
+    return subprocess.check_output(args, text=True).strip()
+
+
+def require(condition, message):
+    if not condition:
+        raise SystemExit(message)
+
+
+def get(dtb, node, prop, fmt="s"):
+    return run("fdtget", "-t", fmt, dtb, node, prop)
+
+
+def prop(args, name):
+    return args[args.index("--" + name) + 1]
+
+
+def main():
+    os.umask(0o077)
+    p = argparse.ArgumentParser()
+    p.add_argument("kernel", type=Path, help="Kleaf Image.gz")
+    p.add_argument("--host", type=Path, default=Path("local/host"))
+    p.add_argument("--dir", type=Path, default=Path("local/diagnostic"))
+    p.add_argument("--mode", choices=("nvhe", "protected"), default="nvhe")
+    p.add_argument("--ramdisk", type=Path, default=Path("local/probe.cpio.gz"))
+    a = p.parse_args()
+    mk = a.host / "system/tools/mkbootimg"
+    avb = (sys.executable, a.host / "external/avb/avbtool.py")
+    key = a.host / "avb-test.pem"
+    a.dir.mkdir(parents=True, exist_ok=True)
+    img = a.dir / "boot.img"
+    phone = Path("local/phone")
+    live = phone / "live.dtb"
+    require(get(live, "/", "model") == "MT6891Z/CZA", "unexpected board")
+    require(get(live, "/memory", "reg", "x") == "0 40000000 2 0", "RAM mismatch")
+    require(get(live, "/reserved-memory/mblock-15-pstore", "reg", "x") ==
+            "0 48090000 0 e0000", "pstore mismatch")
+    raw = gzip.decompress(a.kernel.read_bytes())
+    require(raw[56:60] == b"ARM\x64" and b"Linux version 6.18." in raw, "bad kernel")
+    require(0x40080000 + max(len(raw), struct.unpack_from("<Q", raw, 16)[0])
+            < 0x47c80000, "kernel overlaps DTB")
+    require(a.ramdisk.stat().st_size < 20*1024*1024, "oversized diagnostic")
+    with tempfile.TemporaryDirectory(dir=a.dir) as td:
+        template = Path(td) / "boot.img"
+        template.symlink_to((phone / "boot_b.img").resolve())
+        run(*avb, "verify_image", "--image", template, "--key", key)
+        info = run(*avb, "info_image", "--image", template)
+        rollback = re.search(r"Rollback Index:\s+(\d+)", info)[1]
+        unpack = (sys.executable, mk/"unpack_bootimg.py", "--format", "mkbootimg")
+        args = shlex.split(run(*unpack, "--boot_img", template, "--out", td))
+        expected = dict(header_version=2, pagesize=2048, base=0,
+                        kernel_offset=0x40080000, ramdisk_offset=0x51100000,
+                        tags_offset=0x47c80000, dtb_offset=0x47c80000)
+        for name, value in expected.items():
+            require(int(prop(args, name), 0) == value, "wrong " + name)
+        dtb = Path(prop(args, "dtb"))
+        require(get(dtb, "/", "compatible") == "mediatek,MT6893", "wrong SoC")
+        # Test the actual overlay from slot B, keeping LK's fixups intact.
+        data = (phone / "dtbo_b.img").read_bytes()
+        magic, size, hdr, entry, count, off = struct.unpack_from(">6I", data)
+        require((magic,hdr,entry,count,off)==(0xd7b7ab1e,32,32,1,32), "unexpected DT table")
+        length, start = struct.unpack_from(">2I", data, off)
+        require(64 <= start < start+length <= size <= len(data), "DT table size")
+        overlay = Path(td) / "board.dtbo"
+        overlay.write_bytes(data[start:start+length])
+        merged = Path(td) / "merged.dtb"
+        run("fdtoverlay", "-i", dtb, "-o", merged, overlay)
+        for node, field, value in [
+            ("/interrupt-controller", "compatible", "arm,gic-v3"),
+            ("/timer", "compatible", "arm,armv8-timer"),
+            ("/psci", "method", "smc")]:
+            require(get(merged, node, field)==value, node)
+        args[args.index("--kernel")+1] = str(a.kernel)
+        args[args.index("--ramdisk")+1] = str(a.ramdisk)
+        args[args.index("--cmdline")+1] += (
+            " panic=4 printk.devkmsg=on loglevel=7 cpuidle.off=1 pd_ignore_unused"
+            " clk_ignore_unused kvm-arm.mode=" + a.mode)
+        run(sys.executable, mk/"mkbootimg.py", *args, "--output", img)
+        run(*avb, "add_hash_footer", "--image", img, "--partition_name", "boot",
+            "--partition_size", str(template.stat().st_size), "--rollback_index", rollback,
+            "--key", key, "--algorithm", "SHA256_RSA2048", "--hash_algorithm", "sha256",
+            "--prop", "com.android.build.boot.os_version:17")
+        print(run(*avb, "verify_image", "--image", img, "--key", key))
+        check = shlex.split(run(*unpack, "--boot_img", img, "--out", Path(td)/"check"))
+        for part in ("kernel","ramdisk","dtb"):
+            require(Path(prop(check,part)).read_bytes() == Path(prop(args,part)).read_bytes(),part)
+        require(prop(args,"cmdline") == prop(check,"cmdline"),"cmdline")
+        print(hashlib.sha256(img.read_bytes()).hexdigest(), img)
+
+
+if __name__ == "__main__":
+    main()

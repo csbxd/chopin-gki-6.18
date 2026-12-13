@@ -1,0 +1,18 @@
+#!/bin/bash
+set -euo pipefail
+kernel=$(realpath -e "${1:?specify uncompressed Image}")
+cd "$(dirname "$0")/.."
+log=${LOG:-local/qemu.log}
+timeout 100 qemu-system-aarch64 -M virt,gic-version=3,virtualization=on -accel tcg \
+ -cpu cortex-a76 -smp 2 -m 1536 -nodefaults -display none -serial stdio -no-reboot \
+ -kernel "$kernel" -initrd local/probe.cpio.gz \
+ -append "console=ttyAMA0 earlycon=pl011,0x9000000 loglevel=8 printk.devkmsg=on panic=2 kvm-arm.mode=${MODE:-nvhe}" >"$log" 2>&1 || {
+ tail -30 "$log"; exit 1;
+}
+grep -E 'chopin |kvm \[|Kernel panic' "$log"
+grep -q 'chopin diagnostic complete' "$log"
+grep -q 'KVM guest exit=6 result=42 PASS' "$log"
+if [[ ${REQUIRE_DS:-0} == 1 ]]; then
+  grep -q 'chopin namespaces exit=0 signal=0' "$log"
+  grep -q '"requirements_met":1' "$log"
+fi
