@@ -58,6 +58,7 @@
         LOG(INFO) << "chopin: no downstream charging extension";
     }
     for (const char* path : {"/system/etc/init/bootanim.rc",
+                             "/vendor/etc/init/camerahalserver.rc",
                              "/vendor/etc/init/vendor.mediatek.hardware.pq@2.2-service.rc"}) {
         auto src = std::string(graphic_path) + path;
         if (access(src.c_str(), F_OK) == 0)

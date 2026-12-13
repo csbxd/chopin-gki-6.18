@@ -5,6 +5,11 @@ import shutil
 import subprocess
 
 names, hwc, dest = (Path(a).resolve() for a in sys.argv[1:4])
+opts = set(sys.argv[4:])
+if opts & {"--late-warnings", "--camera-control"}:
+    if not {"--extended-trial", "--watchdogd", "--lvts", "--battery-thermal",
+            "--software-display-only"} <= opts:
+        raise SystemExit("This experiment requires the monitored extended display profile")
 vk, _, mapper, allocsvc, alloclib = map(Path, names.read_text().splitlines())
 out = Path("out/target/product/chopin")
 vendor = out/"vendor"
@@ -72,7 +77,7 @@ if "--lvts" in sys.argv[4:]:
     config = root / "etc/thermal_info_config.json"
     if not (vendor / "etc/thermal_info_config.json").is_file():
         raise SystemExit("Missing MediaTek thermal HAL configuration")
-    profile = hal_config()
+    profile = hal_config(late_warnings="--late-warnings" in opts)
     if "--battery-thermal" in sys.argv[4:]:
         stock = json.loads((vendor / "etc/thermal_info_config.json").read_text())
         cell, = [row for row in stock["Sensors"] if row["Type"] == "BATTERY"]
@@ -147,6 +152,17 @@ if "--software-display-only" in sys.argv[4:]:
         raise SystemExit("unknown PQ service")
     (root/service).write_text("# No MTK picture quality device on simpledrm.\n")
     (root/service).chmod(0o644)
+if "--camera-control" in opts:
+    service = "etc/init/camerahalserver.rc"
+    original = (vendor/service).read_bytes()
+    if (hashlib.sha256(original).hexdigest() !=
+            "58238c8cb6721287952f1f2874cc7ea6b88b3135809118a6308001b83577f821" or
+            original.count(b"    class main\n") != 1):
+        raise SystemExit("unexpected camera service")
+    (root/service).write_bytes(original.replace(
+        b"    class main\n", b"    class main\n    disabled\n    oneshot\n"))
+    (root/service).chmod(0o644)
+    subprocess.run(["out/host/linux-x86/bin/host_init_verifier", root/service], check=True)
 # Use only the existing Android file contexts for Mesa.
 contexts = dest/"file_contexts"
 contexts.write_text(Path("out/soong/.intermediates/system/sepolicy/file_contexts.concat.tmp/android_common/gen/file_contexts.concat.tmp").read_text())

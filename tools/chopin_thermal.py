@@ -56,9 +56,10 @@ def verify(tree, get, require):
             require(get(tree, trip, 'temperature', 'u') == '90000' and
                     get(tree, trip, 'type') == 'critical', name + ' trip')
 
-def hal_config():
+def hal_config(*, late_warnings=False):
     # ThermalHelper looks up a watched sensor's name as a zone name too.
     # Keep the initial notification trip separate from the kernel critical trip.
+    light, moderate = (71, 73) if late_warnings else (65, 70)
     sensors = []
     for _, _, names in DOMAINS.values():
         for name in names:
@@ -68,7 +69,7 @@ def hal_config():
                 if name.startswith(prefix):
                     kind = sensor_type
             sensors.append(dict(Name='lvts-' + name, Type=kind, Multiplier=0.001,
-                                HotThreshold=['NaN', 65, 70, 75, 80, 85, 90],
+                                HotThreshold=['NaN', light, moderate, 75, 80, 85, 90],
                                 HotHysteresis=[0, 2, 2, 2, 2, 2, 2], VrThreshold='NaN',
                                 SendCallback=True, PollingDelay=1000, PassiveDelay=500))
     return dict(Comment='chopin supervised on-die LVTS only', Sensors=sensors, CoolingDevices=[])
