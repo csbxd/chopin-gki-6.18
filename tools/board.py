@@ -31,12 +31,17 @@ def stage_board(common):
     active = False
     fb_created = False
     battery_created = False
+    usb_created = False
+    usb_detect = battery.parent / 'chopin-usb-detect.c'
     try:
         with battery.open('xb') as target:
             battery_created = True
             target.write((source.parent / "battery.c").read_bytes())
+        with usb_detect.open('xb') as target:
+            usb_created = True
+            target.write((source.parent / 'usb-detect.c').read_bytes())
         with battery_make.open('a') as target:
-            print("\nobj-$(CONFIG_COMMON_CLK_CHOPIN) += chopin-battery.o", file=target)
+            print("\nobj-$(CONFIG_COMMON_CLK_CHOPIN) += chopin-battery.o chopin-usb-detect.o", file=target)
         with fb.open('xb') as target:
             fb_created = True
             target.write((source.parent / "bootfb.c").read_bytes())
@@ -68,6 +73,8 @@ config COMMON_CLK_CHOPIN
         for f, data in pristine.items():
             f.write_bytes(data)
         driver.unlink()
+        if usb_created:
+            usb_detect.unlink()
         if battery_created:
             battery.unlink()
         if fb_created:

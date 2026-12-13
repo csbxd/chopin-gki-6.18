@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+/plugin/;
+
+&{/mt_charger} {
+	compatible = "xiaomi,chopin-usb-detect";
+	xiaomi,detect-pmic = <&main_pmic>;
+	status = "okay";
+};
