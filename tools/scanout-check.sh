@@ -13,8 +13,9 @@ cat /proc/uptime
 cat /sys/power/suspend_stats/success
 cat /sys/bus/spi/devices/spi0.0/reset_state
 cat /sys/firmware/chopin_scanout || exit 3
-dmesg | grep -E "chopin stream initial=0 |chopin eint19 input=|chopin pipe=|chopin ovl initial=0 |chopin rdma initial=0 " | tail -6
 if [ -e /proc/device-tree/xiaomi,chopin-display-bus ]; then
-  dmesg | grep -E "chopin fetch pipe=|chopin bus initial=0 " | tail -3
+  dmesg | grep -E "chopin (fetch pipe=|bus initial=0 |stream initial=0 |pipe=|ovl initial=0 |rdma initial=0 )" | tail -8
+else
+  dmesg | grep -E "chopin stream initial=0 |chopin eint19 input=|chopin pipe=|chopin ovl initial=0 |chopin rdma initial=0 " | tail -6
 fi
 '

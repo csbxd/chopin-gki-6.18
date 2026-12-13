@@ -72,6 +72,26 @@ report = dict(
     hci_initialization_error='hci_hal_impl_android.cc' in crash,
     camera_allocator_error='mtkcam/utils/gralloc' in crash,
     control_boot_completed_observed=returned)
+if files('concurrent-eight.log'):
+    guest = files('concurrent-eight.log')[0].splitlines()
+    start, finish = [files('concurrent-'+s+'.log')[0].splitlines() for s in ('before','after')]
+    checkpoint = files('stack/pm-ident-after.log')[0].splitlines()
+    check(start[1:] == finish[1:] and checkpoint[1:3] == start[1:3] and
+          len(set(start[1:3])) == 2 and all(re.fullmatch(r'[1-9]\d* [1-9]\d*', x)
+                                         for x in start[1:3]) and
+          start.count('anon_inode:kvm-vcpu') >= 2 and 'anon_inode:kvm-vm' in start,
+          'hosted VM or container changed during sibling guest')
+    span = [float(x[0].split()[0]) for x in (checkpoint, start, finish)]
+    check(span[0] <= span[1] < span[2] and span[2]-span[1] < 10,
+          'invalid sibling guest times')
+    check(guest[:6] == ['Image: OK','linux: OK','ram.gz: OK','virt.dtb: OK',release,'Enforcing']
+          and re.fullmatch(r'KVM max_vcpus=\d+ requested=8', guest[6])
+          and all(x in guest for x in ('GUEST_CPU_TIMER_MASK=ff',
+              'GUEST_AFFINITY_PASS cpus=8 parent=0 child=7',
+              'GUEST_TIMER_FORK_42_PASS 6.18.67+', 'guest PSCI shutdown')),
+          'incomplete second KVM guest')
+    report['concurrent_eight_vcpu_guest'] = dict(vcpus=8, window_s=span[1:],
+        host_processes_unchanged=True, all_guest_timers=True, psci_shutdown=True)
 if files('native8.log'):
     run = files('native8.log')[0].splitlines()
     report['standalone_eight_vcpu_guest'] = all(marker in run for marker in (
@@ -151,6 +171,10 @@ if files('scan-*.log'):
         details = read_pipes(capture)
         if bus := read_bus(capture):
             report['display_path_samples'][-1]['display_bus'] = bus[-1]
+            times = re.findall(r'\[\s*(\d+\.\d+)\] chopin (?:fetch pipe=|bus initial=0 |'
+                               r'stream initial=0 |pipe=)', capture)
+            report['display_path_samples'][-1]['bus_and_pipe_same_sample'] = (
+                len(times) == 6 and max(map(float, times))-min(map(float, times)) < .05)
         policy = re.search(r'chopin ovl initial=0 apply=0 diff=([0-9a-f]+)/([0-9a-f]+)', capture)
         if policy:
             report['display_path_samples'][-1]['ovl_policy_diff'] = [
@@ -207,6 +231,22 @@ if files('scan-*.log'):
                                      p['output_changes'] >= 50 and not p['invalid'] for p in paths)))
             report['boot_bus_trace'] = trace
             if trace:
+                bus_samples = trace + [s['display_bus'] for s in report['display_path_samples']
+                                       if 'display_bus' in s]
+                mode = trace[0]['mode']
+                report['bus_sample_count'] = len(bus_samples)
+                report['bus_mode'] = mode
+                report['bus_config_consistent'] = bool(
+                    len(trace) >= 15 and mode in (1, 2) and
+                    len(trace) == len(series) and
+                    len(bus_samples) == len(series) + len(report['display_path_samples']) and
+                    all(not x['initial'] and x['mode'] == mode and
+                        x['emi_mask'] == 0xc0000 and x['sodi_mask'] == 0xf000 and
+                        all(p['weight'] == (7 if mode == 2 else 0) and p['limit'] == 0x3f3f
+                            for p in x['ports']) for x in bus_samples))
+                if mode == 2:
+                    report['bus_initial_write_log_seen'] = (
+                        ''.join(files('bus-startup.log')).count('chopin bus readback mode=2 ok=1') == 1)
                 stalled = [x for x in trace if x['dsi_buffer_underrun'] and
                            x['dsi_input_unfinished'] and max(x['maximum_lines']) <= 64 and
                            all(p['valid'] >= 90 and p['ready'] <= 5 for p in x['ports'])]
