@@ -7,7 +7,7 @@ variant=${VARIANT:-base}
 opts=()
 case "$variant" in
   base) ;;
-  device)
+  device|root)
     target=chopin_gki618
     if [[ -e "$target" && ! -f "$target/.generated-by-chopin" ]]; then
       echo "Refusing to replace $target" >&2
@@ -29,14 +29,20 @@ done < "$root/upstream/superproject.lock"
 git -C common diff --exit-code HEAD --quiet
 test -x prebuilts/clang/host/linux-x86/clang-r596125/bin/clang
 test -x prebuilts/rust-toolchain/linux-x86/1.91.1.p4/bin/rustc
-if [[ "$variant" == device ]]; then
+if [[ "$variant" != base ]]; then
   patch="$root/patches/rust-binder-ipc.patch"
   git -C common apply --check "$patch"
   git -C common apply "$patch"
-  trap 'git -C common apply -R "$patch"' EXIT
+  common_dir=$PWD/common
+  trap 'git -C "$common_dir" apply -R "$patch"' EXIT
 fi
 mkdir -p "$dist"
-tools/bazel run --jobs="${JOBS:-16}" "${opts[@]}" //common:kernel_aarch64_dist -- --destdir="$dist"
+prefix=()
+if [[ "$variant" == root ]]; then
+  printf '\nCONFIG_KSU=y\nCONFIG_KSU_TRACEPOINT_HOOK=y\n# CONFIG_KSU_DEBUG is not set\n' >> "$target/chopin_defconfig"
+  prefix=(python3 "$root/tools/with-bakasu.py" "${BAKASU_SRC:?Set BAKASU_SRC to an external BakaSU clone path}")
+fi
+"${prefix[@]}" tools/bazel run --jobs="${JOBS:-16}" "${opts[@]}" //common:kernel_aarch64_dist -- --destdir="$dist"
 cd "$dist"
 test -s Image
 test -s vmlinux
