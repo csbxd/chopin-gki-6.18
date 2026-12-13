@@ -2,6 +2,23 @@
 
 面向国行 Redmi Note 10 Pro 5G（M2104K10AC，MT6891Z/CZA，8 GiB）的宿主内核实验。基于 Google [android17-6.18-lts](https://android.googlesource.com/kernel/common/+/3a182c7628ca5d85d08438b5772e0033a5a6b35a/) 6.18.67，KMI generation 6，4 KiB 页。仓库保存固定清单、补丁、驱动、构建及测试程序。原版源码按清单从 Google 获取。
 
+### lab6 真机状态
+
+**Android 17 现在能识别 USB 供电，并通过温控服务读取电池温度。仍是限时实验版。** 只支持本次验证过的 8 GiB chopin、USB 外设模式及已有的 MT6359 和 BQ27Z561 硬件。MT6359 CHRDET 检测只读。此版本不改变电源路径、充电电压、限流或协议协商。
+
+| 检查 | 证据和边界 |
+|---|---|
+| [第 48 次独立诊断](results/48-usb-input.json) | 固件提供的 MT6359 regmap 可读，三次均检测到接入。8 vCPU、irqfd、ioeventfd、重复脏页、DroidSpaces 35 项和限流均通过。 |
+| [第 49 次 Android](results/49-usb-android.json) | 内核采集 96 次 USB 在线，开机完成后的两次 BatteryService 采样均为 USB 供电，PowerManager 报告 USB。开机早期的首组内核采样没有对应的 Framework 读数。未测物理拔插或协议协商，电池健康仍为未知。 |
+| 电池与芯片温度 | 17 个 LVTS 区域和 BQ27Z561 的 battery 区域同时可见。最后一次温控服务实时测量与电量计均为 35.4 °C。原 ROM 的电池阈值保持不变。 |
+| Root | SELinux Enforcing，su 返回 UID 0。开机完成后，经 BakaSU 只读接口确认 DroidVM 和 DroidSpaces 的现有 UID 均已授权。未以新安装应用测试首次申请权限。 |
+| [第 49 次并发测试](results/49-network.json) | DroidVM 首次启动成功，双 vCPU 的 crosvm 暂停时，容器继续校验文件和计算，恢复后进程未变。双向 ICMP、TCP 和 UDP 均通过。单独的 vsock 来宾双向数据校验也通过，仍有两条 PCI 特性页警告。 |
+| 运行时限 | 设备在第 123.51 秒仍完成开机并可通过 USB 检查。使用限时唤醒锁，未通过内核深度休眠测试。试验结束后已还原原系统的两个 boot 分区。 |
+
+复现实验时，在 lab5 的打包选项中加入 `--usb-detect`，在 software-vendor.py 的参数中加入 `--battery-thermal`。这两项分别用于只读 USB 输入检测及框架上报电池温度。两者均需要前述板级驱动。需要独立编译目录时，可通过 KLEAF_OUT 指定绝对路径。测试用机上，test/ksu-grants.c 只允许已有 root 权限的进程按两个已安装应用的 UID 查询授权，编译时使用构建该内核的 BakaSU 源码根目录作为头文件搜索路径。
+
+相比 lab5，lab6 没有解决蓝牙 HCI、相机分配器、Mali、实体面板、触控、长期充电与休眠恢复等问题。普通虚拟机的测试结果也不代表机密虚拟化或设备直通可用。[QEMU nVHE](results/usb-qemu-nvhe.json) 和 [QEMU protected hVHE](results/usb-qemu-protected.json) 回归均通过，后者仍报告 IOMMU 初始化失败。
+
 ### lab5 的 KVM I/O 测试
 
 第 46 次和第 47 次试验使用和 lab5 相同的内核。第 46 次还使用相同的 Android 启动镜像。第 47 次改用独立的内存诊断环境，没有挂载用户数据。

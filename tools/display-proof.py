@@ -176,4 +176,48 @@ if files('gauge*.log'):
     if temps:
         report['battery_temp_dC'] = [min(temps),max(temps)]
         report['battery_temp_count'] = len(temps)
+if files("usb-power.log"):
+    summary = files("usb-power.log")[0]
+    trace = [int(x) for x in re.findall(r'^usb_online ([01])$', watch, re.M)]
+    report["usb_online_count"] = sum(trace)
+    report["usb_offline_count"] = len(trace) - sum(trace)
+    report["usb_powered_android"] = sum(
+        'usb_type USB' in data.splitlines() and 'usb_present 1' in data.splitlines()
+        and 'usb_online 1' in data.splitlines() and 'USB powered: true' in data
+        for data in files('gauge*.log'))
+    report["power_manager_usb"] = ('mIsPowered=true' in summary and 'mPlugType=2' in summary)
+    report["usb_label_verified"] = any(
+        all(re.search(r'sysfs_power_supply:s0.*?/usb/' + name + r'$', capture, re.M)
+            for name in ('type','online','present')) for capture in files('gauge-state.txt'))
+    zones = re.findall(r'Temperature\{mValue=(-?[0-9.]+), mType=2, mName=battery,',summary)
+    report["thermal_battery_zone"] = bool(zones)
+    if zones and summary.splitlines()[-1].isdigit():
+        # dumpsys thermalservice emits cached values, then live HAL readings.
+        report["thermal_battery_readings_c"] = list(map(float, zones))
+        delta = abs(float(zones[-1])*10 - int(summary.splitlines()[-1]))
+        report["thermal_battery_delta_dC"] = round(delta, 3)
+    report["usb_negotiation_verified"] = False
+    report["charging_control_verified"] = False
+if files('grants.log'):
+    grants = files('grants.log')[0].splitlines()
+    check(grants[:2] == [release, '_a'], 'mismatched KSU grant capture')
+    report['ksu_kernel_35308'] = 'Kernel Version: 35308' in grants
+    report['droidvm_root_policy'] = 'DroidVM policy_granted=1' in grants
+    report['droidspaces_root_policy'] = 'DroidSpaces policy_granted=1' in grants
+    report['interactive_grant_verified'] = False
+if files('usb-power.log') and files('kvm-io.log') and files('vsock.log'):
+    run = files('kvm-io.log')[0].splitlines()
+    peer = files('vsock.log')[0].splitlines()
+    check(release in run and 'Enforcing' in run, 'wrong I/O run')
+    report['kvm_io_smoke'] = (all(x in run for x in (
+        'VHOST /dev/vhost-net negotiation=1 errno=0',
+        'VHOST /dev/vhost-vsock negotiation=1 errno=0',
+        'IRQFD_SPI32_PENDING_CLEAR_PASS', 'DIRTY_LOG_REPROTECT_PASS',
+        'IOEVENTFD_MATCH_DEASSIGN_PASS')) and
+        [x for x in run if x.startswith("DIRTY mask=")] ==
+        ["DIRTY mask="+x for x in "0202040"])
+    report['vsock_both_directions'] = all(x in peer for x in (
+        'VSOCK_READY', 'Image: OK', 'ram.gz: OK', 'vsock: OK',
+        'VSOCK_HOST_131072_PASS', 'VSOCK_GUEST_131072_PASS', 'crosvm_exit=0 host_exit=0'))
+    report['vsock_pci_ack_warnings'] = sum('invalid ack_features' in x for x in peer)
 print(json.dumps(report, indent=2))
