@@ -10,7 +10,12 @@
 };
 
 &i2c0 {
+	status = "reserved";
+};
+
+&{/battery} {
 	compatible = "xiaomi,chopin-gauge-pio";
+	xiaomi,gauge-bus = <&i2c0>;
 	clocks = <&imp_iic_wrap_c 0>;
 	clock-names = "main";
 	status = "okay";

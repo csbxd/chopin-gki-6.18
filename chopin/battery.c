@@ -10,6 +10,7 @@
 #include <linux/iopoll.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
+#include <linux/of_address.h>
 #include <linux/platform_device.h>
 #include <linux/power_supply.h>
 #include <linux/workqueue.h>
@@ -251,8 +252,8 @@ static int gauge_probe(struct platform_device *pdev)
 	struct device *dev = &pdev->dev;
 	struct power_supply_config cfg = {};
 	struct chopin_gauge *fg;
-	struct device_node *node;
-	struct resource *res;
+	struct device_node *node, *bus;
+	struct resource res;
 	u32 addr;
 	int ret;
 
@@ -264,12 +265,22 @@ static int gauge_probe(struct platform_device *pdev)
 	fg->clk = devm_clk_get(dev, "main");
 	if (IS_ERR(fg->clk))
 		return dev_err_probe(dev, PTR_ERR(fg->clk), "I2C0 clock\n");
-	fg->base = devm_platform_get_and_ioremap_resource(pdev, 0, &res);
-	if (IS_ERR(fg->base))
-		return PTR_ERR(fg->base);
-	if (res->start != 0x11015000 || resource_size(res) != 0x1000)
+	/* Use the board's battery device as the power-supply parent so the
+	 * existing Android battery policy covers the standard class files.
+	 * The exclusive bus is reserved from the generic I2C platform driver.
+	 */
+	bus = of_parse_phandle(dev->of_node, "xiaomi,gauge-bus", 0);
+	if (!bus)
 		return -ENODEV;
-	node = of_get_compatible_child(dev->of_node, "ti,bq27z561");
+	ret = of_address_to_resource(bus, 0, &res);
+	if (ret || of_device_is_available(bus) ||
+	    !of_device_is_compatible(bus, "mediatek,i2c") ||
+	    res.start != 0x11015000 || resource_size(&res) != 0x1000) {
+		of_node_put(bus);
+		return -ENODEV;
+	}
+	node = of_get_compatible_child(bus, "ti,bq27z561");
+	of_node_put(bus);
 	if (!node)
 		return -ENODEV;
 	ret = of_property_read_u32(node, "reg", &addr);
@@ -278,6 +289,9 @@ static int gauge_probe(struct platform_device *pdev)
 	of_node_put(node);
 	if (ret || addr != FG_ADDR || fg->design_uah != 5000000)
 		return -EINVAL;
+	fg->base = devm_ioremap_resource(dev, &res);
+	if (IS_ERR(fg->base))
+		return PTR_ERR(fg->base);
 	ret = sample_gauge(fg);
 	if (ret)
 		return dev_err_probe(dev, ret, "no valid BQ27Z561 sample\n");

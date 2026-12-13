@@ -68,6 +68,8 @@ def main():
         iic = "/imp_iic_wrap_c@11008000"
         bus = "/i2c0@11015000"
         fg = bus + "/bq27z561@55"
+        manager = "/battery"
+        require(get(live, manager, "compatible") == "mediatek,bat_gm30", "unknown battery node")
         require(b"xiaomi,chopin-gauge-pio" in raw and b"xiaomi,chopin-iic-wrap-c" in raw,
                 "gauge driver missing")
         require(get(live, bus, "compatible") == "mediatek,i2c", "unknown I2C0")
@@ -208,10 +210,12 @@ def main():
                 require(get(tree, fg, "reg", "x") == "55" and
                         get(tree, fg, "compatible") == "ti,bq27z561" and
                         get(tree, fg, "bq,charge-full-design", "u") == "5000000", "gauge mismatch")
-            require(get(merged, bus, "compatible") == "xiaomi,chopin-gauge-pio", "lost gauge driver")
-            require(get(merged, bus, "clocks", "x") == get(merged, iic, "phandle", "x") + " 0",
+            require(get(merged, manager, "compatible") == "xiaomi,chopin-gauge-pio", "lost gauge driver")
+            require(get(merged, manager, "xiaomi,gauge-bus", "x") == get(merged, bus, "phandle", "x")
+                    and get(merged, bus, "status") == "reserved", "bus not exclusively assigned")
+            require(get(merged, manager, "clocks", "x") == get(merged, iic, "phandle", "x") + " 0",
                     "unexpected I2C0 clock")
-            require(get(merged, bus, "clock-names") == "main", "unexpected I2C0 DMA clock")
+            require(get(merged, manager, "clock-names") == "main", "unexpected I2C0 DMA clock")
         if a.power_key:
             for tree in (dtb, merged):
                 for path, name, expected in [
