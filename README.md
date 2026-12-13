@@ -2,6 +2,22 @@
 
 面向国行 Redmi Note 10 Pro 5G（M2104K10AC，MT6891Z/CZA，8 GiB）的宿主内核实验。基于 Google [android17-6.18-lts](https://android.googlesource.com/kernel/common/+/3a182c7628ca5d85d08438b5772e0033a5a6b35a/) 6.18.67，KMI generation 6，4 KiB 页。仓库保存固定清单、补丁、驱动、构建及测试程序。原版源码按清单从 Google 获取。
 
+### lab10 真机状态
+
+**第 76 轮在手机上运行 Android 17 达到 365.29 秒。同一组 DroidVM 和 DroidSpaces 进程连续通过三次定时 s2idle。** 这是受监督的六分钟试验，保留了唤醒锁和自动回退。显示欠载仍能复现，不适合作为常用启动镜像。
+
+| 检查 | 证据 |
+|---|---|
+| [第 76 轮连续性](results/76-dwell.json) | 只启动一次应用虚拟机与容器。三个周期中系统计时分别暂停 4539、4247、4510 毫秒，每轮八核都进入 s2idle。Android 系统服务、虚拟机和容器未重启。后两轮在两个环境内各存放 32 MiB 随机数据，前后进程号与 SHA-256 均匹配。 |
+| [客机与容器](results/76-network.json) | 双 vCPU KVM Alpine 与 DroidSpaces 7.4.0 并发，容器自检 35/35。应用虚拟机暂停约 886 毫秒时容器继续运算。三轮唤醒后均通过双向 TCP、UDP 逐字节校验和 ICMP 检查。 |
+| [Android 与温度](results/76-android-flow.json) | SELinux Enforcing，su 返回 0，两个应用的 BakaSU 策略均授权。八核 PMUv3 在挂起前和最后一次唤醒后通过。手机端和电脑端片上峰值分别为 75.155 和 75.509 °C，试验内电池峰值 41.6 °C。 |
+| [独立测试](results/70-scan.json) | USB 保持上电并在唤醒后重新枚举，KVM 客机在同一 vCPU 上保留执行状态。触控 A3，双路显示均正常。 |
+| [构建审计](results/flow-audit.json) | 与 lab9 相比，10,394 个导出符号和 CRC 都未变化。相对原始 GKI 仍有 6798 项 CRC 不同。验证了[普通模式](results/flow-qemu-nvhe.json)和[保护模式](results/flow-qemu-protected.json)下的 QEMU 回归。保护模式下 IOMMU 仍有错误，未证明设备直通或机密来宾可用。 |
+
+实验脚本现在允许电池不高于 42 °C 开测，挂起前要求片上温区全部低于 80 °C 且电池低于 42 °C。任一温区达到 84 °C 或电池达到 43 °C 即停测。内核、Android 温控和充电参数未修改。这些数字是短时试验的终止条件，不是持续使用的推荐温度。
+
+**显示仍有间歇性故障。** 第 74 轮启动阶段 46 组采样均覆盖正常行范围，待机后仍可扫描。第 75 和 76 轮分别在第 42.20 和 44.76 秒附近首次检出异常，早于第 85 秒安排的应用虚拟机启动。两路 OVL 欠载与 RDMA 帧结束异常均被记录，DSI 视频仍在运行。延后启动客机不足以保证显示正常，尚不能归因给某个服务。见[实验方法和反例](chopin/dwell.md)。
+
 ### lab9 真机状态
 
 **CSOT 触控在 6.18 进入 A3 正常运行状态，Android 读到了完整的按下和松开事件。DroidVM 和 DroidSpaces 也已在这个内核上跨宿主待机复测。** 仍限短时试验，实体面板可见性和连续刷新未验证通过。
