@@ -182,6 +182,7 @@ if files("ticks.log"):
         report['usb_last_uptime_s'] = float(files('end.log')[0].splitlines()[-2].split()[0])
 if files('scan-*.log'):
     from scan_metrics import read_bus, read_pipes
+    from link_metrics import summarize, compare, read_masks, decode
     report['display_path_samples'] = []
     for capture in files('scan-*.log'):
         rows = capture.splitlines()
@@ -202,6 +203,11 @@ if files('scan-*.log'):
             rdma_changes=[left, right], line_wraps=[lw, rw], video_samples=int(stream[1]),
             both_moving=moving))
         details = read_pipes(capture)
+        if link := decode(capture):
+            report['display_path_samples'][-1]['dsc_irq'] = link[0]['irq']
+            report['display_path_samples'][-1]['link_transfers_observed'] = all(
+                link[1][name][2] > 0 for name in (
+                    'rdma0_in', 'rdma1_in', 'dsc_in0', 'dsc_in1', 'dsc_out', 'dsi0_in'))
         if bus := read_bus(capture):
             report['display_path_samples'][-1]['display_bus'] = bus[-1]
             times = re.findall(r'\[\s*(\d+\.\d+)\] chopin (?:fetch pipe=|bus initial=0 |'
@@ -224,6 +230,17 @@ if files('scan-*.log'):
                     p['maximum'] >= 2300 and p['minimum'] < 200 and
                     p['output_changes'] >= 50 and not p['invalid'] for p in details)
     report['display_path_samples'].sort(key=lambda sample: sample['uptime_s'])
+    if load := files('buffer.log'):
+        content = load[0].splitlines()
+        check(content[1:-1] == [f'buffer round={i} bytes=268435456 verified=1'
+                                for i in (1,2,3)], 'incomplete host memory check')
+        start, end = [float(line.split()[0]) for line in (content[0],content[-1])]
+        during = [s for s in report['display_path_samples'] if start < s['uptime_s'] < end]
+        check(0 < end-start < 10, 'unexpected memory test duration')
+        report['host_buffer_load'] = dict(rounds=3, bytes_per_round=268435456,
+            window_s=[start,end], scans=len(during),
+            both_pipes_moving=sum(s.get('sweeping',False) for s in during),
+            valid_link_samples=sum(s.get('link_transfers_observed',False) for s in during))
     if any('rdma_policy_diff' in x for x in report['display_path_samples']):
         report['rdma_policy_samples'] = sum(
             'rdma_policy_diff' in x for x in report['display_path_samples'])
@@ -245,7 +262,6 @@ if files('scan-*.log'):
         report.get('suspend_success_count') == complete[-1]['suspend_count'])
     if files('scan-series.txt'):
         series = files('scan-series.txt')[0].split('sample up=')[1:]
-        from link_metrics import summarize, compare, read_masks
         if links := summarize(series):
             report['links'] = links
         masks = [m for x in series + files('scan-*.log') if (m := read_masks(x))]
@@ -253,6 +269,13 @@ if files('scan-*.log'):
             corner_samples = [match.groups() for x in series + files('scan-*.log')
                               if (match := re.search(r'^corners owned=([01]) verified=([01])$', x, re.M))]
             if corner_samples:
+                if source := files('corner-source.log'):
+                    live = source[0].splitlines()
+                    report['corner_source_verified'] = bool(
+                        len(live) >= 3 and live[2] == 'bound' and
+                        [s.split()[0] for s in live[:2]] == [
+                        '745c4356e3fcf92b8a8432fd3762411d0e0e7f4392d81136197a6579a8b84860',
+                        'c20961a0de253cac25213a92419e6382e89256d0dca33f783d47d09c2021698f'])
                 report['corner_samples'] = len(corner_samples)
                 report['corner_buffers_verified'] = bool(
                     len(corner_samples) == len(masks) == len(series) + len(files('scan-*.log')) and
@@ -315,6 +338,18 @@ if files('scan-*.log'):
                 late = [s for s in report['display_path_samples'] if s['uptime_s'] > 85]
                 report['sweeps_after_boot'] = sum(s.get('sweeping', False) for s in late)
                 report['sweep_checks_after_boot'] = len(late)
+                if 'links' in report:
+                    report['full_scan_no_link_error'] = bool(
+                        len(trace) == len(series) == len(report['links']['samples']) and
+                        len(trace) >= 15 and late and
+                        all(s['sweeping'] and not s['dsi_buffer_underrun']
+                            and not s['dsi_input_unfinished'] for s in trace) and
+                        all(x['dsc_irq'] == 1 for x in report['links']['samples']) and
+                        all(s.get('sweeping') and s.get('dsc_irq') == 1 and
+                            s.get('link_transfers_observed') and s.get('full_height_observed') and
+                            'display_bus' in s and not s['display_bus']['dsi_buffer_underrun'] and
+                            not s['display_bus']['dsi_input_unfinished']
+                            for s in report['display_path_samples']))
                 if log := files('video-check.log'):
                     check(log[0].count('chopin video check begin') == 1 and
                           log[0].count('chopin video check done') == 1, 'video work incomplete')

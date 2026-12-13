@@ -80,6 +80,8 @@
       ],
       "video_samples": 32,
       "both_moving": true,
+      "dsc_irq": 1,
+      "link_transfers_observed": true,
       "display_bus": {
         "initial": false,
         "mode": 1,
@@ -171,6 +173,8 @@
       ],
       "video_samples": 38,
       "both_moving": true,
+      "dsc_irq": 9,
+      "link_transfers_observed": true,
       "display_bus": {
         "initial": false,
         "mode": 1,
@@ -262,6 +266,8 @@
       ],
       "video_samples": 37,
       "both_moving": false,
+      "dsc_irq": 9,
+      "link_transfers_observed": true,
       "display_bus": {
         "initial": false,
         "mode": 1,
@@ -8560,6 +8566,7 @@
   "downstream_stalls_observed": 19,
   "sweeps_after_boot": 0,
   "sweep_checks_after_boot": 1,
+  "full_scan_no_link_error": false,
   "boot_camera_stopped_samples": 0,
   "boot_camera_unset_samples": 0,
   "rdma_policy_boot_matches": 0,
