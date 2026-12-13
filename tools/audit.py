@@ -1,6 +1,7 @@
 """Offline integration checks for pinned projects, required config and module CRCs."""
 from argparse import ArgumentParser
 from pathlib import Path
+import hashlib
 import json
 import xml.etree.ElementTree as ET
 
@@ -8,7 +9,17 @@ base = Path(__file__).resolve().parents[1]
 parser = ArgumentParser()
 parser.add_argument("candidate", type=Path, help="board dist directory")
 parser.add_argument("reference", type=Path, help="base dist directory")
+parser.add_argument("--previous", type=Path, help="also compare the previous board build")
+parser.add_argument("--check-hashes", action="store_true", help="verify against Kleaf core.sha256")
 opt = parser.parse_args()
+
+def verify_dist(directory):
+    sums = {name: digest for digest, name in
+            (line.split() for line in (directory / 'core.sha256').read_text().splitlines())}
+    for name in ('Image', 'Image.gz', 'kernel_aarch64_dot_config', 'kernel_aarch64_Module.symvers'):
+        if hashlib.sha256((directory / name).read_bytes()).hexdigest() != sums.get(name):
+            raise SystemExit(f'Invalid checksum for {name}')
+    return sums['Image']
 
 def symbols(directory):
     syms = {}
@@ -46,4 +57,14 @@ report = dict(ack_commit=lock["common"], pinned_projects=len(trees),
               checked_config=len(required), reference_symbols=len(ref),
               board_symbols=len(board), crc_changes=changes,
               added=len(board.keys()-ref.keys()), dropped=len(ref.keys()-board.keys()))
+if opt.check_hashes:
+    report.update(image_sha256=verify_dist(opt.candidate), base_sha256=verify_dist(opt.reference))
+if opt.previous:
+    prior = symbols(opt.previous)
+    report['previous_board'] = dict(
+        symbols=len(prior), added=len(board.keys()-prior.keys()),
+        dropped=len(prior.keys()-board.keys()),
+        crc_changes=sum(prior[s] != board[s] for s in prior.keys() & board.keys()))
+    if opt.check_hashes:
+        report['previous_board']['image_sha256'] = verify_dist(opt.previous)
 print(json.dumps(report,indent=2))
