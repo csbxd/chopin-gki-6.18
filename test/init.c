@@ -40,6 +40,17 @@ static void report(const char *path) {
     printf("chopin %s %s", path, value);
   fclose(file);
 }
+static void supply_sample(int phase) {
+  FILE *present = fopen("/sys/class/power_supply/usb/present", "r");
+  FILE *online = fopen("/sys/class/power_supply/usb/online", "r");
+  int p, o;
+  if (present && online && fscanf(present, "%d", &p) == 1 &&
+      fscanf(online, "%d", &o) == 1)
+    printf("chopin usb_supply %d present=%d online=%d\n", phase, p, o);
+  if (present) fclose(present);
+  if (online) fclose(online);
+}
+
 static void battery_sample(int phase) {
   if (access("/sys/class/power_supply/battery", F_OK)) return;
   const char *fields[] = {"capacity", "temp", "voltage_now", "current_now",
@@ -57,6 +68,7 @@ static void battery_sample(int phase) {
 }
 
 static void temperatures(int phase) {
+  supply_sample(phase);
   battery_sample(phase);
   for (int i = 0; i < 64; i++) {
     char path[128], name[48];

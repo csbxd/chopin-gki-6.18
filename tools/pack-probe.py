@@ -47,6 +47,7 @@ def main():
     p.add_argument("--lvts", action="store_true", help="enable MT6893 AP/MCU thermal zones")
     p.add_argument("--power-key", action="store_true", help="test firmware MT6359 key handoff")
     p.add_argument("--gauge", action="store_true", help="enable read-only I2C0 fuel gauge")
+    p.add_argument("--usb-detect", action="store_true", help="monitor the MT6359 external supply input")
     a = p.parse_args()
     require(not a.rpmb_readonly or a.mitee, "read-only profile requires MiTEE")
     require(not a.trial_watchdog or a.mitee, "watchdog experiment requires the trial profile")
@@ -63,6 +64,11 @@ def main():
     require(get(live, "/reserved-memory/mblock-15-pstore", "reg", "x") ==
             "0 48090000 0 e0000", "pstore mismatch")
     raw = gzip.decompress(a.kernel.read_bytes())
+    if a.usb_detect:
+        require(a.gauge and a.io, "USB detection requires the supervised sink and battery profile")
+        require(b"xiaomi,chopin-usb-detect" in raw, "USB detection support missing")
+        require(get(live, "/mt_charger", "compatible") == "mediatek,mt-charger",
+                "unexpected charger platform")
     if a.gauge:
         require(a.power_key and a.lvts, "gauge requires the supervised power-key profile")
         iic = "/imp_iic_wrap_c@11008000"
@@ -150,6 +156,10 @@ def main():
             merged_io = Path(td) / "io.dtb"
             run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", io, board / "io.dtso")
             overlays = [io]
+            if a.usb_detect:
+                supply = Path(td) / "usb-detect.dtbo"
+                run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", supply, board / "usb-detect.dtso")
+                overlays.append(supply)
             if a.gauge:
                 gauge = Path(td) / "gauge.dtbo"
                 run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", gauge, board / "gauge.dtso")
@@ -202,6 +212,13 @@ def main():
         overlay.write_bytes(data[start:start+length])
         merged = Path(td) / "merged.dtb"
         run("fdtoverlay", "-i", dtb, "-o", merged, overlay)
+        if a.usb_detect:
+            for tree in (dtb, merged):
+                require(get(tree, "/mt_charger", "compatible") == "xiaomi,chopin-usb-detect",
+                        "missing USB detection")
+                require(get(tree, "/mt_charger", "xiaomi,detect-pmic", "x") ==
+                        get(tree, pmic, "phandle", "x"), "invalid PMIC link")
+                require(get(tree, "/mtu3_0@11200000", "dr_mode") == "peripheral", "not USB sink profile")
         if a.gauge:
             for tree in (live, merged):
                 require(get(tree, iic, "reg", "x") == "0 11008000 0 1000", "unexpected I2C gate")

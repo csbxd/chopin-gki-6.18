@@ -64,13 +64,26 @@ edit("etc/vintf/manifest.xml", [
 edit("etc/init/android.hardware.graphics.allocator@4.0-service-mediatek.rc", [
     ("allocator@4.0::IAllocator","allocator@2.0::IAllocator"),
 ])
+if "--battery-thermal" in sys.argv[4:] and "--lvts" not in sys.argv[4:]:
+    raise SystemExit("battery zone requires the supervised thermal profile")
 if "--lvts" in sys.argv[4:]:
     import json
     from chopin_thermal import hal_config
     config = root / "etc/thermal_info_config.json"
     if not (vendor / "etc/thermal_info_config.json").is_file():
         raise SystemExit("Missing MediaTek thermal HAL configuration")
-    config.write_text(json.dumps(hal_config(), indent=2) + "\n")
+    profile = hal_config()
+    if "--battery-thermal" in sys.argv[4:]:
+        stock = json.loads((vendor / "etc/thermal_info_config.json").read_text())
+        cell, = [row for row in stock["Sensors"] if row["Type"] == "BATTERY"]
+        # Use the real power_supply zone with the original ROM thresholds.
+        if cell.get("Multiplier") != 0.001 or len(cell.get("HotThreshold", [])) != 7:
+            raise SystemExit("unexpected vendor battery temperature configuration")
+        profile["Sensors"].append(dict(Name="battery", ZoneName="battery", Type="BATTERY",
+            HotThreshold=cell["HotThreshold"], VrThreshold=cell["VrThreshold"],
+            Multiplier=cell["Multiplier"], SendCallback=True, PollingDelay=1000, PassiveDelay=500))
+        profile["Comment"] = "chopin supervised LVTS and BQ27Z561"
+    config.write_text(json.dumps(profile, indent=2) + "\n")
     config.chmod(0o644)
 if "--no-lineage-charge" in sys.argv[4:]:
     # The default extension blocks before registration if the downstream

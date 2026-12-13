@@ -117,6 +117,11 @@ if key:
     report['pmic_power_key'] = key[1] == '1'
     report['pmic_key_irqs'] = int(key[2])
     report['power_key_wake_verified'] = False
+if 'chopin usb_supply ' in text:
+    states = re.findall(r'chopin usb_supply ([123]) present=([01]) online=([01])', text)
+    report['usb_supply_active'] = 'chopin MT6359 CHRDET=1 (read-only)' in text
+    report['usb_supply_samples'] = len(states)
+    report['usb_supply_connected'] = states == [(str(i), '1', '1') for i in range(1,4)]
 if 'chopin battery ' in text:
     props = ('capacity', 'temp', 'voltage_now', 'current_now', 'current_avg', 'charge_counter',
              'charge_full', 'charge_full_design', 'cycle_count', 'present')
