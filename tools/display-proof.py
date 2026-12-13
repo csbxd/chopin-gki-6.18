@@ -311,13 +311,17 @@ if files('pm-return.log'):
                   burst[0].splitlines().count('exit 124') == 8, 'missing bounded load')
             live = []
             for snap in files('load-*.log'):
-                check(begin <= float(snap.split()[0]) <= end, 'load capture time')
+                # The parallel capture includes pre-launch and cooldown snapshots.
+                if not begin <= float(snap.split()[0]) < begin+6:
+                    continue
                 points = re.findall(r'Temperature\{mValue=([\d.]+), mType=-?\d+, '
                                     r'mName=(lvts-[\w-]+), mStatus=(\d+)', snap)
                 check(len(points) == 34 and {p[1] for p in points[-17:]} ==
                       set(expected)-{'battery'}, 'load sensor set')
                 live.extend((float(v), int(status)) for v, _, status in points[-17:])
+            check(len(live) >= 17*4, 'too few live load snapshots')
             report['bounded_load'] = dict(
+                hal_snapshots=len(live)//17,
                 workers_timed_out_as_planned=8, sample_window_s=[begin, end],
                 peak_mC=max(int(t) for t, _ in rows), peak_battery_dC=max(int(b) for _, b in rows),
                 hal_peak_C=round(max(v for v, _ in live), 3),

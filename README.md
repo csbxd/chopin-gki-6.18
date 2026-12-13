@@ -2,6 +2,19 @@
 
 面向国行 Redmi Note 10 Pro 5G（M2104K10AC，MT6891Z/CZA，8 GiB）的宿主内核实验。基于 Google [android17-6.18-lts](https://android.googlesource.com/kernel/common/+/3a182c7628ca5d85d08438b5772e0033a5a6b35a/) 6.18.67，KMI generation 6，4 KiB 页。仓库保存固定清单、补丁、驱动、构建及测试程序。原版源码按清单从 Google 获取。
 
+### lab11 真机状态
+
+**第 80 轮在 Android 17 上实测了更晚触发的轻度和中度热响应，覆盖全部 17 个 LVTS 温区。** [五次系统回读与负载记录](results/80-android-rdma.json)确认前两档从 65、70 °C 调到 71、73 °C。重度及更高档位仍为 75、80、85、90 °C。六分钟监督脚本仍在片上 84 °C 或电池 43 °C 时中止。电池热响应、充电和内核保护均未改动。该配置只在选择 `--late-warnings` 的测试镜像上生效。
+
+| 试验 | 结果 |
+|---|---|
+| [DroidVM 和 DroidSpaces](results/80-network.json) | 双 vCPU 硬件 KVM 和容器并发，容器自检 35/35。SELinux 强制模式，保留 root。 |
+| [三轮待机](results/80-dwell.json) | 两次按测试定时器唤醒，一次提前唤醒。来宾进程保持连续，三轮双向网络校验通过。 |
+| [显示对照](chopin/dwell.md) | 单独调整 RDMA 阈值、延迟启动相机服务均未消除显示欠载。两项诊断设置均默认关闭。 |
+| [构建审计](results/rdma-audit.json) | 与上一个板级构建相比 10,394 个符号及 CRC 无变化。另有 [nVHE](results/rdma-qemu-nvhe.json) 和 [保护模式](results/rdma-qemu-protected.json) 回归记录。 |
+
+仍限有人值守的短时启动。Android 热响应档位不代表 CPU 频率或性能增幅。日用显示、充电管理、蓝牙和相机仍未通过验证。
+
 ### lab10 真机状态
 
 **第 76 轮在手机上运行 Android 17 达到 365.29 秒。同一组 DroidVM 和 DroidSpaces 进程连续通过三次定时 s2idle。** 这是受监督的六分钟试验，保留了唤醒锁和自动回退。显示欠载仍能复现，不适合作为常用启动镜像。
