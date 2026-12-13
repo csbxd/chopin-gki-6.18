@@ -1,0 +1,178 @@
+{
+  "checkpoint_reboot_observed": false,
+  "kernel": "6.18.67-android17-6-maybe-dirty-4k",
+  "boot_sha256": "fea1f10af4505b1162161635bae9c78c21d49c84c0e65fb2ec62bfa1efdd6078",
+  "image_sha256": "48b7e529800a8a90a8edae4cdace2af52464de5301334c6b7165f65a9bb89cea",
+  "selinux": "Enforcing",
+  "adb_and_su_root": true,
+  "empty_snapshots": 0,
+  "uptime_seconds": [
+    23.73,
+    35.23,
+    45.63,
+    47.66,
+    122.9
+  ],
+  "same_sf_system_server": true,
+  "thermal_service_registered": true,
+  "framework_thermal_ready_observed": true,
+  "thermal_samples": 1768,
+  "temperature_mC": [
+    46274,
+    71564
+  ],
+  "hot_stop": false,
+  "charging_extension_wait_observed": false,
+  "framebuffer_sampled_colors": [
+    1,
+    1,
+    4,
+    1
+  ],
+  "framebuffer_changed": true,
+  "panel_verified": false,
+  "boot_completed_observed": true,
+  "framework_zone_count": 17,
+  "enable_screen_requested": true,
+  "standard_health_registered_observed": true,
+  "hci_initialization_error": true,
+  "camera_allocator_error": true,
+  "control_boot_completed_observed": true,
+  "standalone_eight_vcpu_guest": true,
+  "later_framebuffer_changed": false,
+  "window_manager_boot_animation_done": true,
+  "next_boot_b_verified": true,
+  "framework_boot_complete": true,
+  "launcher_process": true,
+  "systemui_process": true,
+  "launcher_focused_app": true,
+  "slot_a_boot_b_next_both_marked_successful": true,
+  "watchdog_fd_confirmed": true,
+  "ddp_pq_not_started": true,
+  "later_boot_complete_uptime_s": 122.21,
+  "cpu_cgroup_v1": true,
+  "memory_pids_cgroup_v2": true,
+  "watchdog_last_check_observed": true,
+  "stale_pstore": false,
+  "shell_reboot_requested": true,
+  "shell_reboot_logged": true,
+  "shutdown_stop_reason_error": false,
+  "shutdown_ioctl_seen": true,
+  "watchdog_same_process": true,
+  "cpu_wake_lock_seen_twice": true,
+  "suspend_success_count": 0,
+  "usb_last_uptime_s": 123.61,
+  "guest_pmu_per_core": true,
+  "key_irq_delta": [
+    0,
+    0
+  ],
+  "android_power_key_enabled": true,
+  "android_doze_power_button_cycle": false,
+  "deep_sleep_wake_verified": false,
+  "battery": [
+    {
+      "sysfs": {
+        "capacity": 99,
+        "temp": 386,
+        "voltage_now": 4362000,
+        "current_now": -88000,
+        "charge_counter": 3776000,
+        "charge_full": 3824000
+      },
+      "android": {
+        "level": 99,
+        "scale": 100,
+        "voltage": 4362,
+        "temperature": 386
+      },
+      "present": true
+    },
+    {
+      "sysfs": {
+        "capacity": 99,
+        "temp": 388,
+        "voltage_now": 4303000,
+        "current_now": -316000,
+        "charge_counter": 3774000,
+        "charge_full": 3824000
+      },
+      "android": {
+        "level": 99,
+        "scale": 100,
+        "voltage": 4318,
+        "temperature": 388
+      },
+      "present": true
+    },
+    {
+      "sysfs": {
+        "capacity": 99,
+        "temp": 394,
+        "voltage_now": 4376000,
+        "current_now": -7000,
+        "charge_counter": 3772000,
+        "charge_full": 3824000
+      },
+      "android": {
+        "level": 99,
+        "scale": 100,
+        "voltage": 4376,
+        "temperature": 394
+      },
+      "present": true
+    }
+  ],
+  "battery_matches": 3,
+  "battery_label_verified": true,
+  "battery_exact_matches": 2,
+  "battery_temp_dC": [
+    386,
+    394
+  ],
+  "battery_temp_count": 104,
+  "usb_online_count": 104,
+  "usb_offline_count": 0,
+  "usb_powered_android": 3,
+  "power_manager_usb": true,
+  "usb_label_verified": true,
+  "thermal_battery_zone": true,
+  "thermal_battery_readings_c": [
+    38.600002,
+    39.4
+  ],
+  "thermal_battery_delta_dC": 0.0,
+  "usb_negotiation_verified": false,
+  "charging_control_verified": false,
+  "touch_registered": true,
+  "touch_spi_errors_timeouts_transfers": [
+    [
+      0,
+      0,
+      18534
+    ],
+    [
+      0,
+      0,
+      18534
+    ]
+  ],
+  "touch_direct_mapper_seen": true,
+  "touch_irq_counts": [
+    0,
+    0,
+    0
+  ],
+  "touch_android_mapper": true,
+  "touch_10_slots_1080x2400": true,
+  "touch_direct": true,
+  "touch_early_log_available": false,
+  "touch_down_observed": false,
+  "ksu_kernel_35308": true,
+  "droidvm_root_policy": true,
+  "droidspaces_root_policy": true,
+  "interactive_grant_verified": false,
+  "kvm_io_smoke": true,
+  "vsock_both_directions": true,
+  "vsock_pci_ack_warnings": 2
+}
