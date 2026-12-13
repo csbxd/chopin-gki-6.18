@@ -1,0 +1,68 @@
+--- a/src/gallium/drivers/softpipe/sp_screen.c
++++ b/src/gallium/drivers/softpipe/sp_screen.c
+@@ -28,2 +28,3 @@
+
++#include "drm-uapi/drm.h"
+ #include "compiler/nir/nir.h"
+--- a/src/gallium/drivers/softpipe/sp_screen.c
++++ b/src/gallium/drivers/softpipe/sp_screen.c
+@@ -252,2 +252,4 @@
+
++   /* Android legacy gralloc supplies CPU-mappable linear image fds. */
++   caps->dmabuf = DRM_PRIME_CAP_IMPORT;
+    caps->npot_textures = true;
+--- a/src/gallium/winsys/sw/dri/dri_sw_winsys.c
++++ b/src/gallium/winsys/sw/dri/dri_sw_winsys.c
+@@ -223,3 +223,8 @@
+
+-   if (dri_sw_dt->unbacked) {}
++   if (dri_sw_dt->unbacked) {
++      if (dri_sw_dt->fd >= 0) {
++         munmap(dri_sw_dt->data, dri_sw_dt->size);
++         close(dri_sw_dt->fd);
++      }
++   }
+    else if (dri_sw_dt->fd >= 0) {
+--- a/src/gallium/winsys/sw/dri/dri_sw_winsys.c
++++ b/src/gallium/winsys/sw/dri/dri_sw_winsys.c
+@@ -319,7 +319,36 @@
+ #if DETECT_OS_POSIX
++   /* This build only imports AOSP gralloc.default linear RGB images.
++    * Keep a single mapping for overlapping render and sampler transfers.
++    * The gralloc stride may differ from the private swrast alignment.
++    */
++   if (whandle->type != WINSYS_HANDLE_TYPE_FD || whandle->plane ||
++       whandle->offset || !templ->width0 || !templ->height0 ||
++       (templ->bind & PIPE_BIND_PROTECTED) ||
++       whandle->stride < util_format_get_stride(templ->format, templ->width0))
++      return NULL;
++
++   uint64_t len = (uint64_t)whandle->stride * templ->height0;
++   struct stat st;
++   if (!len || len > INT32_MAX || fstat(whandle->handle, &st) ||
++       !S_ISREG(st.st_mode) || st.st_size < (off_t)len)
++      return NULL;
++
+    int fd = os_dupfd_cloexec(whandle->handle);
+-   struct sw_displaytarget *sw = dri_sw_displaytarget_create(winsys, templ->usage, templ->format, templ->width0, templ->height0, 64, NULL, stride);
+-   struct dri_sw_displaytarget *dri_sw_dt = dri_sw_displaytarget(sw);
+-   dri_sw_dt->fd = fd;
+-   dri_sw_dt->offset = whandle->offset;
++   if (fd < 0)
++      return NULL;
++   void *ptr = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
++   if (ptr == MAP_FAILED) {
++      close(fd);
++      return NULL;
++   }
++   struct sw_displaytarget *sw = dri_sw_displaytarget_create_mapped(
++      winsys, templ->usage, templ->format, templ->width0, templ->height0,
++      whandle->stride, ptr, whandle);
++   if (!sw) {
++      munmap(ptr, len);
++      close(fd);
++      return NULL;
++   }
++   dri_sw_displaytarget(sw)->fd = fd;
++   *stride = whandle->stride;
+    return sw;
