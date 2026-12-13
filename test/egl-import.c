@@ -13,7 +13,7 @@
         #x, eglGetError(), glGetError()); return 1; } } while (0)
 
 struct native_handle;
-AHardwareBuffer *linear_buffer(uint32_t, uint32_t, uint32_t, uint64_t, void **, struct native_handle **);
+AHardwareBuffer *linear_buffer(uint32_t, uint32_t, uint32_t, uint64_t, int, void **, struct native_handle **);
 void release_linear(void *, struct native_handle *, size_t);
 
 int main(int argc, char **argv) {
@@ -49,14 +49,15 @@ int main(int argc, char **argv) {
     AHardwareBuffer *b = NULL;
     void *ptr = NULL;
     struct native_handle *handle = NULL;
-    if (argc == 2 && (strcmp(argv[1], "--linear") == 0 || strcmp(argv[1], "--padded") == 0)) {
+    int ashmem = argc == 2 && strcmp(argv[1], "--ashmem") == 0;
+    if (argc == 2 && (ashmem || strcmp(argv[1], "--linear") == 0 || strcmp(argv[1], "--padded") == 0)) {
         uint32_t stride = desc.width;
         if (strcmp(argv[1], "--padded") == 0) {
             desc.width = 1080;
             desc.height = 2400;
             stride = 1088;
         }
-        b = linear_buffer(desc.width, desc.height, stride, desc.usage, &ptr, &handle);
+        b = linear_buffer(desc.width, desc.height, stride, desc.usage, ashmem, &ptr, &handle);
         REQUIRE(b);
     } else {
         REQUIRE(argc == 1);
