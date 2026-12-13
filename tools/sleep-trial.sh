@@ -50,7 +50,8 @@ for i in {1..8}; do
   if [[ $(phone getprop ro.boot.slot_suffix 2>/dev/null || :) == _a ]]; then
     phone "cat $d/report" >"$dest/pm-return.log"
     snapshot >"$dest/pm-after.log"
-    phone 'dmesg | grep -E "PM: (suspend entry|suspend exit|pm_system_irq_wakeup)|Freezing user space|Restarting tasks|[Mm]issing wakeup" | tail -15' >"$dest/pm-kernel.log"
+    phone 'dmesg | grep -E "PM: (suspend entry|suspend exit|pm_system_irq_wakeup)|Freezing user space|Restarting tasks|[Mm]issing wakeup|chopin s2idle USB2|ip sleep failed|failed to suspend" | tail -20' >"$dest/pm-kernel.log"
+    phone 'for f in last_failed_dev last_failed_errno last_failed_step;do echo "$f $(cat /sys/power/suspend_stats/$f)";done' >"$dest/pm-fail.log"
     phone "rm -f $d/check $d/report; rmdir $d"
     exit 0
   fi

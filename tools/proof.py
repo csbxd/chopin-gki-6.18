@@ -188,6 +188,14 @@ if 'chopin /sys/class/rtc/rtc0/name ' in text:
             'chopin freeze RTC PASS' in text)
         report['s2idle_rtc'] = report['rtc_pm_cycle'] and elapsed - awake > 2000
         report['timekeeping_suspended_ms'] = elapsed - awake
+        if 'chopin USB pre-suspend checkpoint' in text:
+            first_usb, _, rest = text.partition('chopin USB pre-suspend checkpoint')
+            middle, _, last_usb = rest.partition('chopin USB post-suspend checkpoint')
+            report['usb_suspend_restore'] = bool(report['s2idle_rtc'] and
+                '/state configured' in first_usb and '/state configured' in last_usb and
+                'chopin s2idle USB2 clocks retained' in middle and
+                'chopin s2idle USB2 restoring gadget' in middle and
+                'ip sleep failed' not in text)
         samples = re.findall(r'chopin idle phase=([01]) cpu=([0-7]) count=(\d+)', text)
         if samples:
             values = {(int(phase), int(cpu)): int(n) for phase, cpu, n in samples}

@@ -151,7 +151,16 @@ if report['hot_stop'] and files('stack/kvm-fds.log'):
 if files('pm-return.log'):
     report['android_rtc_s2idle'] = False
     result = files('pm-return.log')[0]
-    pm = '\n'.join(files('pm-kernel.log'))
+    pm = '\n'.join(files('pm-kernel.log') + files('pm-fail.log'))
+    report['usb_suspend_busy'] = ('ip sleep failed' in pm and
+        'last_failed_dev 11201000.mtu3_0' in pm and 'last_failed_errno -16' in pm and
+        'freeze_bytes=-1 errno=16' in result)
+    report['usb_retention_path'] = ('chopin s2idle USB2 clocks retained' in pm and
+                                    'chopin s2idle USB2 restoring gadget' in pm)
+    if events := files('events.txt'):
+        after_adb = events[0].partition('6.18 ADB online')[2].split('adb back')[0]
+        report['usb_reenumerated_before_control'] = bool(re.search(
+            r'absent\n\S+ 0e8d:201c\n\S+ absent', after_adb))
     pair = [files('pm-' + point + '.log')[0].splitlines() for point in ('before', 'after')]
     check(all(x[:3] == [release, '_a', '1'] and x[6] == 'chopin-wfi' for x in pair),
           'PM capture mismatch')
@@ -164,6 +173,13 @@ if files('pm-return.log'):
     entries = [counters[1][cpu] - counters[0][cpu] for cpu in range(8)]
     report.update(android_pm_service_pids_stable=pids_match, android_pm_delta=delta,
                   android_pm_idle_entries=entries)
+    if guard := files('guard-end.log'):
+        temps = re.findall(r'^(\d+\.\d+) (\d+) (\d+)$', guard[0], re.M)
+        if temps:
+            report['on_device_guard_samples'] = len(temps)
+            report['on_device_guard_peak_mC'] = max(int(x[1]) for x in temps)
+            report['on_device_guard_spans_pm'] = (float(temps[0][0]) < float(first_pm[3].split()[0])
+                and float(temps[-1][0]) > float(last_pm[3].split()[0]) and 'stop ' not in guard[0])
     states = [x[7] for x in pair]
     if all(re.fullmatch(r'[0-9a-f]{2}', s) for s in states):
         report['touch_pm_states'] = states

@@ -275,6 +275,10 @@ static int attr(const char *path, const char *val) {
   return !ok;
 }
 
+#ifdef SLEEP_TRIAL
+#include "suspend.h"
+#endif
+
 // Test CDC ACM enumeration only. No shell, command interpreter or host input.
 static void usb(void) {
   if (access("/proc/device-tree/mtu3_0@11200000", F_OK))
@@ -309,6 +313,13 @@ static void usb(void) {
   for (int i = 0; i < 6; i++) {
     usleep(600000);
     report(state);
+#if SLEEP_TRIAL == 4
+    if (i == 2) {
+      puts("chopin USB pre-suspend checkpoint");
+      suspend_trial();
+      puts("chopin USB post-suspend checkpoint");
+    }
+#endif
   }
   attr("UDC", "\n");
 out:
@@ -400,9 +411,6 @@ static void power_key(void) {
   printf("chopin pmic key_power=%d key_irqs=%d\n", registered, irqs);
 }
 
-#ifdef SLEEP_TRIAL
-#include "suspend.h"
-#endif
 int main(void) {
   if (getpid() != 1)
     return 2;
@@ -457,7 +465,14 @@ int main(void) {
   report("/sys/class/block/sda/size");
   temperatures(1);
 #ifdef SLEEP_TRIAL
+#if SLEEP_TRIAL == 4
+  if (!access("/proc/device-tree/mtu3_0@11200000", F_OK))
+    usb();
+  else
+    suspend_trial();
+#else
   suspend_trial();
+#endif
 #endif
   check("/kvm");
   check("/kvm-io");
@@ -497,7 +512,9 @@ int main(void) {
   temperatures(2);
   display();
   storage();
+#if SLEEP_TRIAL != 4
   usb();
+#endif
   temperatures(3);
 #ifdef SLEEP_TRIAL
   report("/sys/bus/spi/devices/spi0.0/reset_state");

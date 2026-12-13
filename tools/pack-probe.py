@@ -68,7 +68,8 @@ def main():
             "0 48090000 0 e0000", "pstore mismatch")
     raw = gzip.decompress(a.kernel.read_bytes())
     if a.idle_wfi:
-        require(a.rtc and b"xiaomi,chopin-idle-wfi" in raw and
+        require(a.rtc and b"xiaomi,retain-usb2-s2idle" in raw and
+                b"xiaomi,chopin-idle-wfi" in raw and
                 b"chopin-wfi" in raw, "need RTC and WFI profile")
     if a.rtc:
         require(a.usb_detect and a.trial_watchdog and a.slot == "a", "supervised RTC trial only")
@@ -256,6 +257,9 @@ def main():
         if a.idle_wfi:
             require("xiaomi,chopin-idle-wfi" in run("fdtget", "-p", merged, "/").split(),
                     "WFI opt-in missing")
+            require("xiaomi,retain-usb2-s2idle" in
+                    run("fdtget", "-p", merged, "/mtu3_0@11200000").split(),
+                    "USB retention flag missing")
             for tree in (live, merged):
                 parent = "/cpus/idle-states"
                 for name in run("fdtget", "-l", tree, parent).split():

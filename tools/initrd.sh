@@ -14,6 +14,7 @@ case "${SLEEP_TRIAL:-}" in
   alarm) profile+=(-DSLEEP_TRIAL=1) ;;
   devices) profile+=(-DSLEEP_TRIAL=2) ;;
   freeze) profile+=(-DSLEEP_TRIAL=3) ;;
+  usb-freeze) profile+=(-DSLEEP_TRIAL=4) ;;
   *) echo 'Unknown SLEEP_TRIAL' >&2; exit 2 ;;
 esac
 files=(init kvm kvm-io)

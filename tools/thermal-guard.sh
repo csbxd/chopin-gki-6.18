@@ -1,0 +1,33 @@
+#!/system/bin/sh
+# Ephemeral guard for a supervised A slot. No init config or persistent daemon.
+[ "$(getprop ro.product.device)" = chopin ] &&
+[ "$(getprop ro.boot.slot_suffix)" = _a ] &&
+[ "$(getprop init.svc.watchdogd)" = running ] || exit 2
+case "$(uname -r)" in 6.18.67-android17-6-*) ;; *) exit 2 ;; esac
+grep -qw chopin-lab /sys/power/wake_lock || exit 2
+stop_trial() {
+  echo "stop $1"
+  sync
+  reboot
+  exit 1
+}
+echo "guard started"
+while read -r up rest </proc/uptime; do
+  [ "${up%.*}" -lt 132 ] || stop_trial timeout
+  read -r cell </sys/class/power_supply/battery/temp || stop_trial battery
+  [ "$cell" -gt 0 ] && [ "$cell" -lt 420 ] || stop_trial battery
+  n=0
+  peak=0
+  for z in /sys/class/thermal/thermal_zone*; do
+    read -r typ <"$z/type" || continue
+    case "$typ" in lvts-*)
+      read -r t <"$z/temp" || stop_trial sensor
+      [ "$t" -gt 0 ] && [ "$t" -lt 72000 ] || stop_trial hot
+      n=$((n+1))
+      if [ "$t" -gt "$peak" ]; then peak=$t; fi
+    esac
+  done
+  [ "$n" = 17 ] || stop_trial missing
+  echo "$up $peak $cell"
+  sleep 1
+done

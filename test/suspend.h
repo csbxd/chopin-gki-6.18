@@ -166,7 +166,7 @@ static void suspend_trial(void) {
     report(PM_STAT "last_failed_dev");
     report(PM_STAT "last_failed_step");
     report(PM_STAT "last_failed_errno");
-  } else if (SLEEP_TRIAL == 3) {
+  } else if (SLEEP_TRIAL == 3 || SLEEP_TRIAL == 4) {
     idle_counts(0);
     if (!attr("/sys/power/pm_test", "none") && !test_alarm(rtc, 1))
       puts("chopin freeze RTC PASS");
