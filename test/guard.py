@@ -37,6 +37,21 @@ with tempfile.TemporaryDirectory() as tmp:
     value('rc','    timeout_period 420')
     usb = (1,1,'Charging')
     off = (0,0,'Discharging')
+    # Compile only the actual native admission logic against the same fixtures.
+    here = Path(__file__).resolve().parent
+    pm = (here/'suspend.h').read_text()
+    native = (here/'scan-dwell.h').read_text()
+    stub = '''#include <stdio.h>
+#include <string.h>
+#define trial_wdt 1
+#define pm_ms(clock) 0
+#define ioctl(...) 0
+'''
+    stub += pm[pm.index('static long pm_number'):pm.index('static long pm_ms')]
+    stub += native[native.index('static int check_environment'):native.index('static int observe_display')]
+    stub += 'int main(void) { return check_environment() != 0; }\n'
+    (root/'case.c').write_text(stub.replace('/sys/',tmp+'/sys/'))
+    subprocess.run(['cc','-Wall','-Werror',root/'case.c','-o',root/'native'],check=True)
     cases = [(83999,449,389,usb,''), (84000,449,389,usb,'hot'),
              (83999,450,389,usb,'powered'), (42000,350,390,usb,'timeout'),
              (0,385,200,usb,'sensor'), (45000,0,200,usb,'battery'),
@@ -63,6 +78,10 @@ with tempfile.TemporaryDirectory() as tmp:
             raise SystemExit(f'guard test failed: {chip}/{cell}/{up} {proc.stdout}')
         if not cause:
             assert verified_samples(proc.stdout)[0][3] == (500 if supply == off else 450)
+        if cause != 'timeout':
+            result = subprocess.run([root/'native'], capture_output=True, timeout=3)
+            if result.returncode != int(bool(cause)):
+                raise SystemExit(f'native guard test failed: {chip}/{cell}/{supply}')
     log = SOURCE_LIMITS + '\n1.0 61000 491 500\n2.0 64000 449 450\n'
     assert len(verified_samples(log)) == 2
     for bad in ['450 450','500 500','499 501','449','0 450']:

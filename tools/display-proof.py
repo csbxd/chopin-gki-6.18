@@ -294,6 +294,22 @@ if files('scan-*.log'):
                     m = re.findall(r'\[\s*(\d+\.\d+)\] chopin video retry idle=(\d) active=(\d)', log[0])
                     report['video_retry_count'] = len(m)
                     report['video_restore_error'] = 'video mode restore failed' in log[0]
+                    ctl = re.search(r'chopin video skip mode=([0-9a-f]+) start=([0-9a-f]+) '
+                                    r'ctrl=([0-9a-f]+) irq=([0-9a-f]+)', log[0])
+                    if ctl:
+                        report['video_skip_registers_hex'] = dict(zip(
+                            ('mode', 'start', 'control', 'irq_masked'), ctl.groups()))
+                    for reason in ('pipe=', 'power', 'porch', 'changed'):
+                        if 'chopin video skip '+reason in log[0]:
+                            report['video_skip_reason'] = reason.rstrip('=')
+                    strobe = re.search(r'chopin video state handoff=([0-9a-f]+) start=([0-9a-f]+) '
+                                       r'cmd_done=([01])', log[0])
+                    if strobe:
+                        report.update(video_lk_start_hex=strobe[1], video_stall_start_hex=strobe[2],
+                                      video_cmd_done=strobe[3]=='1')
+                    resumed = re.search(r'chopin video resumed start=([0-9a-f]+)', log[0])
+                    if resumed:
+                        report['video_resumed_start_hex'] = resumed[1]
                     if m:
                         (t, idle, active), = m
                         report.update(retry_time_s=float(t), video_idle=idle=='1',

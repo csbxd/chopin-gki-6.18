@@ -1,0 +1,69 @@
+{
+  "simulated": true,
+  "interpreter": "Android sh",
+  "cases": [
+    {
+      "cell_dC": 449,
+      "online": 1,
+      "present": 1,
+      "status": "Charging",
+      "observed": "continue-450"
+    },
+    {
+      "cell_dC": 450,
+      "online": 1,
+      "present": 1,
+      "status": "Charging",
+      "observed": "powered"
+    },
+    {
+      "cell_dC": 499,
+      "online": 0,
+      "present": 0,
+      "status": "Discharging",
+      "observed": "continue-500"
+    },
+    {
+      "cell_dC": 500,
+      "online": 0,
+      "present": 0,
+      "status": "Discharging",
+      "observed": "battery"
+    },
+    {
+      "cell_dC": 450,
+      "online": 1,
+      "present": 1,
+      "status": "Discharging",
+      "observed": "powered"
+    },
+    {
+      "cell_dC": 450,
+      "online": 0,
+      "present": 1,
+      "status": "Discharging",
+      "observed": "powered"
+    },
+    {
+      "cell_dC": 450,
+      "online": 0,
+      "present": 0,
+      "status": "Full",
+      "observed": "powered"
+    },
+    {
+      "cell_dC": 450,
+      "online": 0,
+      "present": 0,
+      "status": "Unknown",
+      "observed": "powered"
+    },
+    {
+      "cell_dC": 0,
+      "online": 0,
+      "present": 0,
+      "status": "Discharging",
+      "observed": "battery"
+    }
+  ]
+}
