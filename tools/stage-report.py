@@ -31,7 +31,7 @@ print(json.dumps({
     "static_tee": "MiTEE static transport registered" in text,
     "tee_session_success": "chopin-trial: tee session status=0 " in text,
     "tee_call_success": "chopin-trial: tee invoke status=0 " in text,
-    "tee_rpc_seen": "chopin-trial: supp request=" in text,
+    "tee_rpc_seen": "chopin-trial: supp request=" in text or "chopin-trial: supp cmd=" in text,
     "timed_restart":"chopin: Android lab trial finished" in text
 },indent=2))
 if not all(results.values()) or 'chopin first-stage mount completed' not in text:

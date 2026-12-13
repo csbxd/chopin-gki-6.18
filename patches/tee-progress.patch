@@ -32,17 +32,26 @@ index e422e77b0..3d2fede51 100644
  	if (optee->ops->from_msg_param(optee, param, arg->num_params,
  				       msg_arg->params)) {
 diff --git a/drivers/tee/optee/rpc.c b/drivers/tee/optee/rpc.c
-index ebbbd42b0..fd0da406f 100644
+index ebbbd42b0..b1a6ef65b 100644
 --- a/drivers/tee/optee/rpc.c
 +++ b/drivers/tee/optee/rpc.c
-@@ -205,7 +205,10 @@ static void handle_rpc_supp_cmd(struct tee_context *ctx, struct optee *optee,
- 		goto out;
+@@ -206,6 +206,19 @@ static void handle_rpc_supp_cmd(struct tee_context *ctx, struct optee *optee,
  	}
  
-+	pr_info_ratelimited("chopin-trial: supp request=%u\n", arg->cmd);
  	arg->ret = optee_supp_thrd_req(ctx, arg->cmd, arg->num_params, params);
-+	pr_info_ratelimited("chopin-trial: supp request=%u status=%#x\n",
-+			    arg->cmd, arg->ret);
++	/* Summarize traffic only. Never log UUIDs or request data. */
++	{
++		static atomic_t counts[32];
++		unsigned int slot = min_t(u32, arg->cmd, ARRAY_SIZE(counts) - 1);
++		int seen = atomic_inc_return(&counts[slot]);
++
++		if (seen == 1 || is_power_of_2(seen))
++			pr_info("chopin-trial: supp cmd=%u calls=%d status=%#x\n",
++				arg->cmd, seen, arg->ret);
++		if (arg->ret)
++			pr_warn_ratelimited("chopin-trial: supp error cmd=%u status=%#x\n",
++					    arg->cmd, arg->ret);
++	}
  
  	if (optee->ops->to_msg_param(optee, arg->params, arg->num_params,
  				     params))
