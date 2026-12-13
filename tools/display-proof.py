@@ -141,13 +141,13 @@ if files('scan-*.log'):
         if not scan or not stream or not rows[4].isdigit() or not re.fullmatch('[a-f0-9]{2}', rows[5]):
             continue
         pins, en, left, lw, right, rw = map(int, scan.groups())
-        if min(left, right) <= 10 or min(lw, rw, int(stream[1])) < 1:
-            continue
+        moving = min(left, right) > 10 and min(lw, rw, int(stream[1])) >= 1
         report['display_path_samples'].append(dict(
             uptime_s=float(rows[3].split()[0]), boot_completed=rows[2] == '1',
             suspend_count=int(rows[4]), reset_state=rows[5], pins=pins, dsi_en_bit=en,
-            rdma_changes=[left, right], line_wraps=[lw, rw], video_samples=int(stream[1])))
-    complete = [s for s in report['display_path_samples'] if s['boot_completed']]
+            rdma_changes=[left, right], line_wraps=[lw, rw], video_samples=int(stream[1]),
+            both_moving=moving))
+    complete = [s for s in report['display_path_samples'] if s['boot_completed'] and s['both_moving']]
     report['lk_video_across_suspend'] = bool(len(complete) >= 2 and
         complete[0]['uptime_s'] < complete[-1]['uptime_s'] and
         complete[-1]['suspend_count'] > complete[0]['suspend_count'] and
@@ -188,6 +188,8 @@ if files('pm-return.log'):
     report['android_rtc_s2idle'] = False
     result = files('pm-return.log')[0]
     pm = '\n'.join(files('pm-kernel.log') + files('pm-fail.log'))
+    report['alarmtimer_veto'] = 'alarmtimer.' in pm and 'last_failed_errno -16' in pm
+    report['alarmtimer_retried'] = 'alarmtimer busy, retry once' in result
     report['usb_suspend_busy'] = ('ip sleep failed' in pm and
         'last_failed_dev 11201000.mtu3_0' in pm and 'last_failed_errno -16' in pm and
         'freeze_bytes=-1 errno=16' in result)
@@ -338,6 +340,13 @@ if files('touch.log'):
     counts = ''.join(files('touch-count.log')).strip()
     if counts.isdigit():
         report['touch_down_observed'] = int(counts) > 0
+    pairs = re.fullmatch(r'touch_pairs=(\d+) dropped=(\d+) duration_ms=(\d+)',
+                         ''.join(files('touch-pairs.log')).strip())
+    if pairs:
+        report['touch_complete_pair_observed'] = int(pairs[1]) > 0
+        report['touch_pair_count'] = int(pairs[1])
+        report['touch_syn_dropped'] = int(pairs[2])
+        report['touch_monitor_ms'] = int(pairs[3])
 if files('grants.log'):
     grants = files('grants.log')[0].splitlines()
     check(grants[:2] == [release, '_a'], 'mismatched KSU grant capture')

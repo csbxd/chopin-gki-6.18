@@ -27,6 +27,15 @@ static long count(void) {
   return n;
 }
 
+static int pending_alarm(void) {
+  char dev[96];
+  FILE *f = fopen("/sys/power/suspend_stats/last_failed_dev", "r");
+  if (!f) return 0;
+  int found = fgets(dev, sizeof(dev), f) && !strncmp(dev, "alarmtimer.", 11);
+  fclose(f);
+  return found;
+}
+
 int main(int argc, char **argv) {
   struct utsname u;
   setbuf(stdout, NULL);
@@ -42,6 +51,9 @@ int main(int argc, char **argv) {
   int state = open("/sys/power/state", O_WRONLY | O_CLOEXEC);
   if (state < 0) { perror("power state"); return 5; }
   struct itimerspec arm = {.it_value = {.tv_sec = 5}};
+  int retried = 0;
+retry:
+  ;
   long start = ms(CLOCK_BOOTTIME), mono = ms(CLOCK_MONOTONIC);
   if (timerfd_settime(fd, 0, &arm, NULL)) { perror("arm"); return 6; }
   printf("armed_ms=5000 uptime_ms=%ld before=%ld\n", start, before);
@@ -49,6 +61,20 @@ int main(int argc, char **argv) {
   int error = n < 0 ? errno : 0;
   long elapsed = ms(CLOCK_BOOTTIME) - start, awake = ms(CLOCK_MONOTONIC) - mono;
   long after = count();
+  // An Android alarm less than two seconds away makes alarmtimer veto
+  // suspend. Let it run, then re-arm our own timer once. Leave all others alone.
+  if (error == EBUSY && !retried && start < 88000 && after == before && pending_alarm()) {
+    printf("alarmtimer busy, retry once after pending alarm\n");
+    retried = 1;
+    close(state);
+    close(fd);
+    usleep(2200000);
+    if (count() != before || ms(CLOCK_BOOTTIME) > 93000) return 7;
+    fd = timerfd_create(CLOCK_BOOTTIME_ALARM, TFD_NONBLOCK | TFD_CLOEXEC);
+    state = open("/sys/power/state", O_WRONLY | O_CLOEXEC);
+    if (fd < 0 || state < 0) return 8;
+    goto retry;
+  }
   uint64_t fired = 0;
   for (int i = 0; i < 130 && !fired; i++) {
     if (read(fd, &fired, sizeof(fired)) == sizeof(fired)) break;

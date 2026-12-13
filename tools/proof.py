@@ -289,6 +289,11 @@ if 'chopin-ts ' in text:
     report['touch_firmware'] = bool(re.search(
         r'chopin-ts state=a[1-9a-f] fw=0b/f4 grid=16x36\b', text))
     report['touch_normal_run'] = 'chopin-ts state=a3 fw=0b/f4 grid=16x36' in text
+    if startup:
+        report['touch_a3_at_initial_check'] = report['touch_normal_run']
+        report['touch_normal_run'] = bool(report['touch_firmware'] and
+            startup[-1][-1] == 'a3' and len(report['touch_late_states']) >= 3 and
+            set(report['touch_late_states']) == {'a3'})
     report['touch_sram_verified'] = 'chopin-ts SRAM verified regions=5 bytes=97960' in text
     if crc := re.search(r'chopin-ts CRC flags=([0-9a-f]{2}) golden=([01]) ilm=([01]) dlm=([01])', text):
         report['touch_crc_done_no_errors'] = (int(crc[1], 16) & 7) == 4

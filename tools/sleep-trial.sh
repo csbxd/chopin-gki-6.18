@@ -66,10 +66,11 @@ hash=$(sha256sum "$exe" | cut -d' ' -f1)
 [[ $(phone "sha256sum $d/check" | cut -d' ' -f1) == "$hash" ]]
 snapshot >"$dest/pm-before.log"
 phone "chmod 700 $d/check; sync; cd $d || exit 2; setsid sh -c './check --short-chopin-trial; echo rc=\$?' </dev/null >report 2>&1 &"
-sleep 7
+sleep 9
 for i in {1..8}; do
   if [[ $(phone getprop ro.boot.slot_suffix 2>/dev/null || :) == _a ]]; then
     phone "cat $d/report" >"$dest/pm-return.log"
+    grep -q '^rc=' "$dest/pm-return.log" || { sleep 1; continue; }
     snapshot >"$dest/pm-after.log"
     if [[ -n $runtime ]]; then
       guest_snapshot >"$dest/stack/pm-ident-after.log"

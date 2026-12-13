@@ -5,6 +5,7 @@ import concurrent.futures
 import ipaddress
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import shlex
@@ -22,7 +23,10 @@ def run(role, command):
     r = subprocess.run(commands[role]+[command], text=True, capture_output=True, timeout=14,
                        env=dict(os.environ, WAIT='10'))
     if r.returncode:
-        raise RuntimeError(f'{role} command failed ({r.returncode})')
+        cause = re.search(r'(ConnectionRefusedError|TimeoutError|ConnectionResetError|'
+                          r'BrokenPipeError|OSError|ValueError):', r.stderr + r.stdout)
+        kind = cause[1] if cause else 'no exception type'
+        raise RuntimeError(f'{role} command failed ({r.returncode}, {kind})')
     return r.stdout.strip()
 
 def python(role, src):
@@ -64,7 +68,16 @@ u.sendto(b[:1200],src)
 check(reader.read(2),b'OK')
 print('SERVER_PASS')
 '''
-    client_code = common+'''t.connect(peer)
+    client_code = common+'''for attempt in range(8):
+ try:
+  t.connect(peer)
+  break
+ except ConnectionRefusedError:
+  if attempt == 7: raise
+  t.close()
+  t=socket.socket()
+  t.settimeout(4)
+  time.sleep(.2)
 t.sendall(a)
 check(t.makefile('rb').read(len(b)),b)
 u.connect(peer)
