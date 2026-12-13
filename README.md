@@ -2,6 +2,19 @@
 
 面向国行 Redmi Note 10 Pro 5G（M2104K10AC，MT6891Z/CZA，8 GiB）的宿主内核实验。基于 Google [android17-6.18-lts](https://android.googlesource.com/kernel/common/+/3a182c7628ca5d85d08438b5772e0033a5a6b35a/) 6.18.67，KMI generation 6，4 KiB 页。仓库保存固定清单、补丁、驱动、构建及测试程序。原版源码按清单从 Google 获取。
 
+### lab7 真机状态
+
+**同一份 6.18.67 内核在真机上完成了 Android 17 开机、KVM、DroidSpaces 和 root 验证，并注册了 CSOT 触控设备。仍限短时测试。** 本轮 Android 在运行到 123.37 秒时仍可通过 USB 检查，随后由脚本正常重启。两个 boot 分区均已恢复到原系统备份。
+
+| 测试 | 结果 |
+|---|---|
+| [第 53 次独立诊断](results/53-touch-spi.json) | 真机 EL2 下运行八个 vCPU，逐核检查、irqfd、ioeventfd、重复脏页、容器资源限制和 BakaSU 接口通过。触控芯片 ID 与原系统一致，五段 SRAM 共 97,960 字节全部回读匹配，硬件 CRC 完成且错误位为零。最后一次采样为 A1，未观察到正常运行状态 A3。 |
+| [第 54 次 Android](results/54-touch-android.json) | SELinux Enforcing，su 返回 UID 0，DroidVM 与 DroidSpaces 现有策略均已授权。Launcher 获得焦点。Android 将触控映射为 DIRECT，设备报告 10 个触点、1080 × 2400。18,534 次 SPI 传输无错误或超时。中断与实际按下计数均为零，实体屏幕显示和触控响应尚未证实。 |
+| [并发与网络](results/54-network.json) | DroidVM 的 crosvm 通过 KVM 运行双 vCPU Alpine，DroidSpaces 7.4.0 的 35 项检查通过。虚拟机暂停时容器继续校验文件并得到 42，恢复后 crosvm 进程不变。双向 ICMP、TCP、UDP 校验通过。单独的 vsock 双向校验也通过，仍有两条 PCI 特性页警告。 |
+| [普通模式](results/touch-qemu-nvhe.json)和[保护模式](results/touch-qemu-protected.json) | QEMU 回归覆盖八个 vCPU、容器与 root 接口。保护模式下 IOMMU 初始化报错，未验证设备直通或机密虚拟机。 |
+
+参见[触控驱动和复现步骤](chopin/touch.md)。本轮使用保留的引导帧缓冲、CPU 软件渲染、看门狗和限时唤醒锁。17 个片上温区共采样 1,785 次，最高约 71 °C，电池最高 37.7 °C。未验证长期散热、充电控制、深度休眠或日用稳定性。蓝牙 HCI 初始化和相机缓冲分配仍有报错。仓库不含原厂固件、私钥或可直接刷入的手机镜像。
+
 ### lab6 真机状态
 
 **Android 17 现在能识别 USB 供电，并通过温控服务读取电池温度。仍是限时实验版。** 只支持本次验证过的 8 GiB chopin、USB 外设模式及已有的 MT6359 和 BQ27Z561 硬件。MT6359 CHRDET 检测只读。此版本不改变电源路径、充电电压、限流或协议协商。

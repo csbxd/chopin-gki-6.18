@@ -202,16 +202,28 @@ if files('touch.log'):
     touch = files('touch.log')[0]
     check(touch.splitlines()[:2] == [release, '_a'], 'mismatched touch capture')
     kmsg = '\n'.join(files('android-kmsg.log') + files('touch-end.log'))
-    report['touch_registered'] = ('chopin-ts ready slots=10 irq=' in kmsg and
-                                  'Name="NVTCapacitiveTouchScreen"' in touch)
+    spi = ''.join(files('touch-spi.log'))
+    samples = re.findall(re.escape(release) +
+                         r'\n_a\n1\n[^\n]+\n[./]*bus/spi/drivers/chopin-touch\n'
+                         r'(\d+)\n(\d+)\n(\d+)\n', spi)
+    report['touch_registered'] = (bool(samples) and 'Name="NVTCapacitiveTouchScreen"' in touch
+                                  and 'mt-eint  19 Edge' in touch and 'chopin-ts' in touch)
+    if samples:
+        report['touch_spi_errors_timeouts_transfers'] = [list(map(int, row)) for row in samples]
+        report['touch_direct_mapper_seen'] = 'Touch Input Mapper (mode - DIRECT)' in spi
+        irqs = re.findall(r'^\s*\d+:\s+([\d ]+)\s+mt-eint\s+19 Edge\s+chopin-ts\s*$',
+                          spi + '\n' + ''.join(files('touch-end.log')), re.M)
+        report['touch_irq_counts'] = [sum(map(int, row.split())) for row in irqs]
     report['touch_android_mapper'] = bool(re.search(
         r'^\s*(?:Device )?\d+: NVTCapacitiveTouchScreen\s*$', touch, re.M))
     report['touch_10_slots_1080x2400'] = all(re.search(
         fr'ABS_MT_{name}.*min 0, max {maximum}\b', touch)
         for name, maximum in [('SLOT', 9), ('POSITION_X', 1079), ('POSITION_Y', 2399)])
     report['touch_direct'] = 'INPUT_PROP_DIRECT' in touch
-    report['touch_sram_verified'] = 'chopin-ts SRAM verified regions=5 bytes=97960' in kmsg
-    report['touch_normal_run'] = 'chopin-ts state=a3 fw=0b/f4 grid=16x36' in kmsg
+    report['touch_early_log_available'] = 'chopin-ts trim=' in kmsg
+    if report['touch_early_log_available']:
+        report['touch_sram_verified'] = 'chopin-ts SRAM verified regions=5 bytes=97960' in kmsg
+        report['touch_normal_run'] = 'chopin-ts state=a3 fw=0b/f4 grid=16x36' in kmsg
     counts = ''.join(files('touch-count.log')).strip()
     if counts.isdigit():
         report['touch_down_observed'] = int(counts) > 0
