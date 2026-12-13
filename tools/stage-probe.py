@@ -10,7 +10,8 @@ import shlex
 import subprocess
 import sys
 
-commands, out = map(lambda x: Path(x).resolve(), sys.argv[1:])
+commands, out = map(lambda x: Path(x).resolve(), sys.argv[1:3])
+trial = sys.argv[3:] == ["--trial"]
 compile_cmd, link_cmd, strip_cmd = map(shlex.split, commands.read_text().splitlines())
 out.mkdir(parents=True,exist_ok=True)
 init_src = Path('system/core/init/first_stage_init.cpp')
@@ -18,7 +19,8 @@ text = init_src.read_text()
 marker = '    struct stat new_root_info{};'
 assert text.count(marker)==1 and text.index('fsm->DoFirstStageMount()') < text.index(marker)
 text = text.replace('#include <unistd.h>', '#include <unistd.h>\n#include <sys/reboot.h>')
-text = text.replace(marker, '''    if (!IsRecoveryMode()) {
+text = text.replace('#include <sys/reboot.h>', '#include <sys/reboot.h>\n#include <sys/ioctl.h>\n#include <linux/fs.h>')
+checkpoint = '''    if (!IsRecoveryMode()) {
         LOG(INFO) << "chopin first-stage mount completed";
         for (const char* file : {"/system/bin/init", "/vendor/etc", "/product", "/system_ext",
                                   "/dev/block/by-name/super", "/dev/kvm"}) {
@@ -30,7 +32,36 @@ text = text.replace(marker, '''    if (!IsRecoveryMode()) {
     sync();
     reboot(RB_AUTOBOOT);
     LOG(FATAL) << "chopin stage probe reboot returned";
-''' + marker)
+'''
+if trial:
+    checkpoint = checkpoint[:checkpoint.index("    sync();")] + r'''
+    // Keep the known-good slot active across this supervised lab boot.
+    // Only the misc partition is made read-only, until the next reset.
+    std::string uevent, device;
+    unsigned maj, min_num;
+    const char* tmp = "/dev/chopin_trial_misc";
+    bool ready =
+        android::base::ReadFileToString("/sys/class/block/sdc1/uevent", &uevent) &&
+        uevent.find("\nPARTNAME=misc\n") != std::string::npos &&
+        android::base::ReadFileToString("/sys/class/block/sdc1/dev", &device) &&
+        sscanf(device.c_str(), "%u:%u", &maj, &min_num) == 2 &&
+        mknod(tmp, S_IFBLK | 0600, makedev(maj, min_num)) == 0;
+    int trial_fd = ready ? open(tmp, O_RDONLY | O_CLOEXEC) : -1;
+    int readonly = 1, verified = 0;
+    if (trial_fd < 0 || ioctl(trial_fd, BLKROSET, &readonly) ||
+        ioctl(trial_fd, BLKROGET, &verified) || verified != 1 ||
+        cmdline.find("androidboot.slot_suffix=_a") == std::string::npos ||
+        access("/sys/class/misc/kvm/dev",R_OK)) {
+        PLOG(ERROR) << "chopin Android trial preflight failed";
+        sync();
+        reboot(RB_AUTOBOOT);
+        LOG(FATAL) << "chopin trial reboot returned";
+    }
+    close(trial_fd);
+    unlink(tmp);
+    LOG(INFO) << "chopin Android trial preflight passed, misc is read-only";
+'''
+text = text.replace(marker, checkpoint + marker)
 (out/'init.cpp').write_text(text)
 def replace_arg(cmd, option, name):
     i=cmd.index(option)+1

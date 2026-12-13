@@ -20,6 +20,8 @@
 
 **隔离限制**　真机 protected hVHE 报告 IOMMU 驱动初始化失败，能运行普通来宾，不可用于机密工作负载。尚未验证设备直通和受保护来宾的隔离性。
 
+**PixelOS 17**　[第一阶段记录](results/07-chopin-mount.json) 确认五个文件系统均挂载成功，其中 vendor 使用 EROFS，其余为 ext4。实验机已有的顶层 vbmeta 关闭了哈希树验证，本项目没有修改该标记。这次 Android 测试在挂载后按设计重启。KVM 已初始化，/dev/kvm 在第一阶段尚未出现。[使用 Android 原控制器名称的 nVHE 复测](results/08-chopin-udc.json) 通过了来宾、容器、ksud、UFS 和 USB 枚举。
+
 JSON 中的布尔值表示有没有观察到相应的成功标记。未执行的探针也会显示 false。哈希来自本次打包使用的 Image。诊断 init 自身为 UID 0，不能据此推断 Android 应用能获得 Root。只有运行中的 Android 授权、su 及应用回归都通过，才算完成迁移。
 
 ## 构建
@@ -75,3 +77,9 @@ python3 tools/proof.py local/nvhe.log "$work/kernel/out/chopin-board/Image" \
 ## 参考
 
 [Google Kleaf](https://android.googlesource.com/kernel/build/+/refs/heads/main/kleaf/docs/kernel_config.md) · [KMI](https://source.android.com/docs/core/architecture/kernel/stable-kmi) · [Android A/B](https://source.android.com/docs/core/ota/ab/ab_implement) · [chopin UFS、USB、时钟参考](https://github.com/CtaNgH/MT6891-Mainline/tree/2b42959a92714b38d409076b4369cf07cf3fd82b/src/patches) · [MT6891-Mainline](https://github.com/MT6891-Mainline/linux/tree/db705ec9e0791ddf3792f6dcd66daa8e9ae55f40) · [Hwhmi 6.18 参考](https://github.com/Hwhmi/android_kernel_6893-6.18beta/tree/1269b57aae1869c5390ceb16ee29f629171a6e22)
+
+## 单次 Android 试验
+
+额外的 VARIANT=trial 为受控实验构建，启动约 60 秒后内核会主动重启。它不能用于日常开机。tools/stage-probe.py 从已编好的同版 Android 树中复用 recovery init 的 Soong 编译、链接和 strip 命令，输出目录和原系统产物分离。默认在完成第一阶段挂载后重启。--trial 仅适用于实验机的 A 槽，先检查 KVM sysfs 和 misc 分区名称，并将该分区临时设为只读，避免在测试中把试验槽确认为启动成功。它会影响正常的启动确认流程。任何单次试验均需要另一个可启动槽和可用的恢复手段。
+
+tools/audit.py 可比较 board 与 base 的输出目录。[配置检查](results/board-config.json) 同时校验 58 个版本和 83 项板级配置。重复使用缓存得到过相同哈希，重新编译 base 和 device 时配置及符号表相同，Image 与 vmlinux 哈希发生了变化。未实现逐位可复现构建。
