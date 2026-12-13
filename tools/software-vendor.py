@@ -54,6 +54,7 @@ def edit(name, changes):
 edit("build.prop", [
     ("ro.hardware.egl=meow\n","ro.hardware.egl=mesa\nro.hardware.gralloc=default\n"),
     ("ro.hardware.vulkan=mali\n",""),
+    ("ro.surface_flinger.supports_background_blur=1\n","ro.surface_flinger.supports_background_blur=0\n"),
     ("ro.hwui.use_vulkan=\n","ro.hwui.use_vulkan=false\n"),
 ])
 edit("etc/vintf/manifest.xml", [

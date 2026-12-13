@@ -92,6 +92,10 @@ if "--graphics" in sys.argv[3:]:
     first = "    if (ForceNormalBoot(cmdline, bootconfig)) {"
     assert text.count(first)==1
     text = text.replace(first, '    int graphics_fd = open("/chopin-graphics.erofs", O_RDONLY | O_CLOEXEC);\n    CHECK(graphics_fd >= 0);\n'+first)
+    # Softpipe compiles on demand. Avoid running the entire GPU shader
+    # warmup workload on a single CPU before displaying the first frame.
+    checkpoint = checkpoint.replace("properties.erase(pos, legacy.size());",
+        'properties.replace(pos, legacy.size(), "service.sf.prime_shader_cache=false\\n");')
     checkpoint += (Path(__file__).resolve().parents[1]/"chopin"/"graphics-init.inc").read_text()
 text = text.replace(marker, checkpoint + marker)
 (out/'init.cpp').write_text(text)
