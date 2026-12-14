@@ -432,13 +432,13 @@ def main():
                         get(tree,"/kp@10010000","mediatek,kpd-key-debounce","u")=="1024",
                         "unexpected volume keys")
         if a.btif:
-            bus='/btif@1100c000'
+            bt_bus='/btif@1100c000'
             clock_node=get(merged,'/__symbols__','infracfg_ao')
             clock=get(merged,clock_node,'phandle','u')
-            require(get(merged,bus,'clocks','u')==f'{clock} 8 {clock} 10' and
-                    get(merged,bus,'clock-names')=='btifc apdmac' and
-                    get(merged,bus,'interrupts','x')==get(live,bus,'interrupts','x') and
-                    get(merged,bus,'reg','x')==get(live,bus,'reg','x') and
+            require(get(merged,bt_bus,'clocks','u')==f'{clock} 8 {clock} 10' and
+                    get(merged,bt_bus,'clock-names')=='btifc apdmac' and
+                    get(merged,bt_bus,'interrupts','x')==get(live,bt_bus,'interrupts','x') and
+                    get(merged,bt_bus,'reg','x')==get(live,bt_bus,'reg','x') and
                     get(merged,'/bt@18000000','reg','x')==get(live,'/bt@18000000','reg','x'),
                     'BTIF clock, DMA or IRQ mismatch')
         bus_prop = "xiaomi,chopin-display-bus"
