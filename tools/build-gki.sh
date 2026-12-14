@@ -50,6 +50,10 @@ if [[ -n ${CHOPIN_WLAN_TAR:-} ]]; then
     { echo "Use VARIANT=chopin and an absolute CHOPIN_WLAN_TAR path" >&2; exit 1; }
   cat "$root/chopin/wlan.config" >> "$target/chopin_defconfig"
 fi
+if [[ ${CHOPIN_GUESTS:-0} == 1 ]]; then
+  [[ $variant == chopin ]] || { echo "CHOPIN_GUESTS requires VARIANT=chopin" >&2; exit 1; }
+  cat "$root/chopin/guests.config" >> "$target/chopin_defconfig"
+fi
 startup=()
 if [[ -n ${KLEAF_OUT:-} ]]; then
   [[ $KLEAF_OUT == /* && $KLEAF_OUT != / ]] || { echo "Use an absolute KLEAF_OUT directory" >&2; exit 1; }

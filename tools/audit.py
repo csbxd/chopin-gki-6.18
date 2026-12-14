@@ -11,6 +11,8 @@ parser.add_argument("candidate", type=Path, help="board dist directory")
 parser.add_argument("reference", type=Path, help="base dist directory")
 parser.add_argument("--previous", type=Path, help="also compare the previous board build")
 parser.add_argument("--check-hashes", action="store_true", help="verify against Kleaf core.sha256")
+parser.add_argument("--guests", action="store_true", help="also require the expanded guest profile")
+parser.add_argument("--wlan", action="store_true", help="also require the MT6893 driver profile")
 opt = parser.parse_args()
 
 def verify_dist(directory):
@@ -41,7 +43,12 @@ if manifest.find("project[@path='common']").get("upstream") != "refs/heads/andro
     raise SystemExit("wrong ACK branch")
 
 required = set()
-for config in ["chopin_defconfig", "board.config"]:
+configs=["chopin_defconfig", "board.config"]
+if opt.guests:
+    configs.append("guests.config")
+if opt.wlan:
+    configs.append("wlan.config")
+for config in configs:
     required.update(x for x in (base / "chopin" / config).read_text().splitlines()
                     if x.startswith("CONFIG_") or x.startswith("# CONFIG_"))
 required.update({"CONFIG_KSU=y","CONFIG_KSU_TRACEPOINT_HOOK=y",
