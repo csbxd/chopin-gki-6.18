@@ -2,6 +2,8 @@
 // MT6893 bring-up. Only own the gates used by UFS, USB, LVTS, I2C and SPI0.
 // Top-level muxes and PLL rates remain as set by the boot firmware.
 #include <linux/clk-provider.h>
+#include <linux/mfd/syscon.h>
+#include <linux/regmap.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
 #include <linux/of.h>
@@ -34,6 +36,45 @@ static const struct mtk_clk_desc wrap_n_desc = {
 	.clks = wrap_n_gates,
 	.num_clks = ARRAY_SIZE(wrap_n_gates),
 };
+
+#if IS_ENABLED(CONFIG_I2C_MT65XX)
+static const struct mtk_gate wrap_s_gates[] = {
+	GATE_MTK(0, "chopin_i2c7_wrap", "chopin_iic_src", &wrap_c, 3,
+		 &mtk_clk_gate_ops_setclr),
+};
+static const struct mtk_clk_desc wrap_s_desc = {
+	.clks = wrap_s_gates,
+	.num_clks = ARRAY_SIZE(wrap_s_gates),
+};
+
+/* The IIC mux at CLK_CFG_10 is shared with firmware-owned buses.
+ * Observe the existing selection. Never change the mux or either PLL.
+ */
+static int chopin_iic_source(struct device *dev)
+{
+	static const unsigned long rates[] = { 26000000, 68250000, 124800000 };
+	struct clk_hw *clk;
+	struct regmap *top;
+	unsigned int select;
+	int ret;
+
+	top = syscon_regmap_lookup_by_phandle(dev->of_node, "xiaomi,iic-top");
+	if (IS_ERR(top))
+		return PTR_ERR(top);
+	ret = regmap_read(top, 0xb0, &select);
+	if (ret)
+		return ret;
+	select = (select >> 8) & 3;
+	if (select >= ARRAY_SIZE(rates))
+		return -EINVAL;
+	clk = devm_clk_hw_register_fixed_rate(dev, "chopin_iic_src", "chopin_i2c0",
+					     0, rates[select]);
+	if (IS_ERR(clk))
+		return PTR_ERR(clk);
+	dev_info(dev, "IIC source %lu Hz (LK mux %u)\n", rates[select], select);
+	return 0;
+}
+#endif
 
 static const struct mtk_gate_regs bank1 = {
 	.set_ofs = 0x88, .clr_ofs = 0x8c, .sta_ofs = 0x94,
@@ -79,14 +120,30 @@ static const struct mtk_clk_desc chopin_desc = {
 };
 
 static const struct of_device_id chopin_match[] = {
+#if IS_ENABLED(CONFIG_I2C_MT65XX)
+	{ .compatible = "xiaomi,chopin-iic-wrap-s", .data = &wrap_s_desc },
+#endif
 	{ .compatible = "xiaomi,chopin-iic-wrap-n", .data = &wrap_n_desc },
 	{ .compatible = "xiaomi,chopin-iic-wrap-c", .data = &wrap_c_desc },
 	{ .compatible = "xiaomi,chopin-infracfg-io", .data = &chopin_desc },
 	{}
 };
 
+static int chopin_clock_probe(struct platform_device *pdev)
+{
+#if IS_ENABLED(CONFIG_I2C_MT65XX)
+	if (of_device_is_compatible(pdev->dev.of_node, "xiaomi,chopin-iic-wrap-s")) {
+		int ret = chopin_iic_source(&pdev->dev);
+
+		if (ret)
+			return dev_err_probe(&pdev->dev, ret, "IIC mux unavailable\n");
+	}
+#endif
+	return mtk_clk_simple_probe(pdev);
+}
+
 static struct platform_driver chopin_io = {
-	.probe = mtk_clk_simple_probe,
+	.probe = chopin_clock_probe,
 	.remove = mtk_clk_simple_remove,
 	.driver = {
 		.name = "chopin-infracfg-io",

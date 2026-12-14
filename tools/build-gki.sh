@@ -81,6 +81,10 @@ if [[ -n ${CHOPIN_AUDIO_TAR:-} ]]; then
     { echo "Use the modular BT profile and a pinned audio archive" >&2; exit 1; }
   printf '\nCONFIG_SND_SOC_MT8192=m\nCONFIG_SND_SOC_CS35L41_I2C=m\n' >> "$target/chopin_defconfig"
 fi
+if [[ ${CHOPIN_ST21:-0} == 1 ]]; then
+  [[ -n ${CHOPIN_AUDIO_TAR:-} ]] || { echo "ST21 needs the matched IIC and audio clocks" >&2; exit 1; }
+  printf '\nCONFIG_I2C_MT65XX=m\n' >> "$target/chopin_defconfig"
+fi
 startup=()
 if [[ -n ${KLEAF_OUT:-} ]]; then
   [[ $KLEAF_OUT == /* && $KLEAF_OUT != / ]] || { echo "Use an absolute KLEAF_OUT directory" >&2; exit 1; }

@@ -26,6 +26,7 @@ CONNECTION_MODULES = (
 )
 
 
+ST21_MODULES = ('drivers/i2c/busses/i2c-mt65xx.ko', 'drivers/misc/chopin-st21nfc.ko')
 ROM_MODULES=(
     'drivers/input/keyboard/chopin-keypad.ko',
     'drivers/clk/mediatek/chopin-mfg.ko',
@@ -64,6 +65,8 @@ def inventory(original,layout=False,connectivity=False,rom=False):
                 drivers+=BT_MODULES
             if os.getenv('CHOPIN_AUDIO_TAR'):
                 drivers+=AUDIO_MODULES
+            if os.getenv('CHOPIN_ST21')=='1':
+                drivers+=ST21_MODULES
         additions=[f'    "{path}",'.encode() for path in drivers]
         if any(line in unit for line in additions):
             raise ValueError('duplicate board module')
@@ -110,7 +113,10 @@ def stage_rom(common,enabled):
     saved={}
     subprocess.run(['git','apply',patch],cwd=common,check=True)
     try:
-        for ko in ROM_MODULES[:2]:
+        local=ROM_MODULES[:2]
+        if os.getenv('CHOPIN_ST21')=='1':
+            local+=ST21_MODULES[1:]
+        for ko in local:
             output=(common/ko).with_suffix('.c')
             with output.open('xb') as dest:
                 created.append(output)

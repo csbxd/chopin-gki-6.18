@@ -19,6 +19,7 @@ parser.add_argument("--rom", action="store_true", help="verify the ROM modules")
 parser.add_argument("--btif", action="store_true", help="verify Android BTIF transport")
 parser.add_argument("--direct", action="store_true", help="verify retained simplefb display")
 parser.add_argument("--audio", action="store_true", help="verify the MT6893 ASoC profile")
+parser.add_argument("--st21", action="store_true", help="require the IIC7 NFC transport")
 opt = parser.parse_args()
 
 def verify_dist(directory):
@@ -49,6 +50,11 @@ if manifest.find("project[@path='common']").get("upstream") != "refs/heads/andro
     raise SystemExit("wrong ACK branch")
 
 required = set()
+if opt.st21:
+    from guest_modules import ST21_MODULES
+    required.add("CONFIG_I2C_MT65XX=m")
+    if not opt.audio or not all((opt.candidate/Path(k).name).is_file() for k in ST21_MODULES):
+        raise SystemExit("ST21 candidate missing its modules or audio profile")
 if opt.btif:
     required.update(('CONFIG_MTK_BTIF=m','CONFIG_UHID=y','CONFIG_BT=m'))
 if opt.audio:

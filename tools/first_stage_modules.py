@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import stat
 import subprocess as sp
-from guest_modules import BOARD_MODULES, CONNECTION_MODULES, BT_MODULES
+from guest_modules import BOARD_MODULES, CONNECTION_MODULES, BT_MODULES, ST21_MODULES
 from audio_board import AUDIO_MODULES
 
 
@@ -67,6 +67,9 @@ def modules(dist,gpu=False,audio=False):
     if audio:
         check('CONFIG_SND_SOC_CS35L41_I2C=m' in config,'need the audio profile')
         load.extend(Path(path).name for path in AUDIO_MODULES)
+    if (dist/'chopin-st21nfc.ko').is_file():
+        check(audio and 'CONFIG_I2C_MT65XX=m' in config,'need the audio and IIC7 profile')
+        load.extend(Path(path).name for path in ST21_MODULES)
     inventory={}
     deps={}
     release=None
