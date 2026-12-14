@@ -1,0 +1,5 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.chopinlab.speakerprobe">
+    <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="36" />
+    <application android:testOnly="true" android:allowBackup="false" />
+    <instrumentation android:name=".Probe" android:targetPackage="org.chopinlab.speakerprobe" />
+</manifest>
