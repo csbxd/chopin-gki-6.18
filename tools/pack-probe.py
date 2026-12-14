@@ -117,7 +117,7 @@ def main():
     if a.rom:
         require(a.first_stage_modules and a.wlan and b"xiaomi,chopin-keypad" in drivers and
                 b"xiaomi,chopin-mfg-supplies" in drivers, "incomplete ROM profile")
-        for node,prop,wanted in [
+        for node,field,wanted in [
             ("/kp@10010000","reg","0 10010000 0 1000"),
             ("/kp@10010000","interrupts","0 4a 1"),
             ("/mali@13000000","reg","0 13000000 0 4000"),
@@ -125,7 +125,7 @@ def main():
             ("/g3d_config@13fbf000","reg","0 13fbf000 0 1000"),
             ("/scpsys@10001000","reg","0 10001000 0 1000 0 10006000 0 1000 0 10000000 0 1000"),
         ]:
-            require(get(live,node,prop,"x")==wanted, "unexpected hardware window "+node)
+            require(get(live,node,field,"x")==wanted, "unexpected hardware window "+node)
     if a.vm_session:
         require(a.io and a.mitee and a.rpmb_readonly and a.corner_patterns and
                 a.light_control and a.trial_watchdog and a.slot == 'a' and
@@ -403,6 +403,22 @@ def main():
                 verify_wifi(tree, live, get, require)
         require(("xiaomi,chopin-rdma-qos" in run("fdtget", "-p", merged, "/").split())
                 == a.rdma_qos, "incorrect RDMA profile")
+        if a.rom:
+            for tree in (dtb,merged):
+                gpu="/mali@13000000"
+                require(get(tree,gpu,"compatible")=="mediatek,mt6893-mali" and
+                        get(tree,gpu,"interrupt-names")=="job mmu gpu" and
+                        get(tree,gpu,"interrupts","x")=="0 16c 4 0 16b 4 0 16a 4" and
+                        get(tree,gpu,"interrupt-parent","x")==get(tree,"/interrupt-controller","phandle","x") and
+                        get(tree,"/interrupt-controller","#interrupt-cells","u")=="3",
+                        "unexpected graphics IRQ map")
+                require(get(tree,"/kp@10010000","compatible")=="xiaomi,chopin-keypad",
+                        "unexpected keypad device")
+            # The button matrix comes from the factory DTBO, not the base DTB.
+            for tree in (live,merged):
+                require(get(tree,"/kp@10010000","mediatek,kpd-hw-init-map","u").split()[:2]==["115","114"] and
+                        get(tree,"/kp@10010000","mediatek,kpd-key-debounce","u")=="1024",
+                        "unexpected volume keys")
         bus_prop = "xiaomi,chopin-display-bus"
         names = run("fdtget", "-p", merged, "/").split()
         require(("xiaomi,chopin-vm-session" in names) == a.vm_session, "session DT mismatch")
