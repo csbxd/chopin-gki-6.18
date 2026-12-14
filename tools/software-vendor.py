@@ -12,6 +12,16 @@ if opts & {"--late-warnings", "--camera-control", "--vm-session"}:
             "--software-display-only"} <= opts:
         raise SystemExit("This experiment requires the monitored extended display profile")
 vk, _, mapper, allocsvc, alloclib = map(Path, names.read_text().splitlines())
+pan="--g77" in opts
+if pan and not {"--native-udc","--vm-session","--defer-missing-media"} <= opts:
+    raise SystemExit("G77 build requires the modular ROM profile")
+egl_src=dest.parent/"egl" if pan else dest.parents[1]/"softpipe/egl"
+if pan:
+    code=(egl_src/"libgallium_dri.so").read_bytes()
+    if b'panfrost' not in code or b'G77' not in code or b'softpipe' not in code:
+        raise SystemExit("G77 or fallback driver absent")
+    if b'/dev/dma_heap/system-uncached' not in (dest.parent/"linear/gralloc.default.so").read_bytes():
+        raise SystemExit("DMA heap gralloc required")
 out = Path("out/target/product/chopin")
 vendor = out/"vendor"
 root = dest/"tree"/"vendor"
@@ -29,7 +39,7 @@ egl = root/"lib64/egl"
 egl.mkdir()
 egl.chmod(0o755)
 for name in ("libEGL_mesa.so","libGLESv1_CM_mesa.so","libGLESv2_mesa.so","libgallium_dri.so"):
-    shutil.copyfile(dest.parents[1]/"softpipe/egl"/name,egl/name)
+    shutil.copyfile(egl_src/name,egl/name)
     (egl/name).chmod(0o644)
 for lib in (mapper,alloclib,dest.parent/"linear"/"gralloc.default.so"):
     target=root/"lib64/hw"/lib.name

@@ -10,6 +10,7 @@ import subprocess
 import sys
 
 commands, out = (Path(x).resolve() for x in sys.argv[1:3])
+dma_heap = '--dma-heap' in sys.argv[3:]
 cc1, cc2, ld, strip = map(shlex.split, commands.read_text().splitlines())
 out.mkdir(parents=True, exist_ok=True)
 src = Path('hardware/libhardware/modules/gralloc')
@@ -29,6 +30,28 @@ gr = gr[:a] + '''    if (usage & GRALLOC_USAGE_PROTECTED) return -EINVAL;
     }
     int err = gralloc_alloc_buffer(dev, size, usage, pHandle);
 ''' + gr[b:]
+if dma_heap:
+    gr = '#include <linux/dma-heap.h>\n#include <sys/ioctl.h>\n' + gr
+    a = gr.index('    fd = ashmem_create_region("gralloc-buffer", size);')
+    b = gr.index('    if (err == 0)', a)
+    gr = gr[:a] + '''    int heap = open("/dev/dma_heap/system-uncached", O_RDONLY | O_CLOEXEC);
+    if (heap < 0) return -errno;
+    struct dma_heap_allocation_data req = {};
+    req.len = size;
+    req.fd_flags = O_RDWR | O_CLOEXEC;
+    if (ioctl(heap, DMA_HEAP_IOCTL_ALLOC, &req)) err = -errno;
+    close(heap);
+    if (err) return err;
+    fd = req.fd;
+''' + gr[b:]
+    gr = gr.replace('const size_t tileWidth = 2;', '''if (width < 1 || height < 1 || width > 32768 || height > 32768)
+        return -EINVAL;
+    const size_t tileWidth = bytesPerPixel == 3 ? 64 : 64 / bytesPerPixel;''')
+    gr = gr.replace('const size_t tileHeight = 2;', 'const size_t tileHeight = 16;')
+    gr = gr.replace('    if (usage & GRALLOC_USAGE_PROTECTED)',
+                    '    if (size > INT32_MAX - 65536u) return -EINVAL;\n    if (usage & GRALLOC_USAGE_PROTECTED)')
+    if 'ashmem_create_region(' in gr or '64 / bytesPerPixel' not in gr:
+        raise ValueError('unexpected AOSP allocation path')
 (out/'gralloc.cpp').write_text(gr)
 fb = (src/'framebuffer.cpp').read_text()
 a = fb.index('    if (hnd->flags & private_handle_t::PRIV_FLAGS_FRAMEBUFFER)')
@@ -67,6 +90,44 @@ fb = fb[:a] + '''    constexpr size_t pixels = 1080u * 2400u;
 a = fb.index('            int format = (m->info.bits_per_pixel')
 b = fb.index('            const_cast<uint32_t&>', a)
 fb = fb[:a] + '            int format = HAL_PIXEL_FORMAT_RGBA_8888;\n' + fb[b:]
+if dma_heap:
+    fb = '#include <linux/dma-buf.h>\n#include <sys/ioctl.h>\n' + fb
+    a = fb.index('        hnd->flags || hnd->offset || hnd->size')
+    b = fb.index('    static bool posted = false;', a)
+    fb = fb[:a] + '''        hnd->flags || hnd->offset || hnd->size < (int)bytes)
+        return -EINVAL;
+    // The GPU aligns RGBA rows to 64 bytes. simpledrm fb0 is tightly packed.
+    constexpr size_t stride = 1088;
+    constexpr size_t rows = 2400;
+    constexpr size_t mapped = stride * rows * 4;
+    if (hnd->size < (int)mapped || lseek(hnd->fd, 0, SEEK_END) < (off_t)mapped ||
+        lseek(hnd->fd, 0, SEEK_SET) != 0) return -EINVAL;
+    void *mapping = mmap(nullptr, mapped, PROT_READ, MAP_SHARED, hnd->fd, 0);
+    if (mapping == MAP_FAILED) return -errno;
+    struct dma_buf_sync op = {};
+    op.flags = DMA_BUF_SYNC_READ | DMA_BUF_SYNC_START;
+    if (ioctl(hnd->fd, DMA_BUF_IOCTL_SYNC, &op)) {
+        int result = -errno;
+        munmap(mapping, mapped);
+        return result;
+    }
+    auto* dst = reinterpret_cast<uint32_t*>(m->framebuffer->base);
+    const auto* src = static_cast<const uint32_t*>(mapping);
+    for (size_t y = 0; y < rows; ++y, src += stride, dst += 1080) {
+        if (m->info.red.offset == 16) {
+            for (size_t x = 0; x < 1080; ++x) {
+                uint32_t px = src[x];
+                dst[x] = (px & 0xff00ff00u) | ((px & 255u) << 16) | ((px >> 16) & 255u);
+            }
+        } else {
+            memcpy(dst, src, 1080 * 4);
+        }
+    }
+    op.flags = DMA_BUF_SYNC_READ | DMA_BUF_SYNC_END;
+    int result = ioctl(hnd->fd, DMA_BUF_IOCTL_SYNC, &op) ? -errno : 0;
+    munmap(mapping, mapped);
+    if (result) return result;
+''' + fb[b:]
 (out/'framebuffer.cpp').write_text(fb)
 
 def replace(args, flag, path):
