@@ -1,0 +1,17 @@
+{
+  "application_uid": true,
+  "output": "built-in speaker",
+  "rate_hz": 48000,
+  "app_frames": 48000,
+  "elapsed_ms": 1049,
+  "advancing_timestamps": 15,
+  "timestamp_delta_frames": 38456,
+  "afe_irq_delta": 128,
+  "services_unchanged": true,
+  "mixer_errors": 0,
+  "mixer_underruns": 0,
+  "hal_frames_including_standby_delay": 194400,
+  "returned_to_standby": true,
+  "acoustic_confirmation": false,
+  "microphone_tested": false
+}
