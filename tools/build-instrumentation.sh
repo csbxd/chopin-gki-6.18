@@ -4,7 +4,7 @@ umask 077
 kind=${1:?select a test application}
 shift
 case "$kind" in
-    mic|motion|audio|ethernet) ;;
+    mic|motion|audio|ethernet|media) ;;
     *) echo "unknown test application" >&2; exit 2 ;;
 esac
 src=$(cd "$(dirname "$0")/../test/$kind" && pwd)
@@ -16,9 +16,21 @@ out=${1:?output path for test APK}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/classes" "$tmp/dex"
+assets=()
+if [[ $kind == media ]]; then
+    mkdir "$tmp/video"
+    ffmpeg -v error -nostdin -f lavfi -i 'testsrc2=size=1920x1080:rate=30:duration=2' \
+        -f lavfi -i 'sine=frequency=750:sample_rate=48000:duration=2' \
+        -c:v libx264 -threads 4 -profile:v main -preset veryfast -crf 22 -g 30 -bf 0 \
+        -pix_fmt yuv420p -c:a aac -ac 2 -b:a 112k -movflags +faststart "$tmp/video/avc.mp4"
+    ffmpeg -v error -nostdin -f lavfi -i 'testsrc2=size=1280x720:rate=30:duration=2' \
+        -c:v libvpx-vp9 -threads 4 -row-mt 1 -deadline realtime -cpu-used 7 -b:v 2M \
+        -g 30 -pix_fmt yuv420p "$tmp/video/vp9.webm"
+    assets=(-A "$tmp/video" -0 mp4 -0 webm)
+fi
 javac --release 11 -classpath "$api" -d "$tmp/classes" "$src/"*.java
 "$bt/d8" --lib "$api" --min-api 30 --output "$tmp/dex" "$tmp"/classes/org/chopinlab/*/*.class
-"$bt/aapt2" link -I "$api" --manifest "$src/AndroidManifest.xml" -o "$tmp/app.apk"
+"$bt/aapt2" link -I "$api" --manifest "$src/AndroidManifest.xml" "${assets[@]}" -o "$tmp/app.apk"
 (cd "$tmp/dex" && zip -q ../app.apk classes.dex)
 "$bt/zipalign" -f 4 "$tmp/app.apk" "$tmp/aligned.apk"
 keytool -genkeypair -keystore "$tmp/test.p12" -storepass labtest -alias lab -keyalg RSA -keysize 2048 -dname "CN=Temporary $kind probe" -validity 2
