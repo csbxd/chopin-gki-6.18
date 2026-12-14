@@ -32,6 +32,10 @@ if [[ -e "$dist/chopin-session.ko" ]]; then
     if [[ -e "$dist/mt6893-mt6359.ko" ]]; then args+=(--audio); fi
     if [[ ${LOAD_AUDIO:-0} == 1 ]]; then modules+=(--audio); fi
     if [[ -e "$dist/chopin-st21nfc.ko" ]]; then args+=(--st21); fi
+    if [[ -e "$dist/chopin-aw8697.ko" ]]; then
+        args+=(--haptic)
+        modules+=(--waves "${CHOPIN_AW_FW:?provide the matching private aw8697_haptic.bin}")
+    fi
     python3 "$tools/first_stage_modules.py" "$dist" "$ramdisk" "$target/ramdisk.gz" "${modules[@]}" >"$target/modules.json"
     ramdisk=$target/ramdisk.gz
     args+=(--first-stage-modules)

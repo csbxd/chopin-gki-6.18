@@ -31,3 +31,23 @@ def verify_st21(tree, live, get, require):
             and get(tree, pins+'/pins-reset', 'bias-pull-up', 'u') ==
             get(live, '/pinctrl/nfc_enable_active/pins_cmd_dat', 'bias-pull-up', 'u') == '103',
             'ST21 GPIOs require the MT6893 R1:R0 pull encoding')
+
+
+def verify_haptics(tree, live, get, require):
+    bus = '/i2c9@11CB1000'
+    chip = bus+'/i2c-bus/haptic@5a'
+    orig = bus+'/aw8697_haptic@5a'
+    pio = get(tree, '/pinctrl', 'phandle', 'u')
+    wrap = get(tree, '/imp_iic_wrap_e@11cb2000', 'phandle', 'u')
+    require(get(tree, bus, 'reg', 'x') == get(live, bus, 'reg', 'x') ==
+            '0 11cb1000 0 1000 0 11000900 0 180'
+            and get(tree, bus, 'ch_offset_default', 'x') == get(live, bus, 'ch_offset_default', 'x') == '100'
+            and get(tree, bus, 'ch_offset_ccu', 'x') == get(live, bus, 'ch_offset_ccu', 'x') == '200'
+            and get(tree, bus, 'compatible') == 'xiaomi,chopin-iic9-ap'
+            and get(tree, bus, 'clocks', 'u') == f'{wrap} 0', 'IIC9 AP/CCU layout mismatch')
+    require(get(tree, chip, 'reg', 'x') == get(live, orig, 'reg', 'x') == '5a'
+            and get(tree, chip, 'reset-gpios', 'u') == pio+' 129 1'
+            and get(live, orig, 'reset-gpio', 'u').split()[1:] == ['129', '0']
+            and get(live, orig, 'vib_f0_pre', 'u') == '1700'
+            and get(tree, '/pinctrl/chopin-iic9/pins', 'pinmux', 'x') == '7801 7901',
+            'AW8697 wiring mismatch')

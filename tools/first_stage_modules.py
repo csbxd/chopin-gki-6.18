@@ -6,8 +6,11 @@ import json
 from pathlib import Path
 import stat
 import subprocess as sp
-from guest_modules import BOARD_MODULES, CONNECTION_MODULES, BT_MODULES, ST21_MODULES
+from guest_modules import BOARD_MODULES, CONNECTION_MODULES, BT_MODULES, ST21_MODULES, MOTOR_MODULES
 from audio_board import AUDIO_MODULES
+
+WAVE_NAME = 'lib/firmware/aw8697_haptic.bin'
+WAVE_SHA256 = '7e31b22b591d5f45dcf262529b71fd2b5b3277f98553414b54d3b69d7255d4c4'
 
 
 def check(value, reason):
@@ -70,6 +73,9 @@ def modules(dist,gpu=False,audio=False):
     if (dist/'chopin-st21nfc.ko').is_file():
         check(audio and 'CONFIG_I2C_MT65XX=m' in config,'need the audio and IIC7 profile')
         load.extend(Path(path).name for path in ST21_MODULES)
+    if (dist/'chopin-aw8697.ko').is_file():
+        check('chopin-st21nfc.ko' in load,'missing shared IIC clocks')
+        load.extend(Path(path).name for path in MOTOR_MODULES)
     inventory={}
     deps={}
     release=None
@@ -132,6 +138,9 @@ def confirm(ram,dist):
     names={n[len('lib/modules/'):]:payload for n,(mode,payload) in content.items()
            if n.startswith('lib/modules/') and stat.S_ISREG(mode)}
     check(names==expected,'packed modules differ from Kleaf dist')
+    if 'chopin-aw8697.ko' in names:
+        check(WAVE_NAME in content and stat.S_ISREG(content[WAVE_NAME][0]) and
+              hashlib.sha256(content[WAVE_NAME][1]).hexdigest()==WAVE_SHA256, 'AW8697 wave file mismatch')
     check(b'init.mt6893.usb.rc' in content['system/bin/init'][1] and
           b'setprop sys.usb.controller "11201000.mtu3_0"' in content['chopin-graphics.erofs'][1],
           'missing USB controller overlay')
@@ -144,6 +153,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--gpu', action='store_true', help='load the verified G77 modules before Android')
     p.add_argument('--audio',action='store_true',help='also load the speaker card at boot')
+    p.add_argument('--waves',type=Path,help='private matching vendor AW8697 firmware')
     for field in ('dist','ramdisk','output'):
         p.add_argument(field,type=Path)
     args=p.parse_args()
@@ -153,6 +163,12 @@ def main():
           n=='lib/modules' or n.startswith('lib/modules/') for n in existing),'module path occupied')
     release,files=modules(args.dist,args.gpu,args.audio)
     parts=[ram[:pos],entry(0x70000,'lib/modules',stat.S_IFDIR|0o755,b'')]
+    check(bool(args.waves)==('chopin-aw8697.ko' in files), 'driver and wave file must match')
+    if args.waves:
+        check(WAVE_NAME not in existing and stat.S_ISDIR(existing['lib/firmware'][0]),'firmware path')
+        blob=args.waves.read_bytes()
+        check(hashlib.sha256(blob).hexdigest()==WAVE_SHA256,'unexpected motor firmware')
+        parts.append(entry(0x6ffff,WAVE_NAME,stat.S_IFREG|0o644,blob))
     for i,(name,data) in enumerate(files.items(),1):
         parts.append(entry(0x70000+i,'lib/modules/'+name,stat.S_IFREG|0o644,data))
     parts.append(ram[pos:end])

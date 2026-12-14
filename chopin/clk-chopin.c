@@ -46,6 +46,14 @@ static const struct mtk_clk_desc wrap_s_desc = {
 	.clks = wrap_s_gates,
 	.num_clks = ARRAY_SIZE(wrap_s_gates),
 };
+static const struct mtk_gate wrap_e_gates[] = {
+	GATE_MTK(0, "chopin_i2c9_wrap", "chopin_iic_src", &wrap_c, 1,
+		 &mtk_clk_gate_ops_setclr),
+};
+static const struct mtk_clk_desc wrap_e_desc = {
+	.clks = wrap_e_gates,
+	.num_clks = ARRAY_SIZE(wrap_e_gates),
+};
 
 /* The IIC mux at CLK_CFG_10 is shared with firmware-owned buses.
  * Observe the existing selection. Never change the mux or either PLL.
@@ -122,6 +130,7 @@ static const struct mtk_clk_desc chopin_desc = {
 static const struct of_device_id chopin_match[] = {
 #if IS_ENABLED(CONFIG_I2C_MT65XX)
 	{ .compatible = "xiaomi,chopin-iic-wrap-s", .data = &wrap_s_desc },
+	{ .compatible = "xiaomi,chopin-iic-wrap-e", .data = &wrap_e_desc },
 #endif
 	{ .compatible = "xiaomi,chopin-iic-wrap-n", .data = &wrap_n_desc },
 	{ .compatible = "xiaomi,chopin-iic-wrap-c", .data = &wrap_c_desc },

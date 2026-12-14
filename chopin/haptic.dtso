@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+/plugin/;
+
+&imp_iic_wrap_e {
+	compatible = "xiaomi,chopin-iic-wrap-e", "syscon";
+	#clock-cells = <1>;
+	status = "okay";
+};
+
+&pio {
+	chopin_iic9: chopin-iic9 {
+		pins {
+			pinmux = <0x7801 0x7901>;
+			input-enable;
+		};
+	};
+	chopin_motor_pins: chopin-motor {
+		pins {
+			pinmux = <0x8100>;
+			bias-disable;
+		};
+	};
+};
+
+&i2c9 {
+	compatible = "xiaomi,chopin-iic9-ap";
+	clocks = <&imp_iic_wrap_e 0>;
+	clock-names = "main";
+	pinctrl-names = "default";
+	pinctrl-0 = <&chopin_iic9>;
+	status = "okay";
+
+	i2c-bus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+		haptic@5a {
+			compatible = "xiaomi,chopin-aw8697";
+			reg = <0x5a>;
+			pinctrl-names = "default";
+			pinctrl-0 = <&chopin_motor_pins>;
+			reset-gpios = <&pio 129 1>;
+		};
+	};
+};

@@ -20,6 +20,7 @@ parser.add_argument("--btif", action="store_true", help="verify Android BTIF tra
 parser.add_argument("--direct", action="store_true", help="verify retained simplefb display")
 parser.add_argument("--audio", action="store_true", help="verify the MT6893 ASoC profile")
 parser.add_argument("--st21", action="store_true", help="require the IIC7 NFC transport")
+parser.add_argument("--haptic", action="store_true", help="require the IIC9 and AW8697 modules")
 opt = parser.parse_args()
 
 def verify_dist(directory):
@@ -50,6 +51,10 @@ if manifest.find("project[@path='common']").get("upstream") != "refs/heads/andro
     raise SystemExit("wrong ACK branch")
 
 required = set()
+if opt.haptic:
+    from guest_modules import MOTOR_MODULES
+    if not opt.st21 or not all((opt.candidate/Path(k).name).is_file() for k in MOTOR_MODULES):
+        raise SystemExit("haptic candidate missing its modules or IIC7 profile")
 if opt.st21:
     from guest_modules import ST21_MODULES
     required.add("CONFIG_I2C_MT65XX=m")

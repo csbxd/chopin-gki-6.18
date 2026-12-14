@@ -87,6 +87,7 @@ def main():
     p.add_argument("--btif", action="store_true", help="Android MT6893 Bluetooth character device")
     p.add_argument("--audio", action="store_true", help="K10A I2S3 and dual CS35L41")
     p.add_argument("--st21", action="store_true", help="K10A ST NFC on IIC7")
+    p.add_argument("--haptic", action="store_true", help="AW8697 RAM haptics on the IIC9 AP channel")
     a = p.parse_args()
     require(not a.rpmb_readonly or a.mitee, "read-only profile requires MiTEE")
     require(not a.trial_watchdog or a.mitee, "watchdog experiment requires the trial profile")
@@ -118,6 +119,10 @@ def main():
                 and b"xiaomi,chopin-wlan\x00" in drivers and b"MT6893-CONSYS: probe done" in drivers,
                 "need session build with integrated WLAN and MT6359 supplies")
     require(a.st21 == (b"xiaomi,chopin-st21nfc" in drivers), "ST21 DT/module mismatch")
+    require(a.haptic == (b"xiaomi,chopin-aw8697" in drivers), "AW8697 DT/module mismatch")
+    if a.haptic:
+        require(a.st21 and b"chopin-iic9-haptics" in drivers and b"chopin_i2c9_wrap" in drivers,
+                "AW8697 requires both IIC gates and the AP channel")
     if a.st21:
         require(a.audio and b"chopin_i2c7_wrap" in drivers and b"mediatek,mt8192-i2c" in drivers,
                 "IIC7 needs the matching transport and clocks")
@@ -404,6 +409,10 @@ def main():
                 st21 = Path(td) / "st21.dtbo"
                 run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", st21, board / "st21.dtso")
                 overlays.append(st21)
+            if a.haptic:
+                motor = Path(td) / "haptic.dtbo"
+                run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", motor, board / "haptic.dtso")
+                overlays.append(motor)
             run("fdtoverlay", "-i", dtb, "-o", merged_io, *overlays)
             if a.wlan:
                 for prop_name in ("clocks", "clock-names"):
@@ -464,6 +473,9 @@ def main():
         if a.st21:
             from periph_board import verify_st21
             verify_st21(merged,live,get,require)
+        if a.haptic:
+            from periph_board import verify_haptics
+            verify_haptics(merged,live,get,require)
         bus_prop = "xiaomi,chopin-display-bus"
         names = run("fdtget", "-p", merged, "/").split()
         require(("xiaomi,chopin-vm-session" in names) == a.vm_session, "session DT mismatch")
