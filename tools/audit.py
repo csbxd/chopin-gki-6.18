@@ -57,6 +57,9 @@ for config in configs:
                     if x.startswith("CONFIG_") or x.startswith("# CONFIG_"))
 if opt.layout:
     required.difference_update(("CONFIG_CGROUP_DEVICE=y","CONFIG_BRIDGE_NETFILTER=y"))
+    if opt.wlan:
+        required.difference_update(("CONFIG_RFKILL=y","CONFIG_CFG80211=y"))
+        required.update(("CONFIG_RFKILL=m","CONFIG_CFG80211=m"))
 required.update({"CONFIG_KSU=y","CONFIG_KSU_TRACEPOINT_HOOK=y",
                  "# CONFIG_KSU_DEBUG is not set","CONFIG_ARM64_4K_PAGES=y",
                  "CONFIG_ANDROID_BINDER_IPC=y","CONFIG_ANDROID_BINDERFS=y",

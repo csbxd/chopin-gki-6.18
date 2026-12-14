@@ -47,7 +47,11 @@ def stage_wlan(common):
         subprocess.run(['git','apply',patch], cwd=common, check=True)
         kconfig.write_bytes(saved[kconfig] + b'\nsource "drivers/misc/mediatek/connectivity/Kconfig"\n')
         make.write_bytes(saved[make] + b'\nobj-$(CONFIG_MTK_COMBO) += mediatek/connectivity/\n')
-        modules.write_bytes(saved[modules].replace(rfkill, b''))
+        if os.getenv('CHOPIN_GUESTS')=='layout':
+            subprocess.run(['git','apply',patch.with_name('chopin-radio-modules.patch')],
+                           cwd=common, check=True)
+        else:
+            modules.write_bytes(saved[modules].replace(rfkill, b''))
         yield
     finally:
         for path, content in saved.items():

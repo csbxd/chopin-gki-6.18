@@ -56,6 +56,7 @@ if [[ ${CHOPIN_GUESTS:-0} != 0 ]]; then
     1) cat "$root/chopin/guests.config" >> "$target/chopin_defconfig" ;;
     layout)
       sed -i '/^CONFIG_CGROUP_DEVICE=y$/d; /^CONFIG_BRIDGE_NETFILTER=y$/d' "$target/chopin_defconfig"
+      sed -i 's/^CONFIG_RFKILL=y$/CONFIG_RFKILL=m/;s/^CONFIG_CFG80211=y$/CONFIG_CFG80211=m/' "$target/chopin_defconfig"
       cat "$root/chopin/guest-layout.config" >> "$target/chopin_defconfig" ;;
     *) echo "Unknown guest profile" >&2; exit 1 ;;
   esac

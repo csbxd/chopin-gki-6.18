@@ -14,13 +14,22 @@ BOARD_MODULES = (
     'drivers/input/touchscreen/chopin-touch.ko',
     'drivers/firmware/chopin-session.ko',
 )
+PREFIX='drivers/misc/mediatek/connectivity/'
+CONNECTION_MODULES = (
+    'net/wireless/cfg80211.ko',
+    PREFIX+'connadp/connadp.ko',
+    PREFIX+'connfem/connfem.ko',
+    PREFIX+'wlan_adaptor/wmt_chrdev_wifi.ko',
+    PREFIX+'conninfra/conninfra.ko',
+    PREFIX+'wlan_drv_gen4m/wlan_drv_gen4m_6893.ko',
+)
 
 
-def inventory(original,layout=False):
+def inventory(original,layout=False,connectivity=False):
     result=original
     for module,expected in (('drivers/block/zram/zram.ko',2),
                             ('mm/zsmalloc.ko',2), ('net/8021q/8021q.ko',1)):
-        if layout and module.startswith('net/8021q/'):
+        if layout:
             continue
         row=f'    "{module}",\n'.encode()
         if result.count(row)!=expected:
@@ -35,11 +44,12 @@ def inventory(original,layout=False):
         start=result.index(b'_COMMON_GKI_MODULES_LIST = [')
         end=result.index(b'\n]',start)
         unit=result[start:end].splitlines()
-        additions=[f'    "{path}",'.encode() for path in BOARD_MODULES]
+        drivers=BOARD_MODULES+(CONNECTION_MODULES if connectivity else ())
+        additions=[f'    "{path}",'.encode() for path in drivers]
         if any(line in unit for line in additions):
             raise ValueError('duplicate board module')
         for line in additions:
-            pos=next(i for i,row in enumerate(unit) if row.startswith(b'    "') and row>line)
+            pos=next((i for i,row in enumerate(unit) if row.startswith(b'    "') and row>line),len(unit))
             unit.insert(pos,line)
         result=result[:start]+b'\n'.join(unit)+result[end:]
     return result
@@ -55,7 +65,7 @@ def stage_guests(common):
     listing=common/'bazel/modules_private.bzl'
     saved=listing.read_bytes()
     layout=os.getenv('CHOPIN_GUESTS')=='layout'
-    updated=inventory(saved,layout)
+    updated=inventory(saved,layout,bool(os.getenv('CHOPIN_WLAN_TAR')))
     patch=Path(__file__).resolve().parents[1]/'patches/chopin-gki-layout.patch'
     if layout:
         subprocess.run(['git','apply',patch],cwd=common,check=True)
