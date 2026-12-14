@@ -1,0 +1,34 @@
+{
+  "usb_boot": {
+    "rev": 3,
+    "input": 1,
+    "port": 6,
+    "state": "charging",
+    "sleep": 0,
+    "limit_source": 2,
+    "aicr_ma": 500,
+    "cv_mv": 4350,
+    "ichg_ma": 500,
+    "fled_en": 0,
+    "fled_status": 0,
+    "gauge_status": "Discharging",
+    "gauge_ua": -400000
+  },
+  "usb_later": {
+    "rev": 3,
+    "input": 1,
+    "port": 6,
+    "state": "done",
+    "sleep": 0,
+    "limit_source": 2,
+    "aicr_ma": 500,
+    "cv_mv": 4350,
+    "ichg_ma": 500,
+    "fled_en": 0,
+    "fled_status": 0,
+    "gauge_status": "Not charging",
+    "gauge_ua": 0
+  },
+  "charger_writes": false,
+  "fast_charging_tested": false
+}
