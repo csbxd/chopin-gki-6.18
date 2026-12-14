@@ -33,7 +33,9 @@ static_assert(sizeof(struct hf_packet) == 168);
 static_assert(sizeof(struct hf_command) == 52);
 static_assert(sizeof(struct hf_identity) == 40);
 
-/* This is an allowlist, not registration. Match the firmware reply first. */
+/* Only the physical devices have an identity query. The original HAL
+ * also consumes the firmware's device-orientation stream on the IMU.
+ */
 static const struct hf_identity hf_board[] = {
 	{ 1, {}, 1000, "icm40607_acc", "mtk" },
 	{ 2, {}, 100, "akm09919", "akm" },
@@ -99,9 +101,12 @@ static void hf_clock(struct k10a_hf *hf, const u8 *data, u32 len, u64 newest)
 	 * sample intervals. Only refine it with a coherent clock pair.
 	 */
 	delta = now - (s64)newest;
-	if (len >= 24) {
-		u64 ts = get_unaligned_le64(data + 8);
-		u64 ticks = arch_timer_read_counter() - get_unaligned_le64(data + 16);
+	/* The notification union starts at offset 8 on this native 64-bit
+	 * ABI. The 32-bit producer index is padded up to the next u64.
+	 */
+	if (len >= 32 && (data[2] == 4 || data[2] == 1)) {
+		u64 ts = get_unaligned_le64(data + 16);
+		u64 ticks = arch_timer_read_counter() - get_unaligned_le64(data + 24);
 
 		if (ticks <= 13000000 && ts >= newest && ts - newest < NSEC_PER_SEC) {
 			delta = now - (s64)ts - div_u64(1000 * ticks, 13);
@@ -200,13 +205,13 @@ static void hf_drain(struct scp_k10a *s, const u8 *notice, u32 len)
 	unsigned int n = 0;
 
 	hf->header_wp = wp;
-	hf->packet_wp = len >= 8 ? get_unaligned_le32(notice + 4) : 0;
+	hf->packet_wp = len >= 12 ? get_unaligned_le32(notice + 8) : 0;
 	if (wp)
 		hf->header_live = true;
 	/* Prefer the producer's pointer once observed. A queued notification
 	 * may have been superseded while the AP was processing a command.
 	 */
-	if (!hf->header_live && (notice[2] == 1 || notice[2] == 4) && len >= 8)
+	if (!hf->header_live && (notice[2] == 1 || notice[2] == 4) && len >= 12)
 		wp = hf->packet_wp;
 	if (!k10a_fifo_valid(rp, wp, size)) {
 		s->bad_fifo++;
@@ -276,6 +281,8 @@ static int hf_start(struct scp_k10a *s)
 		ret = hub_configure(s);
 	if (!ret) {
 		for (i = 0; i < HF_COUNT; i++) {
+			if (hf_board[i].type == 27)
+				continue;
 			ret = hub_query(s, hf_board[i].type - 1, 5);
 			if (ret)
 				break;
@@ -294,6 +301,10 @@ static int hf_start(struct scp_k10a *s)
 	if (!ret && !(hf->present & BIT(0)))
 		ret = -ENODEV;
 	if (!ret) {
+		/* NanoHub produces devori events via an on-change request, not
+		 * GET_SENSOR_INFO. Only actual type 26 records supply its values.
+		 */
+		hf->present |= BIT(hf_index(27));
 		hf->started = true;
 		enable_irq(hf->irq[0]);
 		enable_irq(hf->irq[1]);

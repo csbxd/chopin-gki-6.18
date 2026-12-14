@@ -199,8 +199,8 @@ static void hub_pool(struct scp_k10a *s, void __iomem *base, void __iomem *rx)
 			s->notify++;
 			if (!packet[2])
 				s->initialized = true;
-			else if (len >= 8 && (packet[2] == 1 || packet[2] == 4))
-				s->wp = get_unaligned_le32(packet + 4);
+			else if (len >= 12 && (packet[2] == 1 || packet[2] == 4))
+				s->wp = get_unaligned_le32(packet + 8);
 		} else if (packet[1] == 4 && !packet[2]) {
 			s->configured = true;
 		} else if (packet[1] == 5 && packet[0] == 0 && !packet[2] &&
