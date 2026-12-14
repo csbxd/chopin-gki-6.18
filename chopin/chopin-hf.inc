@@ -54,7 +54,7 @@ struct hf_reader {
 	struct list_head link;
 	wait_queue_head_t wait;
 	u32 head, tail;
-	u32 rate[HF_COUNT];
+	u32 rate[HF_COUNT], latency[HF_COUNT];
 	u8 want[HF_COUNT];
 	u16 flush[HF_COUNT];
 	s64 stamp[HF_COUNT];
@@ -70,7 +70,7 @@ struct k10a_hf {
 	u32 present, found, bad_event, dropped, irq_faults, commands, command_errors;
 	u32 notify_mask, notify_length, header_wp, packet_wp, ring_reads, anchors, counter_syncs;
 	bool header_live;
-	u32 rate[HF_COUNT];
+	u32 rate[HF_COUNT], latency[HF_COUNT];
 	u64 received[HF_COUNT];
 	s64 offset;
 	bool have_offset;
@@ -314,7 +314,7 @@ static int hf_start(struct scp_k10a *s)
 	return ret;
 }
 
-static int hf_command_send(struct scp_k10a *s, int index, u8 mode, u32 rate)
+static int hf_command_send(struct scp_k10a *s, int index, u8 mode, u32 rate, u32 latency)
 {
 	u8 msg[K10A_PACKET_BYTES];
 	ktime_t end;
@@ -328,6 +328,10 @@ static int hf_command_send(struct scp_k10a *s, int index, u8 mode, u32 rate)
 		goto unlock;
 	hub_rx(s);
 	k10a_nano_config(msg, ++s->seq, hf_board[index].type, mode != 0, rate);
+	if (mode == 1 && latency) {
+		put_unaligned_le64((u64)latency, msg + 14);
+		k10a_le32(msg + 30, k10a_crc(msg, 30));
+	}
 	if (mode == 2) {
 		msg[27] = 2; /* FIFO flush */
 		k10a_le32(msg + 30, k10a_crc(msg, 30));
@@ -359,16 +363,24 @@ static int hf_apply(struct scp_k10a *s, int index)
 {
 	struct k10a_hf *hf = s->hf;
 	struct hf_reader *r;
-	u32 rate = 0, old = hf->rate[index];
+	u32 rate = 0, old = hf->rate[index], latency = U32_MAX;
 	int ret;
 
-	list_for_each_entry(r, &hf->readers, link)
+	list_for_each_entry(r, &hf->readers, link) {
+		if (!r->rate[index])
+			continue;
 		rate = max(rate, r->rate[index]);
-	if (rate == old)
+		latency = min(latency, r->latency[index]);
+	}
+	if (!rate)
+		latency = 0;
+	if (rate == old && latency == hf->latency[index])
 		return 0;
-	ret = hf_command_send(s, index, rate ? 1 : 0, rate ?: old);
-	if (!ret)
+	ret = hf_command_send(s, index, rate ? 1 : 0, rate ?: old, latency);
+	if (!ret) {
 		hf->rate[index] = rate;
+		hf->latency[index] = latency;
+	}
 	return ret;
 }
 
@@ -451,7 +463,7 @@ static ssize_t hf_write(struct file *file, const char __user *buf, size_t n, lof
 	struct hf_reader *r = file->private_data;
 	struct scp_k10a *s = r->s;
 	struct hf_command cmd;
-	u32 old, rate = 0;
+	u32 old, old_latency, rate = 0, latency = 0;
 	s64 period;
 	int i, ret;
 
@@ -470,7 +482,7 @@ static ssize_t hf_write(struct file *file, const char __user *buf, size_t n, lof
 		if (!r->rate[i] || r->flush[i] == U16_MAX)
 			return -EINVAL;
 		r->flush[i]++;
-		ret = hf_command_send(s, i, 2, s->hf->rate[i]);
+		ret = hf_command_send(s, i, 2, s->hf->rate[i], 0);
 		if (ret && r->flush[i])
 			r->flush[i]--;
 		return ret;
@@ -481,10 +493,18 @@ static ssize_t hf_write(struct file *file, const char __user *buf, size_t n, lof
 		else if (cmd.type == 5 || cmd.type == 82)
 			rate = 10 * 1024;
 		else {
+			s64 requested = get_unaligned_le64(cmd.data + 8);
+
 			period = clamp_t(s64, period, 5 * NSEC_PER_MSEC, NSEC_PER_SEC);
 			rate = div_u64(1024ULL * NSEC_PER_SEC, period);
 			if (cmd.type == 2)
 				rate = min_t(u32, rate, 100 * 1024);
+			/* The fastest reader controls the rate, and a single request
+			 * for immediate delivery overrides background batching.
+			 * Bound each producer to sixteen samples and half a second.
+			 */
+			if (requested > 0)
+				latency = min3(requested, 16 * period, (s64)500 * NSEC_PER_MSEC);
 		}
 		break;
 	case 0:
@@ -494,12 +514,16 @@ static ssize_t hf_write(struct file *file, const char __user *buf, size_t n, lof
 		return -EOPNOTSUPP;
 	}
 	old = r->rate[i];
+	old_latency = r->latency[i];
 	r->rate[i] = rate;
+	r->latency[i] = latency;
 	ret = hf_apply(s, i);
-	if (ret)
+	if (ret) {
 		r->rate[i] = old;
-	else if (!rate)
+		r->latency[i] = old_latency;
+	} else if (!rate) {
 		r->stamp[i] = 0;
+	}
 	/* This HAL expects zero rather than byte count on successful control. */
 	return ret;
 }
@@ -582,8 +606,9 @@ static ssize_t streaming_show(struct device *dev, struct device_attribute *attr,
 			   hf->notify_mask, hf->notify_length, hf->header_wp, hf->packet_wp,
 			   hf->ring_reads, hf->anchors, hf->counter_syncs);
 	for (i = 0; i < HF_COUNT; ++i)
-		n += sysfs_emit_at(buf, n, "type=%u supported=%u rate=%u received=%llu\n",
-				   hf_board[i].type, !!(hf->present & BIT(i)), hf->rate[i], hf->received[i]);
+		n += sysfs_emit_at(buf, n, "type=%u supported=%u rate=%u received=%llu latency_ns=%u\n",
+				   hf_board[i].type, !!(hf->present & BIT(i)), hf->rate[i],
+				   hf->received[i], hf->latency[i]);
 	return n;
 }
 static DEVICE_ATTR_ADMIN_RO(streaming);
