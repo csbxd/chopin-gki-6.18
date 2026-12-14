@@ -2,6 +2,12 @@
 
 面向国行 Redmi Note 10 Pro 5G（M2104K10AC，MT6891Z/CZA，8 GiB）的宿主内核实验。基于 Google [android17-6.18-lts](https://android.googlesource.com/kernel/common/+/3a182c7628ca5d85d08438b5772e0033a5a6b35a/) 6.18.67，KMI generation 6，4 KiB 页。仓库保存固定清单、补丁、驱动、构建及测试程序。原版源码按清单从 Google 获取。
 
+### lab23 真机状态
+
+**主麦能收到两路扬声器测试音，振动芯片能按 Android 指令启动和停止，NFC 服务已与 ST21 通信。** [第 120 轮](results/120-rom.json)启动 39 个首阶段模块。[10,049 个 GKI 接口](results/120-kmi.json)及[已核对的结构成员位置](results/120-layout.json)保持一致。详见[硬件验证方法、读数和局限](chopin/handset.md)。
+
+NFC 仍有短暂未应答，尚未用外部标签验证。主麦音质及马达手感尚未人工确认。相机、传感器和完整电源管理仍在适配。A 槽沿用电脑激活流程，普通重启返回 B。未测试 Wi-Fi、通话和移动数据。
+
 ### lab22 真机状态
 
 **设置页滑动帧耗时中位数降到 6 毫秒，蓝牙已开启，普通应用可以通过系统音频服务向内置扬声器送出双声道 PCM。** [第 116 轮](results/116-rom.json)在 Android 17 上加载 34 个首阶段模块，SELinux 为 Enforcing。[GKI 清单](results/116-kmi.json)的 10,049 个接口全部匹配。最近几轮的[显示、蓝牙和音频数据](chopin/media.md)来自不同启动，尚未统一回归。
