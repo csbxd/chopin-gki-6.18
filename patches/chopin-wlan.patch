@@ -258,15 +258,112 @@ index e57c65f..33ebd0f 100644
 +
 +ccflags-y += -Wno-error=missing-prototypes -Wno-error=attribute-warning
 diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/chips/common/pre_cal.c b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/chips/common/pre_cal.c
-index 1fdfc2c..f2c04bf 100644
+index 1fdfc2c..8a72d6d 100644
 --- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/chips/common/pre_cal.c
 +++ b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/chips/common/pre_cal.c
-@@ -818,3 +818,3 @@ int wlanPreCalPwrOn(void)
+@@ -89,4 +89,5 @@ uint32_t wlanAccessCalibrationEMI(
+
+-			if (gEmiCalSize == 0) {
+-				DBGLOG(INIT, ERROR, "gEmiCalSize 0\n");
++			if (!gEmiCalSize || gEmiCalOffset > gConEmiSizeFinal ||
++			    gEmiCalSize > gConEmiSizeFinal - gEmiCalOffset) {
++				DBGLOG(INIT, ERROR, "invalid calibration area\n");
+ 				break;
+@@ -112,4 +113,5 @@ uint32_t wlanAccessCalibrationEMI(
+
+-		if (gEmiCalResult == NULL) {
+-			DBGLOG(INIT, ERROR, "gEmiCalResult NULL\n");
++		if (!gEmiCalResult || gEmiCalOffset > gConEmiSizeFinal ||
++		    gEmiCalSize > gConEmiSizeFinal - gEmiCalOffset) {
++			DBGLOG(INIT, ERROR, "invalid saved calibration\n");
+ 			break;
+@@ -231,2 +233,5 @@ uint32_t wlanRcvPhyActionRsp(struct ADAPTER *prAdapter,
+ 		if (prPhyTlv->u2Tag == HAL_PHY_ACTION_TAG_CAL) {
++			if (u4RxPktLength < u4EventSize ||
++			    prPhyTlv->u2BufLength < sizeof(*prPhyEvent))
++				break;
+
+@@ -295,3 +300,3 @@ void wlanGetEpaElnaFromNvram(
+ #endif
+-	uint16_t u2NVRAM_Toal_Size = 0;
++	uint32_t u2NVRAM_Toal_Size = 0;
+ 	uint32_t u4NvramStartOffset = 0, u4NvramOffset = 0;
+@@ -329,2 +334,4 @@ void wlanGetEpaElnaFromNvram(
+
++	*pu1DataPointer = NULL;
++	*pu4DataLen = 0;
+ 	while (g_NvramFsm != NVRAM_STATE_READY) {
+@@ -359,3 +366,10 @@ void wlanGetEpaElnaFromNvram(
+ 	/* Shift to NVRAM Tag 7 - 9, r2G4Cmm, r5GCmm , rSys*/
++	if (u2NVRAM_Toal_Size > MAX_CFG_FILE_WIFI_REC_SIZE)
++		return;
++	kalMemZero(g_aucNvram_OnlyPreCal, MAX_CFG_FILE_WIFI_RECAL_SIZE);
+ 	while (u4NvramOffset < u2NVRAM_Toal_Size) {
++		uint32_t remaining = u2NVRAM_Toal_Size - u4NvramOffset;
++
++		if (remaining < sizeof(*prTagDataCurr))
++			break;
+ 		u1TypeID = prTagDataCurr->u1NvramTypeID;
+@@ -363,2 +377,4 @@ void wlanGetEpaElnaFromNvram(
+ 		u1LenMSB = prTagDataCurr->u1NvramTypeLenMsb;
++		if (((u1LenMSB << 8) | u1LenLSB) > remaining - sizeof(*prTagDataCurr))
++			return;
+ 		DBGLOG(INIT, TRACE, "CurOfs[%d]:Next(%d)Len:%d\n",
+@@ -383,3 +399,5 @@ void wlanGetEpaElnaFromNvram(
+ 		if (u1TypeID == NVRAM_TAG_CO_ANT) {
+-			*pu1DataPointer = pu1Addr + u4NvramStartOffset;
++			if (!u4NvramStartOffset || u4NvramOffset < u4NvramStartOffset ||
++			    u4NvramOffset - u4NvramStartOffset > MAX_CFG_FILE_WIFI_RECAL_SIZE)
++				return;
+ 			*pu4DataLen = u4NvramOffset - u4NvramStartOffset;
+@@ -395,5 +413,6 @@ void wlanGetEpaElnaFromNvram(
+ 			/* Only to get 6G COMMON TLV */
+-			*pu1DataPointer = pu1Addr + u4NvramOffset;
+ 			u46GCOMM_len = sizeof(struct WIFI_NVRAM_TAG_FORMAT);
+ 			u46GCOMM_len += (u1LenMSB << 8) | (u1LenLSB);
++			if (u46GCOMM_len > MAX_CFG_FILE_WIFI_RECAL_SIZE - u4Tag7_9_data_len)
++				return;
+ 			kalMemCopy(&g_aucNvram_OnlyPreCal[u4Tag7_9_data_len],
+@@ -409,3 +428,2 @@ void wlanGetEpaElnaFromNvram(
+ 			/* Only to get ANTSEL CTRL TLV */
+-			*pu1DataPointer = pu1Addr + u4NvramOffset;
+ 			u4Section_len = sizeof(struct WIFI_NVRAM_TAG_FORMAT);
+@@ -413,2 +431,4 @@ void wlanGetEpaElnaFromNvram(
+ 			u4ANTSEL_CTRL_len = u4Tag7_9_data_len+u46GCOMM_len;
++			if (u4Section_len > MAX_CFG_FILE_WIFI_RECAL_SIZE - u4ANTSEL_CTRL_len)
++				return;
+ 			kalMemCopy(
+@@ -480,5 +500,5 @@ uint32_t wlanSendPhyAction(struct ADAPTER *prAdapter,
+ 	struct LAA_TAG_FORMAT *prTagDataLAA;
+-	struct connfem_epaelna_fem_info fem_info;
+-	struct connfem_epaelna_pin_info pin_info;
+-	struct connfem_epaelna_laa_pin_info laa_pin_info;
++	struct connfem_epaelna_fem_info fem_info = {};
++	struct connfem_epaelna_pin_info pin_info = {};
++	struct connfem_epaelna_laa_pin_info laa_pin_info = {};
+
+@@ -492,3 +512,5 @@ uint32_t wlanSendPhyAction(struct ADAPTER *prAdapter,
+
+-	if (u1EpaELnaDataPointer == NULL) {
++	static_assert(sizeof(struct HAL_PHY_ACTION_TLV_HEADER) == 8);
++	static_assert(sizeof(struct HAL_PHY_ACTION_TLV) == 4);
++	if (!u1EpaELnaDataPointer || u4EpaELnaDataSize > MAX_CFG_FILE_WIFI_RECAL_SIZE) {
+ 		DBGLOG(INIT, ERROR, "Get u1EpaELnaDataPointer failed\n");
+@@ -583,2 +605,8 @@ uint32_t wlanSendPhyAction(struct ADAPTER *prAdapter,
+
++	if ((unsigned long)prPhyTlvHeader - (unsigned long)prCmdInfo->pucInfoBuffer >
++	    prCmdInfo->u2InfoBufLen - u4CmdSize) {
++		u4Status = WLAN_STATUS_FAILURE;
++		goto exit;
++	}
++	kalMemZero(prPhyTlvHeader, u4CmdSize);
+ 	/*process TLV Header Part1 */
+@@ -818,3 +846,3 @@ int wlanPreCalPwrOn(void)
   */
 -#define MAX_NVRAM_READY_COUNT 50 /* 5 s */
 +#define PRECAL_NVRAM_READY_COUNT 50 /* 5 s */
 
-@@ -847,5 +847,5 @@ int wlanPreCalPwrOn(void)
+@@ -847,5 +875,5 @@ int wlanPreCalPwrOn(void)
  			pr_info("MT6893-CAL: waiting for NVRAM (%d/%d)\n",
 -				retryCount, MAX_NVRAM_READY_COUNT);
 +				retryCount, PRECAL_NVRAM_READY_COUNT);
@@ -274,6 +371,91 @@ index 1fdfc2c..f2c04bf 100644
 -		if (retryCount > MAX_NVRAM_READY_COUNT) {
 +		if (retryCount > PRECAL_NVRAM_READY_COUNT) {
  			pr_info("MT6893-CAL: NVRAM never appeared, skip pre-cal\n");
+diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/common/wlan_oid.c b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/common/wlan_oid.c
+index ab97b91..e3cadbd 100644
+--- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/common/wlan_oid.c
++++ b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/common/wlan_oid.c
+@@ -9641,2 +9641,16 @@ wlanoidSetNetworkAddress(IN struct ADAPTER *prAdapter,
+ 	for (i = 0; i < prNetworkAddressList->u4AddressCount; i++) {
++		size_t off = (uint8_t *)prNetworkAddress - (uint8_t *)pvSetBuffer;
++		size_t hdr = offsetof(struct PARAM_NETWORK_ADDRESS, aucAddress);
++		size_t data;
++
++		if (off > u4SetBufferLen || u4SetBufferLen - off < hdr)
++			return WLAN_STATUS_INVALID_DATA;
++		if (prNetworkAddress->u2AddressLength == IPV4_ADDR_LEN)
++			data = 2 * IPV4_ADDR_LEN;
++		else if (prNetworkAddress->u2AddressLength == IPV6_ADDR_LEN)
++			data = IPV6_ADDR_LEN;
++		else
++			return WLAN_STATUS_INVALID_DATA;
++		if (data > u4SetBufferLen - off - hdr)
++			return WLAN_STATUS_INVALID_DATA;
+ 		if ((prNetworkAddress->u2AddressType ==
+@@ -9649,3 +9663,4 @@ wlanoidSetNetworkAddress(IN struct ADAPTER *prAdapter,
+ 			((unsigned long) prNetworkAddress +
+-			(unsigned long) (prNetworkAddress->u2AddressLength*2 +
++			(unsigned long) ((prNetworkAddress->u2AddressLength == IPV4_ADDR_LEN ?
++			 2 * IPV4_ADDR_LEN : IPV6_ADDR_LEN) +
+ 			OFFSET_OF(struct PARAM_NETWORK_ADDRESS, aucAddress)));
+@@ -9656,3 +9671,4 @@ wlanoidSetNetworkAddress(IN struct ADAPTER *prAdapter,
+ 	if (u4IPv4AddrCount == 0)
+-		u4CmdSize = sizeof(struct CMD_SET_NETWORK_ADDRESS_LIST);
++		u4CmdSize = sizeof(struct CMD_SET_NETWORK_ADDRESS_LIST) +
++			sizeof(struct CMD_IPV4_NETWORK_ADDRESS);
+ 	else
+@@ -9721,4 +9737,4 @@ wlanoidSetNetworkAddress(IN struct ADAPTER *prAdapter,
+ 				((unsigned long)prNetworkAddress +
+-				(unsigned long)(prNetworkAddress->
+-				u2AddressLength*2 +
++				(unsigned long)((prNetworkAddress->u2AddressLength == IPV4_ADDR_LEN ?
++			 2 * IPV4_ADDR_LEN : IPV6_ADDR_LEN) +
+ 				OFFSET_OF(struct PARAM_NETWORK_ADDRESS,
+@@ -9798,2 +9814,16 @@ wlanoidSetIPv6NetworkAddress(IN struct ADAPTER *prAdapter,
+ 	for (i = 0; i < prNetworkAddressList->u4AddressCount; i++) {
++		size_t off = (uint8_t *)prNetworkAddress - (uint8_t *)pvSetBuffer;
++		size_t hdr = offsetof(struct PARAM_NETWORK_ADDRESS, aucAddress);
++		size_t data;
++
++		if (off > u4SetBufferLen || u4SetBufferLen - off < hdr)
++			return WLAN_STATUS_INVALID_DATA;
++		if (prNetworkAddress->u2AddressLength == IPV4_ADDR_LEN)
++			data = 2 * IPV4_ADDR_LEN;
++		else if (prNetworkAddress->u2AddressLength == IPV6_ADDR_LEN)
++			data = IPV6_ADDR_LEN;
++		else
++			return WLAN_STATUS_INVALID_DATA;
++		if (data > u4SetBufferLen - off - hdr)
++			return WLAN_STATUS_INVALID_DATA;
+ 		if ((prNetworkAddress->u2AddressType ==
+@@ -9806,3 +9836,4 @@ wlanoidSetIPv6NetworkAddress(IN struct ADAPTER *prAdapter,
+ 			((unsigned long) prNetworkAddress +
+-			(unsigned long) (prNetworkAddress->u2AddressLength * 2 +
++			(unsigned long) ((prNetworkAddress->u2AddressLength == IPV4_ADDR_LEN ?
++			 2 * IPV4_ADDR_LEN : IPV6_ADDR_LEN) +
+ 			OFFSET_OF(struct PARAM_NETWORK_ADDRESS, aucAddress)));
+@@ -9813,3 +9844,4 @@ wlanoidSetIPv6NetworkAddress(IN struct ADAPTER *prAdapter,
+ 	if (u4IPv6AddrCount == 0)
+-		u4CmdSize = sizeof(struct CMD_IPV6_NETWORK_ADDRESS_LIST);
++		u4CmdSize = sizeof(struct CMD_IPV6_NETWORK_ADDRESS_LIST) +
++			sizeof(struct CMD_IPV6_NETWORK_ADDRESS);
+ 	else
+@@ -9863,3 +9895,4 @@ wlanoidSetIPv6NetworkAddress(IN struct ADAPTER *prAdapter,
+ 			    (unsigned long)(
+-				prNetworkAddress->u2AddressLength * 2
++				(prNetworkAddress->u2AddressLength == IPV4_ADDR_LEN ?
++			 2 * IPV4_ADDR_LEN : IPV6_ADDR_LEN)
+ 				+ OFFSET_OF(struct PARAM_NETWORK_ADDRESS,
+diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/common/wlan_p2p.c b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/common/wlan_p2p.c
+index 73c263e..0aa4b8f 100644
+--- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/common/wlan_p2p.c
++++ b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/common/wlan_p2p.c
+@@ -825,3 +825,4 @@ wlanoidSetP2pSetNetworkAddress(IN struct ADAPTER *prAdapter,
+ 	if (u4IpAddressCount == 0)
+-		u4CmdSize = sizeof(struct CMD_SET_NETWORK_ADDRESS_LIST);
++		u4CmdSize = sizeof(struct CMD_SET_NETWORK_ADDRESS_LIST) +
++			sizeof(struct CMD_IPV4_NETWORK_ADDRESS);
+
 diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/nic/mac.h b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/nic/mac.h
 index d42ee13..78f264d 100644
 --- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/nic/mac.h
@@ -284,13 +466,79 @@ index d42ee13..78f264d 100644
 +	uint8_t ucChannelNum[];
  } __KAL_ATTRIB_PACKED__;
 diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/nic/nic_rx.h b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/nic/nic_rx.h
-index fc3e5da..59b067f 100644
+index fc3e5da..1c25361 100644
 --- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/nic/nic_rx.h
 +++ b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/nic/nic_rx.h
+@@ -895,3 +895,3 @@ struct HW_MAC_MSDU_REPORT {
+ 	/* MSDU token array */
+-	union HW_MAC_MSDU_TOKEN_T au4MsduToken[0];
++	union HW_MAC_MSDU_TOKEN_T au4MsduToken[];
+ };
 @@ -913,3 +913,3 @@ struct HW_MAC_RX_REPORT {
  	uint32_t u4UserInfo[RX_RPT_USER_INFO_LEN];
 -	struct HW_MAC_RX_RPT_BLK rRxvBlk[0];
 +	struct HW_MAC_RX_RPT_BLK rRxvBlk[];
+ };
+diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/nic_cmd_event.h b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/nic_cmd_event.h
+index caf7d93..7f9460d 100644
+--- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/nic_cmd_event.h
++++ b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/nic_cmd_event.h
+@@ -1955,3 +1955,3 @@ struct CMD_SET_COUNTRY_CHANNEL_POWER_LIMIT_V2 {
+ 	uint32_t countryCode;
+-	struct CMD_CHANNEL_POWER_LIMIT_V2 rChannelPowerLimit[0];
++	struct CMD_CHANNEL_POWER_LIMIT_V2 rChannelPowerLimit[];
+ };
+diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/nic_init_cmd_event.h b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/nic_init_cmd_event.h
+index 5f20332..ad96766 100644
+--- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/nic_init_cmd_event.h
++++ b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/nic_init_cmd_event.h
+@@ -280,3 +280,3 @@ struct HAL_PHY_ACTION_TLV {
+ 	uint16_t u2BufLength;
+-	uint8_t  aucBuffer[0];
++	uint8_t  aucBuffer[];
+ };
+@@ -288,3 +288,3 @@ struct HAL_PHY_ACTION_TLV_HEADER {
+ 	uint16_t u2BufLength;
+-	uint8_t  aucBuffer[0];
++	uint8_t  aucBuffer[];
+ };
+diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/wlan_oid.h b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/wlan_oid.h
+index b9099cc..d61c82c 100644
+--- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/wlan_oid.h
++++ b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/wlan_oid.h
+@@ -2054,3 +2054,3 @@ struct PARAM_NETWORK_ADDRESS {
+ 				 */
+-	uint8_t aucAddress[1];	/* actually AddressLength bytes long */
++	uint8_t aucAddress[];	/* actually AddressLength bytes long */
+ };
+@@ -2068,3 +2068,3 @@ struct PARAM_NETWORK_ADDRESS_LIST {
+ 	struct PARAM_NETWORK_ADDRESS
+-		arAddress[1];	/* actually AddressCount elements long */
++		arAddress[];	/* actually AddressCount elements long */
+ };
+diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/wsys_cmd_handler_fw.h b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/wsys_cmd_handler_fw.h
+index 0c0b46e..ccab303 100644
+--- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/wsys_cmd_handler_fw.h
++++ b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/wsys_cmd_handler_fw.h
+@@ -1207,3 +1207,3 @@ struct CMD_SET_NETWORK_ADDRESS_LIST {
+ 	uint8_t      ucReserved[1];
+-	struct CMD_IPV4_NETWORK_ADDRESS arNetAddress[1];
++	struct CMD_IPV4_NETWORK_ADDRESS arNetAddress[];
+ };
+@@ -1218,3 +1218,3 @@ struct CMD_IPV6_NETWORK_ADDRESS_LIST {
+ 	uint8_t  ucReserved[2];
+-	struct CMD_IPV6_NETWORK_ADDRESS arNetAddress[1];
++	struct CMD_IPV6_NETWORK_ADDRESS arNetAddress[];
+ };
+@@ -1983,3 +1983,3 @@ struct CMD_DOMAIN_ACTIVE_CHANNEL_LIST {
+ 	uint8_t aucPadding[1];
+-	struct CMD_DOMAIN_CHANNEL arChannels[0];
++	struct CMD_DOMAIN_CHANNEL arChannels[];
+ };
+@@ -2030,3 +2030,3 @@ struct CMD_SET_TXPOWER_COUNTRY_TX_POWER_LIMIT_PER_RATE {
+ 	/* DWORD_11 ~ - Tx power limit values*/
+-	struct CMD_TXPOWER_CHANNEL_POWER_LIMIT_PER_RATE rChannelPowerLimit[0];
++	struct CMD_TXPOWER_CHANNEL_POWER_LIMIT_PER_RATE rChannelPowerLimit[];
  };
 diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/mgmt/p2p_func.c b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/mgmt/p2p_func.c
 index 8d57c8e..05e428f 100644
@@ -510,7 +758,7 @@ index 29a4c8a..4fc1f69 100644
 -
  	DBGLOG(INIT, INFO, "initWlan::End\n");
 diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_kal.c b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_kal.c
-index d443477..1de3226 100644
+index d443477..344d8bd 100644
 --- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_kal.c
 +++ b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_kal.c
 @@ -3353,4 +3353,4 @@ static int32_t kalThreadSchedRetrieve(struct task_struct *pThread,
@@ -519,6 +767,18 @@ index d443477..1de3226 100644
 -	pSched->iowait = se.statistics.iowait_sum;
 +	pSched->runnable = READ_ONCE(pThread->stats.wait_sum);
 +	pSched->iowait = READ_ONCE(pThread->stats.iowait_sum);
+
+@@ -6657,7 +6657,7 @@ void kalSetNetAddress(IN struct GLUE_INFO *prGlueInfo, IN uint8_t ucBssIdx,
+ 	/* IPv4 */
+-	u4Len += (((sizeof(struct PARAM_NETWORK_ADDRESS) - 1) + IPV4_ADDR_LEN) *
+-		  u4NumIPv4Addr * 2);
++	u4Len += (offsetof(struct PARAM_NETWORK_ADDRESS, aucAddress) + 2 * IPV4_ADDR_LEN) *
++		 u4NumIPv4Addr;
+ 	/* IPv6 */
+-	u4Len += (((sizeof(struct PARAM_NETWORK_ADDRESS) - 1) + IPV6_ADDR_LEN) *
+-		  u4NumIPv6Addr);
++	u4Len += (offsetof(struct PARAM_NETWORK_ADDRESS, aucAddress) + IPV6_ADDR_LEN) *
++		 u4NumIPv6Addr;
 
 diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_wext.c b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_wext.c
 index 2e5b287..86114fc 100644
@@ -844,6 +1104,28 @@ index 59db060..17bc33f 100644
 -		    (PFN_OID_HANDLER_FUNC)prWlanReqEntry->pfOidQueryHandler,
 +		    prWlanReqEntry->pfOidQueryHandler,
  		    prNdisReq->ndisOidContent, prNdisReq->inNdisOidlength,
+diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/hif/common/hal_pdma.c b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/hif/common/hal_pdma.c
+index 9d73a53..f381e68 100644
+--- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/hif/common/hal_pdma.c
++++ b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/hif/common/hal_pdma.c
+@@ -1383,3 +1383,3 @@ void halRxProcessMsduReport(IN struct ADAPTER *prAdapter,
+ 	uint16_t u2TokenCnt, u2TotalTokenCnt;
+-	uint32_t u4Idx, u4Token;
++	uint32_t u4Idx, u4Token, words;
+ 	uint8_t ucVer;
+@@ -1396,2 +1396,7 @@ void halRxProcessMsduReport(IN struct ADAPTER *prAdapter,
+ 	prMsduReport = (struct HW_MAC_MSDU_REPORT *)prSwRfb->pucRecvBuff;
++	if (prMsduReport->DW0.field.u2BufByteCount < sizeof(*prMsduReport) ||
++	    prMsduReport->DW0.field.u2BufByteCount > CFG_RX_MAX_PKT_SIZE)
++		return;
++	words = (prMsduReport->DW0.field.u2BufByteCount - sizeof(*prMsduReport)) /
++		sizeof(prMsduReport->au4MsduToken[0]);
+ 	ucVer = prMsduReport->DW1.field.u4Ver;
+@@ -1404,2 +1409,4 @@ void halRxProcessMsduReport(IN struct ADAPTER *prAdapter,
+ 	while (u2TokenCnt < u2TotalTokenCnt) {
++		if ((ucVer == TFD_EVT_VER_0 ? u4Idx >> 1 : u4Idx) >= words)
++			break;
+ 		/* Format version of this tx done event.
 diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/include/gl_typedef.h b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/include/gl_typedef.h
 index 8b3c439..138b4c5 100644
 --- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/include/gl_typedef.h
