@@ -1,0 +1,62 @@
+{
+  "110": {
+    "frames": 52,
+    "jank": 36,
+    "median_ms": 117,
+    "p90_ms": 125,
+    "p95_ms": 250,
+    "gpu_irqs": 151,
+    "same_compositor_and_framework": true
+  },
+  "111": {
+    "frames": 96,
+    "jank": 41,
+    "median_ms": 23,
+    "p90_ms": 44,
+    "p95_ms": 53,
+    "gpu_irqs": 444,
+    "same_compositor_and_framework": true
+  },
+  "cpu_copy": {
+    "system-uncached_swap=0": {
+      "ms": [
+        67.37,
+        67.37,
+        67.44,
+        67.25,
+        67.41,
+        67.37
+      ]
+    },
+    "system-uncached_swap=1": {
+      "ms": [
+        93.8,
+        93.68,
+        93.79,
+        93.76,
+        93.78,
+        93.84
+      ]
+    },
+    "system_swap=0": {
+      "ms": [
+        2.15,
+        2.15,
+        2.12,
+        2.12,
+        2.12,
+        2.15
+      ]
+    },
+    "system_swap=1": {
+      "ms": [
+        3.88,
+        3.72,
+        3.72,
+        3.71,
+        3.72,
+        3.71
+      ]
+    }
+  }
+}
