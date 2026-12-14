@@ -7,6 +7,7 @@
 #include <linux/init.h>
 #include <linux/kobject.h>
 #include <linux/ktime.h>
+#include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/pm_wakeup.h>
@@ -164,3 +165,5 @@ static int __init host_init(void)
 	return 0;
 }
 late_initcall(host_init);
+MODULE_LICENSE("GPL");
+MODULE_DESCRIPTION("Chopin monitored virtual machine host");

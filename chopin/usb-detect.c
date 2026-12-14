@@ -5,6 +5,7 @@
  * current limit, voltage, charger classification or Type-C role.
  */
 #include <linux/device.h>
+#include <linux/module.h>
 #include <linux/mfd/mt6359/registers.h>
 #include <linux/mfd/mt6397/core.h>
 #include <linux/of.h>
@@ -167,3 +168,5 @@ static struct platform_driver chopin_usb_driver = {
 	},
 };
 builtin_platform_driver(chopin_usb_driver);
+MODULE_LICENSE("GPL");
+MODULE_DESCRIPTION("Chopin MT6359 USB power detection");

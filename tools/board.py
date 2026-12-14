@@ -34,6 +34,11 @@ def stage_board(common):
             target.write(b"\n")
             target.write((source.parent / "trial.c").read_bytes())
     patches = [source.parents[1] / "patches" / name for name in ("chopin-usb-sleep.patch","chopin-rtc.patch","chopin-spi.patch","chopin-keys.patch","f2fs-shutdown.patch","mt6893-lvts.patch","bootfb.patch","phy-chopin.patch","chopin-udc-name.patch","mitee-static.patch")]
+    modular = os.getenv('CHOPIN_GUESTS') == 'layout'
+    obj = 'obj-m' if modular else 'obj-$(CONFIG_COMMON_CLK_CHOPIN)'
+    if modular:
+        # Android selects the real controller name in its private vendor overlay.
+        patches = [patch for patch in patches if patch.name != "chopin-udc-name.patch"]
     if os.getenv("VARIANT") == "trial":
         patches.append(source.parents[1] / "patches/tee-progress.patch")
     bridge = common / "drivers/ufs/core/ufs-mitee-readonly.h"
@@ -48,7 +53,7 @@ def stage_board(common):
             idle_created = True
             target.write((source.parent / idle.name).read_bytes())
         with idle_make.open('a') as target:
-            print("\nobj-$(CONFIG_COMMON_CLK_CHOPIN) += chopin-idle.o", file=target)
+            print(f"\n{obj} += chopin-idle.o", file=target)
         with touch.open('xb') as target:
             touch_created = True
             target.write((source.parent / touch.name).read_bytes())
@@ -56,7 +61,7 @@ def stage_board(common):
             frame_created = True
             target.write((source.parent / frame.name).read_bytes())
         with touch_make.open('a') as target:
-            print("\nobj-$(CONFIG_COMMON_CLK_CHOPIN) += chopin-touch.o", file=target)
+            print(f"\n{obj} += chopin-touch.o", file=target)
         with battery.open('xb') as target:
             battery_created = True
             target.write((source.parent / "battery.c").read_bytes())
@@ -64,7 +69,7 @@ def stage_board(common):
             usb_created = True
             target.write((source.parent / 'usb-detect.c').read_bytes())
         with battery_make.open('a') as target:
-            print("\nobj-$(CONFIG_COMMON_CLK_CHOPIN) += chopin-battery.o chopin-usb-detect.o", file=target)
+            print(f"\n{obj} += chopin-battery.o chopin-usb-detect.o", file=target)
         with session.open('xb') as target:
             session_created = True
             target.write((source.parent / session.name).read_bytes())
@@ -72,7 +77,7 @@ def stage_board(common):
             fb_created = True
             target.write((source.parent / "bootfb.c").read_bytes())
         with fw_make.open('a') as target:
-            print("\nobj-$(CONFIG_COMMON_CLK_CHOPIN) += chopin-bootfb.o chopin-session.o", file=target)
+            print(f"\nobj-$(CONFIG_COMMON_CLK_CHOPIN) += chopin-bootfb.o\n{obj} += chopin-session.o", file=target)
         if os.getenv("VARIANT") in ("chopin", "trial"):
             with bridge.open('xb') as target:
                 staged = True
@@ -90,7 +95,7 @@ config COMMON_CLK_CHOPIN
 	depends on ARCH_MEDIATEK
 	select COMMON_CLK_MEDIATEK""", file=f)
         with make.open('a') as f:
-            print("\nobj-$(CONFIG_COMMON_CLK_CHOPIN) += clk-chopin.o", file=f)
+            print(f"\n{obj} += clk-chopin.o", file=f)
         # Android's read-only debugfs rejects the optional writable test client.
         debug.write_text(debug.read_text().replace(
             '#define INTERCONNECT_ALLOW_WRITE_DEBUGFS\n', ''))

@@ -2,6 +2,7 @@
 // MT6893 bring-up. Only own the gates used by UFS, USB, LVTS, I2C and SPI0.
 // Top-level muxes and PLL rates remain as set by the boot firmware.
 #include <linux/clk-provider.h>
+#include <linux/module.h>
 #include <linux/platform_device.h>
 #include <linux/of.h>
 #include "clk-gate.h"
@@ -77,3 +78,5 @@ static struct platform_driver chopin_io = {
 	},
 };
 builtin_platform_driver(chopin_io);
+MODULE_LICENSE("GPL");
+MODULE_DESCRIPTION("Chopin MT6893 boot clock gates");

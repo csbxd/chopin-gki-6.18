@@ -4,12 +4,25 @@
 #include <linux/init.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <asm/barrier.h>
 #include <asm/cpuidle.h>
+#include <asm/cpufeature.h>
+#include <asm/sysreg.h>
 
 static __cpuidle int chopin_wfi(struct cpuidle_device *dev,
 			       struct cpuidle_driver *drv, int index)
 {
+#ifdef MODULE
+	/* Same sequence as arm64/kernel/idle.c. cpu_do_idle is not exported. */
+	struct arm_cpuidle_irq_context context;
+
+	arm_cpuidle_save_irq_context(&context);
+	dsb(sy);
+	wfi();
+	arm_cpuidle_restore_irq_context(&context);
+#else
 	cpu_do_idle();
+#endif
 	return index;
 }
 
@@ -53,3 +66,5 @@ static int __init chopin_idle_init(void)
 	return ret;
 }
 late_initcall(chopin_idle_init);
+MODULE_LICENSE("GPL");
+MODULE_DESCRIPTION("Chopin retained WFI clockevent policy");

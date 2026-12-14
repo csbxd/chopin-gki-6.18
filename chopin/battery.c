@@ -9,6 +9,7 @@
 #include <linux/io.h>
 #include <linux/iopoll.h>
 #include <linux/leds.h>
+#include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
@@ -335,7 +336,9 @@ static struct platform_driver gauge_driver = {
 		.of_match_table = gauge_match,
 	},
 };
+#ifndef MODULE
 builtin_platform_driver(gauge_driver);
+#endif
 
 struct chopin_light {
 	struct led_classdev led;
@@ -536,4 +539,19 @@ static struct platform_driver bl_driver = {
 		.of_match_table = bl_match,
 	},
 };
+#ifdef MODULE
+/* Keep the gauge and panel together. Neither may disappear during a session. */
+static struct platform_driver * const chopin_drivers[] = {
+	&gauge_driver, &bl_driver,
+};
+
+static int __init chopin_power_init(void)
+{
+	return platform_register_drivers(chopin_drivers, ARRAY_SIZE(chopin_drivers));
+}
+module_init(chopin_power_init);
+MODULE_LICENSE("GPL");
+MODULE_DESCRIPTION("Chopin fuel gauge and K10A backlight");
+#else
 builtin_platform_driver(bl_driver);
+#endif

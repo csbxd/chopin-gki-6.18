@@ -4,6 +4,17 @@ import os
 from pathlib import Path
 import subprocess
 
+# Keep drivers in first-stage order. They are signed in the same Kleaf invocation
+# as the kernel and packaged into the board ramdisk, never the generic Image.
+BOARD_MODULES = (
+    'drivers/clk/mediatek/clk-chopin.ko',
+    'drivers/cpuidle/chopin-idle.ko',
+    'drivers/power/supply/chopin-battery.ko',
+    'drivers/power/supply/chopin-usb-detect.ko',
+    'drivers/input/touchscreen/chopin-touch.ko',
+    'drivers/firmware/chopin-session.ko',
+)
+
 
 def inventory(original,layout=False):
     result=original
@@ -19,7 +30,19 @@ def inventory(original,layout=False):
     new=b'    "drivers/usb/gadget/udc/dummy_hcd.ko",\n'
     if result.count(after)!=1 or new in result:
         raise ValueError('unexpected USB module inventory')
-    return result.replace(after,after+new)
+    result=result.replace(after,after+new)
+    if layout:
+        start=result.index(b'_COMMON_GKI_MODULES_LIST = [')
+        end=result.index(b'\n]',start)
+        unit=result[start:end].splitlines()
+        additions=[f'    "{path}",'.encode() for path in BOARD_MODULES]
+        if any(line in unit for line in additions):
+            raise ValueError('duplicate board module')
+        for line in additions:
+            pos=next(i for i,row in enumerate(unit) if row.startswith(b'    "') and row>line)
+            unit.insert(pos,line)
+        result=result[:start]+b'\n'.join(unit)+result[end:]
+    return result
 
 
 @contextmanager
