@@ -5,17 +5,18 @@ import android.app.Instrumentation;
 import android.content.Intent;
 import android.hardware.Sensor;
 import android.hardware.SensorEvent;
-import android.hardware.SensorEventListener;
+import android.hardware.SensorEventListener2;
 import android.hardware.SensorManager;
 import android.os.Bundle;
 import android.os.SystemClock;
 
 /** Collect Android framework events in the foreground. No files or permissions. */
-public final class Probe extends Instrumentation implements SensorEventListener {
+public final class Probe extends Instrumentation implements SensorEventListener2 {
     private int type,count,bad,changed;
     private long prev,first,largestGap;
-    private double sum,last;
+    private double sum,last,min=Double.POSITIVE_INFINITY,max=Double.NEGATIVE_INFINITY;
     private Sensor selected;
+    private volatile int flushes;
     private boolean scalar() { return type==Sensor.TYPE_LIGHT || type==27 || type==82; }
 
     @Override public void onCreate(Bundle args) {
@@ -25,6 +26,9 @@ public final class Probe extends Instrumentation implements SensorEventListener 
     }
 
     @Override public void onAccuracyChanged(Sensor s,int accuracy) {}
+    @Override public void onFlushCompleted(Sensor s) {
+        if (s==selected) flushes++;
+    }
 
     @Override public synchronized void onSensorChanged(SensorEvent event) {
         long age=SystemClock.elapsedRealtimeNanos()-event.timestamp;
@@ -43,6 +47,8 @@ public final class Probe extends Instrumentation implements SensorEventListener 
             if (last!=v) changed++;
         } else first=event.timestamp;
         last=v;
+        min=Math.min(min,v);
+        max=Math.max(max,v);
         prev=event.timestamp;
         sum+=v;
         ++count;
@@ -73,7 +79,11 @@ public final class Probe extends Instrumentation implements SensorEventListener 
             for (int tick=0;tick<15 && !ui.hasWindowFocus();tick++) Thread.sleep(100);
             if (!ui.hasWindowFocus()) throw new IllegalStateException("not foreground");
             if (!manager.registerListener(this,s,20000,0)) throw new IllegalStateException("registration");
-            Thread.sleep(2600);
+            result.putBoolean("registered",true);
+            Thread.sleep(type==82 || type==Sensor.TYPE_LIGHT ? 5200 : 1800);
+            result.putBoolean("flushRequested",manager.flush(this));
+            Thread.sleep(800);
+            result.putInt("flushes",flushes);
             manager.unregisterListener(this);
             if (!ui.hasWindowFocus()) throw new IllegalStateException("lost focus");
             synchronized (this) {
@@ -84,6 +94,10 @@ public final class Probe extends Instrumentation implements SensorEventListener 
                 result.putLong("maxGapMs",largestGap/1000000);
                 double mean=sum/Math.max(count,1);
                 result.putDouble("meanMagnitude",mean);
+                if (scalar() && count>0) {
+                    result.putDouble("minimum",min);
+                    result.putDouble("maximum",max);
+                }
                 if (bad>0 || count<1) throw new IllegalStateException("invalid events");
                 if (!scalar() && (count<20 || changed<3 || prev-first<1000000000L))
                     throw new IllegalStateException("insufficient live samples");
