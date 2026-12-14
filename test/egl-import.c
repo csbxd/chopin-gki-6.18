@@ -15,6 +15,7 @@
 struct native_handle;
 AHardwareBuffer *linear_buffer(uint32_t, uint32_t, uint32_t, uint64_t, int, void **, struct native_handle **);
 void release_linear(void *, struct native_handle *, size_t);
+int cpu_access(struct native_handle *,int);
 
 int main(int argc, char **argv) {
     setbuf(stdout, NULL);
@@ -34,7 +35,16 @@ int main(int argc, char **argv) {
     EGLSurface s = eglCreatePbufferSurface(d, cfg, dim);
     REQUIRE(c && s && eglMakeCurrent(d, s, s, c));
     printf("renderer %s\n", glGetString(GL_RENDERER));
-    REQUIRE(strstr((const char *)glGetString(GL_RENDERER), "softpipe"));
+    int gpu = argc==2 && !strncmp(argv[1],"--gpu",5);
+    const char *renderer = (const char *)glGetString(GL_RENDERER);
+    REQUIRE(renderer && (gpu ? (strstr(renderer,"G77") && strstr(renderer,"Panfrost")) :
+                              strstr(renderer,"softpipe")!=NULL));
+    glClearColor(0.0f,1.0f,0.0f,1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    unsigned char pixel[4]={};
+    glReadPixels(3,5,1,1,GL_RGBA,GL_UNSIGNED_BYTE,pixel);
+    REQUIRE(glGetError()==GL_NO_ERROR && pixel[0]==0 && pixel[1]==255 && pixel[2]==0 && pixel[3]==255);
+    puts("PBUFFER_RGBA_PASS");
     void *(*native)(AHardwareBuffer *) = dlsym(RTLD_DEFAULT,
         "_ZN7android38AHardwareBuffer_to_ANativeWindowBufferEP15AHardwareBuffer");
     PFNEGLCREATEIMAGEKHRPROC create = (PFNEGLCREATEIMAGEKHRPROC)eglGetProcAddress("eglCreateImageKHR");
@@ -50,17 +60,20 @@ int main(int argc, char **argv) {
     void *ptr = NULL;
     struct native_handle *handle = NULL;
     int ashmem = argc == 2 && strcmp(argv[1], "--ashmem") == 0;
-    if (argc == 2 && (ashmem || strcmp(argv[1], "--linear") == 0 || strcmp(argv[1], "--padded") == 0)) {
+    int direct = gpu && (strcmp(argv[1],"--gpu")==0 || strcmp(argv[1],"--gpu-padded")==0 ||
+                         strcmp(argv[1],"--gpu-1080")==0);
+    if (argc == 2 && (direct || ashmem || strcmp(argv[1], "--linear") == 0 || strcmp(argv[1], "--padded") == 0)) {
         uint32_t stride = desc.width;
-        if (strcmp(argv[1], "--padded") == 0) {
+        if (strcmp(argv[1], "--padded") == 0 || strcmp(argv[1], "--gpu-padded")==0 ||
+            strcmp(argv[1],"--gpu-1080")==0) {
             desc.width = 1080;
             desc.height = 2400;
-            stride = 1088;
+            stride = strcmp(argv[1],"--gpu-1080")==0 ? 1080 : 1088;
         }
-        b = linear_buffer(desc.width, desc.height, stride, desc.usage, ashmem, &ptr, &handle);
+        b = linear_buffer(desc.width, desc.height, stride, desc.usage, direct?2:ashmem, &ptr, &handle);
         REQUIRE(b);
     } else {
-        REQUIRE(argc == 1);
+        REQUIRE(argc == 1 || (gpu && !strcmp(argv[1],"--gpu-allocator")));
         REQUIRE(!AHardwareBuffer_allocate(&desc, &b));
     }
     AHardwareBuffer_describe(b, &desc);
@@ -84,6 +97,7 @@ int main(int argc, char **argv) {
     glFinish();
     REQUIRE(glGetError() == GL_NO_ERROR);
     if (!handle) REQUIRE(!AHardwareBuffer_lock(b, AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN, -1, NULL, &ptr));
+    if (direct) REQUIRE(!cpu_access(handle,1));
     const uint32_t *data = ptr;
     int ok = 1;
     for (unsigned y=0; y<desc.height; y++)
@@ -94,6 +108,7 @@ int main(int argc, char **argv) {
             for (unsigned x=desc.width; x<desc.stride; x++)
                 if (data[y*desc.stride+x] != 0) ok = 0;
     }
+    if (direct) REQUIRE(!cpu_access(handle,0));
     if (!handle) REQUIRE(!AHardwareBuffer_unlock(b, NULL));
     glDeleteFramebuffers(1, &fb);
     glDeleteTextures(1, &texture);
