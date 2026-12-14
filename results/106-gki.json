@@ -1,0 +1,53 @@
+{
+  "boot_sha256": "aa35a15116a8e9bd84006d6ad7d544e2db9924c8f06acc6172ba8ed4a0fd9827",
+  "image_sha256": "a845bc0d700934fa22f4e2e40cfed65ba414a834c578a18f7bab13644b9ee1ec",
+  "kernel": "6.18.67-android17-6-maybe-dirty-4k",
+  "ack_commit": "3a182c7628ca5d85d08438b5772e0033a5a6b35a",
+  "pinned_projects": 58,
+  "config_entries": 140,
+  "current": "A",
+  "next_boot": "B",
+  "android_boot": true,
+  "selinux": "Enforcing",
+  "su_uid": 0,
+  "native_udc": "11201000.mtu3_0",
+  "usb_state": "configured",
+  "active_session": true,
+  "live_modules": 16,
+  "module_sha256": {
+    "clk-chopin.ko": "db8eb0de0a5504a6fab3e6b0e1250deb5199d78370abfd972eddf267dc2b2555",
+    "chopin-idle.ko": "a6884db36c9ea94afbfbac853836dfa0d0b09b6b297cfe1f2d8ea2e06126d602",
+    "chopin-battery.ko": "dd81f3bbe59ef287db7aebf8eb55f4f69392658e39ae7a60112a52a1e6affc13",
+    "chopin-usb-detect.ko": "2171aa12961d031f6ab3a219bc28c66efd4955048fdfc83c85ef4a2f426d5a46",
+    "chopin-touch.ko": "45995fbc65e3c9f3f10ac1e8f130d3f410f63d13927a4db26ef3a9812209ea40",
+    "chopin-session.ko": "37aecb381bceea834224e5b8e701437a5f93664bae5a3e86cef361698b0e2a6d",
+    "8021q.ko": "c4a077fc065d520da0dab0aa1b53d9d7ac82993700039c7ce1961ed543598c51",
+    "zsmalloc.ko": "5ec74bcb66a5865a152fbdbe71f4cf00fe1cdb1b2d93fd61efe7b05543653e9a",
+    "zram.ko": "f8980e7c37d9e7f94c398350a185523aa53ab97c70d9da15962448c09073fb02",
+    "rfkill.ko": "2809c6c4688e879bdf0276db727b7aa97e3ff08fde884e000ae7bda9d9a14758",
+    "cfg80211.ko": "7f66997f353bf8de7fd3c2a02422c2738aa4caf84f86121278c0868a688bf95d",
+    "connadp.ko": "57bb43698aa3b1f48d4a901d3e386386db34fc40f95b38846cb09472053a2436",
+    "connfem.ko": "275b59add6a5d7e10018ee0c37fb64987a980914e24e9b6f6dbaa58ccd16887f",
+    "wmt_chrdev_wifi.ko": "a9b7dd2db254eb00a60d064a44e6dcb8dda52b59cdf5bfafb2d33d22b27fa006",
+    "conninfra.ko": "fc498cc2e5eb787539c945db2a66943a42eb0c6dd2c8067df9ec18197577ea31",
+    "wlan_drv_gen4m_6893.ko": "557fa0ca5658354d7ec352a03ccc37e3e45d8f90bcb96db4bff17ee02ce94be5"
+  },
+  "vm_nodes": [
+    "/dev/kvm",
+    "/dev/vhost-net",
+    "/dev/vhost-vsock"
+  ],
+  "kernel_taint": 0,
+  "zram": {
+    "algorithm": "zstd",
+    "size_bytes": 3477417984,
+    "swap_kib": 3395912,
+    "used_kib": 2884,
+    "backing_device": true
+  },
+  "qemu_zram": {
+    "payload_bytes": 4194304,
+    "compressed_bytes": 72704
+  },
+  "wifi_functional_test": false
+}
