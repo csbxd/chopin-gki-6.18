@@ -84,6 +84,7 @@ def main():
     p.add_argument("--wlan", action="store_true", help="opt in to guarded MT6893 Gen4m Wi-Fi")
     p.add_argument("--first-stage-modules", action="store_true", help="verify separately packaged drivers")
     p.add_argument("--rom", action="store_true", help="K10A volume keys and opt-in G77")
+    p.add_argument("--btif", action="store_true", help="Android MT6893 Bluetooth character device")
     a = p.parse_args()
     require(not a.rpmb_readonly or a.mitee, "read-only profile requires MiTEE")
     require(not a.trial_watchdog or a.mitee, "watchdog experiment requires the trial profile")
@@ -114,6 +115,13 @@ def main():
         require(a.vm_session and a.power_key and b"xiaomi,chopin-wlan-rails-only" in drivers
                 and b"xiaomi,chopin-wlan\x00" in drivers and b"MT6893-CONSYS: probe done" in drivers,
                 "need session build with integrated WLAN and MT6359 supplies")
+    if a.btif:
+        require(a.rom and b"stpbt\x00" in drivers and b"chopin_btif\x00" in drivers,
+                "need Android BTIF transport")
+        require(get(live,"/btif@1100c000","reg","x")==
+                "0 1100c000 0 1000 0 11000d80 0 80 0 11000e00 0 80" and
+                get(live,"/btif@1100c000","interrupts","x")=="0 9e 4 0 98 4 0 99 4",
+                "unknown BTIF resources")
     if a.rom:
         require(a.first_stage_modules and a.wlan and b"xiaomi,chopin-keypad" in drivers and
                 b"xiaomi,chopin-mfg-supplies" in drivers, "incomplete ROM profile")
@@ -375,6 +383,10 @@ def main():
                 rom = Path(td) / "rom.dtbo"
                 run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", rom, board / "rom.dtso")
                 overlays.append(rom)
+            if a.btif:
+                bt = Path(td) / "bt.dtbo"
+                run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", bt, board / "bt.dtso")
+                overlays.append(bt)
             run("fdtoverlay", "-i", dtb, "-o", merged_io, *overlays)
             if a.wlan:
                 for prop_name in ("clocks", "clock-names"):
@@ -419,6 +431,16 @@ def main():
                 require(get(tree,"/kp@10010000","mediatek,kpd-hw-init-map","u").split()[:2]==["115","114"] and
                         get(tree,"/kp@10010000","mediatek,kpd-key-debounce","u")=="1024",
                         "unexpected volume keys")
+        if a.btif:
+            bus='/btif@1100c000'
+            clock_node=get(merged,'/__symbols__','infracfg_ao')
+            clock=get(merged,clock_node,'phandle','u')
+            require(get(merged,bus,'clocks','u')==f'{clock} 8 {clock} 10' and
+                    get(merged,bus,'clock-names')=='btifc apdmac' and
+                    get(merged,bus,'interrupts','x')==get(live,bus,'interrupts','x') and
+                    get(merged,bus,'reg','x')==get(live,bus,'reg','x') and
+                    get(merged,'/bt@18000000','reg','x')==get(live,'/bt@18000000','reg','x'),
+                    'BTIF clock, DMA or IRQ mismatch')
         bus_prop = "xiaomi,chopin-display-bus"
         names = run("fdtget", "-p", merged, "/").split()
         require(("xiaomi,chopin-vm-session" in names) == a.vm_session, "session DT mismatch")

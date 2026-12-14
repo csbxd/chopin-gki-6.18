@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import stat
 import subprocess as sp
-from guest_modules import BOARD_MODULES, CONNECTION_MODULES
+from guest_modules import BOARD_MODULES, CONNECTION_MODULES, BT_MODULES
 
 
 def check(value, reason):
@@ -59,6 +59,10 @@ def modules(dist,gpu=False):
     if 'CONFIG_MTK_COMBO_WIFI=y' in config:
         load.append('rfkill.ko')
         load.extend(Path(path).name for path in CONNECTION_MODULES)
+    if 'CONFIG_MTK_BTIF=m' in config:
+        check('CONFIG_UHID=y' in config,'missing Android HID support')
+        load.append('bluetooth.ko')
+        load.extend(Path(path).name for path in BT_MODULES)
     inventory={}
     deps={}
     release=None

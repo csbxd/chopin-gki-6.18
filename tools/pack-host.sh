@@ -27,6 +27,7 @@ mkdir "$target"
 if [[ -e "$dist/chopin-session.ko" ]]; then
     modules=()
     if [[ -e "$dist/chopin-keypad.ko" ]]; then args+=(--rom); fi
+    if grep -qx CONFIG_MTK_BTIF=m "$dist/kernel_aarch64_dot_config"; then args+=(--btif); fi
     if [[ ${LOAD_GPU:-0} == 1 ]]; then modules+=(--gpu); fi
     python3 "$tools/first_stage_modules.py" "$dist" "$ramdisk" "$target/ramdisk.gz" "${modules[@]}" >"$target/modules.json"
     ramdisk=$target/ramdisk.gz
