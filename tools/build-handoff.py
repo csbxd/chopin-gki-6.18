@@ -46,7 +46,8 @@ description=B 槽点击操作会立即重启，尝试一次 6.18 A 槽。A 槽�
     with zipfile.ZipFile(out/'chopin_session.zip','x',compression=zipfile.ZIP_DEFLATED) as archive:
         archive.writestr('module.prop',prop)
         archive.writestr('skip_mount',b'')
-        for f in ('customize.sh','service.sh','action.sh'):
+        for f in ('customize.sh','service.sh','action.sh','panel.sh',
+                  'webroot/index.html','webroot/control.js','webroot/control.css'):
             archive.write(SOURCE/f,f)
         archive.write(out/'handset','handset')
     print(name, new[:12], (out/'chopin_session.zip').stat().st_size)
