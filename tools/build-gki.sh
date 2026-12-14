@@ -45,6 +45,11 @@ if [[ "$variant" == root || "$variant" == board || "$variant" == trial || "$vari
   printf '\nCONFIG_KSU=y\nCONFIG_KSU_TRACEPOINT_HOOK=y\n# CONFIG_KSU_DEBUG is not set\n' >> "$target/chopin_defconfig"
   prefix=(python3 "$root/tools/with-bakasu.py" "${BAKASU_SRC:?Set BAKASU_SRC to an external BakaSU clone path}")
 fi
+if [[ -n ${CHOPIN_WLAN_TAR:-} ]]; then
+  [[ $variant == chopin && $CHOPIN_WLAN_TAR == /* && -f $CHOPIN_WLAN_TAR ]] ||
+    { echo "Use VARIANT=chopin and an absolute CHOPIN_WLAN_TAR path" >&2; exit 1; }
+  cat "$root/chopin/wlan.config" >> "$target/chopin_defconfig"
+fi
 startup=()
 if [[ -n ${KLEAF_OUT:-} ]]; then
   [[ $KLEAF_OUT == /* && $KLEAF_OUT != / ]] || { echo "Use an absolute KLEAF_OUT directory" >&2; exit 1; }

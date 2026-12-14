@@ -81,6 +81,7 @@ def main():
     p.add_argument("--corner-patterns", type=Path, help="local K10A pattern header directory")
     p.add_argument("--video-once", action="store_true", help="bounded post-stall video restart")
     p.add_argument("--usb-detect", action="store_true", help="monitor the MT6359 external supply input")
+    p.add_argument("--wlan", action="store_true", help="opt in to guarded MT6893 Gen4m Wi-Fi")
     a = p.parse_args()
     require(not a.rpmb_readonly or a.mitee, "read-only profile requires MiTEE")
     require(not a.trial_watchdog or a.mitee, "watchdog experiment requires the trial profile")
@@ -102,6 +103,10 @@ def main():
         require((b"/sys/firmware/chopin_session" in ram) == a.vm_session and
                 (b"reboot_on_failure reboot,host-watchdog\n" in ram) == a.vm_session,
                 "session does not match init and watchdog")
+    if a.wlan:
+        require(a.vm_session and a.power_key and b"xiaomi,chopin-wlan-rails-only" in raw
+                and b"xiaomi,chopin-wlan\x00" in raw and b"MT6893-CONSYS: probe done" in raw,
+                "need session build with integrated WLAN and MT6359 supplies")
     if a.vm_session:
         require(a.io and a.mitee and a.rpmb_readonly and a.corner_patterns and
                 a.light_control and a.trial_watchdog and a.slot == 'a' and
@@ -343,7 +348,14 @@ def main():
                 watchdog = Path(td) / "watchdog.dtbo"
                 run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", watchdog, board / "watchdog.dtso")
                 overlays.append(watchdog)
+            if a.wlan:
+                radio = Path(td) / "wlan.dtbo"
+                run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", radio, board / "wlan.dtso")
+                overlays.append(radio)
             run("fdtoverlay", "-i", dtb, "-o", merged_io, *overlays)
+            if a.wlan:
+                for prop_name in ("clocks", "clock-names"):
+                    run("fdtput", "-d", merged_io, "/consys@18000000", prop_name)
             run("fdtput", "-d", merged_io, "/mtu3_0@11200000", "extcon")
             if a.power_key:
                 # Firmware keeps these clocks as-is. Never reinterpret vendor IDs
@@ -362,6 +374,10 @@ def main():
         overlay.write_bytes(data[start:start+length])
         merged = Path(td) / "merged.dtb"
         run("fdtoverlay", "-i", dtb, "-o", merged, overlay)
+        if a.wlan:
+            from wlan_dt import verify_wifi
+            for tree in (dtb, merged):
+                verify_wifi(tree, live, get, require)
         require(("xiaomi,chopin-rdma-qos" in run("fdtget", "-p", merged, "/").split())
                 == a.rdma_qos, "incorrect RDMA profile")
         bus_prop = "xiaomi,chopin-display-bus"

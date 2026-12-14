@@ -1,0 +1,892 @@
+Adapt the MT6891-Mainline connectivity port at db705ec9e0791ddf3792f6dcd66daa8e9ae55f40
+and Android common 3a182c7628ca5d85d08438b5772e0033a5a6b35a to the chopin host.
+Use Android's wlan_assistant for NVRAM and require an explicit board opt-in.
+Keep the existing GPL notices in their original sources.
+
+diff --git a/drivers/misc/mediatek/connectivity/compat/include/mtk_disp_notify.h b/drivers/misc/mediatek/connectivity/compat/include/mtk_disp_notify.h
+index 1edbf25..abd040e 100644
+--- a/drivers/misc/mediatek/connectivity/compat/include/mtk_disp_notify.h
++++ b/drivers/misc/mediatek/connectivity/compat/include/mtk_disp_notify.h
+@@ -11,2 +11,3 @@
+ #define MTK_DISP_EARLY_EVENT_BLANK 0x00
++#define MTK_DISP_EVENT_BLANK 0x01
+ #define MTK_DISP_BLANK_UNBLANK 0x00
+diff --git a/drivers/misc/mediatek/connectivity/connadp/common/mtk_compat.c b/drivers/misc/mediatek/connectivity/connadp/common/mtk_compat.c
+index 5b5ca13..434db78 100644
+--- a/drivers/misc/mediatek/connectivity/connadp/common/mtk_compat.c
++++ b/drivers/misc/mediatek/connectivity/connadp/common/mtk_compat.c
+@@ -94,13 +94 @@ return 0;
+ EXPORT_SYMBOL(mtk_emimpu_free_region);
+-
+-/*
+- * WEXT event stub.  Mainline builds with CONFIG_CFG80211_WEXT off do not
+- * export wireless_send_event; the downstream gen4m still references it from
+- * its legacy WEXT/P2P paths.  A no-op is enough for normal cfg80211 userspace.
+- */
+-#include <net/iw_handler.h>
+-void wireless_send_event(struct net_device *dev, unsigned int cmd,
+- union iwreq_data *wrqu, const char *extra)
+-{
+-}
+-EXPORT_SYMBOL(wireless_send_event);
+diff --git a/drivers/misc/mediatek/connectivity/conninfra/base/osal.c b/drivers/misc/mediatek/connectivity/conninfra/base/osal.c
+index f7e6eda..e564e2e 100755
+--- a/drivers/misc/mediatek/connectivity/conninfra/base/osal.c
++++ b/drivers/misc/mediatek/connectivity/conninfra/base/osal.c
+@@ -387,4 +387,4 @@ static int osal_thread_sched_retrieve(P_OSAL_THREAD pThread,
+ 	sched->exec = se.sum_exec_runtime;
+-	sched->runnable = se.statistics.wait_sum;
+-	sched->iowait = se.statistics.iowait_sum;
++	sched->runnable = READ_ONCE(pThread->pThread->stats.wait_sum);
++	sched->iowait = READ_ONCE(pThread->pThread->stats.iowait_sum);
+
+diff --git a/drivers/misc/mediatek/connectivity/conninfra/debug_utility/connsyslog/connsyslog.c b/drivers/misc/mediatek/connectivity/conninfra/debug_utility/connsyslog/connsyslog.c
+index 2c8e421..7eeb3ba 100644
+--- a/drivers/misc/mediatek/connectivity/conninfra/debug_utility/connsyslog/connsyslog.c
++++ b/drivers/misc/mediatek/connectivity/conninfra/debug_utility/connsyslog/connsyslog.c
+@@ -1361,3 +1361,3 @@ static int connlog_set_alarm_timer(void)
+ 	kt = ktime_set(gLogAlarm.alarm_sec, 0);
+-	alarm_start_timer(&gLogAlarm.alarm_timer, kt, true);
++	alarm_start_relative(&gLogAlarm.alarm_timer, kt);
+
+@@ -1396,3 +1396,3 @@ static void connlog_alarm_timer_handler(struct alarm *alarm,
+ 	kt = ktime_set(gLogAlarm.alarm_sec, 0);
+-	alarm_start_timer(&gLogAlarm.alarm_timer, kt, true);
++	alarm_start_relative(&gLogAlarm.alarm_timer, kt);
+ 	spin_unlock_irqrestore(&gLogAlarm.alarm_lock, gLogAlarm.flags);
+diff --git a/drivers/misc/mediatek/connectivity/conninfra/platform/consys_hw.c b/drivers/misc/mediatek/connectivity/conninfra/platform/consys_hw.c
+index 4530b5b..6cd5b4e 100755
+--- a/drivers/misc/mediatek/connectivity/conninfra/platform/consys_hw.c
++++ b/drivers/misc/mediatek/connectivity/conninfra/platform/consys_hw.c
+@@ -781,3 +781,3 @@ int mtk_conninfra_probe(struct platform_device *pdev)
+ 		pr_err("pmic_mng init fail, %d\n", ret);
+-		return -6;
++		return ret;
+ 	}
+@@ -889,8 +889,6 @@ int consys_hw_init(struct conninfra_dev_cb *dev_cb)
+ {
+-	int iRet = 0, ret = 0, retry = 0;
++	int iRet = 0, ret = 0;
+ 	phys_addr_t emi_addr = 0;
+ 	unsigned int emi_size = 0;
+-	static DEFINE_RATELIMIT_STATE(_rs, HZ, 1);
+
+-	ratelimit_set_flags(&_rs, RATELIMIT_MSG_ON_RELEASE);
+ 	g_conninfra_dev_cb = dev_cb;
+@@ -903,23 +901,7 @@ int consys_hw_init(struct conninfra_dev_cb *dev_cb)
+ 	if (iRet)
+-		pr_err("Conninfra platform driver registered failed(%d)\n", iRet);
+-	else {
+-		/*
+-		 * xaga mainline: this ran as an UNBOUNDED spin in initcall
+-		 * context; if the consys platform probe stalls (supplier
+-		 * ordering, firmware handshake) the whole boot freezes right
+-		 * here - later initcalls (mtk-spmi-keys etc.) never run and
+-		 * power/volume buttons stay dead. Bound the wait and limp on.
+-		 */
+-#define CONNSYS_HW_INIT_MAX_RETRY 600 /* 600 x 50ms = 30s */
+-		while (atomic_read(&g_hw_init_done) == 0 &&
+-		       retry < CONNSYS_HW_INIT_MAX_RETRY) {
+-			osal_sleep_ms(50);
+-			retry++;
+-			if (__ratelimit(&_rs))
+-				pr_info("g_hw_init_done = 0, retry = %d", retry);
+-		}
+-		if (atomic_read(&g_hw_init_done) == 0)
+-			pr_warn("consys hw init timed out after %d retries; "
+-				"continuing without WiFi firmware handshake\n",
+-				retry);
++		return iRet;
++	/* Synchronous probe only. Do not call ops when suppliers are missing. */
++	if (!atomic_read(&g_hw_init_done)) {
++		platform_driver_unregister(&mtk_conninfra_dev_drv);
++		return -ENODEV;
+ 	}
+diff --git a/drivers/misc/mediatek/connectivity/conninfra/platform/emi_mng.c b/drivers/misc/mediatek/connectivity/conninfra/platform/emi_mng.c
+index 8be5585..8c58a12 100755
+--- a/drivers/misc/mediatek/connectivity/conninfra/platform/emi_mng.c
++++ b/drivers/misc/mediatek/connectivity/conninfra/platform/emi_mng.c
+@@ -178,30 +178,2 @@ static int emi_mng_allocate_connsys_emi(struct platform_device *pdev)
+
+-static int emi_mng_get_emi_allocated_by_lk2(struct platform_device *pdev)
+-{
+-	struct device_node *node;
+-	u64 phy_addr = 0;
+-	unsigned int phy_size = 0;
+-
+-	node = pdev->dev.of_node;
+-	if (!node) {
+-		pr_debug("%s: unable to get consys node\n", __func__);
+-		return -1;
+-	}
+-
+-	if (of_property_read_u64(node, "emi-addr", &phy_addr)) {
+-		pr_debug("%s: unable to get emi_addr\n", __func__);
+-		return -1;
+-	}
+-
+-	if (of_property_read_u32(node, "emi-size", &phy_size)) {
+-		pr_debug("%s: unable to get emi_size\n", __func__);
+-		return -1;
+-	}
+-
+-	pr_debug("%s emi_addr %llx, emi_size %x\n", __func__, phy_addr, phy_size);
+-	gConEmiPhyBase = phy_addr;
+-	gConEmiSize = phy_size;
+-
+-	return 0;
+-}
+ #endif
+@@ -212,4 +184,5 @@ int emi_mng_init(struct platform_device *pdev, const struct conninfra_plat_data*
+ #ifdef ALLOCATE_CONNSYS_EMI_FROM_DTS
+-	if (emi_mng_allocate_connsys_emi(pdev) < 0)
+-		emi_mng_get_emi_allocated_by_lk2(pdev);
++	if (emi_mng_allocate_connsys_emi(pdev) < 0 || !gConEmiPhyBase ||
++	    gConEmiSize != 0x450000 || !IS_ALIGNED(gConEmiPhyBase, SZ_64K))
++		return -EINVAL;
+ #endif
+diff --git a/drivers/misc/mediatek/connectivity/conninfra/platform/mt6893/mt6893_pmic.c b/drivers/misc/mediatek/connectivity/conninfra/platform/mt6893/mt6893_pmic.c
+index f3c8de4..e6897f0 100644
+--- a/drivers/misc/mediatek/connectivity/conninfra/platform/mt6893/mt6893_pmic.c
++++ b/drivers/misc/mediatek/connectivity/conninfra/platform/mt6893/mt6893_pmic.c
+@@ -190,36 +190,23 @@ int consys_plt_pmic_get_from_dts(struct platform_device *pdev, struct conninfra_
+
+-	g_dev_cb = dev_cb;
+-//#if CONSYS_PMIC_CTRL_ENABLE
++	/* Require real supplies before touching the shared PMIC. */
+ 	reg_VCN13 = devm_regulator_get_optional(&pdev->dev, "vcn13");
+-	if (!reg_VCN13)
+-		pr_err("Regulator_get VCN_13 fail\n");
+-	else {
+-		vcn13_nb.notifier_call = consys_vcn13_oc_notify;
+-		ret = devm_regulator_register_notifier(reg_VCN13, &vcn13_nb);
+-		if (ret) {
+-			pr_debug("VCN13 regulator notifier request failed\n");
+-		}
+-		/* Set VS2 to 1.4625V */
+-#if COMMON_KERNEL_PMIC_SUPPORT
+-		regmap_update_bits(g_regmap,
+-			PMIC_RG_BUCK_VS2_VOSEL_ADDR,
+-			PMIC_RG_BUCK_VS2_VOSEL_MASK << PMIC_RG_BUCK_VS2_VOSEL_SHIFT,
+-			0x35 << PMIC_RG_BUCK_VS2_VOSEL_SHIFT);
+-#else
+-		KERNEL_pmic_set_register_value(PMIC_RG_BUCK_VS2_VOSEL, 0x35);
+-#endif
+-	}
+-	reg_VCN18 = regulator_get(&pdev->dev, "vcn18");
+-	if (!reg_VCN18)
+-		pr_err("Regulator_get VCN_18 fail\n");
+-	reg_VCN33_1_BT = regulator_get(&pdev->dev, "vcn33_1_bt");
+-	if (!reg_VCN33_1_BT)
+-		pr_err("Regulator_get VCN33_1_BT fail\n");
+-	reg_VCN33_1_WIFI = regulator_get(&pdev->dev, "vcn33_1_wifi");
+-	if (!reg_VCN33_1_WIFI)
+-		pr_err("Regulator_get VCN33_1_WIFI fail\n");
+-	reg_VCN33_2_WIFI = regulator_get(&pdev->dev, "vcn33_2_wifi");
+-	if (!reg_VCN33_2_WIFI)
+-		pr_err("Regulator_get VCN33_WIFI fail\n");
+-//#endif
++	if (IS_ERR(reg_VCN13))
++		return dev_err_probe(&pdev->dev, PTR_ERR(reg_VCN13), "vcn13 unavailable\n");
++	reg_VCN18 = devm_regulator_get_optional(&pdev->dev, "vcn18");
++	if (IS_ERR(reg_VCN18))
++		return dev_err_probe(&pdev->dev, PTR_ERR(reg_VCN18), "vcn18 unavailable\n");
++	reg_VCN33_1_BT = devm_regulator_get_optional(&pdev->dev, "vcn33_1_bt");
++	if (IS_ERR(reg_VCN33_1_BT))
++		return dev_err_probe(&pdev->dev, PTR_ERR(reg_VCN33_1_BT), "vcn33_1_bt unavailable\n");
++	reg_VCN33_1_WIFI = devm_regulator_get_optional(&pdev->dev, "vcn33_1_wifi");
++	if (IS_ERR(reg_VCN33_1_WIFI))
++		return dev_err_probe(&pdev->dev, PTR_ERR(reg_VCN33_1_WIFI), "vcn33_1_wifi unavailable\n");
++	reg_VCN33_2_WIFI = devm_regulator_get_optional(&pdev->dev, "vcn33_2_wifi");
++	if (IS_ERR(reg_VCN33_2_WIFI))
++		return dev_err_probe(&pdev->dev, PTR_ERR(reg_VCN33_2_WIFI), "vcn33_2_wifi unavailable\n");
++	vcn13_nb.notifier_call = consys_vcn13_oc_notify;
++	ret = devm_regulator_register_notifier(reg_VCN13, &vcn13_nb);
++	if (ret)
++		return ret;
++	g_dev_cb = dev_cb;
+ 	g_voltage_change_timer.timeoutHandler = consys_plt_pmic_raise_voltage_timer_handler;
+diff --git a/drivers/misc/mediatek/connectivity/conninfra/platform/pmic_mng.c b/drivers/misc/mediatek/connectivity/conninfra/platform/pmic_mng.c
+index f74e710..915e79a 100755
+--- a/drivers/misc/mediatek/connectivity/conninfra/platform/pmic_mng.c
++++ b/drivers/misc/mediatek/connectivity/conninfra/platform/pmic_mng.c
+@@ -189,2 +189,3 @@ static void pmic_mng_get_regmap(struct platform_device *pdev)
+ 	pmic_pdev = of_find_device_by_node(pmic_node);
++	of_node_put(pmic_node);
+ 	if (!pmic_pdev) {
+@@ -194,3 +195,4 @@ static void pmic_mng_get_regmap(struct platform_device *pdev)
+
+-	chip = dev_get_drvdata(&(pmic_pdev->dev));
++	chip = dev_get_drvdata(&pmic_pdev->dev);
++	put_device(&pmic_pdev->dev);
+ 	if (!chip) {
+@@ -215,2 +217,4 @@ int pmic_mng_init(
+ 	pmic_mng_get_regmap(pdev);
++	if (IS_ERR_OR_NULL(g_regmap))
++		return -EPROBE_DEFER;
+ #endif
+@@ -222,3 +226,3 @@ int pmic_mng_init(
+ 	if (consys_platform_pmic_ops && consys_platform_pmic_ops->consys_pmic_get_from_dts)
+-		consys_platform_pmic_ops->consys_pmic_get_from_dts(pdev, dev_cb);
++		return consys_platform_pmic_ops->consys_pmic_get_from_dts(pdev, dev_cb);
+
+diff --git a/drivers/misc/mediatek/connectivity/conninfra/src/conninfra_dev.c b/drivers/misc/mediatek/connectivity/conninfra/src/conninfra_dev.c
+index f00a867..794bee7 100755
+--- a/drivers/misc/mediatek/connectivity/conninfra/src/conninfra_dev.c
++++ b/drivers/misc/mediatek/connectivity/conninfra/src/conninfra_dev.c
+@@ -19,2 +19,3 @@
+ #include <linux/platform_device.h>
++#include <linux/of.h>
+ #include <linux/cdev.h>
+@@ -707,2 +708,10 @@ static int conninfra_dev_init(void)
+
++	struct device_node *np = of_find_compatible_node(NULL, NULL, "mediatek,mt6893-consys");
++	bool enabled = np && of_device_is_available(np) &&
++		of_property_read_bool(np, "xiaomi,chopin-wlan");
++
++	of_node_put(np);
++	if (!enabled)
++		return -ENODEV;
++
+ 	g_conninfra_init_status = CONNINFRA_INIT_START;
+diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/Makefile b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/Makefile
+index e57c65f..33ebd0f 100644
+--- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/Makefile
++++ b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/Makefile
+@@ -981 +981,3 @@ include $(WLAN_CORE_DIR)/test/ut.make
+ endif
++
++ccflags-y += -Wno-error=missing-prototypes -Wno-error=attribute-warning
+diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/chips/common/pre_cal.c b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/chips/common/pre_cal.c
+index 1fdfc2c..f2c04bf 100644
+--- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/chips/common/pre_cal.c
++++ b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/chips/common/pre_cal.c
+@@ -818,3 +818,3 @@ int wlanPreCalPwrOn(void)
+  */
+-#define MAX_NVRAM_READY_COUNT 50 /* 5 s */
++#define PRECAL_NVRAM_READY_COUNT 50 /* 5 s */
+
+@@ -847,5 +847,5 @@ int wlanPreCalPwrOn(void)
+ 			pr_info("MT6893-CAL: waiting for NVRAM (%d/%d)\n",
+-				retryCount, MAX_NVRAM_READY_COUNT);
++				retryCount, PRECAL_NVRAM_READY_COUNT);
+
+-		if (retryCount > MAX_NVRAM_READY_COUNT) {
++		if (retryCount > PRECAL_NVRAM_READY_COUNT) {
+ 			pr_info("MT6893-CAL: NVRAM never appeared, skip pre-cal\n");
+diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/nic/mac.h b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/nic/mac.h
+index d42ee13..78f264d 100644
+--- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/nic/mac.h
++++ b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/nic/mac.h
+@@ -2529,3 +2529,3 @@ struct IE_SUPPORTED_CHANNELS {
+ 	uint8_t ucLength;
+-	uint8_t ucChannelNum[0];
++	uint8_t ucChannelNum[];
+ } __KAL_ATTRIB_PACKED__;
+diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/nic/nic_rx.h b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/nic/nic_rx.h
+index fc3e5da..59b067f 100644
+--- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/nic/nic_rx.h
++++ b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/nic/nic_rx.h
+@@ -913,3 +913,3 @@ struct HW_MAC_RX_REPORT {
+ 	uint32_t u4UserInfo[RX_RPT_USER_INFO_LEN];
+-	struct HW_MAC_RX_RPT_BLK rRxvBlk[0];
++	struct HW_MAC_RX_RPT_BLK rRxvBlk[];
+ };
+diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/mgmt/p2p_func.c b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/mgmt/p2p_func.c
+index 8d57c8e..05e428f 100644
+--- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/mgmt/p2p_func.c
++++ b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/mgmt/p2p_func.c
+@@ -4097,4 +4097,5 @@ void p2pFuncValidateRxActionFrame(IN struct ADAPTER *prAdapter,
+
+-		WLAN_GET_FIELD_BE24(prActFrame->ucActionDetails, &u4Oui);
+-		ucOuiType = prActFrame->ucActionDetails[3];
++		prActPubVenFrame = (struct WLAN_PUBLIC_VENDOR_ACTION_FRAME *)prActFrame;
++		WLAN_GET_FIELD_BE24(prActPubVenFrame->ucOUI, &u4Oui);
++		ucOuiType = prActPubVenFrame->ucSubType;
+ 		DBGLOG(P2P, TRACE, "Action: oui: 0x%x, type: 0x%x\n",
+@@ -4126,3 +4127,3 @@ void p2pFuncValidateRxActionFrame(IN struct ADAPTER *prAdapter,
+ 		}
+-		/* Fall through */
++		fallthrough;
+ 	default:
+diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/nic/nic_rxd_v2.c b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/nic/nic_rxd_v2.c
+index e7dad5a..347c644 100644
+--- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/nic/nic_rxd_v2.c
++++ b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/nic/nic_rxd_v2.c
+@@ -632,2 +632,3 @@ void nic_rxd_v2_check_wakeup_reason(
+ 	}
++	fallthrough;
+ 	case RX_PKT_TYPE_RX_DATA:
+diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_init.c b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_init.c
+index 29a4c8a..4fc1f69 100644
+--- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_init.c
++++ b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_init.c
+@@ -2467,138 +2467,2 @@ enum ENUM_NVRAM_STATE wlanNvramGetState(void)
+
+-#define CHOPIN_WIFI_NVRAM_FW "mediatek/mt6893/WIFI"
+-
+-static int wlanLoadNvramFirmware(struct device *dev)
+-{
+-	const struct firmware *fw;
+-	int ret;
+-
+-	if (g_NvramFsm == NVRAM_STATE_READY)
+-		return 0;
+-
+-	/*
+-	 * chopin: quiet load.  The blob lives in /lib/firmware only once the
+-	 * system has mounted nvdata, so an early probe is *expected* to miss
+-	 * it; the plain request_firmware() logs a KERN_ERR for every miss,
+-	 * which floods the framebuffer console.  Failures are reported by the
+-	 * deferred work below, once, at debug level.
+-	 */
+-	ret = firmware_request_nowarn(&fw, CHOPIN_WIFI_NVRAM_FW, dev);
+-	if (ret) {
+-		/* Quiet on the defer/retry path; the caller logs progress. */
+-		pr_debug("MT6893-NVRAM: request '%s' failed: %d\n",
+-			 CHOPIN_WIFI_NVRAM_FW, ret);
+-		return ret;
+-	}
+-
+-	if (fw->size > sizeof(g_aucNvram)) {
+-		pr_err("MT6893-NVRAM: blob too large: %zu > %zu\n", fw->size,
+-		       sizeof(g_aucNvram));
+-		release_firmware(fw);
+-		return -EFBIG;
+-	}
+-
+-	kalMemZero(g_aucNvram, sizeof(g_aucNvram));
+-	kalMemZero(g_aucNvram_OnlyPreCal, sizeof(g_aucNvram_OnlyPreCal));
+-	kalMemCopy(g_aucNvram, fw->data, fw->size);
+-	g_NvramFsm = NVRAM_STATE_READY;
+-	pr_info("MT6893-NVRAM: loaded '%s', size=%zu, state=READY\n",
+-		CHOPIN_WIFI_NVRAM_FW, fw->size);
+-	release_firmware(fw);
+-	return 0;
+-}
+-
+-/*
+- * On mainline the WiFi NVRAM blob is not bundled into the initramfs; the
+- * initramfs /init copies it from the nvdata partition into
+- * /lib/firmware/mediatek/mt6893/WIFI after the initcalls have run (and after
+- * switch_root).  The built-in driver therefore probes before the blob exists,
+- * so we defer the NVRAM load + AXI power-on to a workqueue that retries until
+- * init has populated the firmware directory.
+- */
+-
+-/*
+- * wifi_pwr_on.h is not included here because it conflicts with hif.h /
+- * pre_cal.h.  Declare just what we need to ask the WMT thread to probe the
+- * AXI device once the NVRAM is available.
+- */
+-enum xaga_wlan_opid {
+-	CHOPIN_WLAN_OPID_FUNC_ON = 0,
+-	CHOPIN_WLAN_OPID_FUNC_OFF = 1,
+-};
+-extern int mtk_wcn_wlan_func_ctrl(enum xaga_wlan_opid opId);
+-
+-static struct delayed_work wlan_nvram_defer_work;
+-static struct device *wlan_nvram_dev;
+-#define CHOPIN_NVRAM_RETRY_MS 500
+-/* chopin: 60 x 500ms = 30s.  Long enough for a root filesystem to show up
+- * with the blob, short enough that a system without WiFi firmware stops
+- * touching the console for the rest of the boot.
+- */
+-#define CHOPIN_NVRAM_MAX_RETRIES 60
+-#define CHOPIN_PWRON_RETRY_MS 3000
+-#define CHOPIN_PWRON_MAX_RETRIES 3
+-
+-/*
+- * Chip power-on can fail on marginal boots (the VCN33 input rails sag when
+- * the battery is low).  wlanProbe then bails out at glBusInit before any
+- * netdev exists and its DBGLOG error output is compiled out, so a single
+- * failure would otherwise leave WiFi dead for the whole boot.  Retry via
+- * the deferred work instead.
+- */
+-static void wlan_power_on_or_retry(void)
+-{
+-	static int retries;
+-	int ret;
+-
+-	ret = mtk_wcn_wlan_func_ctrl(CHOPIN_WLAN_OPID_FUNC_ON);
+-	if (ret) /* MTK_WCN_BOOL_TRUE; 0 means failure */
+-		return;
+-
+-	if (retries++ < CHOPIN_PWRON_MAX_RETRIES) {
+-		pr_err("MT6893-NVRAM: WiFi power-on failed, retry %d/%d\n",
+-		       retries, CHOPIN_PWRON_MAX_RETRIES);
+-		schedule_delayed_work(&wlan_nvram_defer_work,
+-				      msecs_to_jiffies(CHOPIN_PWRON_RETRY_MS));
+-	} else {
+-		pr_err("MT6893-NVRAM: WiFi power-on failed, giving up after %d retries\n",
+-		       retries);
+-	}
+-}
+-
+-static void wlan_nvram_deferred_poweron(struct work_struct *work)
+-{
+-	static int retries;
+-	int ret;
+-
+-	if (wlanNvramGetState() == NVRAM_STATE_READY) {
+-		pr_info("MT6893-NVRAM: already ready, powering on WiFi\n");
+-		wlan_power_on_or_retry();
+-		return;
+-	}
+-
+-	ret = wlanLoadNvramFirmware(wlan_nvram_dev);
+-	if (ret) {
+-		if (retries++ < CHOPIN_NVRAM_MAX_RETRIES) {
+-			/* chopin: no per-retry console output. */
+-			pr_debug("MT6893-NVRAM: not available yet (%d), retry %d/%d\n",
+-				 ret, retries, CHOPIN_NVRAM_MAX_RETRIES);
+-			schedule_delayed_work(&wlan_nvram_defer_work,
+-					       msecs_to_jiffies(CHOPIN_NVRAM_RETRY_MS));
+-		} else {
+-			pr_debug("MT6893-NVRAM: giving up after %d retries\n",
+-				 retries);
+-		}
+-		return;
+-	}
+-
+-	pr_info("MT6893-NVRAM: loaded after deferral, powering on WiFi\n");
+-	wlan_power_on_or_retry();
+-}
+-
+-static void wlan_schedule_deferred_poweron(struct device *dev)
+-{
+-	wlan_nvram_dev = dev;
+-	schedule_delayed_work(&wlan_nvram_defer_work,
+-			      msecs_to_jiffies(CHOPIN_NVRAM_RETRY_MS));
+-}
+ #if CFG_WLAN_ASSISTANT_NVRAM
+@@ -5610,2 +5474,3 @@ static int32_t wlanProbe(void *pvData, void *pvDriverData)
+ 			wlanUnregisterInetAddrNotifier();
++			fallthrough;
+ 		case NET_REGISTER_FAIL:
+@@ -5627,2 +5492,3 @@ static int32_t wlanProbe(void *pvData, void *pvDriverData)
+ 		/* fallthrough */
++			fallthrough;
+ 		case ADAPTER_START_FAIL:
+@@ -5635,2 +5501,3 @@ static int32_t wlanProbe(void *pvData, void *pvDriverData)
+ 		/* fallthrough */
++			fallthrough;
+ 		case BUS_SET_IRQ_FAIL:
+@@ -6023,17 +5890,3 @@ static int initWlan(void)
+
+-	/* Android normally injects this blob through /dev/wmtWifi.  Load it
+-	 * before registering the AXI driver, because that registration also
+-	 * registers the conninfra WiFi callbacks and can immediately trigger
+-	 * pre-calibration.
+-	 *
+-	 * On mainline the blob is not in the initramfs; it is copied from the
+-	 * nvdata partition by /init after this initcall.  If it is missing
+-	 * here, don't fail the driver: register the AXI driver anyway and
+-	 * defer the NVRAM load + power-on to a workqueue.
+-	 */
+-	ret = wlanLoadNvramFirmware(prGlueInfo->prDev);
+-	if (ret)
+-		pr_debug("MT6893-NVRAM: '%s' not available yet (%d), deferring\n",
+-			 CHOPIN_WIFI_NVRAM_FW, ret);
+-
++	/* Android wlan_assistant supplies calibration via /dev/wmtWifi. */
+ 	gPrDev = NULL;
+@@ -6082,17 +5935,2 @@ static int initWlan(void)
+
+-	/* Initialize unconditionally: the power-on retry path reschedules
+-	 * this work even when the blob was already available at probe time.
+-	 */
+-	INIT_DELAYED_WORK(&wlan_nvram_defer_work, wlan_nvram_deferred_poweron);
+-
+-	if (wlanNvramGetState() == NVRAM_STATE_READY) {
+-		/* Blob was available at probe time: power on immediately. */
+-		pr_info("MT6893-NVRAM: ready, powering on WiFi\n");
+-		wlan_power_on_or_retry();
+-	} else {
+-		/* Defer until initramfs /init copies the blob from nvdata. */
+-		pr_debug("MT6893-NVRAM: deferring WiFi power-on until blob appears\n");
+-		wlan_schedule_deferred_poweron(prGlueInfo->prDev);
+-	}
+-
+ 	DBGLOG(INIT, INFO, "initWlan::End\n");
+diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_kal.c b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_kal.c
+index d443477..1de3226 100644
+--- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_kal.c
++++ b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_kal.c
+@@ -3353,4 +3353,4 @@ static int32_t kalThreadSchedRetrieve(struct task_struct *pThread,
+ 	pSched->exec = se.sum_exec_runtime;
+-	pSched->runnable = se.statistics.wait_sum;
+-	pSched->iowait = se.statistics.iowait_sum;
++	pSched->runnable = READ_ONCE(pThread->stats.wait_sum);
++	pSched->iowait = READ_ONCE(pThread->stats.iowait_sum);
+
+diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_wext.c b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_wext.c
+index 2e5b287..86114fc 100644
+--- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_wext.c
++++ b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_wext.c
+@@ -2094,4 +2094,4 @@ wext_get_scan(IN struct net_device *prNetDev,
+
+-		if (wextSrchDesiredWPAIE(&prBss->aucIEs[sizeof(
+-		    struct PARAM_FIXED_IEs)],
++		if (prBss->u4IELength >= sizeof(struct PARAM_FIXED_IEs) &&
++		    wextSrchDesiredWPAIE(prBss->aucIEs + sizeof(struct PARAM_FIXED_IEs),
+ 		    prBss->u4IELength - sizeof(struct PARAM_FIXED_IEs), 0xDD,
+@@ -2118,4 +2118,4 @@ wext_get_scan(IN struct net_device *prNetDev,
+ #if CFG_SUPPORT_WPS		/* search WPS IE (0xDD, 221, OUI: 0x0050f204) */
+-		if (wextSrchDesiredWPSIE(&prBss->aucIEs[sizeof(
+-		    struct PARAM_FIXED_IEs)],
++		if (prBss->u4IELength >= sizeof(struct PARAM_FIXED_IEs) &&
++		    wextSrchDesiredWPSIE(prBss->aucIEs + sizeof(struct PARAM_FIXED_IEs),
+ 		    prBss->u4IELength - sizeof(struct PARAM_FIXED_IEs), 0xDD,
+@@ -2145,4 +2145,4 @@ wext_get_scan(IN struct net_device *prNetDev,
+ 		/* pBss->IEs starts from timestamp */
+-		if (wextSrchDesiredWPAIE(&prBss->aucIEs[sizeof(
+-		    struct PARAM_FIXED_IEs)],
++		if (prBss->u4IELength >= sizeof(struct PARAM_FIXED_IEs) &&
++		    wextSrchDesiredWPAIE(prBss->aucIEs + sizeof(struct PARAM_FIXED_IEs),
+ 		    prBss->u4IELength - sizeof(struct PARAM_FIXED_IEs), 0x30,
+@@ -2170,4 +2170,4 @@ wext_get_scan(IN struct net_device *prNetDev,
+ #if CFG_SUPPORT_WAPI		/* Android+ */
+-		if (wextSrchDesiredWAPIIE(&prBss->aucIEs[
+-		    sizeof(struct PARAM_FIXED_IEs)],
++		if (prBss->u4IELength >= sizeof(struct PARAM_FIXED_IEs) &&
++		    wextSrchDesiredWAPIIE(prBss->aucIEs + sizeof(struct PARAM_FIXED_IEs),
+ 		    prBss->u4IELength - sizeof(struct PARAM_FIXED_IEs),
+diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_wext_priv.c b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_wext_priv.c
+index 59db060..17bc33f 100644
+--- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_wext_priv.c
++++ b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_wext_priv.c
+@@ -217,3 +217,3 @@ static struct WLAN_REQ_ENTRY arWlanOidReqTable[] = {
+ 		TRUE, TRUE, ENUM_OID_DRIVER_CORE, 6,
+-		(PFN_OID_HANDLER_FUNC_REQ) wlanoidQueryCurrentAddr,
++		wlanoidQueryCurrentAddr,
+ 		NULL
+@@ -231,3 +231,3 @@ static struct WLAN_REQ_ENTRY arWlanOidReqTable[] = {
+ 		(sizeof(uint8_t) * PARAM_MAX_LEN_RATES_EX),
+-		(PFN_OID_HANDLER_FUNC_REQ) wlanoidQuerySupportedRates,
++		wlanoidQuerySupportedRates,
+ 		NULL
+@@ -249,3 +249,3 @@ static struct WLAN_REQ_ENTRY arWlanOidReqTable[] = {
+ 		NULL,
+-		(PFN_OID_HANDLER_FUNC_REQ) reqExtSetAcpiDevicePowerState
++		.glue_set = reqExtSetAcpiDevicePowerState
+ 	}
+@@ -258,3 +258,3 @@ static struct WLAN_REQ_ENTRY arWlanOidReqTable[] = {
+ 		TRUE, FALSE, ENUM_OID_DRIVER_CORE, 4,
+-		(PFN_OID_HANDLER_FUNC_REQ) wlanoidQueryOidInterfaceVersion,
++		wlanoidQueryOidInterfaceVersion,
+ 		NULL
+@@ -270,3 +270,3 @@ static struct WLAN_REQ_ENTRY arWlanOidReqTable[] = {
+ 		NULL,
+-		(PFN_OID_HANDLER_FUNC_REQ)wlanoidSetBtCoexistCtrl
++		wlanoidSetBtCoexistCtrl
+ 	},
+@@ -278,4 +278,4 @@ static struct WLAN_REQ_ENTRY arWlanOidReqTable[] = {
+ 		FALSE, FALSE, ENUM_OID_DRIVER_CORE, 0,
+-		(PFN_OID_HANDLER_FUNC_REQ)wlanoidQueryPwrMgmtProfParam,
+-		(PFN_OID_HANDLER_FUNC_REQ)wlanoidSetPwrMgmtProfParam},
++		wlanoidQueryPwrMgmtProfParam,
++		wlanoidSetPwrMgmtProfParam},
+ 	{
+@@ -286,3 +286,3 @@ static struct WLAN_REQ_ENTRY arWlanOidReqTable[] = {
+ 		NULL,
+-		(PFN_OID_HANDLER_FUNC_REQ)wlanoidSetPatternConfig
++		wlanoidSetPatternConfig
+ 	},
+@@ -293,3 +293,3 @@ static struct WLAN_REQ_ENTRY arWlanOidReqTable[] = {
+ 		NULL,
+-		(PFN_OID_HANDLER_FUNC_REQ)wlanoidSetBgSsidParam
++		wlanoidSetBgSsidParam
+ 	},
+@@ -299,4 +299,4 @@ static struct WLAN_REQ_ENTRY arWlanOidReqTable[] = {
+ 		TRUE, TRUE, ENUM_OID_DRIVER_CORE, 4,
+-		(PFN_OID_HANDLER_FUNC_REQ)wlanoidQueryVoipConnectionStatus,
+-		(PFN_OID_HANDLER_FUNC_REQ)wlanoidSetVoipConnectionStatus
++		wlanoidQueryVoipConnectionStatus,
++		wlanoidSetVoipConnectionStatus
+ 	},
+@@ -307,3 +307,3 @@ static struct WLAN_REQ_ENTRY arWlanOidReqTable[] = {
+ 		NULL,
+-		(PFN_OID_HANDLER_FUNC_REQ)wlanoidAddTS
++		wlanoidAddTS
+ 	},
+@@ -314,3 +314,3 @@ static struct WLAN_REQ_ENTRY arWlanOidReqTable[] = {
+ 		NULL,
+-		(PFN_OID_HANDLER_FUNC_REQ)wlanoidDelTS
++		wlanoidDelTS
+ 	},
+@@ -322,4 +322,4 @@ static struct WLAN_REQ_ENTRY arWlanOidReqTable[] = {
+ 		FALSE, FALSE, ENUM_OID_DRIVER_CORE, 0,
+-		(PFN_OID_HANDLER_FUNC_REQ)wlanoidQuerySltResult,
+-		(PFN_OID_HANDLER_FUNC_REQ)wlanoidSetSltMode
++		wlanoidQuerySltResult,
++		wlanoidSetSltMode
+ 	},
+@@ -331,4 +331,4 @@ static struct WLAN_REQ_ENTRY arWlanOidReqTable[] = {
+ 		TRUE, TRUE, ENUM_OID_DRIVER_CORE, 4,
+-		(PFN_OID_HANDLER_FUNC_REQ)wlanoidQueryRoamingFunction,
+-		(PFN_OID_HANDLER_FUNC_REQ)wlanoidSetRoamingFunction},
++		wlanoidQueryRoamingFunction,
++		wlanoidSetRoamingFunction},
+ 	{
+@@ -338,3 +338,3 @@ static struct WLAN_REQ_ENTRY arWlanOidReqTable[] = {
+ 		NULL,
+-		(PFN_OID_HANDLER_FUNC_REQ)wlanoidSetWiFiWmmPsTest
++		wlanoidSetWiFiWmmPsTest
+ 	},
+@@ -344,4 +344,4 @@ static struct WLAN_REQ_ENTRY arWlanOidReqTable[] = {
+ 		FALSE, FALSE, ENUM_OID_DRIVER_CORE, 0,
+-		(PFN_OID_HANDLER_FUNC_REQ)wlanoidQueryCurrentCountry,
+-		(PFN_OID_HANDLER_FUNC_REQ)wlanoidSetCurrentCountry
++		wlanoidQueryCurrentCountry,
++		wlanoidSetCurrentCountry
+ 	},
+@@ -353,4 +353,4 @@ static struct WLAN_REQ_ENTRY arWlanOidReqTable[] = {
+ 		FALSE, FALSE, ENUM_OID_DRIVER_CORE, 0,
+-		(PFN_OID_HANDLER_FUNC_REQ)wlanoidQueryMultiDomainCap,
+-		(PFN_OID_HANDLER_FUNC_REQ)wlanoidSetMultiDomainCap
++		wlanoidQueryMultiDomainCap,
++		wlanoidSetMultiDomainCap
+ 	},
+@@ -364,3 +364,3 @@ static struct WLAN_REQ_ENTRY arWlanOidReqTable[] = {
+ 		NULL,
+-		(PFN_OID_HANDLER_FUNC_REQ)wlanoidSetGPIO2Mode},
++		wlanoidSetGPIO2Mode},
+ 	{
+@@ -370,4 +370,4 @@ static struct WLAN_REQ_ENTRY arWlanOidReqTable[] = {
+ 		sizeof(PARAM_CONTINUOUS_POLL_T),
+-		(PFN_OID_HANDLER_FUNC_REQ)wlanoidQueryContinuousPollInterval,
+-		(PFN_OID_HANDLER_FUNC_REQ)wlanoidSetContinuousPollProfile
++		wlanoidQueryContinuousPollInterval,
++		wlanoidSetContinuousPollProfile
+ 	},
+@@ -377,5 +377,4 @@ static struct WLAN_REQ_ENTRY arWlanOidReqTable[] = {
+ 		FALSE, TRUE, ENUM_OID_DRIVER_CORE, 4,
+-		(PFN_OID_HANDLER_FUNC_REQ)
+-			wlanoidQueryDisableBeaconDetectionFunc,
+-		(PFN_OID_HANDLER_FUNC_REQ)wlanoidSetDisableBeaconDetectionFunc
++		wlanoidQueryDisableBeaconDetectionFunc,
++		wlanoidSetDisableBeaconDetectionFunc
+ 	},
+@@ -388,3 +387,3 @@ static struct WLAN_REQ_ENTRY arWlanOidReqTable[] = {
+ 		NULL,
+-		(PFN_OID_HANDLER_FUNC_REQ)wlanoidSetDisablePriavcyCheck
++		wlanoidSetDisablePriavcyCheck
+ 	},
+@@ -397,4 +396,4 @@ static struct WLAN_REQ_ENTRY arWlanOidReqTable[] = {
+ 		sizeof(struct PARAM_CUSTOM_MCR_RW_STRUCT),
+-		(PFN_OID_HANDLER_FUNC_REQ) wlanoidQueryMcrRead,
+-		(PFN_OID_HANDLER_FUNC_REQ) wlanoidSetMcrWrite}
++		wlanoidQueryMcrRead,
++		wlanoidSetMcrWrite}
+ 	,
+@@ -406,4 +405,4 @@ static struct WLAN_REQ_ENTRY arWlanOidReqTable[] = {
+ 		sizeof(struct PARAM_CUSTOM_EEPROM_RW_STRUCT),
+-		(PFN_OID_HANDLER_FUNC_REQ) wlanoidQueryEepromRead,
+-		(PFN_OID_HANDLER_FUNC_REQ) wlanoidSetEepromWrite
++		wlanoidQueryEepromRead,
++		wlanoidSetEepromWrite
+ 	}
+@@ -416,4 +415,4 @@ static struct WLAN_REQ_ENTRY arWlanOidReqTable[] = {
+ 		sizeof(struct PARAM_CUSTOM_SW_CTRL_STRUCT),
+-		(PFN_OID_HANDLER_FUNC_REQ) wlanoidQuerySwCtrlRead,
+-		(PFN_OID_HANDLER_FUNC_REQ) wlanoidSetSwCtrlWrite
++		wlanoidQuerySwCtrlRead,
++		wlanoidSetSwCtrlWrite
+ 	}
+@@ -426,3 +425,3 @@ static struct WLAN_REQ_ENTRY arWlanOidReqTable[] = {
+ 		NULL,
+-		(PFN_OID_HANDLER_FUNC_REQ) wlanoidRftestSetTestMode
++		wlanoidRftestSetTestMode
+ 	}
+@@ -436,3 +435,3 @@ static struct WLAN_REQ_ENTRY arWlanOidReqTable[] = {
+ 		sizeof(struct PARAM_CUSTOM_RFTEST_RX_STATUS_STRUCT),
+-		(PFN_OID_HANDLER_FUNC_REQ)wlanoidQueryRfTestRxStatus,
++		wlanoidQueryRfTestRxStatus,
+ 		NULL
+@@ -444,3 +443,3 @@ static struct WLAN_REQ_ENTRY arWlanOidReqTable[] = {
+ 		sizeof(struct PARAM_CUSTOM_RFTEST_TX_STATUS_STRUCT),
+-		(PFN_OID_HANDLER_FUNC_REQ)wlanoidQueryRfTestTxStatus,
++		wlanoidQueryRfTestTxStatus,
+ 		NULL
+@@ -453,3 +452,3 @@ static struct WLAN_REQ_ENTRY arWlanOidReqTable[] = {
+ 		NULL,
+-		(PFN_OID_HANDLER_FUNC_REQ) wlanoidRftestSetAbortTestMode
++		wlanoidRftestSetAbortTestMode
+ 	}
+@@ -466,4 +465,4 @@ static struct WLAN_REQ_ENTRY arWlanOidReqTable[] = {
+ 		FALSE, FALSE, ENUM_OID_DRIVER_CORE, 0,
+-		(PFN_OID_HANDLER_FUNC_REQ) wlanoidRftestQueryAutoTest,
+-		(PFN_OID_HANDLER_FUNC_REQ) wlanoidRftestSetAutoTest
++		wlanoidRftestQueryAutoTest,
++		wlanoidRftestSetAutoTest
+ 	}
+@@ -475,3 +474,3 @@ static struct WLAN_REQ_ENTRY arWlanOidReqTable[] = {
+ 		NULL,
+-		(PFN_OID_HANDLER_FUNC_REQ) wlanoidRftestSetTestIcapMode
++		wlanoidRftestSetTestIcapMode
+ 	}
+@@ -487,4 +486,4 @@ static struct WLAN_REQ_ENTRY arWlanOidReqTable[] = {
+ 		FALSE, FALSE, ENUM_OID_DRIVER_CORE, sizeof(struct PTA_IPC),
+-		(PFN_OID_HANDLER_FUNC_REQ) wlanoidQueryBT,
+-		(PFN_OID_HANDLER_FUNC_REQ) wlanoidSetBT
++		wlanoidQueryBT,
++		wlanoidSetBT
+ 	}
+@@ -497,4 +496,4 @@ static struct WLAN_REQ_ENTRY arWlanOidReqTable[] = {
+ 		FALSE, FALSE, ENUM_OID_DRIVER_CORE, 4,
+-		(PFN_OID_HANDLER_FUNC_REQ)wlanoidQueryBtSingleAntenna,
+-		(PFN_OID_HANDLER_FUNC_REQ)wlanoidSetBtSingleAntenna
++		wlanoidQueryBtSingleAntenna,
++		wlanoidSetBtSingleAntenna
+ 	},
+@@ -504,4 +503,4 @@ static struct WLAN_REQ_ENTRY arWlanOidReqTable[] = {
+ 		FALSE, FALSE, ENUM_OID_DRIVER_CORE, 4,
+-		(PFN_OID_HANDLER_FUNC_REQ)wlanoidQueryPta,
+-		(PFN_OID_HANDLER_FUNC_REQ)wlanoidSetPta
++		wlanoidQueryPta,
++		wlanoidSetPta
+ 	},
+@@ -514,4 +513,4 @@ static struct WLAN_REQ_ENTRY arWlanOidReqTable[] = {
+ 		sizeof(struct PARAM_CUSTOM_EEPROM_RW_STRUCT),
+-		(PFN_OID_HANDLER_FUNC_REQ) wlanoidQueryNvramRead,
+-		(PFN_OID_HANDLER_FUNC_REQ) wlanoidSetNvramWrite}
++		wlanoidQueryNvramRead,
++		wlanoidSetNvramWrite}
+ 	,
+@@ -523,3 +522,3 @@ static struct WLAN_REQ_ENTRY arWlanOidReqTable[] = {
+ 		sizeof(enum ENUM_CFG_SRC_TYPE),
+-		(PFN_OID_HANDLER_FUNC_REQ) wlanoidQueryCfgSrcType,
++		wlanoidQueryCfgSrcType,
+ 		NULL
+@@ -533,3 +532,3 @@ static struct WLAN_REQ_ENTRY arWlanOidReqTable[] = {
+ 		sizeof(enum ENUM_EEPROM_TYPE),
+-		(PFN_OID_HANDLER_FUNC_REQ) wlanoidQueryEepromType,
++		wlanoidQueryEepromType,
+ 		NULL
+@@ -544,3 +543,3 @@ static struct WLAN_REQ_ENTRY arWlanOidReqTable[] = {
+ 		NULL,
+-		(PFN_OID_HANDLER_FUNC_REQ) wlanoidSetWapiMode
++		wlanoidSetWapiMode
+ 	}
+@@ -552,3 +551,3 @@ static struct WLAN_REQ_ENTRY arWlanOidReqTable[] = {
+ 		NULL,
+-		(PFN_OID_HANDLER_FUNC_REQ) wlanoidSetWapiAssocInfo
++		wlanoidSetWapiAssocInfo
+ 	}
+@@ -561,3 +560,3 @@ static struct WLAN_REQ_ENTRY arWlanOidReqTable[] = {
+ 		NULL,
+-		(PFN_OID_HANDLER_FUNC_REQ) wlanoidSetWapiKey
++		wlanoidSetWapiKey
+ 	}
+@@ -573,3 +572,3 @@ static struct WLAN_REQ_ENTRY arWlanOidReqTable[] = {
+ 		NULL,
+-		(PFN_OID_HANDLER_FUNC_REQ) wlanoidSetLowLatencyMode
++		wlanoidSetLowLatencyMode
+ 	}
+@@ -583,3 +582,3 @@ static struct WLAN_REQ_ENTRY arWlanOidReqTable[] = {
+ 		sizeof(struct PARAM_WIFI_LOG_LEVEL_UI),
+-		(PFN_OID_HANDLER_FUNC_REQ) wlanoidQueryWifiLogLevelSupport,
++		wlanoidQueryWifiLogLevelSupport,
+ 		NULL
+@@ -593,4 +592,4 @@ static struct WLAN_REQ_ENTRY arWlanOidReqTable[] = {
+ 		sizeof(struct PARAM_WIFI_LOG_LEVEL),
+-		(PFN_OID_HANDLER_FUNC_REQ) wlanoidQueryWifiLogLevel,
+-		(PFN_OID_HANDLER_FUNC_REQ) wlanoidSetWifiLogLevel
++		wlanoidQueryWifiLogLevel,
++		wlanoidSetWifiLogLevel
+ 	}
+@@ -602,3 +601,3 @@ static struct WLAN_REQ_ENTRY arWlanOidReqTable[] = {
+ 	TRUE, FALSE, ENUM_OID_DRIVER_CORE, sizeof(uint32_t),
+-	(PFN_OID_HANDLER_FUNC_REQ) wlanoidQueryAntennaSwap,
++	wlanoidQueryAntennaSwap,
+ 	NULL
+@@ -2646,3 +2645,4 @@ priv_set_ndis(IN struct net_device *prNetDev,
+
+-	if (prWlanReqEntry->pfOidSetHandler == NULL) {
++	if (prWlanReqEntry->eOidMethod == ENUM_OID_DRIVER_CORE ?
++	    !prWlanReqEntry->pfOidSetHandler : !prWlanReqEntry->glue_set) {
+ 		/* WARNLOG(
+@@ -2674,3 +2674,3 @@ priv_set_ndis(IN struct net_device *prNetDev,
+ 		/* GLUE sw info only */
+-		status = prWlanReqEntry->pfOidSetHandler(prGlueInfo,
++		status = prWlanReqEntry->glue_set(prGlueInfo,
+ 				prNdisReq->ndisOidContent,
+@@ -2680,3 +2680,3 @@ priv_set_ndis(IN struct net_device *prNetDev,
+ 		/* multiple sw operations */
+-		status = prWlanReqEntry->pfOidSetHandler(prGlueInfo,
++		status = prWlanReqEntry->glue_set(prGlueInfo,
+ 				prNdisReq->ndisOidContent,
+@@ -2688,3 +2688,3 @@ priv_set_ndis(IN struct net_device *prNetDev,
+ 		status = kalIoctl(prGlueInfo,
+-			(PFN_OID_HANDLER_FUNC) prWlanReqEntry->pfOidSetHandler,
++			prWlanReqEntry->pfOidSetHandler,
+ 			prNdisReq->ndisOidContent,
+@@ -2815,15 +2815,3 @@ priv_get_ndis(IN struct net_device *prNetDev,
+
+-	if (prWlanReqEntry->eOidMethod == ENUM_OID_GLUE_ONLY) {
+-		/* GLUE sw info only */
+-		status = prWlanReqEntry->pfOidQueryHandler(prGlueInfo,
+-				prNdisReq->ndisOidContent,
+-				prNdisReq->inNdisOidlength, &u4BufLen);
+-	} else if (prWlanReqEntry->eOidMethod ==
+-		   ENUM_OID_GLUE_EXTENSION) {
+-		/* multiple sw operations */
+-		status = prWlanReqEntry->pfOidQueryHandler(prGlueInfo,
+-				prNdisReq->ndisOidContent,
+-				prNdisReq->inNdisOidlength, &u4BufLen);
+-	} else if (prWlanReqEntry->eOidMethod ==
+-		   ENUM_OID_DRIVER_CORE) {
++	if (prWlanReqEntry->eOidMethod == ENUM_OID_DRIVER_CORE) {
+ 		/* driver core */
+@@ -2831,3 +2819,3 @@ priv_get_ndis(IN struct net_device *prNetDev,
+ 		status = kalIoctl(prGlueInfo,
+-		    (PFN_OID_HANDLER_FUNC)prWlanReqEntry->pfOidQueryHandler,
++		    prWlanReqEntry->pfOidQueryHandler,
+ 		    prNdisReq->ndisOidContent, prNdisReq->inNdisOidlength,
+diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/include/gl_typedef.h b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/include/gl_typedef.h
+index 8b3c439..138b4c5 100644
+--- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/include/gl_typedef.h
++++ b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/include/gl_typedef.h
+@@ -206,3 +206,3 @@ typedef void(*remove_card) (void);
+ 	((_type *)((int8_t *)(_addrOfField) - \
+-	(int8_t *)OFFSET_OF(_type, _field)))
++	OFFSET_OF(_type, _field)))
+ #endif /* ENTRY_OF */
+diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/include/gl_wext_priv.h b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/include/gl_wext_priv.h
+index 2f705b8..088288f 100644
+--- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/include/gl_wext_priv.h
++++ b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/include/gl_wext_priv.h
+@@ -311,3 +311,3 @@ struct PRIV_CONFIG_ENTRY {
+ typedef uint32_t(*PFN_OID_HANDLER_FUNC_REQ) (
+-	IN void *prAdapter,
++	IN struct ADAPTER *prAdapter,
+ 	IN OUT void *pvBuf, IN uint32_t u4BufLen,
+@@ -330,3 +330,4 @@ struct WLAN_REQ_ENTRY {
+ 	PFN_OID_HANDLER_FUNC_REQ pfOidQueryHandler; /* PFN_OID_HANDLER_FUNC */
+-	PFN_OID_HANDLER_FUNC_REQ pfOidSetHandler; /* PFN_OID_HANDLER_FUNC */
++	PFN_OID_HANDLER_FUNC_REQ pfOidSetHandler;
++	uint32_t (*glue_set)(struct GLUE_INFO *, void *, uint32_t, uint32_t *);
+ };
+diff --git a/drivers/regulator/mt6359-regulator.c b/drivers/regulator/mt6359-regulator.c
+index c8a7888..e99129d 100644
+--- a/drivers/regulator/mt6359-regulator.c
++++ b/drivers/regulator/mt6359-regulator.c
+@@ -954,2 +954,4 @@ static int mt6359_regulator_probe(struct platform_device *pdev)
+ 	int i, hw_ver, ret;
++	bool wlan = of_property_read_bool(mt6397->dev->of_node,
++					  "xiaomi,chopin-wlan-rails-only");
+
+@@ -967,2 +969,7 @@ static int mt6359_regulator_probe(struct platform_device *pdev)
+ 	for (i = 0; i < MT6359_MAX_REGULATOR; i++, mt6359_info++) {
++		/* Leave unrelated rails with the boot firmware on chopin. */
++		if (wlan && i != MT6359_ID_VCN13 && i != MT6359_ID_VCN18 &&
++		    i != MT6359_ID_VCN33_1_BT && i != MT6359_ID_VCN33_1_WIFI &&
++		    i != MT6359_ID_VCN33_2_WIFI)
++			continue;
+ 		config.driver_data = mt6359_info;
+@@ -987,3 +994,3 @@ static struct platform_driver mt6359_regulator_driver = {
+ 		.name = "mt6359-regulator",
+-		.probe_type = PROBE_PREFER_ASYNCHRONOUS,
++		.probe_type = PROBE_FORCE_SYNCHRONOUS,
+ 	},
