@@ -1,0 +1,23 @@
+{
+  "fixture": "test/media",
+  "automatic_decoder": true,
+  "first_stage": {
+    "tracks_failed": ["avc", "vp9", "aac"],
+    "input_error": "missing mtk_mm DMA-BUF heap",
+    "media_service_restarted": false
+  },
+  "temporary_dma_heap_aliases": {
+    "aac": {"codec": "c2.android.aac.decoder", "buffers": 94, "pcm_bytes": 385024, "complete": true},
+    "tracks_failed": ["avc", "vp9"],
+    "unsupported_yv12": true,
+    "fatal_mapper_errors": 2,
+    "media_service_restarted": true
+  },
+  "standalone_gralloc4": {
+    "processes": 1,
+    "mapper_instances": 2,
+    "readback_formats": ["RGBA_8888", "YV12", "YCBCR_420_888", "RGBA_1010102", "BLOB"],
+    "open_fd_change": 0,
+    "registered_as_service": false
+  }
+}
