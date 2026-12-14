@@ -37,5 +37,9 @@ rc=0
 # alignment gap still appears in stgdiff. Never suppress symbol CRC changes.
 cat "$out/host.diff"
 if [[ $rc == 4 ]]; then
-    diff -u "$tools/../test/gki-layout.diff" <(sed '${/^$/d;}' "$out/host.diff")
+    reference="$tools/../test/gki-layout.diff"
+    if grep -qx CONFIG_FB_SIMPLE=y "$dist/kernel_aarch64_dot_config"; then
+        reference="$tools/../test/gki-direct.diff"
+    fi
+    diff -u "$reference" <(sed '${/^$/d;}' "$out/host.diff")
 fi
