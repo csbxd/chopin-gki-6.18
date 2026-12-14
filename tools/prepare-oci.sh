@@ -22,7 +22,7 @@ run() {
 }
 run /bin/sh -ec 'umask 022; exec apk --no-cache add alpine-base ca-certificates \
     bash coreutils python3 procps-ng curl docker-engine docker-cli containerd runc \
-    busybox-static iproute2 iptables nftables ipset ipvsadm squashfs-tools \
+    busybox-static iproute2 iptables iptables-legacy nftables ipset ipvsadm squashfs-tools \
     attr acl zstd tar tini findmnt'
 run /bin/sh -ec 'docker --version; dockerd --version; runc --version; containerd --version'
 run /sbin/apk --no-network list --installed | LC_ALL=C sort > installed.txt
