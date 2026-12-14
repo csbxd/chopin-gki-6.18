@@ -649,6 +649,10 @@ def main():
         args[args.index("--cmdline")+1] += (
             " panic=4 printk.devkmsg=on loglevel=7" + idle_option +
             " pd_ignore_unused clk_ignore_unused kvm-arm.mode=" + a.mode)
+        if a.rom:
+            # This partial vendor DT does not model every SRAM consumer. Leave
+            # unused handoff enables as they were until a consumer takes over.
+            args[args.index("--cmdline")+1] += " regulator_ignore_unused"
         if a.trial_watchdog:
             args[args.index("--cmdline")+1] += " watchdog.open_timeout=90"
         run(sys.executable, mk/"mkbootimg.py", *args, "--output", img)
