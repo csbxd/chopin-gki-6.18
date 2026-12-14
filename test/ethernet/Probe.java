@@ -18,13 +18,22 @@ public final class Probe extends Instrumentation {
         try {
             Context ctx = getTargetContext();
             ConnectivityManager cm = ctx.getSystemService(ConnectivityManager.class);
-            Network n = cm.getActiveNetwork();
-            NetworkCapabilities caps = cm.getNetworkCapabilities(n);
-            if (android.os.Process.myUid() < 10000 || caps == null ||
-                !caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ||
-                !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
-                !"eth98".equals(cm.getLinkProperties(n).getInterfaceName()))
-                throw new IllegalStateException("Not using default Ethernet");
+            if (android.os.Process.myUid() < 10000) throw new IllegalStateException("Unexpected UID");
+            Network n = null;
+            NetworkCapabilities caps = null;
+            for (int attempt = 0; attempt < 40; attempt++) {
+                n = cm.getActiveNetwork();
+                caps = n == null ? null : cm.getNetworkCapabilities(n);
+                if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+                        && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) break;
+                Thread.sleep(200);
+            }
+            if (caps == null || !caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+                    || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET))
+                throw new IllegalStateException("No default Ethernet available to application");
+            String iface = cm.getLinkProperties(n).getInterfaceName();
+            if (!"eth98".equals(iface)) throw new IllegalStateException("Unexpected interface " + iface);
+            out.putBoolean("app_uid",true);
             out.putString("interface", "eth98");
             out.putBoolean("validated", caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED));
             URL source = new URL("https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/APKINDEX.tar.gz");
@@ -35,6 +44,7 @@ public final class Probe extends Instrumentation {
             conn.setUseCaches(false);
             conn.setRequestProperty("Accept-Encoding", "identity");
             if (conn.getResponseCode() != 200) throw new IllegalStateException("HTTP " + conn.getResponseCode());
+            out.putInt("http",conn.getResponseCode());
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             int bytes = 0;
             try (InputStream in = conn.getInputStream()) {

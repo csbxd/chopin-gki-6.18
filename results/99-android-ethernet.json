@@ -13,5 +13,15 @@
     "sha256": "46d7c7cdb2f1223d55d2d934fe36ccaa18cb15aec69a285b0f2a5aab91f0b8d2"
   },
   "temporary_probe_uninstalled": true,
-  "service_stopped_after_test": true
+  "service_stopped_after_test": true,
+  "application": {
+    "uid": 10225,
+    "interface": "eth98",
+    "default_network": true,
+    "validated": true,
+    "http": 200,
+    "tls_verified": true,
+    "bytes": 488190,
+    "sha256": "46d7c7cdb2f1223d55d2d934fe36ccaa18cb15aec69a285b0f2a5aab91f0b8d2"
+  }
 }
