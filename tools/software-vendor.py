@@ -172,6 +172,23 @@ if "--software-display-only" in sys.argv[4:]:
         raise SystemExit("unknown PQ service")
     (root/service).write_text("# No MTK picture quality device on simpledrm.\n")
     (root/service).chmod(0o644)
+if "--defer-missing-media" in opts:
+    if "--vm-session" not in opts:
+        raise SystemExit("media device matching needs the supervised ROM overlay")
+    # The boot-time decision runs in first-stage init. Keep the Android
+    # framework services running and preserve the factory B system.
+    for name,sha,flag in [
+        ("vpud","5581b6720e17b522a1ea5a1d1a9b7089c85f4672615bf73a087a821e4d323044","disabled"),
+        ("camerahalserver","58238c8cb6721287952f1f2874cc7ea6b88b3135809118a6308001b83577f821","disabled"),
+        ("miteelog","e9c38081b0bd5d0ea788ff0d6c1f33de0a349795bb66b7fa5ea46f4b3af989e4","oneshot")
+    ]:
+        file=Path("etc/init")/(name+".rc")
+        rc=(vendor/file).read_bytes()
+        if hashlib.sha256(rc).hexdigest()!=sha or not rc.startswith(b'service '+name.encode()+b' '):
+            raise SystemExit("unrecognized "+name+" service")
+        (root/file).write_bytes(rc.replace(b'\n',b'\n    '+flag.encode()+b'\n',1).rstrip()+b'\n')
+        (root/file).chmod(0o644)
+        subprocess.run(["out/host/linux-x86/bin/host_init_verifier",root/file],check=True)
 if "--camera-control" in opts:
     service = "etc/init/camerahalserver.rc"
     original = (vendor/service).read_bytes()

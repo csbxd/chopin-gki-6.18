@@ -83,6 +83,7 @@ def main():
     p.add_argument("--usb-detect", action="store_true", help="monitor the MT6359 external supply input")
     p.add_argument("--wlan", action="store_true", help="opt in to guarded MT6893 Gen4m Wi-Fi")
     p.add_argument("--first-stage-modules", action="store_true", help="verify separately packaged drivers")
+    p.add_argument("--rom", action="store_true", help="K10A volume keys and opt-in G77")
     a = p.parse_args()
     require(not a.rpmb_readonly or a.mitee, "read-only profile requires MiTEE")
     require(not a.trial_watchdog or a.mitee, "watchdog experiment requires the trial profile")
@@ -113,6 +114,18 @@ def main():
         require(a.vm_session and a.power_key and b"xiaomi,chopin-wlan-rails-only" in drivers
                 and b"xiaomi,chopin-wlan\x00" in drivers and b"MT6893-CONSYS: probe done" in drivers,
                 "need session build with integrated WLAN and MT6359 supplies")
+    if a.rom:
+        require(a.first_stage_modules and a.wlan and b"xiaomi,chopin-keypad" in drivers and
+                b"xiaomi,chopin-mfg-supplies" in drivers, "incomplete ROM profile")
+        for node,prop,wanted in [
+            ("/kp@10010000","reg","0 10010000 0 1000"),
+            ("/kp@10010000","interrupts","0 4a 1"),
+            ("/mali@13000000","reg","0 13000000 0 4000"),
+            ("/mali@13000000","interrupts","0 16a 4 0 16b 4 0 16c 4 0 16d 4 0 16e 4"),
+            ("/g3d_config@13fbf000","reg","0 13fbf000 0 1000"),
+            ("/scpsys@10001000","reg","0 10001000 0 1000 0 10006000 0 1000 0 10000000 0 1000"),
+        ]:
+            require(get(live,node,prop,"x")==wanted, "unexpected hardware window "+node)
     if a.vm_session:
         require(a.io and a.mitee and a.rpmb_readonly and a.corner_patterns and
                 a.light_control and a.trial_watchdog and a.slot == 'a' and
@@ -358,6 +371,10 @@ def main():
                 radio = Path(td) / "wlan.dtbo"
                 run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", radio, board / "wlan.dtso")
                 overlays.append(radio)
+            if a.rom:
+                rom = Path(td) / "rom.dtbo"
+                run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", rom, board / "rom.dtso")
+                overlays.append(rom)
             run("fdtoverlay", "-i", dtb, "-o", merged_io, *overlays)
             if a.wlan:
                 for prop_name in ("clocks", "clock-names"):

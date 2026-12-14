@@ -57,10 +57,24 @@
         }
         LOG(INFO) << "chopin: no downstream charging extension";
     }
+    std::string device_list;
+    const bool have_devices = android::base::ReadFileToString("/proc/devices", &device_list);
     for (const char* path : {"/system/etc/init/bootanim.rc",
                              "/vendor/etc/init/hw/init.mt6893.usb.rc",
+                             "/vendor/etc/init/vpud.rc",
+                             "/vendor/etc/init/miteelog.rc",
                              "/vendor/etc/init/camerahalserver.rc",
                              "/vendor/etc/init/vendor.mediatek.hardware.pq@2.2-service.rc"}) {
+        if (!strcmp(path, "/vendor/etc/init/vpud.rc") &&
+            (!have_devices || device_list.find(" vpu\n") != std::string::npos ||
+             device_list.find(" vcu\n") != std::string::npos))
+            continue;
+        if (!strcmp(path, "/vendor/etc/init/camerahalserver.rc") &&
+            (!have_devices || device_list.find("seninf") != std::string::npos ||
+             device_list.find("kd_camera_hw") != std::string::npos))
+            continue;
+        if (!strcmp(path, "/vendor/etc/init/miteelog.rc") && access("/proc/mitee_log", F_OK) == 0)
+            continue;
         auto src = std::string(graphic_path) + path;
         if (access(src.c_str(), F_OK) == 0)
             CHECK(mount(src.c_str(), path, nullptr, MS_BIND, nullptr) == 0);
