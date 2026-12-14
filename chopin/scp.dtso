@@ -3,6 +3,6 @@
 /plugin/;
 
 &scp {
-	compatible = "xiaomi,chopin-scp";
-	status = "okay";
+	/* LK locates this node to supply the core status. Keep its name first. */
+	compatible = "mediatek,scp", "xiaomi,chopin-scp";
 };

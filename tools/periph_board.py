@@ -56,7 +56,8 @@ def verify_haptics(tree, live, get, require):
 def verify_scp(tree, live, get, require):
     cp='/scp@10700000'
     share='/reserved-memory/reserve-memory-scp_share'
-    require(get(tree,cp,'compatible')=='xiaomi,chopin-scp'
+    require(get(live,cp,'compatible')=='mediatek,scp'
+            and get(tree,cp,'compatible')=='mediatek,scp xiaomi,chopin-scp'
             and get(tree,cp,'status')=='okay' and get(tree,cp,'core_0')=='enable',
             'unexpected SCP node')
     for prop,fmt in [('reg','x'),('reg-names','s'),('interrupts','u'),('interrupt-names','s')]:
