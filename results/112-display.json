@@ -1,0 +1,23 @@
+{
+  "settings": {
+    "frames": 158,
+    "jank": 4,
+    "median_ms": 6,
+    "p90_ms": 10,
+    "p95_ms": 15,
+    "gpu_irqs": 732,
+    "same_compositor_and_framework": true
+  },
+  "framebuffer": {
+    "width": 1080,
+    "height": 2400,
+    "pitch_bytes": 4352,
+    "compared_pixels": 2592000,
+    "matching_pixels": 2591520,
+    "interior_rows": [
+      180,
+      2290
+    ],
+    "interior_equal": true
+  }
+}
