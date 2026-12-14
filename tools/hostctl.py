@@ -168,9 +168,19 @@ def verify():
     print('DroidVM=running DroidSpaces=running both_hashes=ok both_compute=42',flush=True)
 
 
-def start():
+def cpu_limit(n):
+    base='/dev/cpuctl/droidspaces/'+DS_NAME+'/'
+    q,t=map(int,shell(f'cat {base}cpu.cfs_quota_us {base}cpu.cfs_period_us').split())
+    require(t==100000 and q==n*t,'unexpected DroidSpaces CPU quota')
+    return dict(quota=q,period=t)
+
+
+def start(ds_cpus=None):
     daemon()
     vm,ds=guests()
+    if ds_cpus is not None:
+        require(not ds and shell('getprop ro.boot.slot_suffix')=='_a',
+                'CPU selection requires stopped DroidSpaces on the lab host')
     def bridge():
         return shell("ip -4 -o address show dev br-lab 2>/dev/null |grep -q ' inet ' && pidof bridgedhcp "
                      ">/dev/null && pidof netbox >/dev/null && echo ready || true")=='ready'
@@ -196,7 +206,10 @@ def start():
     else:
         raise RuntimeError('bridge, VM or DHCP not ready')
     if not ds:
-        shell(f'{DS} --name={DS_NAME} start',timeout=35)
+        extra='' if ds_cpus is None else f' --cpus={ds_cpus}'
+        shell(f'{DS} --name={DS_NAME}{extra} start',timeout=35)
+        if ds_cpus is not None:
+            cpu_limit(ds_cpus)
     for attempt in range(5):
         try:
             verify()
@@ -301,12 +314,16 @@ def main():
     p.add_argument('--backup',type=Path,default=ROOT/'local/phone')
     p.add_argument('--capture',type=Path)
     p.add_argument('--with-lab',action='store_true',help='start the existing named guests after activation')
+    p.add_argument('--ds-cpus',type=int,choices=range(1,9),
+                   help='Persist the CPU quota when starting the stopped lab container on A')
     opt=p.parse_args()
+    require(opt.ds_cpus is None or opt.action=='start-lab' or
+            (opt.action=='enter' and opt.with_lab),'--ds-cpus requires lab startup')
     require(os.environ.get('ANDROID_SERIAL'),'set ANDROID_SERIAL')
     require(not opt.with_lab or opt.action=='enter','--with-lab is for enter')
     slot,image,control=check_installed(opt.archive,opt.backup)
     if opt.action=='start-lab':
-        start()
+        start(opt.ds_cpus)
     elif opt.action=='stop-lab':
         stop()
     elif opt.action=='verify':
@@ -324,7 +341,7 @@ def main():
         print('private session record:',opt.capture.resolve(),flush=True)
         enter(image,control,opt.capture.resolve())
         if opt.with_lab:
-            start()
+            start(opt.ds_cpus)
 
 
 if __name__=='__main__':

@@ -88,6 +88,7 @@ def main():
         signal.signal(sig,stop)
     root=shell('mktemp -d /data/local/tmp/chopin-net.XXXXXXXX')
     check(re.fullmatch('/data/local/tmp/chopin-net[.][a-zA-Z0-9]{8}',root),'temporary directory')
+    staged=True
     left,right=socket.socketpair()
     device=stack=None
     try:
@@ -111,6 +112,10 @@ def main():
             time.sleep(.15)
         else:
             raise RuntimeError('routing not active')
+        # Release our staging directory while ADB is available. The running
+        # process keeps its executable open until the stream closes.
+        shell(f'rm {root}/bridge && rmdir {root}')
+        staged=False
         print('USB_GUEST_UPLINK_ACTIVE',flush=True)
         started=time.monotonic()
         next_check=started+10
@@ -137,7 +142,8 @@ def main():
             except sp.TimeoutExpired:
                 device.terminate()
                 device.wait(timeout=3)
-        shell(f'rm -f {root}/bridge; rmdir {root}')
+        if staged:
+            shell(f'rm -f {root}/bridge; rmdir {root}')
         # DroidVM also injects its own br-lab subnet into active routing
         # tables. Wait for the daemon to retract that route. Never flush it.
         for _ in range(40):

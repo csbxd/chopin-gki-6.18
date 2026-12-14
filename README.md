@@ -2,6 +2,10 @@
 
 面向国行 Redmi Note 10 Pro 5G（M2104K10AC，MT6891Z/CZA，8 GiB）的宿主内核实验。基于 Google [android17-6.18-lts](https://android.googlesource.com/kernel/common/+/3a182c7628ca5d85d08438b5772e0033a5a6b35a/) 6.18.67，KMI generation 6，4 KiB 页。仓库保存固定清单、补丁、驱动、构建及测试程序。原版源码按清单从 Google 获取。
 
+### lab18 真机状态
+
+DroidSpaces 可以在启动时[指定 CPU 配额](chopin/guest-features.md)。真机验证了 1、2、4、8 核与双 vCPU KVM 同时计算。两个来宾的原生 OverlayFS 与 fuse-overlayfs 均完成读写和重挂。沿用 lab15 内核，USB 联网仍依赖电脑，掉线后需要重新连接。
+
 ### lab17 真机状态
 
 **DroidVM 的 KVM 虚拟机和 DroidSpaces 容器已通过 USB 共享电脑的 IPv4 外网。** [五轮 HTTPS 下载](results/97-uplink.json)均与电脑端一致，冷启来宾并重新接通后仍通过。沿用 lab15 内核。Android 宿主自身仍无外网，Wi-Fi 和蜂窝网络尚未打通。见[启动、检测与关闭方法](chopin/uplink.md)。
