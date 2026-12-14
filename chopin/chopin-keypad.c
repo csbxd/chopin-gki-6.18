@@ -93,13 +93,13 @@ static const struct of_device_id keypad_ids[] = {
 };
 MODULE_DEVICE_TABLE(of, keypad_ids);
 
-static struct platform_driver driver = {
+static struct platform_driver chopin_keypad_driver = {
 	.probe = keypad_probe,
 	.driver = {
 		.name = "chopin-keypad",
 		.of_match_table = keypad_ids,
 	},
 };
-module_platform_driver(driver);
+module_platform_driver(chopin_keypad_driver);
 MODULE_LICENSE("GPL");
 MODULE_DESCRIPTION("Chopin volume keys");
