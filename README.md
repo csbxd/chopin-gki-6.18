@@ -2,6 +2,10 @@
 
 面向国行 Redmi Note 10 Pro 5G（M2104K10AC，MT6891Z/CZA，8 GiB）的宿主内核实验。基于 Google [android17-6.18-lts](https://android.googlesource.com/kernel/common/+/3a182c7628ca5d85d08438b5772e0033a5a6b35a/) 6.18.67，KMI generation 6，4 KiB 页。仓库保存固定清单、补丁、驱动、构建及测试程序。原版源码按清单从 Google 获取。
 
+### lab21 真机状态
+
+**Android 桌面使用 Mali-G77 MC9 硬件渲染。** [第 111 轮](results/111-rom.json)已正常开机，音量键在输入框架中注册。设置页滑动的帧耗时中位数从 117 毫秒降至 23 毫秒，仍有卡顿。详见[图形适配、启动对照和限制](chopin/panfrost.md)。相机、音频、蓝牙和完整电源管理仍需适配。Wi-Fi 和蜂窝网络未在本轮测试。
+
 ### lab20 真机状态
 
 **第 106 轮已在红米上启动 Android 17 和 6.18.67，Google ARM64 KMI 清单的 10,049 个符号全部匹配。** [接口与构建说明](chopin/gki-layout.md)列出了剩余结构变化。真机加载了 16 个首阶段模块，zRAM 约 3.24 GiB，SELinux Enforcing，Root 正常。B 槽保留原内核。当前仍使用软件渲染，音频和拍照等日用功能待适配。旧版本的能力记录按各自的构建区分，未在本轮逐项重测。
