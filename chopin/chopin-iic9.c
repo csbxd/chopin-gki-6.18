@@ -108,6 +108,11 @@ static const struct i2c_adapter_quirks iic9_quirks = {
 	.max_comb_1st_msg_len = 1, .max_comb_2nd_msg_len = 1,
 };
 
+static void iic9_unprepare(void *clock)
+{
+	clk_unprepare(clock);
+}
+
 static int iic9_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -115,6 +120,7 @@ static int iic9_probe(struct platform_device *pdev)
 	struct resource *res;
 	void __iomem *base;
 	u32 offset;
+	int ret;
 
 	if (of_property_read_u32(dev->of_node, "ch_offset_default", &offset) || offset != 0x100)
 		return -EINVAL;
@@ -128,9 +134,15 @@ static int iic9_probe(struct platform_device *pdev)
 	if (IS_ERR(base))
 		return PTR_ERR(base);
 	iic->ap = base + offset;
-	iic->clk = devm_clk_get_prepared(dev, "main");
+	iic->clk = devm_clk_get(dev, "main");
 	if (IS_ERR(iic->clk))
 		return dev_err_probe(dev, PTR_ERR(iic->clk), "IIC9 clock\n");
+	ret = clk_prepare(iic->clk);
+	if (ret)
+		return ret;
+	ret = devm_add_action_or_reset(dev, iic9_unprepare, iic->clk);
+	if (ret)
+		return ret;
 	iic->bus.owner = THIS_MODULE;
 	iic->bus.algo = &iic9_algo;
 	iic->bus.quirks = &iic9_quirks;
