@@ -29,6 +29,15 @@ index 5b5ca13..434db78 100644
 -{
 -}
 -EXPORT_SYMBOL(wireless_send_event);
+diff --git a/drivers/misc/mediatek/connectivity/connfem/include/connfem_container.h b/drivers/misc/mediatek/connectivity/connfem/include/connfem_container.h
+index cf20a11..344c2eb 100644
+--- a/drivers/misc/mediatek/connectivity/connfem/include/connfem_container.h
++++ b/drivers/misc/mediatek/connectivity/connfem/include/connfem_container.h
+@@ -19,3 +19,3 @@ struct cfm_container {
+ 	unsigned int entry_sz;
+-	char buffer[0];
++	char buffer[];
+ };
 diff --git a/drivers/misc/mediatek/connectivity/conninfra/base/osal.c b/drivers/misc/mediatek/connectivity/conninfra/base/osal.c
 index f7e6eda..e564e2e 100755
 --- a/drivers/misc/mediatek/connectivity/conninfra/base/osal.c
@@ -475,8 +484,105 @@ index 73c263e..0aa4b8f 100644
 +		u4CmdSize = sizeof(struct CMD_SET_NETWORK_ADDRESS_LIST) +
 +			sizeof(struct CMD_IPV4_NETWORK_ADDRESS);
 
+diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/chips/cmm_asic_connac2x.h b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/chips/cmm_asic_connac2x.h
+index 4dda648..6d0313e 100644
+--- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/chips/cmm_asic_connac2x.h
++++ b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/chips/cmm_asic_connac2x.h
+@@ -485,3 +485,3 @@ struct CONNAC2X_WIFI_CMD {
+
+-	uint8_t aucBuffer[0];
++	uint8_t aucBuffer[];
+ };
+diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/mgmt/eht_ie.h b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/mgmt/eht_ie.h
+index 20f5845..68518e9 100644
+--- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/mgmt/eht_ie.h
++++ b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/mgmt/eht_ie.h
+@@ -29,3 +29,3 @@ struct _IE_EHT_CAP_T {
+ 	u_int8_t  ucEhtPhyCap[EHT_PHY_CAP_BYTE_NUM];
+-	u_int8_t  aucVarInfo[0];
++	u_int8_t  aucVarInfo[];
+ } __KAL_ATTRIB_PACKED__;
+@@ -39,3 +39,3 @@ struct _IE_EHT_OP_T {
+ 	u_int8_t  ucEhtOpParams[EHT_OP_BYTE_NUM];
+-	u_int8_t  aucVarInfo[0];
++	u_int8_t  aucVarInfo[];
+ } __KAL_ATTRIB_PACKED__;
+diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/mgmt/he_ie.h b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/mgmt/he_ie.h
+index 76e4729..c437cba 100644
+--- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/mgmt/he_ie.h
++++ b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/mgmt/he_ie.h
+@@ -765,3 +765,3 @@ struct _IE_HE_CAP_T {
+ 	u_int8_t  ucHePhyCap[HE_PHY_CAP_BYTE_NUM]; /* BIT0 ~ BIT87 */
+-	u_int8_t  aucVarInfo[0];
++	u_int8_t  aucVarInfo[];
+ } __KAL_ATTRIB_PACKED__;
+@@ -775,3 +775,3 @@ struct _IE_HE_OP_T {
+ 	u_int16_t u2HeBasicMcsSet;
+-	u_int8_t  aucVarInfo[0];
++	u_int8_t  aucVarInfo[];
+ } __KAL_ATTRIB_PACKED__;
+diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/mgmt/p2p_dev.h b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/mgmt/p2p_dev.h
+index b9c43ea..00a4352 100644
+--- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/mgmt/p2p_dev.h
++++ b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/mgmt/p2p_dev.h
+@@ -73,3 +73,3 @@ struct MSG_P2P_SCAN_REQUEST {
+ 	enum ENUM_SCAN_REASON eScanReason;
+-	struct RF_CHANNEL_INFO arChannelListInfo[1];
++	struct RF_CHANNEL_INFO arChannelListInfo[];
+ };
+@@ -207,3 +207,3 @@ struct MSG_P2P_ACS_REQUEST {
+ 	uint32_t u4NumChannel;
+-	struct RF_CHANNEL_INFO arChannelListInfo[1];
++	struct RF_CHANNEL_INFO arChannelListInfo[];
+ };
+diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/mgmt/p2p_role.h b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/mgmt/p2p_role.h
+index b617e75..f26e845 100644
+--- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/mgmt/p2p_role.h
++++ b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/mgmt/p2p_role.h
+@@ -118,3 +118,3 @@ struct MSG_P2P_BEACON_UPDATE {
+ 	u_int8_t fgIsWepCipher;
+-	uint8_t aucBuffer[1];	/* Header & Body & Extra IEs are put here. */
++	uint8_t aucBuffer[];	/* Header & Body & Extra IEs are put here. */
+ };
+@@ -125,3 +125,3 @@ struct MSG_P2P_MGMT_FRAME_UPDATE {
+ 	uint32_t u4BufferLen;
+-	uint8_t aucBuffer[1];
++	uint8_t aucBuffer[];
+ };
+@@ -156,3 +156,3 @@ struct MSG_P2P_CONNECTION_REQUEST {
+ 	uint32_t u4IELen;
+-	uint8_t aucIEBuf[1];
++	uint8_t aucIEBuf[];
+ };
+diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/mgmt/rlm_domain.h b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/mgmt/rlm_domain.h
+index 6d794da..3467005 100644
+--- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/mgmt/rlm_domain.h
++++ b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/mgmt/rlm_domain.h
+@@ -838,3 +838,3 @@ struct TX_PWR_CTRL_ELEMENT {
+ #endif
+-	struct TX_PWR_CTRL_CHANNEL_SETTING rChlSettingList[1];
++	struct TX_PWR_CTRL_CHANNEL_SETTING rChlSettingList[];
+ 	/* always keep it the last one. */
+diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/mgmt/stats.h b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/mgmt/stats.h
+index 524d2cb..ab6faf0 100644
+--- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/mgmt/stats.h
++++ b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/mgmt/stats.h
+@@ -65,3 +65,3 @@ struct STATS_TRX_TLV_T {
+ 	uint32_t u4Len;
+-	uint8_t  aucBuffer[0];
++	uint8_t  aucBuffer[];
+ };
+diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/nic/hif_tx.h b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/nic/hif_tx.h
+index 39336ab..11ae38c 100644
+--- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/nic/hif_tx.h
++++ b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/nic/hif_tx.h
+@@ -115,3 +115,3 @@ struct HIF_HW_TX_HEADER {
+ 	uint8_t ucCSflags;
+-	uint8_t aucBuffer[0];
++	uint8_t aucBuffer[];
+ };
 diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/nic/mac.h b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/nic/mac.h
-index d42ee13..e09888f 100644
+index d42ee13..bf97205 100644
 --- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/nic/mac.h
 +++ b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/nic/mac.h
 @@ -2140,3 +2140,3 @@ struct BOOTP_PROTOCOL {
@@ -488,6 +594,71 @@ index d42ee13..e09888f 100644
  	uint8_t ucLength;
 -	uint8_t ucChannelNum[0];
 +	uint8_t ucChannelNum[];
+ } __KAL_ATTRIB_PACKED__;
+@@ -2568,3 +2568,3 @@ struct IE_MEASUREMENT_REQ {
+ 	uint8_t ucMeasurementType;
+-	uint8_t aucRequestFields[0];
++	uint8_t aucRequestFields[];
+ } __KAL_ATTRIB_PACKED__;
+@@ -2704,3 +2704,3 @@ struct IE_MEASUREMENT_REPORT {
+ 	uint8_t ucMeasurementType;
+-	uint8_t aucReportFields[0];
++	uint8_t aucReportFields[];
+ } __KAL_ATTRIB_PACKED__;
+@@ -2922,3 +2922,3 @@ struct RSN_INFO_ELEM {
+ 	 */
+-	uint8_t aucPairwiseKeyCipherSuite1[0];
++	uint8_t aucPairwiseKeyCipherSuite1[];
+ } __KAL_ATTRIB_PACKED__;
+@@ -2942,3 +2942,3 @@ struct IE_INTOLERANT_CHNL_REPORT {
+ 	uint8_t ucRegulatoryClass;
+-	uint8_t aucChannelList[1];
++	uint8_t aucChannelList[];
+ } __KAL_ATTRIB_PACKED__;
+@@ -3102,3 +3102,3 @@ struct ACTION_MSCS_REQ_FRAME {
+ 	uint8_t ucDialogToken;	/* Dialog Token */
+-	uint8_t aucMSCSDesc[0]; /* MSCS Descriptor Element */
++	uint8_t aucMSCSDesc[]; /* MSCS Descriptor Element */
+ } __KAL_ATTRIB_PACKED__;
+@@ -3119,3 +3119,3 @@ struct ACTION_MSCS_RSP_FRAME {
+ 	uint16_t u2StatusCode;	/* Status code */
+-	uint8_t aucMSCSDesc[0]; /* MSCS Descriptor Element */
++	uint8_t aucMSCSDesc[]; /* MSCS Descriptor Element */
+ } __KAL_ATTRIB_PACKED__;
+@@ -3584,3 +3584,3 @@ struct ACTION_BTM_REQ_FRAME {
+ 	uint8_t ucValidityInterval;
+-	uint8_t aucOptInfo[0];
++	uint8_t aucOptInfo[];
+ 	/* Optional: Bss Termination Duration(0~12 bytes),
+@@ -3605,3 +3605,3 @@ struct ACTION_BTM_RSP_FRAME {
+ 	uint8_t ucBssTermDelay;
+-	uint8_t aucOptInfo[0];
++	uint8_t aucOptInfo[];
+ 	/* Optional Target BSSID and Transition Candidate Entry list */
+@@ -3697,3 +3697,3 @@ struct IE_AP_CHNL_REPORT {
+ 	uint8_t ucOpClass;
+-	uint8_t aucChnlList[0];
++	uint8_t aucChnlList[];
+ } __KAL_ATTRIB_PACKED__;
+@@ -3783,3 +3783,3 @@ struct NEIGHBOR_AP_INFO_FIELD {
+ 	uint8_t      ucChannelNum;
+-	uint8_t      aucTbttInfoSet[0];
++	uint8_t      aucTbttInfoSet[];
+ } __KAL_ATTRIB_PACKED__;
+@@ -3798,3 +3798,3 @@ struct IE_TCLAS_MASK {
+ 	uint8_t      ucIdExt;
+-	uint8_t      aucFrameClassifier[0];  /* Frame Classifier Field */
++	uint8_t      aucFrameClassifier[];  /* Frame Classifier Field */
+ } __KAL_ATTRIB_PACKED__;
+@@ -3822,3 +3822,3 @@ struct IE_MSCS_DESC {
+ 	uint32_t     u4StreamTimeout; /* 60s */
+-	uint8_t      aucData[0]; /* TCLAS */
++	uint8_t      aucData[]; /* TCLAS */
+ } __KAL_ATTRIB_PACKED__;
+@@ -3856,3 +3856,3 @@ struct RSNX_INFO_ELEM {
+ 	uint8_t ucLength;
+-	uint8_t aucCap[0];
++	uint8_t aucCap[];
  } __KAL_ATTRIB_PACKED__;
 diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/nic/nic_rx.h b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/nic/nic_rx.h
 index fc3e5da..1c25361 100644
@@ -503,8 +674,22 @@ index fc3e5da..1c25361 100644
 -	struct HW_MAC_RX_RPT_BLK rRxvBlk[0];
 +	struct HW_MAC_RX_RPT_BLK rRxvBlk[];
  };
+diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/nic/p2p_mac.h b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/nic/p2p_mac.h
+index f42f7e3..9d19fad 100644
+--- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/nic/p2p_mac.h
++++ b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/nic/p2p_mac.h
+@@ -429,3 +429,3 @@ struct P2P_ATTRI_NOA {
+ 	uint8_t ucCTWOppPSParam;	/* CTWindow and OppPS Parameters */
+-	uint8_t aucNoADesc[1];	/* NoA Descriptor */
++	uint8_t aucNoADesc[];	/* NoA Descriptor */
+ } __KAL_ATTRIB_PACKED__;
+@@ -441,3 +441,3 @@ struct CHANNEL_ENTRY_FIELD {
+ 	uint8_t ucNumberOfChannels;	/* Number Of Channels */
+-	uint8_t aucChannelList[1];	/* Channel List */
++	uint8_t aucChannelList[];	/* Channel List */
+ } __KAL_ATTRIB_PACKED__;
 diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/nic_cmd_event.h b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/nic_cmd_event.h
-index caf7d93..2574b14 100644
+index caf7d93..3dce1dc 100644
 --- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/nic_cmd_event.h
 +++ b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/nic_cmd_event.h
 @@ -794,3 +794,3 @@ struct WIFI_CMD {
@@ -526,6 +711,11 @@ index caf7d93..2574b14 100644
  	uint32_t body_len;
 -	uint8_t aucbody[0];
 +	uint8_t aucbody[];
+ };
+@@ -1394,3 +1394,3 @@ struct EVENT_ACCESS_RX_STAT {
+ 	uint32_t u4TotalNum;
+-	uint32_t au4Buffer[1];
++	uint32_t au4Buffer[];
  };
 @@ -1422,3 +1422,3 @@ struct CMD_DEV_INFO_UPDATE {
  	uint8_t aucReserve[3];
@@ -648,6 +838,40 @@ index 8d57c8e..05e428f 100644
 -		/* Fall through */
 +		fallthrough;
  	default:
+diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/mgmt/p2p_role_fsm.c b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/mgmt/p2p_role_fsm.c
+index cdc53b5..56ef0fd 100644
+--- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/mgmt/p2p_role_fsm.c
++++ b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/mgmt/p2p_role_fsm.c
+@@ -4712,4 +4712,4 @@ void p2pRoleFsmRunEventAcs(IN struct ADAPTER *prAdapter,
+ 	prP2pScanReqMsg->eScanReason = SCAN_REASON_ACS;
+-	kalMemCopy(&(prP2pScanReqMsg->arChannelListInfo),
+-			&(prMsgAcsRequest->arChannelListInfo),
++	kalMemCopy(prP2pScanReqMsg->arChannelListInfo,
++			prMsgAcsRequest->arChannelListInfo,
+ 			(prMsgAcsRequest->u4NumChannel *
+diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/mgmt/rlm_domain.c b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/mgmt/rlm_domain.c
+index 2e2b724..b40716a 100644
+--- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/mgmt/rlm_domain.c
++++ b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/mgmt/rlm_domain.c
+@@ -5893,3 +5893,3 @@ skipLabel:
+ 	/* allocate memory for control element */
+-	u4MemSize += (ucSettingCount == 1) ? 0 : (ucSettingCount - 1) *
++	u4MemSize += ucSettingCount *
+ 			sizeof(struct TX_PWR_CTRL_CHANNEL_SETTING);
+@@ -6419,5 +6419,4 @@ void _txPwrCtrlDeleteElement(struct ADAPTER *prAdapter,
+ 						u4MemSize2 = u4MemSize +
+-						((ucSettingCount == 1) ? 0 :
+-						(ucSettingCount - 1) *
+-						u4SettingSize);
++						ucSettingCount *
++						u4SettingSize;
+ 					kalMemFree(prCurElement, VIR_MEM_TYPE,
+@@ -6665,4 +6664,3 @@ void txPwrCtrlUninit(struct ADAPTER *prAdapter)
+ 					u4MemSize2 = u4MemSize +
+-					((ucSettingCount <= 1) ? 0 :
+-					(ucSettingCount - 1) * u4SettingSize);
++					ucSettingCount * u4SettingSize;
+ 				kalMemFree(prCurElement,
 diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/mgmt/scan_fsm.c b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/mgmt/scan_fsm.c
 index 3c61234..048c539 100644
 --- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/mgmt/scan_fsm.c
@@ -909,7 +1133,7 @@ index ca89282..c35e0d2 100644
 +		i += len + 2;
  	}
 diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_init.c b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_init.c
-index 29a4c8a..4fc1f69 100644
+index 29a4c8a..4eba35b 100644
 --- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_init.c
 +++ b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_init.c
 @@ -2467,138 +2467,2 @@ enum ENUM_NVRAM_STATE wlanNvramGetState(void)
@@ -1063,7 +1287,16 @@ index 29a4c8a..4fc1f69 100644
  		/* fallthrough */
 +			fallthrough;
  		case BUS_SET_IRQ_FAIL:
-@@ -6023,17 +5890,3 @@ static int initWlan(void)
+@@ -5667,3 +5534,7 @@ void wlanOffNotifyCfg80211Disconnect(IN struct GLUE_INFO *prGlueInfo)
+ 				wlanGetNetDev(prGlueInfo, u4Idx);
+-			if (!prDevHandler)
++			if (!prDevHandler || !prDevHandler->ieee80211_ptr ||
++			    (prDevHandler->ieee80211_ptr->iftype !=
++				NL80211_IFTYPE_STATION &&
++			     prDevHandler->ieee80211_ptr->iftype !=
++				NL80211_IFTYPE_P2P_CLIENT))
+ 				continue;
+@@ -6023,17 +5894,3 @@ static int initWlan(void)
 
 -	/* Android normally injects this blob through /dev/wmtWifi.  Load it
 -	 * before registering the AXI driver, because that registration also
@@ -1082,7 +1315,7 @@ index 29a4c8a..4fc1f69 100644
 -
 +	/* Android wlan_assistant supplies calibration via /dev/wmtWifi. */
  	gPrDev = NULL;
-@@ -6082,17 +5935,2 @@ static int initWlan(void)
+@@ -6082,17 +5939,2 @@ static int initWlan(void)
 
 -	/* Initialize unconditionally: the power-on retry path reschedules
 -	 * this work even when the blob was already available at probe time.
@@ -1101,10 +1334,26 @@ index 29a4c8a..4fc1f69 100644
 -
  	DBGLOG(INIT, INFO, "initWlan::End\n");
 diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_kal.c b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_kal.c
-index d443477..c899464 100644
+index d443477..7d6bd1b 100644
 --- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_kal.c
 +++ b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_kal.c
-@@ -2818,2 +2818,16 @@ u_int8_t kalIPv4FrameClassifier(IN struct GLUE_INFO *prGlueInfo,
+@@ -1955,6 +1955,11 @@ void kalIndicateStatusAndComplete(IN struct GLUE_INFO *prGlueInfo,
+ 				WLAN_STATUS_MEDIA_DISCONNECT_LOCALLY));
+-			cfg80211_disconnected(
+-				prDevHandler, u2DeauthReason, NULL, 0,
+-				eStatus == WLAN_STATUS_MEDIA_DISCONNECT_LOCALLY,
+-				GFP_KERNEL);
++			if (prDevHandler->ieee80211_ptr &&
++			    (prDevHandler->ieee80211_ptr->iftype ==
++				NL80211_IFTYPE_STATION ||
++			     prDevHandler->ieee80211_ptr->iftype ==
++				NL80211_IFTYPE_P2P_CLIENT))
++				cfg80211_disconnected(
++					prDevHandler, u2DeauthReason, NULL, 0,
++					eStatus == WLAN_STATUS_MEDIA_DISCONNECT_LOCALLY,
++					GFP_KERNEL);
+
+@@ -2818,2 +2823,16 @@ u_int8_t kalIPv4FrameClassifier(IN struct GLUE_INFO *prGlueInfo,
 
 +	struct sk_buff *skb = prPacket;
 +	size_t ip_offset = pucIpHdr - skb->data;
@@ -1121,12 +1370,12 @@ index d443477..c899464 100644
 +		return FALSE;
 +
  	/* IPv4 version check */
-@@ -2844,3 +2858,3 @@ u_int8_t kalIPv4FrameClassifier(IN struct GLUE_INFO *prGlueInfo,
+@@ -2844,3 +2863,3 @@ u_int8_t kalIPv4FrameClassifier(IN struct GLUE_INFO *prGlueInfo,
  	if (ucIpProto == IP_PRO_UDP) {
 -		pucUdpHdr = &pucIpHdr[IPV4_HDR_LEN];
 +		pucUdpHdr = &pucIpHdr[ihl];
 
-@@ -2868,2 +2882,7 @@ u_int8_t kalIPv4FrameClassifier(IN struct GLUE_INFO *prGlueInfo,
+@@ -2868,2 +2887,7 @@ u_int8_t kalIPv4FrameClassifier(IN struct GLUE_INFO *prGlueInfo,
  		    (u2DstPort == IP_PORT_BOOTP_CLIENT)) {
 +			size_t udp_len = (pucUdpHdr[4] << 8) | pucUdpHdr[5];
 +
@@ -1134,26 +1383,26 @@ index d443477..c899464 100644
 +			    udp_len > ip_len - ihl || udp_len > linear - ip_offset - ihl)
 +				return FALSE;
  			prBootp =
-@@ -2885,3 +2904,3 @@ u_int8_t kalIPv4FrameClassifier(IN struct GLUE_INFO *prGlueInfo,
+@@ -2885,3 +2909,3 @@ u_int8_t kalIPv4FrameClassifier(IN struct GLUE_INFO *prGlueInfo,
  	} else if (ucIpProto == IP_PRO_ICMP) {
 -		pucIcmp = &pucIpHdr[20];
 +		pucIcmp = &pucIpHdr[ihl];
  		ucIcmpType = pucIcmp[0];
-@@ -2895,3 +2914,5 @@ u_int8_t kalIPv4FrameClassifier(IN struct GLUE_INFO *prGlueInfo,
+@@ -2895,3 +2919,5 @@ u_int8_t kalIPv4FrameClassifier(IN struct GLUE_INFO *prGlueInfo,
 
 -		pucTcpHdr = &pucIpHdr[IPV4_HDR_LEN];
 +		if (ip_len < ihl + 20 || linear - ip_offset < ihl + 20)
 +			return FALSE;
 +		pucTcpHdr = &pucIpHdr[ihl];
  #if CFG_SUPPORT_WIFI_SYSDVT
-@@ -3353,4 +3374,4 @@ static int32_t kalThreadSchedRetrieve(struct task_struct *pThread,
+@@ -3353,4 +3379,4 @@ static int32_t kalThreadSchedRetrieve(struct task_struct *pThread,
  	pSched->exec = se.sum_exec_runtime;
 -	pSched->runnable = se.statistics.wait_sum;
 -	pSched->iowait = se.statistics.iowait_sum;
 +	pSched->runnable = READ_ONCE(pThread->stats.wait_sum);
 +	pSched->iowait = READ_ONCE(pThread->stats.iowait_sum);
 
-@@ -6657,7 +6678,7 @@ void kalSetNetAddress(IN struct GLUE_INFO *prGlueInfo, IN uint8_t ucBssIdx,
+@@ -6657,7 +6683,7 @@ void kalSetNetAddress(IN struct GLUE_INFO *prGlueInfo, IN uint8_t ucBssIdx,
  	/* IPv4 */
 -	u4Len += (((sizeof(struct PARAM_NETWORK_ADDRESS) - 1) + IPV4_ADDR_LEN) *
 -		  u4NumIPv4Addr * 2);
@@ -1165,6 +1414,55 @@ index d443477..c899464 100644
 +	u4Len += (offsetof(struct PARAM_NETWORK_ADDRESS, aucAddress) + IPV6_ADDR_LEN) *
 +		 u4NumIPv6Addr;
 
+diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_p2p_cfg80211.c b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_p2p_cfg80211.c
+index c1979e8..86c7f66 100644
+--- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_p2p_cfg80211.c
++++ b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_p2p_cfg80211.c
+@@ -1174,2 +1174,3 @@ int mtk_p2p_cfg80211_scan(struct wiphy *wiphy,
+
++		prRfChannelInfo = prMsgScanRequest->arChannelListInfo;
+ 		for (u4Idx = 0; u4Idx < request->n_channels; u4Idx++) {
+diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_p2p_kal.c b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_p2p_kal.c
+index cbd7a5a..b6f7e35 100644
+--- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_p2p_kal.c
++++ b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_p2p_kal.c
+@@ -1555,3 +1555,8 @@ kalP2PGCIndicateConnectionStatus(IN struct GLUE_INFO *prGlueInfo,
+ 				ENUM_NET_REG_STATE_REGISTERED) ||
+-		    (test_bit(GLUE_FLAG_HALT_BIT, &prGlueInfo->ulFlag) == 1)) {
++		    (test_bit(GLUE_FLAG_HALT_BIT, &prGlueInfo->ulFlag) == 1) ||
++		    (prGlueP2pInfo->aprRoleHandler->ieee80211_ptr == NULL) ||
++		    ((prGlueP2pInfo->aprRoleHandler->ieee80211_ptr->iftype !=
++				NL80211_IFTYPE_STATION) &&
++		     (prGlueP2pInfo->aprRoleHandler->ieee80211_ptr->iftype !=
++				NL80211_IFTYPE_P2P_CLIENT))) {
+ 			break;
+diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_vendor.c b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_vendor.c
+index 5a076f5..714a00c 100644
+--- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_vendor.c
++++ b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_vendor.c
+@@ -2585,10 +2585,11 @@ int mtk_cfg80211_vendor_acs(struct wiphy *wiphy,
+
+-		ch_list_count = nla_len(tb[WIFI_VENDOR_ATTR_ACS_FREQ_LIST]) /
++		size_t freq_count = nla_len(tb[WIFI_VENDOR_ATTR_ACS_FREQ_LIST]) /
+ 				sizeof(uint32_t);
++		if (freq_count > MAX_CHN_NUM) {
++			DBGLOG(REQ, ERROR, "Invalid freq count.\n");
++			rStatus = -EINVAL;
++			goto exit;
++		}
++		ch_list_count = (uint8_t)freq_count;
+ 		if (ch_list_count) {
+-			if (ch_list_count > MAX_CHN_NUM) {
+-				DBGLOG(REQ, ERROR, "Invalid freq count.\n");
+-				rStatus = -EINVAL;
+-				goto exit;
+-			}
+ 			ch_list = kalMemAlloc(
+@@ -2686,3 +2687,3 @@ exit:
+ 		kalMemFree(ch_list, VIR_MEM_TYPE,
+-				sizeof(uint8_t) * ch_list_count);
++				sizeof(uint32_t) * ch_list_count);
+ 	if (rStatus == WLAN_STATUS_SUCCESS) {
 diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_wext.c b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_wext.c
 index 2e5b287..86114fc 100644
 --- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_wext.c
