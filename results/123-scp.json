@@ -1,0 +1,22 @@
+{
+  "platform_device_created": false,
+  "lk_status_bytes": [
+    111,
+    107,
+    97,
+    121
+  ],
+  "status_nul_terminated": false,
+  "nfc": {
+    "rx": 1096,
+    "tx": 309,
+    "errors": 1,
+    "trigger": 4,
+    "open": 1,
+    "rx_nack": 0,
+    "tx_nack": 1,
+    "timeouts": 0,
+    "groups": 1,
+    "resumed": 1
+  }
+}
