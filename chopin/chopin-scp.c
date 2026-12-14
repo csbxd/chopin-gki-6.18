@@ -27,6 +27,7 @@
 #define CORE_PC		0x80
 #define K10A_FIFO	(SCP_SHARED + 0x4e300)
 #define READY_PIN	BIT(20)
+#define READY_PIN1	BIT(15)
 #define MPOOL_IN	BIT(17)
 #define MPOOL_OUT	BIT(0)
 
@@ -34,12 +35,14 @@ struct scp_k10a {
 	struct device *dev;
 	void __iomem *clk, *core[2], *tcm;
 	void __iomem *m1, *m1_rx, *m2, *m2_tx, *m2_rx, *fifo;
+	void __iomem *m3, *m3_rx, *m4, *m4_rx;
 	struct mutex lock;
 	bool image_reserved, share_reserved;
 	bool attempted, ready, initialized, configured;
 	bool owned;
 	unsigned int packets, ack, notify, malformed, busy, tx, messages;
 	u32 seen1, seen2, ready_size, id_mask, action_mask, seq;
+	u32 seen3, seen4, ready_size1;
 	u32 samples, bad_fifo, backwards, min_delta_us, max_delta_us;
 	u32 wp, seen, off_sent, accel_info;
 	s64 xyz[3];
@@ -121,7 +124,8 @@ static ssize_t handoff_show(struct device *dev, struct device_attribute *attr, c
 static DEVICE_ATTR_ADMIN_RO(handoff);
 
 /* The MT6885 IPI table uses pairs of 32-bit words as mailbox pin slots.
- * MBOX1: READY0 is pin 20. MBOX2: 34 output words and 30 input words.
+ * READY0 and READY1 share the same stock callback. MBOX2 and MBOX4 each
+ * have 34 outgoing words and 30 incoming words.
  * No interrupt line is requested during bring-up. Consume only these pins.
  */
 static int hub_tx(struct scp_k10a *s, u32 id, const u8 *data, size_t len)
@@ -147,33 +151,22 @@ static int hub_tx(struct scp_k10a *s, u32 id, const u8 *data, size_t len)
 	return 0;
 }
 
-static void hub_rx(struct scp_k10a *s)
+static void hub_pool(struct scp_k10a *s, void __iomem *base, void __iomem *rx)
 {
-	u32 a = readl(s->m1_rx);
-	u32 b = readl(s->m2_rx);
 	u32 id, len;
 	u8 packet[112];
 	int i;
 
-	s->seen1 |= a;
-	s->seen2 |= b;
-	if (a & READY_PIN) {
-		s->ready_size = readl(s->m1 + 20 * 8);
-		s->ready = s->ready_size == SCP_TCM_BYTES;
-		writel(READY_PIN, s->m1_rx);
-	}
-	if (!(b & MPOOL_IN))
-		return;
-	id = readl(s->m2 + 34 * 4);
-	len = readl(s->m2 + 35 * 4);
+	id = readl(base + 34 * 4);
+	len = readl(base + 35 * 4);
 	if (!len || len > sizeof(packet) || id > 5) {
 		s->malformed++;
-		writel(MPOOL_IN, s->m2_rx);
+		writel(MPOOL_IN, rx);
 		return;
 	}
 	for (i = 0; i < len; i += 4)
-		k10a_le32(packet + i, readl(s->m2 + 36 * 4 + i));
-	writel(MPOOL_IN, s->m2_rx);
+		k10a_le32(packet + i, readl(base + 36 * 4 + i));
+	writel(MPOOL_IN, rx);
 	s->packets++;
 	s->id_mask |= BIT(id);
 	if (id == 3 && len >= 4) {
@@ -205,6 +198,30 @@ static void hub_rx(struct scp_k10a *s)
 		else
 			s->malformed++;
 	}
+}
+
+static void hub_rx(struct scp_k10a *s)
+{
+	u32 a = readl(s->m1_rx), b = readl(s->m2_rx);
+	u32 c = readl(s->m3_rx), d = readl(s->m4_rx);
+
+	s->seen1 |= a;
+	s->seen2 |= b;
+	s->seen3 |= c;
+	s->seen4 |= d;
+	if (a & READY_PIN) {
+		s->ready_size = readl(s->m1 + 20 * 8);
+		writel(READY_PIN, s->m1_rx);
+	}
+	if (c & READY_PIN1) {
+		s->ready_size1 = readl(s->m3 + 15 * 8);
+		writel(READY_PIN1, s->m3_rx);
+	}
+	s->ready = s->ready_size == SCP_TCM_BYTES || s->ready_size1 == SCP_TCM_BYTES;
+	if (b & MPOOL_IN)
+		hub_pool(s, s->m2, s->m2_rx);
+	if (d & MPOOL_IN)
+		hub_pool(s, s->m4, s->m4_rx);
 }
 
 static void hub_service(struct scp_k10a *s, unsigned int ms)
@@ -406,6 +423,8 @@ static ssize_t result_show(struct device *dev, struct device_attribute *attr, ch
 	n = sysfs_emit(buf, "attempted=%u owned=%u result=%d ready=%u ready_size=%x init=%u config=%u info=%u\n",
 		       s->attempted, s->owned, s->last_result, s->ready, s->ready_size,
 		       s->initialized, s->configured, s->accel_info);
+	n += sysfs_emit_at(buf, n, "mbox3=%x mbox4=%x ready1_size=%x\n",
+			   s->seen3, s->seen4, s->ready_size1);
 	n += sysfs_emit_at(buf, n, "mbox1=%x mbox2=%x ids=%x actions=%x rx=%u tx=%u notify=%u ack=%u crc_ok=%u invalid=%u busy=%u\n",
 			   s->seen1, s->seen2, s->id_mask, s->action_mask, s->packets,
 			   s->tx, s->notify, s->ack, s->messages, s->malformed, s->busy);
@@ -454,8 +473,13 @@ static int scp_k10a_probe(struct platform_device *pdev)
 	s->m2 = scp_window(pdev, "mbox2_base", 0x107fd000, 256);
 	s->m2_tx = scp_window(pdev, "mbox2_set", 0x107fd100, 4);
 	s->m2_rx = scp_window(pdev, "mbox2_clr", 0x107fd10c, 4);
+	s->m3 = scp_window(pdev, "mbox3_base", 0x107fe000, 256);
+	s->m3_rx = scp_window(pdev, "mbox3_clr", 0x107fe10c, 4);
+	s->m4 = scp_window(pdev, "mbox4_base", 0x107ff000, 256);
+	s->m4_rx = scp_window(pdev, "mbox4_clr", 0x107ff10c, 4);
 	if (IS_ERR(s->m1) || IS_ERR(s->m1_rx) || IS_ERR(s->m2) ||
-	    IS_ERR(s->m2_tx) || IS_ERR(s->m2_rx))
+	    IS_ERR(s->m2_tx) || IS_ERR(s->m2_rx) || IS_ERR(s->m3) ||
+	    IS_ERR(s->m3_rx) || IS_ERR(s->m4) || IS_ERR(s->m4_rx))
 		return dev_err_probe(dev, -ENODEV, "SCP mailbox mapping\n");
 	platform_set_drvdata(pdev, s);
 	return devm_device_add_group(dev, &scp_k10a_group);
