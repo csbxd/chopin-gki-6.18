@@ -63,6 +63,15 @@ public class Probe extends Instrumentation {
             check(am.getActiveRecordingConfigurations().isEmpty(),"other recording active");
             AudioDeviceInfo mic=find(am,AudioManager.GET_DEVICES_INPUTS,AudioDeviceInfo.TYPE_BUILTIN_MIC);
             AudioDeviceInfo speaker=find(am,AudioManager.GET_DEVICES_OUTPUTS,AudioDeviceInfo.TYPE_BUILTIN_SPEAKER);
+            int index=am.getStreamVolume(AudioManager.STREAM_MUSIC);
+            float attenuation=am.getStreamVolumeDb(AudioManager.STREAM_MUSIC,index,
+                    AudioDeviceInfo.TYPE_BUILTIN_SPEAKER);
+            check(!am.isStreamMute(AudioManager.STREAM_MUSIC) && index>0 &&
+                    Float.isFinite(attenuation),"speaker muted");
+            // Keep the peak after the framework curve at or below -34 dBFS.
+            double peak=Math.min(0.50,Math.pow(10,(-34-attenuation)/20.));
+            report.putInt("streamGainDb",Math.round(attenuation));
+            report.putInt("testPeakDbfs",Math.round(attenuation+(float)(20*Math.log10(peak))));
             int encoding=AudioFormat.ENCODING_PCM_16BIT;
             int mono=AudioFormat.CHANNEL_IN_MONO;
             int minimum=AudioRecord.getMinBufferSize(RATE,mono,encoding);
@@ -77,7 +86,7 @@ public class Probe extends Instrumentation {
                 for (int i=0;i<10560;i++) {
                     double ramp=Math.min(1.,Math.min(i,10559-i)/960.);
                     double phase=2*Math.PI*(side==0?LEFT:RIGHT)*i/RATE;
-                    tones[2*(i+(side==0?9600:27840))+side]=(short)(1600*ramp*Math.sin(phase));
+                    tones[2*(i+(side==0?9600:27840))+side]=(short)(32767*peak*ramp*Math.sin(phase));
                 }
             }
             output=new AudioTrack.Builder().setAudioAttributes(new AudioAttributes.Builder()
@@ -85,7 +94,7 @@ public class Probe extends Instrumentation {
                     .setAudioFormat(new AudioFormat.Builder().setSampleRate(RATE)
                             .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).setEncoding(encoding).build())
                     .setTransferMode(AudioTrack.MODE_STATIC).setBufferSizeInBytes(tones.length*2).build();
-            check(output.setPreferredDevice(speaker) && output.setVolume(0.30f)==AudioTrack.SUCCESS,
+            check(output.setPreferredDevice(speaker) && output.setVolume(1.0f)==AudioTrack.SUCCESS,
                     "speaker selection");
             check(output.write(tones,0,tones.length)==tones.length,"tone buffer");
             in.startRecording();
@@ -93,6 +102,7 @@ public class Probe extends Instrumentation {
             long start=SystemClock.elapsedRealtime();
             double quietL=0,quietR=0,left=0,leftCross=0,right=0,rightCross=0;
             int nonzero=0,clipped=0;
+            double level=0, settled=0;
             for (int i=0;i<80;i++) {
                 if (i==10) output.play();
                 check(in.read(block,0,BLOCK,AudioRecord.READ_BLOCKING)==BLOCK,"short mic read");
@@ -104,6 +114,8 @@ public class Probe extends Instrumentation {
                 double l=energy(block,LEFT), r=energy(block,RIGHT);
                 for (short s:block) {
                     if (s!=0) nonzero++;
+                    level+=s*(double)s;
+                    if (i>=8) settled+=s*(double)s;
                     if (s==Short.MAX_VALUE || s==Short.MIN_VALUE) clipped++;
                 }
                 Arrays.fill(block,(short)0);
@@ -120,6 +132,8 @@ public class Probe extends Instrumentation {
             report.putLong("elapsedMs",SystemClock.elapsedRealtime()-start);
             report.putInt("nonzero",nonzero);
             report.putInt("clipped",clipped);
+            report.putInt("rmsDbfs",(int)Math.round(10*Math.log10((1+level)/(80.*BLOCK*32768*32768))));
+            report.putInt("settledDbfs",(int)Math.round(10*Math.log10((1+settled)/(72.*BLOCK*32768*32768))));
             report.putInt("leftAboveQuietDb",a);
             report.putInt("rightAboveQuietDb",b);
             report.putInt("leftAboveOtherWindowDb",c);
