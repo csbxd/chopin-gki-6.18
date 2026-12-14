@@ -1,0 +1,26 @@
+{
+  "boot_sha256": "bad94bc049120582f1fc369d398999a7c346adb52fd6d1761f91687bfe4dd0e6",
+  "normal_android_boot": true,
+  "session_activated": true,
+  "selinux": "Enforcing",
+  "root_uid": 0,
+  "interfaces": [
+    "wlan0",
+    "wlan1",
+    "p2p0"
+  ],
+  "phy": "phy0",
+  "scan_results": {
+    "total": 31,
+    "band24": 25,
+    "band5": 6
+  },
+  "tested_saved_network": true,
+  "dhcp_passed": false,
+  "abort": {
+    "reason": "UBSAN array bounds",
+    "function": "statsParseIPV4Info",
+    "uptime_s": 192.672647
+  },
+  "fallback_to_b": true
+}

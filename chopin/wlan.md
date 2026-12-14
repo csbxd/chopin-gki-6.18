@@ -24,3 +24,5 @@ VARIANT=chopin BAKASU_SRC="$BAKASU" bash "$PROJECT/tools/build-gki.sh" "$KERNEL"
 ## 首次真机记录
 
 第 100 轮已绑定 wlan 平台驱动，conninfra_loader 返回 0，wlan_assistant 提交 6156 字节，WMMCU、Wi-Fi 和补丁固件请求返回 0。开机约 27 秒进入 PHY 校准时，UBSAN 检测到 wlanSendPhyAction 中的数组越界并触发内核 panic，手机自动返回 B 槽。该轮镜像不可用于日常启动。后续版本改用柔性数组，校验校准记录、共享内存范围、信道和收发描述符。
+
+第 101 轮通过 PHY 校准和 N9 固件加载后，在能力列表的零长度数组上触发 UBSAN。第 102 轮正常启动 Android，完成宿主激活，出现 wlan0、wlan1 和 p2p0。主动扫描返回 31 个接入点，其中 25 个在 2.4 GHz、6 个在 5 GHz。重新选择已保存网络后，在发包统计的 DHCP 选项路径触发 UBSAN，约 192.7 秒自动回到 B。记录分别见 results/100-101-wireless.json 和 results/102-wireless.json。最新改动把 BOOTP 选项改成柔性数组，并为 DHCP、UDP、IPv4 和接收选项增加长度检查。连接与互联网传输仍待真机复核。

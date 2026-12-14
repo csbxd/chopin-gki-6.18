@@ -476,9 +476,14 @@ index 73c263e..0aa4b8f 100644
 +			sizeof(struct CMD_IPV4_NETWORK_ADDRESS);
 
 diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/nic/mac.h b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/nic/mac.h
-index d42ee13..78f264d 100644
+index d42ee13..e09888f 100644
 --- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/nic/mac.h
 +++ b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/nic/mac.h
+@@ -2140,3 +2140,3 @@ struct BOOTP_PROTOCOL {
+ 	uint8_t aucFileName[128];
+-	uint8_t aucOptions[0];
++	uint8_t aucOptions[];
+ } __KAL_ATTRIB_PACKED__;
 @@ -2529,3 +2529,3 @@ struct IE_SUPPORTED_CHANNELS {
  	uint8_t ucLength;
 -	uint8_t ucChannelNum[0];
@@ -643,6 +648,128 @@ index 8d57c8e..05e428f 100644
 -		/* Fall through */
 +		fallthrough;
  	default:
+diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/mgmt/scan_fsm.c b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/mgmt/scan_fsm.c
+index 3c61234..048c539 100644
+--- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/mgmt/scan_fsm.c
++++ b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/mgmt/scan_fsm.c
+@@ -275,3 +275,3 @@ void scnSendScanReqV2(IN struct ADAPTER *prAdapter)
+ 		kalMemCopy(prCmdScanReq->aucExtBSSID,
+-			&prScanParam->aucBSSID[0][0],
++			prScanParam->aucBSSID,
+ 			CFG_SCAN_OOB_MAX_NUM * MAC_ADDR_LEN);
+@@ -767,4 +767,4 @@ void scnFsmHandleScanMsgV2(IN struct ADAPTER *prAdapter,
+
+-	kalMemCopy(&prScanParam->aucBSSID[0][0],
+-		&prScanReqMsg->aucExtBssid[0][0],
++	kalMemCopy(prScanParam->aucBSSID,
++		prScanReqMsg->aucExtBssid,
+ 		CFG_SCAN_OOB_MAX_NUM * MAC_ADDR_LEN);
+diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/mgmt/stats.c b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/mgmt/stats.c
+index 35e9d65..611d362 100644
+--- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/mgmt/stats.c
++++ b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/mgmt/stats.c
+@@ -346,12 +346,12 @@ void statsParseARPInfo(struct sk_buff *skb,
+ void statsParseUDPInfo(struct sk_buff *skb, uint8_t *pucEthBody,
+-		uint8_t eventType, uint16_t u2IpId);
++		uint8_t eventType, uint16_t u2IpId, size_t bytes);
+
+ void statsParseUDPInfo(struct sk_buff *skb, uint8_t *pucEthBody,
+-		uint8_t eventType, uint16_t u2IpId)
++		uint8_t eventType, uint16_t u2IpId, size_t bytes)
+ {
+ 	/* the number of DHCP packets is seldom so we print log here */
+-	uint8_t *pucUdp = &pucEthBody[20];
++	uint8_t *pucUdp = pucEthBody;
+ 	uint8_t *pucBootp = &pucUdp[UDP_HDR_LEN];
+ 	struct BOOTP_PROTOCOL *prBootp = NULL;
+-	uint16_t u2UdpDstPort;
++	uint16_t u2UdpDstPort, udp_len;
+ 	uint16_t u2UdpSrcPort;
+@@ -361,2 +361,5 @@ void statsParseUDPInfo(struct sk_buff *skb, uint8_t *pucEthBody,
+
++	udp_len = (pucUdp[4] << 8) | pucUdp[5];
++	if (udp_len < UDP_HDR_LEN + 2 || udp_len > bytes)
++		return;
+ 	prBootp = (struct BOOTP_PROTOCOL *) &pucUdp[UDP_HDR_LEN];
+@@ -365,2 +368,4 @@ void statsParseUDPInfo(struct sk_buff *skb, uint8_t *pucEthBody,
+ 	if (u2UdpDstPort == UDP_PORT_DHCPS || u2UdpDstPort == UDP_PORT_DHCPC) {
++		if (udp_len < UDP_HDR_LEN + sizeof(*prBootp) + 8)
++			return;
+ 		WLAN_GET_FIELD_BE32(&prBootp->u4TransId, &u4TransID);
+@@ -458,6 +463,6 @@ void statsParseUDPInfo(struct sk_buff *skb, uint8_t *pucEthBody,
+ void statsParseIPV4Info(struct sk_buff *skb,
+-		uint8_t *pucEthBody, uint8_t eventType);
++		uint8_t *pucEthBody, uint8_t eventType, size_t bytes);
+
+ void statsParseIPV4Info(struct sk_buff *skb,
+-		uint8_t *pucEthBody, uint8_t eventType)
++		uint8_t *pucEthBody, uint8_t eventType, size_t bytes)
+ {
+@@ -470,3 +475,7 @@ void statsParseIPV4Info(struct sk_buff *skb,
+
+-	if (ucIpVersion != IPVERSION)
++	size_t ihl = (pucEthBody[0] & 15) * 4;
++	size_t ip_len = (pucEthBody[2] << 8) | pucEthBody[3];
++
++	if (ucIpVersion != IPVERSION || ihl < 20 || ip_len < ihl + 8 ||
++	    ip_len > bytes || (pucEthBody[6] & 0x3f) || pucEthBody[7])
+ 		return;
+@@ -480,3 +489,3 @@ void statsParseIPV4Info(struct sk_buff *skb,
+ 		uint16_t u2IcmpId, u2IcmpSeq;
+-		uint8_t *pucIcmp = &pucEthBody[20];
++		uint8_t *pucIcmp = &pucEthBody[ihl];
+
+@@ -507,3 +516,3 @@ void statsParseIPV4Info(struct sk_buff *skb,
+ 			GLUE_SET_PKT_FLAG(skb, ENUM_PKT_UDP);
+-		statsParseUDPInfo(skb, pucEthBody, eventType, u2IpId);
++		statsParseUDPInfo(skb, pucEthBody + ihl, eventType, u2IpId, ip_len - ihl);
+ 	}
+@@ -522,4 +531,7 @@ void statsLogData(uint8_t eventType, enum WAKE_DATA_TYPE wakeType)
+ static void statsParsePktInfo(uint8_t *pucPkt, struct sk_buff *skb,
+-	uint8_t status, uint8_t eventType)
++	size_t bytes, uint8_t eventType)
+ {
++	if (bytes < ETH_HLEN)
++		return;
++	bytes -= ETH_HLEN;
+ 	/* get ethernet protocol */
+@@ -534,3 +546,4 @@ static void statsParsePktInfo(uint8_t *pucPkt, struct sk_buff *skb,
+ 		statsLogData(eventType, WLAN_WAKE_ARP);
+-		statsParseARPInfo(skb, pucEthBody, eventType);
++		if (bytes >= 28)
++			statsParseARPInfo(skb, pucEthBody, eventType);
+ 		break;
+@@ -540,3 +553,4 @@ static void statsParsePktInfo(uint8_t *pucPkt, struct sk_buff *skb,
+ 		statsLogData(eventType, WLAN_WAKE_IPV4);
+-		statsParseIPV4Info(skb, pucEthBody, eventType);
++		if (bytes >= 20)
++			statsParseIPV4Info(skb, pucEthBody, eventType, bytes);
+ 		break;
+@@ -545,2 +559,4 @@ static void statsParsePktInfo(uint8_t *pucPkt, struct sk_buff *skb,
+ 	{
++		if (bytes < IPV6_HDR_LEN + 2)
++			break;
+ 		/* IPv6 header without options */
+@@ -684,2 +700,4 @@ static void statsParsePktInfo(uint8_t *pucPkt, struct sk_buff *skb,
+ 	{
++		if (bytes < 8)
++			break;
+ 		uint8_t *pucEapol = pucEthBody;
+@@ -749,2 +767,4 @@ static void statsParsePktInfo(uint8_t *pucPkt, struct sk_buff *skb,
+ 	{
++		if (bytes < 10)
++			break;
+ 		uint8_t ucSubType = pucEthBody[3]; /* sub type filed*/
+@@ -817,3 +837,3 @@ void StatsRxPktInfoDisplay(struct SW_RFB *prSwRfb)
+
+-	statsParsePktInfo(pPkt, skb, 0, EVENT_RX);
++	statsParsePktInfo(pPkt, skb, prSwRfb->u2PacketLen, EVENT_RX);
+
+@@ -839,3 +859,3 @@ void StatsTxPktInfoDisplay(struct sk_buff *prSkb)
+ 	pPkt = prSkb->data;
+-	statsParsePktInfo(pPkt, prSkb, 0, EVENT_TX);
++	statsParsePktInfo(pPkt, prSkb, skb_headlen(prSkb), EVENT_TX);
+ }
 diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/nic/nic_cmd_event.c b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/nic/nic_cmd_event.c
 index 0bce332..0c45bfd 100644
 --- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/nic/nic_cmd_event.c
@@ -722,6 +849,65 @@ index e7dad5a..347c644 100644
  	}
 +	fallthrough;
  	case RX_PKT_TYPE_RX_DATA:
+diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/nic/que_mgt.c b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/nic/que_mgt.c
+index ca89282..c35e0d2 100644
+--- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/nic/que_mgt.c
++++ b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/nic/que_mgt.c
+@@ -8355,4 +8355,4 @@ void qmHandleRxDhcpPackets(struct ADAPTER *prAdapter,
+ 	ipHLen = (pucEthBody[0] & 0x0F) * 4;
+-	if (unlikely(prSwRfb->u2PacketLen <
+-		ETHER_HEADER_LEN + ipHLen + UDP_HDR_LEN))
++	if (unlikely(ipHLen < 20 || (pucEthBody[6] & 0x3f) || pucEthBody[7] ||
++		prSwRfb->u2PacketLen < ETHER_HEADER_LEN + ipHLen + UDP_HDR_LEN))
+ 		return;
+@@ -8367,4 +8367,4 @@ void qmHandleRxDhcpPackets(struct ADAPTER *prAdapter,
+ 	/* check if udp payload safe to read */
+-	if (unlikely(prSwRfb->u2PacketLen <
+-		ETHER_HEADER_LEN + ipHLen + udpLen))
++	if (unlikely(udpLen < UDP_HDR_LEN + sizeof(*prBootp) + 4 ||
++		prSwRfb->u2PacketLen < ETHER_HEADER_LEN + ipHLen + udpLen))
+ 		return;
+@@ -8382,13 +8382,20 @@ void qmHandleRxDhcpPackets(struct ADAPTER *prAdapter,
+
+-	/* 1. 248 is from udp header to the beginning of dhcp option
+-	 * 2. not sure the dhcp option always usd 255 as a end mark?
+-	 *    if so, while condition should be removed?
+-	 */
+-	while (i < udpLen - 248) {
+-		/* bcz of the strange struct BOOTP_PROTOCOL *,
+-		 * the dhcp magic code was count in dhcp options
+-		 * so need to [i + 4] to skip it
+-		 */
+-		switch (prBootp->aucOptions[i + 4]) {
++	udpLen -= UDP_HDR_LEN + sizeof(*prBootp) + 4;
++	while (i < udpLen) {
++		uint8_t code = prBootp->aucOptions[i + 4];
++		uint8_t len;
++
++		if (code == 0) {
++			i++;
++			continue;
++		}
++		if (code == 255 || udpLen - i < 2)
++			return;
++		len = prBootp->aucOptions[i + 5];
++		if (len > udpLen - i - 2)
++			return;
++		switch (code) {
+ 		case 3:
++			if (len < 4)
++				return;
+ 			/* both dhcp ack and offer will update it */
+@@ -8409,2 +8416,4 @@ void qmHandleRxDhcpPackets(struct ADAPTER *prAdapter,
+ 		case 53:
++			if (len != 1)
++				return;
+ 			if (prBootp->aucOptions[i + 6] != 0x02
+@@ -8439,3 +8448,3 @@ void qmHandleRxDhcpPackets(struct ADAPTER *prAdapter,
+
+-		i += prBootp->aucOptions[i + 5] + 2;
++		i += len + 2;
+ 	}
 diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_init.c b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_init.c
 index 29a4c8a..4fc1f69 100644
 --- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_init.c
@@ -915,17 +1101,59 @@ index 29a4c8a..4fc1f69 100644
 -
  	DBGLOG(INIT, INFO, "initWlan::End\n");
 diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_kal.c b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_kal.c
-index d443477..344d8bd 100644
+index d443477..c899464 100644
 --- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_kal.c
 +++ b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_kal.c
-@@ -3353,4 +3353,4 @@ static int32_t kalThreadSchedRetrieve(struct task_struct *pThread,
+@@ -2818,2 +2818,16 @@ u_int8_t kalIPv4FrameClassifier(IN struct GLUE_INFO *prGlueInfo,
+
++	struct sk_buff *skb = prPacket;
++	size_t ip_offset = pucIpHdr - skb->data;
++	size_t linear = skb_headlen(skb);
++	size_t ihl, ip_len;
++
++	if (ip_offset > linear || linear - ip_offset < IPV4_HDR_LEN)
++		return FALSE;
++	ihl = (pucIpHdr[0] & 15) * 4;
++	ip_len = (pucIpHdr[2] << 8) | pucIpHdr[3];
++	if (ihl < IPV4_HDR_LEN || ip_len < ihl + UDP_HDR_LEN ||
++	    linear - ip_offset < ihl + UDP_HDR_LEN ||
++	    (pucIpHdr[6] & 0x3f) || pucIpHdr[7])
++		return FALSE;
++
+ 	/* IPv4 version check */
+@@ -2844,3 +2858,3 @@ u_int8_t kalIPv4FrameClassifier(IN struct GLUE_INFO *prGlueInfo,
+ 	if (ucIpProto == IP_PRO_UDP) {
+-		pucUdpHdr = &pucIpHdr[IPV4_HDR_LEN];
++		pucUdpHdr = &pucIpHdr[ihl];
+
+@@ -2868,2 +2882,7 @@ u_int8_t kalIPv4FrameClassifier(IN struct GLUE_INFO *prGlueInfo,
+ 		    (u2DstPort == IP_PORT_BOOTP_CLIENT)) {
++			size_t udp_len = (pucUdpHdr[4] << 8) | pucUdpHdr[5];
++
++			if (udp_len < UDP_HDR_LEN + sizeof(*prBootp) + 4 ||
++			    udp_len > ip_len - ihl || udp_len > linear - ip_offset - ihl)
++				return FALSE;
+ 			prBootp =
+@@ -2885,3 +2904,3 @@ u_int8_t kalIPv4FrameClassifier(IN struct GLUE_INFO *prGlueInfo,
+ 	} else if (ucIpProto == IP_PRO_ICMP) {
+-		pucIcmp = &pucIpHdr[20];
++		pucIcmp = &pucIpHdr[ihl];
+ 		ucIcmpType = pucIcmp[0];
+@@ -2895,3 +2914,5 @@ u_int8_t kalIPv4FrameClassifier(IN struct GLUE_INFO *prGlueInfo,
+
+-		pucTcpHdr = &pucIpHdr[IPV4_HDR_LEN];
++		if (ip_len < ihl + 20 || linear - ip_offset < ihl + 20)
++			return FALSE;
++		pucTcpHdr = &pucIpHdr[ihl];
+ #if CFG_SUPPORT_WIFI_SYSDVT
+@@ -3353,4 +3374,4 @@ static int32_t kalThreadSchedRetrieve(struct task_struct *pThread,
  	pSched->exec = se.sum_exec_runtime;
 -	pSched->runnable = se.statistics.wait_sum;
 -	pSched->iowait = se.statistics.iowait_sum;
 +	pSched->runnable = READ_ONCE(pThread->stats.wait_sum);
 +	pSched->iowait = READ_ONCE(pThread->stats.iowait_sum);
 
-@@ -6657,7 +6657,7 @@ void kalSetNetAddress(IN struct GLUE_INFO *prGlueInfo, IN uint8_t ucBssIdx,
+@@ -6657,7 +6678,7 @@ void kalSetNetAddress(IN struct GLUE_INFO *prGlueInfo, IN uint8_t ucBssIdx,
  	/* IPv4 */
 -	u4Len += (((sizeof(struct PARAM_NETWORK_ADDRESS) - 1) + IPV4_ADDR_LEN) *
 -		  u4NumIPv4Addr * 2);
