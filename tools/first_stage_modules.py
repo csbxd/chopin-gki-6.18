@@ -1,0 +1,124 @@
+"""Install board modules in a private newc image for Android's first-stage modprobe."""
+import argparse
+import gzip
+import hashlib
+import json
+from pathlib import Path
+import stat
+import subprocess as sp
+from guest_modules import BOARD_MODULES
+
+
+def check(value, reason):
+    if not value:
+        raise ValueError(reason)
+
+
+def read_cpio(data):
+    pos=0
+    files={}
+    while True:
+        hdr=data[pos:pos+110]
+        check(hdr[:6]==b'070701' and len(hdr)==110,'not newc')
+        size=int(hdr[54:62],16)
+        nlen=int(hdr[94:102],16)
+        start=(pos+110+nlen+3)&~3
+        end=(start+size+3)&~3
+        check(nlen>=2 and end<=len(data) and data[pos+109+nlen]==0,'invalid cpio record')
+        name=data[pos+110:pos+109+nlen].decode()
+        if name=='TRAILER!!!':
+            check(not size and not any(data[end:]),'data follows cpio trailer')
+            return files,pos,end
+        check(name not in files and '\0' not in name,'duplicate or invalid cpio name')
+        files[name]=(int(hdr[14:22],16),data[start:start+size])
+        pos=end
+
+
+def entry(inode,name,mode,payload):
+    filename=name.encode()+b'\0'
+    links=2 if stat.S_ISDIR(mode) else 1
+    fields=(inode,mode,0,0,links,0,len(payload),0,0,0,0,len(filename),0)
+    raw=b'070701'+b''.join(f'{v:08x}'.encode() for v in fields)+filename
+    return raw+bytes(-len(raw)%4)+payload+bytes(-len(payload)%4)
+
+
+def modules(dist):
+    config=(dist/'kernel_aarch64_dot_config').read_text().splitlines()
+    check(all(k in config for k in ('CONFIG_MODULE_SIG_ALL=y','CONFIG_MODULE_SIG_PROTECT=y',
+                                    'CONFIG_MODVERSIONS=y','CONFIG_KVM=y','CONFIG_KSU=y')),
+          'not a signed GKI host')
+    exports={row[1]:int(row[0],16) for row in (line.split() for line in
+             (dist/'kernel_aarch64_Module.symvers').read_text().splitlines())}
+    load=[Path(path).name for path in BOARD_MODULES]+['8021q.ko']
+    inventory={}
+    deps=[]
+    release=None
+    known={}
+    for name in load:
+        path=dist/name
+        raw=path.read_bytes()
+        check(raw[:6]==b'\x7fELF\x02\x01' and raw[18:20]==b'\xb7\0' and
+              raw.endswith(b'~Module signature appended~\n'), 'unsigned or foreign '+name)
+        def modinfo(field):
+            return sp.check_output(['modinfo','-F',field,path],text=True).strip()
+        current=modinfo('vermagic').split()[0]
+        release=release or current
+        check(release==current and release.startswith('6.18.67-android17-6-'),
+              'module release mismatch')
+        imports=sp.check_output(['modprobe','--show-modversions',path],text=True).splitlines()
+        check(len(imports)>1,'missing symbol versions')
+        for record in imports:
+            crc,symbol=record.split()
+            check(exports.get(symbol)==int(crc,16),f'{name}: incompatible {symbol}')
+        required=[known[dep.replace('-','_')] for dep in modinfo('depends').split(',') if dep]
+        known[modinfo('name').replace('-','_')]=name
+        deps.append((name+': '+' '.join(required)).rstrip())
+        inventory[name]=raw
+    inventory['modules.load']=('\n'.join(load)+'\n').encode()
+    inventory['modules.dep']=('\n'.join(deps)+'\n').encode()
+    for kind in ('alias','softdep','options','blocklist'):
+        inventory['modules.'+kind]=b''
+    return release,inventory
+
+
+def confirm(ram,dist):
+    content,_,_=read_cpio(ram)
+    release,expected=modules(dist)
+    names={n[len('lib/modules/'):]:payload for n,(mode,payload) in content.items()
+           if n.startswith('lib/modules/') and stat.S_ISREG(mode)}
+    check(names==expected,'packed modules differ from Kleaf dist')
+    check(b'init.mt6893.usb.rc' in content['system/bin/init'][1] and
+          b'setprop sys.usb.controller "11201000.mtu3_0"' in content['chopin-graphics.erofs'][1],
+          'missing USB controller overlay')
+    image=gzip.decompress((dist/'Image.gz').read_bytes())
+    check(b'Linux version '+release.encode()+b' ' in image,'wrong kernel release')
+    return b''.join(blob for name,blob in names.items() if name.endswith('.ko'))
+
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    for field in ('dist','ramdisk','output'):
+        p.add_argument(field,type=Path)
+    args=p.parse_args()
+    ram=gzip.decompress(args.ramdisk.read_bytes())
+    existing,pos,end=read_cpio(ram)
+    check(stat.S_ISDIR(existing['lib'][0]) and not any(
+          n=='lib/modules' or n.startswith('lib/modules/') for n in existing),'module path occupied')
+    release,files=modules(args.dist)
+    parts=[ram[:pos],entry(0x70000,'lib/modules',stat.S_IFDIR|0o755,b'')]
+    for i,(name,data) in enumerate(files.items(),1):
+        parts.append(entry(0x70000+i,'lib/modules/'+name,stat.S_IFREG|0o644,data))
+    parts.append(ram[pos:end])
+    out=b''.join(parts)
+    confirm(out,args.dist)
+    packed=gzip.compress(out+bytes(-len(out)%512),compresslevel=6,mtime=0)
+    check(len(packed)<32*1024**2,'outside verified ramdisk size')
+    with args.output.open('xb') as f:
+        f.write(packed)
+    print(json.dumps(dict(release=release,ramdisk_bytes=len(packed),
+          modules={k:hashlib.sha256(v).hexdigest() for k,v in files.items() if k.endswith('.ko')}),
+          indent=2))
+
+
+if __name__=='__main__':
+    main()

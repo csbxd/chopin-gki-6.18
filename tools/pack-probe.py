@@ -82,6 +82,7 @@ def main():
     p.add_argument("--video-once", action="store_true", help="bounded post-stall video restart")
     p.add_argument("--usb-detect", action="store_true", help="monitor the MT6359 external supply input")
     p.add_argument("--wlan", action="store_true", help="opt in to guarded MT6893 Gen4m Wi-Fi")
+    p.add_argument("--first-stage-modules", action="store_true", help="verify separately packaged drivers")
     a = p.parse_args()
     require(not a.rpmb_readonly or a.mitee, "read-only profile requires MiTEE")
     require(not a.trial_watchdog or a.mitee, "watchdog experiment requires the trial profile")
@@ -103,58 +104,63 @@ def main():
         require((b"/sys/firmware/chopin_session" in ram) == a.vm_session and
                 (b"reboot_on_failure reboot,host-watchdog\n" in ram) == a.vm_session,
                 "session does not match init and watchdog")
+    drivers = raw
+    if a.first_stage_modules:
+        require(a.vm_session and a.io, "need a matching supervised first stage")
+        from first_stage_modules import confirm
+        drivers += confirm(ram, a.kernel.parent)
     if a.wlan:
-        require(a.vm_session and a.power_key and b"xiaomi,chopin-wlan-rails-only" in raw
-                and b"xiaomi,chopin-wlan\x00" in raw and b"MT6893-CONSYS: probe done" in raw,
+        require(a.vm_session and a.power_key and b"xiaomi,chopin-wlan-rails-only" in drivers
+                and b"xiaomi,chopin-wlan\x00" in drivers and b"MT6893-CONSYS: probe done" in drivers,
                 "need session build with integrated WLAN and MT6359 supplies")
     if a.vm_session:
         require(a.io and a.mitee and a.rpmb_readonly and a.corner_patterns and
                 a.light_control and a.trial_watchdog and a.slot == 'a' and
-                b"xiaomi,chopin-vm-session" in raw and b"chopin host active" in raw and
+                b"xiaomi,chopin-vm-session" in drivers and b"chopin host active" in drivers and
                 b"timeout_period 420\n" not in ram, "need a complete guarded session")
     patterns = {}
     if a.corner_patterns:
         require(a.links and not a.mask_relay and a.display_bus == "observe" and
-                a.slot == 'a' and not a.video_once and b'xiaomi,chopin-corner-left' in raw and
-                b'corners owned=' in raw, 'need independent corner buffer support')
+                a.slot == 'a' and not a.video_once and b'xiaomi,chopin-corner-left' in drivers and
+                b'corners owned=' in drivers, 'need independent corner buffer support')
         patterns = corner_patterns(a.corner_patterns)
     if a.mask_relay:
         require(a.links and a.display_bus == "observe" and not a.video_once and a.slot == 'a' and
-                b'xiaomi,chopin-mask-relay' in raw and b'mask applied=' in raw,
+                b'xiaomi,chopin-mask-relay' in drivers and b'mask applied=' in drivers,
                 'need an independent supervised postmask experiment')
     if a.links:
-        require(a.display_bus and b"xiaomi,chopin-links" in raw and b"link dsc=" in raw,
+        require(a.display_bus and b"xiaomi,chopin-links" in drivers and b"link dsc=" in drivers,
                 "missing MT6885 link telemetry")
     if a.light_control:
         require(a.light_check and a.slot == "a" and a.trial_watchdog and not a.video_once and
                 b"chopin-lab 480000000000" in gzip.decompress(a.ramdisk.read_bytes()) and
-                b"xiaomi,chopin-light-control" in raw and b"chopin brightness requested" in raw,
+                b"xiaomi,chopin-light-control" in drivers and b"chopin brightness requested" in drivers,
                 "need the monitored K10A brightness build")
     if a.video_once:
         require(a.display_bus == "observe" and a.slot == "a" and a.trial_watchdog
                 and b"chopin-lab 480000000000" in gzip.decompress(a.ramdisk.read_bytes())
-                and b"xiaomi,chopin-video-once" in raw and b"chopin video retry" in raw,
+                and b"xiaomi,chopin-video-once" in drivers and b"chopin video retry" in drivers,
                 "video restart needs independent observed Android extended trial")
     if a.display_bus:
         require(a.light_check and a.trial_watchdog and not a.rdma_qos and
-                b"xiaomi,chopin-display-bus" in raw and b"chopin bus readback" in raw,
+                b"xiaomi,chopin-display-bus" in drivers and b"chopin bus readback" in drivers,
                 "display bus tests require an independent supervised profile")
     if a.rdma_qos:
-        require(a.light_check and b"xiaomi,chopin-rdma-qos" in raw and
-                b"chopin rdma QoS verified" in raw, "need paired 2L direct-link support")
+        require(a.light_check and b"xiaomi,chopin-rdma-qos" in drivers and
+                b"chopin rdma QoS verified" in drivers, "need paired 2L direct-link support")
     if a.light_check:
-        require(a.scanout_check and b"xiaomi,chopin-i2c6-observe" in raw and
-                b"xiaomi,chopin-iic-wrap-n" in raw, "missing K10A backlight support")
+        require(a.scanout_check and b"xiaomi,chopin-i2c6-observe" in drivers and
+                b"xiaomi,chopin-iic-wrap-n" in drivers, "missing K10A backlight support")
     if a.scanout_check:
         require(a.idle_wfi and a.touch and a.bootfb and
-                b"xiaomi,chopin-scanout-check" in raw, "need a supervised K10A scanout build")
+                b"xiaomi,chopin-scanout-check" in drivers, "need a supervised K10A scanout build")
     if a.idle_wfi:
-        require(a.rtc and b"xiaomi,retain-usb2-s2idle" in raw and
-                b"xiaomi,chopin-idle-wfi" in raw and
-                b"chopin-wfi" in raw, "need RTC and WFI profile")
+        require(a.rtc and b"xiaomi,retain-usb2-s2idle" in drivers and
+                b"xiaomi,chopin-idle-wfi" in drivers and
+                b"chopin-wfi" in drivers, "need RTC and WFI profile")
     if a.rtc:
         require(a.usb_detect and a.trial_watchdog and a.slot == "a", "supervised RTC trial only")
-        require(b"xiaomi,chopin-alarm-only" in raw and b"xiaomi,chopin-short-suspend" in raw,
+        require(b"xiaomi,chopin-alarm-only" in drivers and b"xiaomi,chopin-short-suspend" in drivers,
                 "missing RTC or suspend watchdog support")
         rtc = "/pwrap@10026000/mt6359-pmic/mt6359_rtc"
         require(get(live, rtc, "compatible") == "mediatek,mt6359-rtc" and
@@ -162,7 +168,7 @@ def main():
                 get(live, rtc, "interrupts", "x") == "40 0", "unexpected MT6359 RTC")
     if a.touch:
         require(a.usb_detect and a.io, "touch requires the supervised USB profile")
-        require(b"xiaomi,chopin-touch-spi" in raw and b"chopin-ts trim=" in raw,
+        require(b"xiaomi,chopin-touch-spi" in drivers and b"chopin-ts trim=" in drivers,
                 "missing SPI0 or Novatek support")
         args = get(live, "/chosen", "bootargs").split()
         require("panel_name=dsi_k10a_42_02_0b_dsc_vdo" in args and
@@ -170,7 +176,7 @@ def main():
                 "panel does not match CSOT K10A")
     if a.usb_detect:
         require(a.gauge and a.io, "USB detection requires the supervised sink and battery profile")
-        require(b"xiaomi,chopin-usb-detect" in raw, "USB detection support missing")
+        require(b"xiaomi,chopin-usb-detect" in drivers, "USB detection support missing")
         require(get(live, "/mt_charger", "compatible") == "mediatek,mt-charger",
                 "unexpected charger platform")
     if a.gauge:
@@ -180,7 +186,7 @@ def main():
         fg = bus + "/bq27z561@55"
         manager = "/battery"
         require(get(live, manager, "compatible") == "mediatek,bat_gm30", "unknown battery node")
-        require(b"xiaomi,chopin-gauge-pio" in raw and b"xiaomi,chopin-iic-wrap-c" in raw,
+        require(b"xiaomi,chopin-gauge-pio" in drivers and b"xiaomi,chopin-iic-wrap-c" in drivers,
                 "gauge driver missing")
         require(get(live, bus, "compatible") == "mediatek,i2c", "unknown I2C0")
     if a.power_key:
@@ -191,7 +197,7 @@ def main():
         for tag in (b"xiaomi,chopin-pwrap", b"xiaomi,press-only-wakeup",
                     b"xiaomi,keep-long-press-reset", b"xiaomi,keep-pmic-irq-enables",
                     b"xiaomi,chopin-scp-eint12"):
-            require(tag in raw, "power key kernel support incomplete")
+            require(tag in drivers, "power key kernel support incomplete")
         require(get(live, wrapper, "compatible") == "mediatek,mt6885-pwrap" and
                 get(live, pmic, "compatible") == "mediatek,mt6359-pmic", "unexpected PMIC")
         require(get(live, "/pinctrl", "compatible") == "mediatek,mt6885-pinctrl",
@@ -207,14 +213,14 @@ def main():
         import chopin_thermal
         require(a.io and a.trial_watchdog and a.slot == "a", "LVTS trial profile required")
         for domain in ("ap", "mcu"):
-            require(("mediatek,mt6893-lvts-" + domain).encode() in raw, "LVTS driver missing")
+            require(("mediatek,mt6893-lvts-" + domain).encode() in drivers, "LVTS driver missing")
         require(get(live, "/therm_ctrl@1100b000", "interrupts", "x") == "0 a9 4 0 aa 4",
                 "unexpected LVTS IRQs")
         require(len(get(live, "/chosen", "atag,devinfo", "x").split()) >= 209,
                 "missing LVTS calibration")
     if a.bootfb:
         require(a.io and a.slot=="a", "expected verified LK slot")
-        require(b"xiaomi,chopin-bootfb" in raw, "missing scanout support")
+        require(b"xiaomi,chopin-bootfb" in drivers, "missing scanout support")
         require(get(live,"/reserved-memory/mblock-17-framebuffer","reg","x") ==
                 "0 78d20000 0 27e0000", "unrecognized framebuffer reservation")
         log = (phone / "lk-display.log").read_text(errors="replace")
@@ -223,8 +229,8 @@ def main():
             require(any("layer=0" in l and expected in l for l in log.splitlines()),"LK scanout mismatch")
     if a.mitee:
         require(a.io and a.mode == "nvhe" and a.slot == "a", "use slot A, --io and nVHE")
-        require(b"xiaomi,chopin-mitee" in raw, "MiTEE not built")
-        if b"chopin: single Android lab boot" not in raw:
+        require(b"xiaomi,chopin-mitee" in drivers, "MiTEE not built")
+        if b"chopin: single Android lab boot" not in drivers:
             require(a.trial_watchdog and a.rpmb_readonly,
                     "chopin development tests require bounded watchdog handoff and the read-only profile")
         require("androidboot.tee_type=1" in get(live,"/chosen","bootargs").split(),

@@ -24,6 +24,11 @@ if grep -qx CONFIG_MTK_COMBO_WIFI=y "$dist/kernel_aarch64_dot_config"; then
     args+=(--wlan)
 fi
 mkdir "$target"
+if [[ -e "$dist/chopin-session.ko" ]]; then
+    python3 "$tools/first_stage_modules.py" "$dist" "$ramdisk" "$target/ramdisk.gz" >"$target/modules.json"
+    ramdisk=$target/ramdisk.gz
+    args+=(--first-stage-modules)
+fi
 exec python3 "$tools/pack-probe.py" "$dist/Image.gz" --ramdisk "$ramdisk" \
     --dir "$target" --slot a --mode nvhe --io --mitee --rpmb-readonly \
     --trial-watchdog --vm-session --bootfb --lvts --power-key --gauge \
