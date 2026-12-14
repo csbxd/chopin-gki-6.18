@@ -11,7 +11,9 @@ parser.add_argument("candidate", type=Path, help="board dist directory")
 parser.add_argument("reference", type=Path, help="base dist directory")
 parser.add_argument("--previous", type=Path, help="also compare the previous board build")
 parser.add_argument("--check-hashes", action="store_true", help="verify against Kleaf core.sha256")
-parser.add_argument("--guests", action="store_true", help="also require the expanded guest profile")
+profile=parser.add_mutually_exclusive_group()
+profile.add_argument("--guests", action="store_true", help="also require the expanded guest profile")
+profile.add_argument("--layout", action="store_true", help="require the GKI layout guest profile")
 parser.add_argument("--wlan", action="store_true", help="also require the MT6893 driver profile")
 opt = parser.parse_args()
 
@@ -46,11 +48,15 @@ required = set()
 configs=["chopin_defconfig", "board.config"]
 if opt.guests:
     configs.append("guests.config")
+if opt.layout:
+    configs.append("guest-layout.config")
 if opt.wlan:
     configs.append("wlan.config")
 for config in configs:
     required.update(x for x in (base / "chopin" / config).read_text().splitlines()
                     if x.startswith("CONFIG_") or x.startswith("# CONFIG_"))
+if opt.layout:
+    required.difference_update(("CONFIG_CGROUP_DEVICE=y","CONFIG_BRIDGE_NETFILTER=y"))
 required.update({"CONFIG_KSU=y","CONFIG_KSU_TRACEPOINT_HOOK=y",
                  "# CONFIG_KSU_DEBUG is not set","CONFIG_ARM64_4K_PAGES=y",
                  "CONFIG_ANDROID_BINDER_IPC=y","CONFIG_ANDROID_BINDERFS=y",

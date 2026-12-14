@@ -50,9 +50,15 @@ if [[ -n ${CHOPIN_WLAN_TAR:-} ]]; then
     { echo "Use VARIANT=chopin and an absolute CHOPIN_WLAN_TAR path" >&2; exit 1; }
   cat "$root/chopin/wlan.config" >> "$target/chopin_defconfig"
 fi
-if [[ ${CHOPIN_GUESTS:-0} == 1 ]]; then
+if [[ ${CHOPIN_GUESTS:-0} != 0 ]]; then
   [[ $variant == chopin ]] || { echo "CHOPIN_GUESTS requires VARIANT=chopin" >&2; exit 1; }
-  cat "$root/chopin/guests.config" >> "$target/chopin_defconfig"
+  case "$CHOPIN_GUESTS" in
+    1) cat "$root/chopin/guests.config" >> "$target/chopin_defconfig" ;;
+    layout)
+      sed -i '/^CONFIG_CGROUP_DEVICE=y$/d; /^CONFIG_BRIDGE_NETFILTER=y$/d' "$target/chopin_defconfig"
+      cat "$root/chopin/guest-layout.config" >> "$target/chopin_defconfig" ;;
+    *) echo "Unknown guest profile" >&2; exit 1 ;;
+  esac
 fi
 startup=()
 if [[ -n ${KLEAF_OUT:-} ]]; then

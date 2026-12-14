@@ -1,0 +1,169 @@
+diff --git a/include/linux/sched.h b/include/linux/sched.h
+index 200bbe0..622576d 100644
+--- a/include/linux/sched.h
++++ b/include/linux/sched.h
+@@ -1206,8 +1206,4 @@ struct task_struct {
+ 	struct nameidata		*nameidata;
+
+-#ifdef CONFIG_SYSVIPC
+-	struct sysv_sem			sysvsem;
+-	struct sysv_shm			sysvshm;
+-#endif
+ #ifdef CONFIG_DETECT_HUNG_TASK
+ 	unsigned long			last_switch_count;
+@@ -1696,6 +1692,12 @@ struct task_struct {
+ 	struct callback_head		l1d_flush_kill;
+ #endif
++#ifdef CONFIG_SYSVIPC
++	/* One aligned word for each per-task SysV resource. */
++	ANDROID_KABI_USE(1, struct sysv_sem sysvsem);
++	ANDROID_KABI_USE(2, struct sysv_shm sysvshm);
++#else
+ 	ANDROID_KABI_RESERVE(1);
+ 	ANDROID_KABI_RESERVE(2);
++#endif
+ 	ANDROID_KABI_RESERVE(3);
+ 	ANDROID_KABI_RESERVE(4);
+diff --git a/include/linux/shm.h b/include/linux/shm.h
+index 1d3d3ae..47c910f 100644
+--- a/include/linux/shm.h
++++ b/include/linux/shm.h
+@@ -12,5 +12,6 @@ struct task_struct;
+ #ifdef CONFIG_SYSVIPC
+ struct sysv_shm {
+-	struct list_head shm_clist;
++	/* Only the first segment is visited. Keep the task head one word. */
++	struct hlist_head shm_clist;
+ };
+
+@@ -18,5 +19,5 @@ long do_shmat(int shmid, char __user *shmaddr, int shmflg, unsigned long *addr,
+ 	      unsigned long shmlba);
+ void exit_shm(struct task_struct *task);
+-#define shm_init_task(task) INIT_LIST_HEAD(&(task)->sysvshm.shm_clist)
++#define shm_init_task(task) INIT_HLIST_HEAD(&(task)->sysvshm.shm_clist)
+ #else
+ struct sysv_shm {
+diff --git a/include/net/net_namespace.h b/include/net/net_namespace.h
+index cb664f6..cc4cd2d 100644
+--- a/include/net/net_namespace.h
++++ b/include/net/net_namespace.h
+@@ -6,4 +6,5 @@
+ #define __NET_NET_NAMESPACE_H
+
++#include <linux/android_kabi.h>
+ #include <linux/atomic.h>
+ #include <linux/refcount.h>
+@@ -134,4 +135,8 @@ struct net {
+ #endif
+ 	struct netns_nexthop	nexthop;
++#if IS_ENABLED(CONFIG_NF_TABLES)
++	/* The pinned arm64 GKI has 40 spare bytes before aligned ipv4. */
++	ANDROID_KABI_IGNORE(1, struct netns_nftables nft);
++#endif
+ 	struct netns_ipv4	ipv4;
+ #if IS_ENABLED(CONFIG_IPV6)
+@@ -149,7 +154,4 @@ struct net {
+ 	struct netns_ct		ct;
+ #endif
+-#if defined(CONFIG_NF_TABLES) || defined(CONFIG_NF_TABLES_MODULE)
+-	struct netns_nftables	nft;
+-#endif
+ #if IS_ENABLED(CONFIG_NF_FLOW_TABLE)
+ 	struct netns_ft ft;
+diff --git a/ipc/shm.c b/ipc/shm.c
+index 59fade2..b744c65 100644
+--- a/ipc/shm.c
++++ b/ipc/shm.c
+@@ -51,4 +51,7 @@
+ #include "util.h"
+
++static_assert(offsetof(struct task_struct, thread) == 3536);
++static_assert(sizeof(struct task_struct) == 4736);
++
+ struct shmid_kernel /* private to the kernel */
+ {
+@@ -74,5 +77,5 @@ struct shmid_kernel /* private to the kernel */
+ 	 * If list_empty(), then the creator is dead already.
+ 	 */
+-	struct list_head	shm_clist;
++	struct hlist_node	shm_clist;
+ 	struct ipc_namespace	*ns;
+ } __randomize_layout;
+@@ -249,8 +252,8 @@ static inline void shm_clist_rm(struct shmid_kernel *shp)
+
+ 	/*
+-	 * A concurrent exit_shm may do a list_del_init() as well.
++	 * A concurrent exit_shm may do a hlist_del_init() as well.
+ 	 * Just do nothing if exit_shm already did the work
+ 	 */
+-	if (!list_empty(&shp->shm_clist)) {
++	if (!hlist_unhashed_lockless(&shp->shm_clist)) {
+ 		/*
+ 		 * shp->shm_creator is guaranteed to be valid *only*
+@@ -261,8 +264,8 @@ static inline void shm_clist_rm(struct shmid_kernel *shp)
+ 		task_lock(creator);
+ 		/*
+-		 * list_del_init() is a nop if the entry was already removed
++		 * hlist_del_init() is a nop if the entry was already removed
+ 		 * from the list.
+ 		 */
+-		list_del_init(&shp->shm_clist);
++		hlist_del_init(&shp->shm_clist);
+ 		task_unlock(creator);
+ 	}
+@@ -420,5 +423,5 @@ static int shm_try_destroy_orphaned(int id, void *p, void *data)
+ 	 * rwsem, so take the object lock before checking shm_may_destroy().
+ 	 */
+-	if (!list_empty(&shp->shm_clist))
++	if (!hlist_unhashed_lockless(&shp->shm_clist))
+ 		return 0;
+
+@@ -451,11 +454,11 @@ void exit_shm(struct task_struct *task)
+ 		task_lock(task);
+
+-		if (list_empty(&task->sysvshm.shm_clist)) {
++		if (hlist_empty(&task->sysvshm.shm_clist)) {
+ 			task_unlock(task);
+ 			break;
+ 		}
+
+-		shp = list_first_entry(&task->sysvshm.shm_clist, struct shmid_kernel,
+-				shm_clist);
++		shp = hlist_entry(task->sysvshm.shm_clist.first,
++				  struct shmid_kernel, shm_clist);
+
+ 		/*
+@@ -484,5 +487,5 @@ void exit_shm(struct task_struct *task)
+ 		if (!ns) {
+ unlink_continue:
+-			list_del_init(&shp->shm_clist);
++			hlist_del_init(&shp->shm_clist);
+ 			task_unlock(task);
+ 			continue;
+@@ -503,5 +506,5 @@ unlink_continue:
+ 		 *    from destroying the segment or the namespace.
+ 		 */
+-		list_del_init(&shp->shm_clist);
++		hlist_del_init(&shp->shm_clist);
+
+ 		task_unlock(task);
+@@ -785,5 +788,5 @@ static int newseg(struct ipc_namespace *ns, struct ipc_params *params)
+
+ 	task_lock(current);
+-	list_add(&shp->shm_clist, &current->sysvshm.shm_clist);
++	hlist_add_head(&shp->shm_clist, &current->sysvshm.shm_clist);
+ 	task_unlock(current);
+
+diff --git a/net/core/net_namespace.c b/net/core/net_namespace.c
+index ae1f9cc..9661c71 100644
+--- a/net/core/net_namespace.c
++++ b/net/core/net_namespace.c
+@@ -47,4 +47,8 @@ static struct key_tag init_net_key_domain = { .usage = REFCOUNT_INIT(1) };
+ #endif
+
++/* Fail the layout build if the Google base changes under us. */
++static_assert(offsetof(struct net, ipv4) == 832);
++static_assert(sizeof(struct net) == 4480);
++
+ struct net init_net;
+ EXPORT_SYMBOL(init_net);
