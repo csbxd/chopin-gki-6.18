@@ -192,7 +192,7 @@ static long st21_ioctl(struct file *file, unsigned int cmd, unsigned long argume
 		/* READY may float high during controller initialization. Leave
 		 * the level IRQ masked until the ST firmware can answer reads.
 		 */
-		msleep(160);
+		msleep(230);
 		return 0;
 	case ST21_IO(3):
 	case ST21_OLD(3):
