@@ -1,0 +1,143 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+/plugin/;
+
+/* MT6893 sound domain and I2S3 based on MT6891-Mainline db705ec9e079.
+ * Preserve the authentic interrupt wiring and passive component values. */
+&topckgen {
+	compatible = "xiaomi,chopin-audio-mux", "syscon";
+};
+&apmixed {
+	compatible = "xiaomi,chopin-audio-plls", "syscon";
+};
+
+&{/} {
+	#address-cells = <2>;
+	#size-cells = <2>;
+	chopin_audio_spm: syscon@10006000 {
+		compatible = "mediatek,mt6893-scpsys", "syscon", "simple-mfd";
+		reg = <0 0x10006000 0 0x1000>;
+		chopin_audio_domains: power-controller {
+			compatible = "mediatek,mt6893-power-controller";
+			#address-cells = <1>;
+			#size-cells = <0>;
+			#power-domain-cells = <1>;
+			mediatek,infracfg = <&infracfg_ao>;
+			power-domain@11 {
+				reg = <17>;
+				clocks = <&topckgen 116>, <&infracfg_ao 12>, <&infracfg_ao 11>;
+				clock-names = "audio", "audio1", "audio2";
+				#power-domain-cells = <0>;
+			};
+		};
+	};
+};
+
+&audio {
+	compatible = "mediatek,mt6893-audsys", "syscon";
+	status = "okay";
+	chopin_frontend: audio-controller {
+		compatible = "mediatek,mt6893-audio";
+		interrupt-parent = <&gic>;
+		interrupts = <0 202 4>;
+		power-domains = <&chopin_audio_domains 17>;
+		mediatek,apmixedsys = <&apmixed>;
+		mediatek,infracfg = <&infracfg_ao>;
+		mediatek,topckgen = <&topckgen>;
+		clocks = <&audio 0>, <&audio 7>, <&audio 8>,
+			 <&audio 6>, <&audio 21>, <&audio 1>,
+			 <&audio 2>, <&audio 4>, <&audio 3>,
+			 <&audio 5>, <&audio 9>, <&audio 10>,
+			 <&audio 18>, <&audio 19>, <&audio 20>,
+			 <&audio 22>, <&audio 23>, <&audio 24>,
+			 <&audio 25>, <&audio 26>, <&infracfg_ao 11>,
+			 <&infracfg_ao 12>, <&topckgen 115>, <&topckgen 116>,
+			 <&topckgen 4>, <&topckgen 135>, <&apmixed 13>,
+			 <&topckgen 136>, <&apmixed 14>, <&topckgen 131>,
+			 <&topckgen 49>, <&topckgen 132>, <&topckgen 52>,
+			 <&topckgen 150>, <&topckgen 151>, <&topckgen 152>,
+			 <&topckgen 153>, <&topckgen 154>, <&topckgen 155>,
+			 <&topckgen 156>, <&topckgen 157>, <&topckgen 158>,
+			 <&topckgen 159>, <&topckgen 162>, <&topckgen 163>,
+			 <&topckgen 164>, <&topckgen 165>, <&topckgen 166>,
+			 <&topckgen 167>, <&topckgen 168>, <&topckgen 170>,
+			 <&topckgen 171>, <&topckgen 172>, <&topckgen 173>,
+			 <&topckgen 144>, <&clk26m>;
+		clock-names = "aud_afe_clk", "aud_dac_clk", "aud_dac_predis_clk",
+			 "aud_adc_clk", "aud_adda6_adc_clk", "aud_apll22m_clk",
+			 "aud_apll24m_clk", "aud_apll1_tuner_clk", "aud_apll2_tuner_clk",
+			 "aud_tdm_clk", "aud_tml_clk", "aud_nle",
+			 "aud_dac_hires_clk", "aud_adc_hires_clk", "aud_adc_hires_tml",
+			 "aud_adda6_adc_hires_clk", "aud_3rd_dac_clk", "aud_3rd_dac_predis_clk",
+			 "aud_3rd_dac_tml", "aud_3rd_dac_hires_clk", "aud_infra_clk",
+			 "aud_infra_26m_clk", "top_mux_audio", "top_mux_audio_int",
+			 "top_mainpll_d4_d4", "top_mux_aud_1", "top_apll1_ck",
+			 "top_mux_aud_2", "top_apll2_ck", "top_mux_aud_eng1",
+			 "top_apll1_d4", "top_mux_aud_eng2", "top_apll2_d4",
+			 "top_i2s0_m_sel", "top_i2s1_m_sel", "top_i2s2_m_sel",
+			 "top_i2s3_m_sel", "top_i2s4_m_sel", "top_i2s5_m_sel",
+			 "top_i2s6_m_sel", "top_i2s7_m_sel", "top_i2s8_m_sel",
+			 "top_i2s9_m_sel", "top_apll12_div0", "top_apll12_div1",
+			 "top_apll12_div2", "top_apll12_div3", "top_apll12_div4",
+			 "top_apll12_divb", "top_apll12_div5", "top_apll12_div6",
+			 "top_apll12_div7", "top_apll12_div8", "top_apll12_div9",
+			 "top_mux_audio_h", "top_clk26m_clk";
+	};
+};
+
+&i2c6 {
+	speaker-bus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+		spk_right: amplifier@40 {
+			compatible = "cirrus,cs35l41";
+			#sound-dai-cells = <0>;
+			reg = <0x40>;
+			sound-name-prefix = "Right";
+			interrupt-parent = <&pio>;
+			interrupts = <31 8 31 0>;
+			reset-gpios = <&pio 30 0>;
+			cirrus,boost-peak-milliamp = <4500>;
+			cirrus,boost-ind-nanohenry = <1000>;
+			cirrus,boost-cap-microfarad = <15>;
+			cirrus,asp-sdout-hiz = <1>;
+		};
+		spk_left: amplifier@42 {
+			compatible = "cirrus,cs35l41";
+			#sound-dai-cells = <0>;
+			reg = <0x42>;
+			sound-name-prefix = "Left";
+			interrupt-parent = <&pio>;
+			interrupts = <113 8 113 0>;
+			cirrus,boost-peak-milliamp = <4500>;
+			cirrus,boost-ind-nanohenry = <1000>;
+			cirrus,boost-cap-microfarad = <15>;
+			cirrus,asp-sdout-hiz = <1>;
+			cirrus,tuning-has-prefix;
+			cirrus,gpio2-src-select = <4>;
+			cirrus,gpio2-output-enable;
+		};
+	};
+};
+
+&sound {
+	compatible = "mediatek,mt6893-mt6359";
+	model = "mt6893_mt6359";
+	status = "okay";
+	mediatek,platform = <&chopin_frontend>;
+	pinctrl-names = "default", "aud_clk_mosi_off", "aud_clk_mosi_on",
+			"aud_dat_mosi_off", "aud_dat_mosi_on", "aud_dat_miso_off",
+			"aud_dat_miso_on", "aud_gpio_i2s3_off", "aud_gpio_i2s3_on";
+	pinctrl-0 = <&aud_gpio_i2s3_on>;
+	pinctrl-1 = <&aud_clk_mosi_off>;
+	pinctrl-2 = <&aud_clk_mosi_on>;
+	pinctrl-3 = <&aud_dat_mosi_off>;
+	pinctrl-4 = <&aud_dat_mosi_on>;
+	pinctrl-5 = <&aud_dat_miso_off>;
+	pinctrl-6 = <&aud_dat_miso_on>;
+	pinctrl-7 = <&aud_gpio_i2s3_off>;
+	pinctrl-8 = <&aud_gpio_i2s3_on>;
+	speaker-codecs {
+		sound-dai = <&spk_right>, <&spk_left>;
+	};
+};

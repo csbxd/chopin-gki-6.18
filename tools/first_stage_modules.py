@@ -7,6 +7,7 @@ from pathlib import Path
 import stat
 import subprocess as sp
 from guest_modules import BOARD_MODULES, CONNECTION_MODULES, BT_MODULES
+from audio_board import AUDIO_MODULES
 
 
 def check(value, reason):
@@ -42,7 +43,7 @@ def entry(inode,name,mode,payload):
     return raw+bytes(-len(raw)%4)+payload+bytes(-len(payload)%4)
 
 
-def modules(dist,gpu=False):
+def modules(dist,gpu=False,audio=False):
     config=(dist/'kernel_aarch64_dot_config').read_text().splitlines()
     check(all(k in config for k in ('CONFIG_MODULE_SIG_ALL=y','CONFIG_MODULE_SIG_PROTECT=y',
                                     'CONFIG_MODVERSIONS=y','CONFIG_KVM=y','CONFIG_KSU=y')),
@@ -63,6 +64,9 @@ def modules(dist,gpu=False):
         check('CONFIG_UHID=y' in config,'missing Android HID support')
         load.append('bluetooth.ko')
         load.extend(Path(path).name for path in BT_MODULES)
+    if audio:
+        check('CONFIG_SND_SOC_CS35L41_I2C=m' in config,'need the audio profile')
+        load.extend(Path(path).name for path in AUDIO_MODULES)
     inventory={}
     deps={}
     release=None
@@ -120,7 +124,8 @@ def order_modules(load,known,deps):
 
 def confirm(ram,dist):
     content,_,_=read_cpio(ram)
-    release,expected=modules(dist,'lib/modules/panfrost.ko' in content)
+    release,expected=modules(dist,'lib/modules/panfrost.ko' in content,
+                             'lib/modules/mt6893-mt6359.ko' in content)
     names={n[len('lib/modules/'):]:payload for n,(mode,payload) in content.items()
            if n.startswith('lib/modules/') and stat.S_ISREG(mode)}
     check(names==expected,'packed modules differ from Kleaf dist')
@@ -135,6 +140,7 @@ def confirm(ram,dist):
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--gpu', action='store_true', help='load the verified G77 modules before Android')
+    p.add_argument('--audio',action='store_true',help='also load the speaker card at boot')
     for field in ('dist','ramdisk','output'):
         p.add_argument(field,type=Path)
     args=p.parse_args()
@@ -142,7 +148,7 @@ def main():
     existing,pos,end=read_cpio(ram)
     check(stat.S_ISDIR(existing['lib'][0]) and not any(
           n=='lib/modules' or n.startswith('lib/modules/') for n in existing),'module path occupied')
-    release,files=modules(args.dist,args.gpu)
+    release,files=modules(args.dist,args.gpu,args.audio)
     parts=[ram[:pos],entry(0x70000,'lib/modules',stat.S_IFDIR|0o755,b'')]
     for i,(name,data) in enumerate(files.items(),1):
         parts.append(entry(0x70000+i,'lib/modules/'+name,stat.S_IFREG|0o644,data))

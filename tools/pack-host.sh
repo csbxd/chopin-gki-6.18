@@ -29,6 +29,8 @@ if [[ -e "$dist/chopin-session.ko" ]]; then
     if [[ -e "$dist/chopin-keypad.ko" ]]; then args+=(--rom); fi
     if grep -qx CONFIG_MTK_BTIF=m "$dist/kernel_aarch64_dot_config"; then args+=(--btif); fi
     if [[ ${LOAD_GPU:-0} == 1 ]]; then modules+=(--gpu); fi
+    if [[ -e "$dist/mt6893-mt6359.ko" ]]; then args+=(--audio); fi
+    if [[ ${LOAD_AUDIO:-0} == 1 ]]; then modules+=(--audio); fi
     python3 "$tools/first_stage_modules.py" "$dist" "$ramdisk" "$target/ramdisk.gz" "${modules[@]}" >"$target/modules.json"
     ramdisk=$target/ramdisk.gz
     args+=(--first-stage-modules)

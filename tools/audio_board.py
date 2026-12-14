@@ -102,3 +102,32 @@ def stage_audio(common):
             path.write_bytes(data)
         for path in created:
             path.unlink()
+
+
+def verify_audio(tree,live,get,require):
+    for path,region in (('/audio@11210000','0 11210000 0 2000'),
+                        ('/topckgen@10000000','0 10000000 0 1000'),
+                        ('/apmixed@1000c000','0 1000c000 0 e00')):
+        require(get(tree,path,'reg','x')==get(live,path,'reg','x')==region,
+                'wrong audio register block '+path)
+    afe='/audio@11210000/audio-controller'
+    require(get(tree,afe,'interrupts','u')==get(live,'/mt6885-afe-pcm@11210000','interrupts','u')
+            =='0 202 4' and len(get(tree,afe,'clock-names').split())==56 and
+            get(tree,'/sound','mediatek,platform','u')==get(tree,afe,'phandle','u'),
+            'wrong AFE IRQ or clocks')
+    parent='/i2c6@11F01000'
+    gpio=get(tree,'/pinctrl','phandle','u')
+    codecs=[]
+    for address,irq in [('40',31),('42',113)]:
+        amp=parent+'/speaker-bus/amplifier@'+address
+        vendor=parent+'/cs35l41@'+address
+        require(get(tree,amp,'reg','x')==get(live,vendor,'reg','x')==address and
+                get(tree,amp,'interrupts','u')==get(live,vendor,'interrupts','u')==f'{irq} 8 {irq} 0'
+                and get(tree,amp,'interrupt-parent','u')==gpio,'amplifier wiring')
+        for suffix in ['boost-peak-milliamp','boost-ind-nanohenry','boost-cap-microfarad','asp-sdout-hiz']:
+            key='cirrus,'+suffix
+            require(get(tree,amp,key,'u')==get(live,vendor,key,'u'),'passive mismatch '+key)
+        require(get(live,vendor,'reset-gpio','u').split()[1:]==['30','0'],'unexpected reset line')
+        codecs.append(get(tree,amp,'phandle','u'))
+    require(get(tree,'/sound/speaker-codecs','sound-dai','u').split()==codecs and
+            get(tree,parent+'/speaker-bus/amplifier@40','reset-gpios','u')==gpio+' 30 0','I2S order')

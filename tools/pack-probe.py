@@ -85,6 +85,7 @@ def main():
     p.add_argument("--first-stage-modules", action="store_true", help="verify separately packaged drivers")
     p.add_argument("--rom", action="store_true", help="K10A volume keys and opt-in G77")
     p.add_argument("--btif", action="store_true", help="Android MT6893 Bluetooth character device")
+    p.add_argument("--audio", action="store_true", help="K10A I2S3 and dual CS35L41")
     a = p.parse_args()
     require(not a.rpmb_readonly or a.mitee, "read-only profile requires MiTEE")
     require(not a.trial_watchdog or a.mitee, "watchdog experiment requires the trial profile")
@@ -115,6 +116,9 @@ def main():
         require(a.vm_session and a.power_key and b"xiaomi,chopin-wlan-rails-only" in drivers
                 and b"xiaomi,chopin-wlan\x00" in drivers and b"MT6893-CONSYS: probe done" in drivers,
                 "need session build with integrated WLAN and MT6359 supplies")
+    if a.audio:
+        require(a.btif and b"chopin-i2c6-speakers" in drivers and b"infra_ao_audio26m" in drivers,
+                "missing speaker transport or gate")
     if a.btif:
         require(a.rom and b"stpbt\x00" in drivers and b"chopin_btif\x00" in drivers,
                 "need Android BTIF transport")
@@ -387,6 +391,10 @@ def main():
                 bt = Path(td) / "bt.dtbo"
                 run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", bt, board / "bt.dtso")
                 overlays.append(bt)
+            if a.audio:
+                audio = Path(td) / "audio.dtbo"
+                run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", audio, board / "audio.dtso")
+                overlays.append(audio)
             run("fdtoverlay", "-i", dtb, "-o", merged_io, *overlays)
             if a.wlan:
                 for prop_name in ("clocks", "clock-names"):
@@ -441,6 +449,9 @@ def main():
                     get(merged,bt_bus,'reg','x')==get(live,bt_bus,'reg','x') and
                     get(merged,'/bt@18000000','reg','x')==get(live,'/bt@18000000','reg','x'),
                     'BTIF clock, DMA or IRQ mismatch')
+        if a.audio:
+            from audio_board import verify_audio
+            verify_audio(merged,live,get,require)
         bus_prop = "xiaomi,chopin-display-bus"
         names = run("fdtget", "-p", merged, "/").split()
         require(("xiaomi,chopin-vm-session" in names) == a.vm_session, "session DT mismatch")
