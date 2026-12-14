@@ -51,6 +51,8 @@ def stage_wlan(common):
         if os.getenv('CHOPIN_GUESTS')=='layout':
             subprocess.run(['git','apply',patch.with_name('chopin-radio-modules.patch')],
                            cwd=common, check=True)
+            subprocess.run(["git","apply",patch.with_name("chopin-conn-init.patch")],
+                           cwd=common, check=True)
             if bt:=os.getenv('CHOPIN_BT_TAR'):
                 payload=Path(bt).read_bytes()
                 if hashlib.sha256(payload).hexdigest()!=BT_DIGEST:

@@ -1,0 +1,31 @@
+diff --git a/drivers/misc/mediatek/connectivity/wlan_adaptor/wmt_cdev_wifi.c b/drivers/misc/mediatek/connectivity/wlan_adaptor/wmt_cdev_wifi.c
+index a0f3220..927a4d5 100644
+--- a/drivers/misc/mediatek/connectivity/wlan_adaptor/wmt_cdev_wifi.c
++++ b/drivers/misc/mediatek/connectivity/wlan_adaptor/wmt_cdev_wifi.c
+@@ -926,7 +926,7 @@ static void WIFI_exit(void)
+ #endif
+ }
+
+-#ifdef MTK_WCN_BUILT_IN_DRIVER
++#if defined(MTK_WCN_BUILT_IN_DRIVER) && !defined(MODULE)
+
+ int mtk_wcn_wmt_wifi_init(void);
+
+diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_init.c b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_init.c
+index 4eba35b..d433798 100644
+--- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_init.c
++++ b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/os/linux/gl_init.c
+@@ -6025,7 +6025,12 @@ static void exitWlan(void)
+
+ } /* end of exitWlan() */
+
+-#if ((MTK_WCN_HIF_SDIO == 1) && (CFG_BUILT_IN_DRIVER == 1)) || \
++/* A separate module cannot replace the builtin loader's weak
++ * entry point. Register the AXI driver from the module itself. */
++#if defined(MODULE)
++module_init(initWlan);
++module_exit(exitWlan);
++#elif ((MTK_WCN_HIF_SDIO == 1) && (CFG_BUILT_IN_DRIVER == 1)) || \
+ 	((MTK_WCN_HIF_AXI == 1) && (CFG_BUILT_IN_DRIVER == 1))
+
+ int mtk_wcn_wlan_gen4_init(void)
