@@ -2,6 +2,10 @@
 
 面向国行 Redmi Note 10 Pro 5G（M2104K10AC，MT6891Z/CZA，8 GiB）的宿主内核实验。基于 Google [android17-6.18-lts](https://android.googlesource.com/kernel/common/+/3a182c7628ca5d85d08438b5772e0033a5a6b35a/) 6.18.67，KMI generation 6，4 KiB 页。仓库保存固定清单、补丁、驱动、构建及测试程序。原版源码按清单从 Google 获取。
 
+### lab20 真机状态
+
+**第 106 轮已在红米上启动 Android 17 和 6.18.67，Google ARM64 KMI 清单的 10,049 个符号全部匹配。** [接口与构建说明](chopin/gki-layout.md)列出了剩余结构变化。真机加载了 16 个首阶段模块，zRAM 约 3.24 GiB，SELinux Enforcing，Root 正常。B 槽保留原内核。当前仍使用软件渲染，音频和拍照等日用功能待适配。旧版本的能力记录按各自的构建区分，未在本轮逐项重测。
+
 ### lab19 真机状态
 
 **Android 宿主已通过 USB 获得系统级 IPv4 网络。** EthernetTracker 将临时 `eth98` 识别为默认 Ethernet 网络，普通 Android UID 的 HTTPS 下载返回 200。测试应用已卸载，详见[Android 与来宾联网说明](chopin/guest-features.md)和[实测记录](results/99-android-ethernet.json)。
