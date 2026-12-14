@@ -51,3 +51,20 @@ def verify_haptics(tree, live, get, require):
             and get(live, orig, 'vib_f0_pre', 'u') == '1700'
             and get(tree, '/pinctrl/chopin-iic9/pins', 'pinmux', 'x') == '7801 7901',
             'AW8697 wiring mismatch')
+
+
+def verify_scp(tree, live, get, require):
+    cp='/scp@10700000'
+    share='/reserved-memory/reserve-memory-scp_share'
+    require(get(tree,cp,'compatible')=='xiaomi,chopin-scp'
+            and get(tree,cp,'status')=='okay' and get(tree,cp,'core_0')=='enable',
+            'unexpected SCP node')
+    for prop,fmt in [('reg','x'),('reg-names','s'),('interrupts','u'),('interrupt-names','s')]:
+        require(get(tree,cp,prop,fmt)==get(live,cp,prop,fmt), 'changed SCP '+prop)
+    require(get(tree,cp,'reg','x').startswith('0 10500000 0 180000 0 10724000 0 1000 ')
+            and get(tree,cp,'interrupt-names')=='ipc0 ipc1 mbox0 mbox1 mbox2 mbox3 mbox4'
+            and get(live,'/reserved-memory/mblock-20-SCP-reserved','reg','x')=='0 9fa00000 0 500000',
+            'unknown sensor co-processor layout')
+    for prop,expected in [('size','0 500000'), ('alignment','0 1000000'),
+                          ('alloc-ranges','0 50000000 0 40000000')]:
+        require(get(tree,share,prop,'x')==get(live,share,prop,'x')==expected, 'SCP share '+prop)

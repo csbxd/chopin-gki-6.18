@@ -93,6 +93,10 @@ if [[ ${CHOPIN_MIC:-0} == 1 ]]; then
   [[ -n ${CHOPIN_AUDIO_TAR:-} ]] || { echo "Need the matching MT6893 audio profile" >&2; exit 1; }
   printf '\nCONFIG_SND_SOC_MT6359=m\n' >> "$target/chopin_defconfig"
 fi
+if [[ ${CHOPIN_SCP:-0} == 1 && ${CHOPIN_ROM:-0} != 1 ]]; then
+  echo "K10A SCP requires the modular ROM configuration" >&2
+  exit 1
+fi
 startup=()
 if [[ -n ${KLEAF_OUT:-} ]]; then
   [[ $KLEAF_OUT == /* && $KLEAF_OUT != / ]] || { echo "Use an absolute KLEAF_OUT directory" >&2; exit 1; }

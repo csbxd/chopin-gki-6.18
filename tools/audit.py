@@ -22,6 +22,7 @@ parser.add_argument("--audio", action="store_true", help="verify the MT6893 ASoC
 parser.add_argument("--st21", action="store_true", help="require the IIC7 NFC transport")
 parser.add_argument("--haptic", action="store_true", help="require the IIC9 and AW8697 modules")
 parser.add_argument("--mic", action="store_true", help="require the K10A PMIC codec")
+parser.add_argument("--scp", action="store_true", help="require the K10A SCP module")
 opt = parser.parse_args()
 
 def verify_dist(directory):
@@ -52,6 +53,9 @@ if manifest.find("project[@path='common']").get("upstream") != "refs/heads/andro
     raise SystemExit("wrong ACK branch")
 
 required = set()
+if opt.scp:
+    if not opt.rom or not (opt.candidate/'chopin-scp.ko').is_file():
+        raise SystemExit('SCP needs the signed ROM module')
 if opt.mic:
     required.add("CONFIG_SND_SOC_MT6359=m")
     if not opt.audio or not (opt.candidate/'snd-soc-mt6359.ko').is_file():
