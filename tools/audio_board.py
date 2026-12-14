@@ -83,6 +83,9 @@ def stage_audio(common):
     patch=ROOT/'patches/chopin-audio.patch'
     try:
         for name,text in collect(archive).items():
+            if name == SOUND+'mt6893-mt6359.c' and os.getenv('CHOPIN_MIC') == '1':
+                from mic_board import REFERENCE, with_capture
+                text=with_capture(text, (common/REFERENCE).read_text())
             path=common/name
             with path.open('x') as out:
                 created.append(path)

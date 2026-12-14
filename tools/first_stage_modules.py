@@ -69,6 +69,9 @@ def modules(dist,gpu=False,audio=False):
         load.extend(Path(path).name for path in BT_MODULES)
     if audio:
         check('CONFIG_SND_SOC_CS35L41_I2C=m' in config,'need the audio profile')
+        if (dist/'snd-soc-mt6359.ko').is_file():
+            check('CONFIG_SND_SOC_MT6359=m' in config, 'need the PMIC codec')
+            load.append('snd-soc-mt6359.ko')
         load.extend(Path(path).name for path in AUDIO_MODULES)
     if (dist/'chopin-st21nfc.ko').is_file():
         check(audio and 'CONFIG_I2C_MT65XX=m' in config,'need the audio and IIC7 profile')

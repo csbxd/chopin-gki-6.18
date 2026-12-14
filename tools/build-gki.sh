@@ -89,6 +89,10 @@ if [[ ${CHOPIN_HAPTIC:-0} == 1 && ${CHOPIN_ST21:-0} != 1 ]]; then
   echo "IIC9 requires the shared IIC clock provider" >&2
   exit 1
 fi
+if [[ ${CHOPIN_MIC:-0} == 1 ]]; then
+  [[ -n ${CHOPIN_AUDIO_TAR:-} ]] || { echo "Need the matching MT6893 audio profile" >&2; exit 1; }
+  printf '\nCONFIG_SND_SOC_MT6359=m\n' >> "$target/chopin_defconfig"
+fi
 startup=()
 if [[ -n ${KLEAF_OUT:-} ]]; then
   [[ $KLEAF_OUT == /* && $KLEAF_OUT != / ]] || { echo "Use an absolute KLEAF_OUT directory" >&2; exit 1; }

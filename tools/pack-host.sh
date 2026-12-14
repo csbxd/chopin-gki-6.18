@@ -30,6 +30,7 @@ if [[ -e "$dist/chopin-session.ko" ]]; then
     if grep -qx CONFIG_MTK_BTIF=m "$dist/kernel_aarch64_dot_config"; then args+=(--btif); fi
     if [[ ${LOAD_GPU:-0} == 1 ]]; then modules+=(--gpu); fi
     if [[ -e "$dist/mt6893-mt6359.ko" ]]; then args+=(--audio); fi
+    if [[ -e "$dist/snd-soc-mt6359.ko" ]]; then args+=(--mic); fi
     if [[ ${LOAD_AUDIO:-0} == 1 ]]; then modules+=(--audio); fi
     if [[ -e "$dist/chopin-st21nfc.ko" ]]; then args+=(--st21); fi
     if [[ -e "$dist/chopin-aw8697.ko" ]]; then

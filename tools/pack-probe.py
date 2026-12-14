@@ -88,6 +88,7 @@ def main():
     p.add_argument("--audio", action="store_true", help="K10A I2S3 and dual CS35L41")
     p.add_argument("--st21", action="store_true", help="K10A ST NFC on IIC7")
     p.add_argument("--haptic", action="store_true", help="AW8697 RAM haptics on the IIC9 AP channel")
+    p.add_argument("--mic", action="store_true", help="add the MT6359 DCC mic and UL1")
     a = p.parse_args()
     require(not a.rpmb_readonly or a.mitee, "read-only profile requires MiTEE")
     require(not a.trial_watchdog or a.mitee, "watchdog experiment requires the trial profile")
@@ -119,6 +120,9 @@ def main():
                 and b"xiaomi,chopin-wlan\x00" in drivers and b"MT6893-CONSYS: probe done" in drivers,
                 "need session build with integrated WLAN and MT6359 supplies")
     require(a.st21 == (b"xiaomi,chopin-st21nfc" in drivers), "ST21 DT/module mismatch")
+    if a.mic:
+        require(a.audio and b"mt6359-snd-codec-aif1" in drivers and
+                b"mtkaif_chosen_phase[0/1/2]" in drivers, "missing codec or calibration")
     require(a.haptic == (b"xiaomi,chopin-aw8697" in drivers), "AW8697 DT/module mismatch")
     if a.haptic:
         require(a.st21 and b"chopin-iic9-haptics" in drivers and b"chopin_i2c9_wrap" in drivers,
@@ -405,6 +409,10 @@ def main():
                 audio = Path(td) / "audio.dtbo"
                 run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", audio, board / "audio.dtso")
                 overlays.append(audio)
+            if a.mic:
+                mic = Path(td) / "mic.dtbo"
+                run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", mic, board / "mic.dtso")
+                overlays.append(mic)
             if a.st21:
                 st21 = Path(td) / "st21.dtbo"
                 run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", st21, board / "st21.dtso")
@@ -470,6 +478,9 @@ def main():
         if a.audio:
             from audio_board import verify_audio
             verify_audio(merged,live,get,require)
+        if a.mic:
+            from mic_board import verify_mic
+            verify_mic(merged,live,get,require)
         if a.st21:
             from periph_board import verify_st21
             verify_st21(merged,live,get,require)

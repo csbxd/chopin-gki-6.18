@@ -66,6 +66,9 @@ def inventory(original,layout=False,connectivity=False,rom=False):
                 drivers+=BT_MODULES
             if os.getenv('CHOPIN_AUDIO_TAR'):
                 drivers+=AUDIO_MODULES
+            if os.getenv('CHOPIN_MIC')=='1':
+                from mic_board import CODEC
+                drivers+=(CODEC,)
             if os.getenv('CHOPIN_ST21')=='1':
                 drivers+=ST21_MODULES
             if os.getenv('CHOPIN_HAPTIC')=='1':

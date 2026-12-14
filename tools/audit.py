@@ -21,6 +21,7 @@ parser.add_argument("--direct", action="store_true", help="verify retained simpl
 parser.add_argument("--audio", action="store_true", help="verify the MT6893 ASoC profile")
 parser.add_argument("--st21", action="store_true", help="require the IIC7 NFC transport")
 parser.add_argument("--haptic", action="store_true", help="require the IIC9 and AW8697 modules")
+parser.add_argument("--mic", action="store_true", help="require the K10A PMIC codec")
 opt = parser.parse_args()
 
 def verify_dist(directory):
@@ -51,6 +52,10 @@ if manifest.find("project[@path='common']").get("upstream") != "refs/heads/andro
     raise SystemExit("wrong ACK branch")
 
 required = set()
+if opt.mic:
+    required.add("CONFIG_SND_SOC_MT6359=m")
+    if not opt.audio or not (opt.candidate/'snd-soc-mt6359.ko').is_file():
+        raise SystemExit('MT6359 codec or AFE missing')
 if opt.haptic:
     from guest_modules import MOTOR_MODULES
     if not opt.st21 or not all((opt.candidate/Path(k).name).is_file() for k in MOTOR_MODULES):
