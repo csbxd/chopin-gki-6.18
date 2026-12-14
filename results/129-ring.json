@@ -1,0 +1,47 @@
+{
+  "before": {
+    "errors": 11,
+    "commands": 43,
+    "ack": 41,
+    "crc_ok": 41,
+    "irq_faults": 0,
+    "records": 23626,
+    "header_wp": 1039544,
+    "dropped": 0,
+    "invalid": 0,
+    "bad_fifo": 0,
+    "bad_time": 0,
+    "backwards": 0,
+    "rates": {
+      "1": 51200,
+      "2": 0,
+      "4": 0,
+      "5": 0,
+      "82": 0
+    }
+  },
+  "after": {
+    "errors": 11,
+    "commands": 43,
+    "ack": 41,
+    "crc_ok": 41,
+    "irq_faults": 0,
+    "records": 23924,
+    "header_wp": 4136,
+    "dropped": 0,
+    "invalid": 0,
+    "bad_fifo": 0,
+    "bad_time": 0,
+    "backwards": 0,
+    "rates": {
+      "1": 51200,
+      "2": 0,
+      "4": 0,
+      "5": 0,
+      "82": 0
+    }
+  },
+  "record_bytes": 44,
+  "capacity_bytes": 1048520,
+  "command_reliability_passed": false
+}

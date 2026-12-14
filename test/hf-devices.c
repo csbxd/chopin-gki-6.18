@@ -11,7 +11,8 @@ int main(void)
 {
     int fd=open("/dev/hf_manager",O_RDONLY|O_CLOEXEC);
     if (fd<0) return 2;
-    int types[]={1,2,4,5,8,27,82};
+    int types[]={1,2,3,4,5,8,9,10,11,14,15,16,17,18,19,20,22,25,27,35,
+                 77,78,80,81,82,84,90,91,118};
     for (unsigned i=0;i<sizeof(types)/sizeof(types[0]);i++) {
         struct packet query={.type=types[i]};
         if (ioctl(fd,_IOWR('a',1,struct packet),&query) || !query.data[0]) continue;
