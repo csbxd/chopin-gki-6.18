@@ -71,6 +71,11 @@ if [[ -n ${CHOPIN_BT_TAR:-} ]]; then
     { echo "BTIF requires the ROM profile and absolute archive path" >&2; exit 1; }
   printf '\nCONFIG_MTK_BTIF=m\nCONFIG_UHID=y\n' >> "$target/chopin_defconfig"
 fi
+if [[ ${CHOPIN_DIRECT:-0} == 1 ]]; then
+  [[ ${CHOPIN_ROM:-0} == 1 ]] || exit 2
+  sed -i '/^CONFIG_DRM_SIMPLEDRM=y$/d; /^CONFIG_DRM_FBDEV_EMULATION=y$/d; /^CONFIG_DRM_CLIENT_DEFAULT_FBDEV=y$/d' "$target/chopin_defconfig"
+  printf '\n# CONFIG_DRM_SIMPLEDRM is not set\nCONFIG_FB=y\nCONFIG_FB_SIMPLE=y\n' >> "$target/chopin_defconfig"
+fi
 startup=()
 if [[ -n ${KLEAF_OUT:-} ]]; then
   [[ $KLEAF_OUT == /* && $KLEAF_OUT != / ]] || { echo "Use an absolute KLEAF_OUT directory" >&2; exit 1; }

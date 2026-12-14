@@ -17,6 +17,7 @@ profile.add_argument("--layout", action="store_true", help="require the GKI layo
 parser.add_argument("--wlan", action="store_true", help="also require the MT6893 driver profile")
 parser.add_argument("--rom", action="store_true", help="verify the ROM modules")
 parser.add_argument("--btif", action="store_true", help="verify Android BTIF transport")
+parser.add_argument("--direct", action="store_true", help="verify retained simplefb display")
 opt = parser.parse_args()
 
 def verify_dist(directory):
@@ -66,6 +67,10 @@ if opt.layout:
     if opt.wlan:
         required.difference_update(("CONFIG_RFKILL=y","CONFIG_CFG80211=y"))
         required.update(("CONFIG_RFKILL=m","CONFIG_CFG80211=m"))
+if opt.direct:
+    required.difference_update(('CONFIG_DRM_SIMPLEDRM=y','CONFIG_DRM_FBDEV_EMULATION=y',
+                                'CONFIG_DRM_CLIENT_DEFAULT_FBDEV=y'))
+    required.update(('# CONFIG_DRM_SIMPLEDRM is not set','CONFIG_FB=y','CONFIG_FB_SIMPLE=y'))
 required.update({"CONFIG_KSU=y","CONFIG_KSU_TRACEPOINT_HOOK=y",
                  "# CONFIG_KSU_DEBUG is not set","CONFIG_ARM64_4K_PAGES=y",
                  "CONFIG_ANDROID_BINDER_IPC=y","CONFIG_ANDROID_BINDERFS=y",

@@ -133,11 +133,15 @@ if dma_heap:
     munmap(mapping, mapped);
     if (result) return result;
 ''' + fb[b:]
+    fb=fb.replace('m->finfo.line_length != 4320 || m->finfo.smem_len < bytes',
+                  '(m->finfo.line_length != 4320 && m->finfo.line_length != 4352) ||\n'
+                  '        m->finfo.smem_len < m->finfo.line_length * 2400u')
+    fb=fb.replace('dst += 1080)', 'dst += m->finfo.line_length / 4)')
 if cached:
     # simpledrm exposes a delayed shadow framebuffer. Commit the completed
     # frame instead of waiting for the HZ / 20 writeback timer.
     fb = fb.replace('    static bool posted = false;', '''    static bool warned = false;
-    if (fsync(m->framebuffer->fd) && !warned) {
+    if (m->finfo.line_length == 4320 && fsync(m->framebuffer->fd) && !warned) {
         ALOGW("chopin fb sync failed: %d", errno);
         warned = true;
     }
