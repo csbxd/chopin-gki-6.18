@@ -45,7 +45,7 @@ index c60af3c..0a64903 100644
  	memset(ioc_buf, 0x00, sizeof(ioc_buf));
  	ioc_buf[0] = 0x04; // evt packet type
 diff --git a/drivers/misc/mediatek/connectivity/bt/mt66xx/btmtk_main.c b/drivers/misc/mediatek/connectivity/bt/mt66xx/btmtk_main.c
-index 4d1d7fb..a8fa1a0 100644
+index 4d1d7fb..8cdb5d0 100644
 --- a/drivers/misc/mediatek/connectivity/bt/mt66xx/btmtk_main.c
 +++ b/drivers/misc/mediatek/connectivity/bt/mt66xx/btmtk_main.c
 @@ -1640,7 +1640,7 @@ exit:
@@ -84,6 +84,15 @@ index 4d1d7fb..a8fa1a0 100644
  {
  	struct btmtk_dev *bdev = NULL;
  	size_t len = sizeof(*bdev);
+@@ -1928,7 +1928,7 @@ struct btmtk_dev *btmtk_allocate_dev_memory(struct device *dev)
+ 	return bdev;
+ }
+
+-void btmtk_free_dev_memory(struct device *dev, struct btmtk_dev *bdev)
++static void btmtk_free_dev_memory(struct device *dev, struct btmtk_dev *bdev)
+ {
+ 	BTMTK_INFO("%s", __func__);
+
 @@ -2005,7 +2005,7 @@ int btmtk_send_wmt_reset(struct btmtk_dev *bdev)
  	return ret;
  }
