@@ -5,4 +5,5 @@
                   android:theme="@android:style/Theme.Material.NoActionBar" />
     </application>
     <instrumentation android:name=".Probe" android:targetPackage="org.chopinlab.motionprobe" />
+    <instrumentation android:name=".Fusion" android:targetPackage="org.chopinlab.motionprobe" />
 </manifest>
