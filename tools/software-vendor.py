@@ -51,12 +51,17 @@ if mapper4:
     graphics=dest.parent/"graphics4"
     mapper=graphics/"android.hardware.graphics.mapper@4.0-impl-mediatek.so"
     allocsvc=graphics/"android.hardware.graphics.allocator@4.0-service-mediatek"
-    if (not (vendor/"lib64/hw"/mapper.name).is_file() or
+    link = root/"lib64/hw"/mapper.name
+    if (not link.is_symlink() or str(link.readlink()) != "/vendor/lib64/hw/mt6893/"+mapper.name or
+            (link.parent/"mt6893").is_symlink() or
+            not (link.parent/"mt6893"/mapper.name).is_file() or
             b'HIDL_FETCH_IMapper' not in mapper.read_bytes() or
             b'/dev/dma_heap/system' not in allocsvc.read_bytes()):
         raise SystemExit("Expected a paired Mapper and Allocator 4.0")
 for lib in ([mapper] if mapper4 else [mapper,alloclib])+[dest.parent/"linear"/"gralloc.default.so"]:
     target=root/"lib64/hw"/lib.name
+    if mapper4 and lib == mapper:
+        target=target.parent/"mt6893"/lib.name
     if target.is_symlink(): raise ValueError("refusing to overwrite symlink")
     shutil.copyfile(lib,target)
     target.chmod(0o644)
