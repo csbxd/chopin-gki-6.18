@@ -43,11 +43,31 @@ static const struct hf_identity hf_board[] = {
 	{ 5, {}, 1, "BU27030", "mtk" },
 	{ 27, {}, 1, "devori", "mtk" },
 	{ 82, {}, 1, "BU27030_BACK", "xiaomi" },
+	{ 3, {}, 1000, "orientation", "mtk" },
+	{ 9, {}, 1000, "gravity", "mtk" },
+	{ 10, {}, 1000, "linearacc", "mtk" },
+	{ 11, {}, 1000000, "rotvec", "mtk" },
+	{ 15, {}, 1000000, "grotvec", "mtk" },
+	{ 17, {}, 1, "significant", "mtk" },
+	{ 18, {}, 1, "stepdetector", "mtk" },
+	{ 19, {}, 1, "stepcounter", "mtk" },
+	{ 20, {}, 1000000, "gmrotvec", "mtk" },
+	{ 22, {}, 1, "tiltdetector", "mtk" },
+	{ 25, {}, 1, "pickup", "mtk" },
+	{ 77, {}, 1, "als_factory_str", "xiaomi" },
+	{ 78, {}, 1, "elevator_detect", "xiaomi" },
+	{ 80, {}, 1, "aod", "xiaomi" },
+	{ 81, {}, 1, "nonui", "xiaomi" },
+	{ 84, {}, 1, "light_smd", "xiaomi" },
+	{ 90, {}, 1, "cct", "xiaomi" },
+	{ 91, {}, 1, "cct_factory_str", "xiaomi" },
 };
 
 #define HF_COUNT ARRAY_SIZE(hf_board)
 #define HF_DEPTH 128U
 #define HF_ON_CHANGE 0xffffff01U
+#define HF_ONE_SHOT 0xffffff02U
+static_assert(HF_COUNT <= 32);
 
 struct hf_reader {
 	struct scp_k10a *s;
@@ -69,6 +89,7 @@ struct k10a_hf {
 	bool started, stopped;
 	u32 present, found, bad_event, dropped, irq_faults, commands, command_errors;
 	u32 notify_mask, notify_length, header_wp, packet_wp, ring_reads, anchors, counter_syncs;
+	u32 timeouts, rejected, late, wake_errors, retries, recovered;
 	bool header_live;
 	u32 rate[HF_COUNT], latency[HF_COUNT];
 	u64 received[HF_COUNT];
@@ -84,6 +105,43 @@ static int hf_index(unsigned int type)
 		if (hf_board[i].type == type)
 			return i;
 	return -1;
+}
+
+static bool hf_physical(u8 type)
+{
+	return type == 1 || type == 2 || type == 4 || type == 5 || type == 82;
+}
+
+static void hf_firmware_streams(struct k10a_hf *hf)
+{
+	bool imu = hf->present & BIT(hf_index(1));
+	bool mag = hf->present & BIT(hf_index(2));
+	bool gyro = hf->present & BIT(hf_index(4));
+	bool als = hf->present & BIT(hf_index(5));
+	int i;
+
+	/* Types without their own physical ID are routed to the original
+	 * firmware. Only deliver its actual records, including for gestures.
+	 */
+	for (i = 0; i < HF_COUNT; ++i) {
+		bool ok;
+
+		switch (hf_board[i].type) {
+		case 3: case 11: ok = imu && mag && gyro; break;
+		case 9: case 10: case 15: ok = imu && gyro; break;
+		case 20: ok = imu && mag; break;
+		case 17: case 18: case 19: case 22: case 25: case 27: case 78:
+			ok = imu;
+			break;
+		case 77: case 80: case 81: case 84: case 90: case 91:
+			ok = als;
+			break;
+		default:
+			continue;
+		}
+		if (ok)
+			hf->present |= BIT(i);
+	}
 }
 
 /* Convert a firmware timestamp to Android BOOTTIME. Reject a counter that
@@ -163,10 +221,14 @@ static void hf_dispatch(struct scp_k10a *s, void __iomem *rec)
 			goto invalid;
 		for (i = 0; i < 6; i++)
 			event.word[i] = readl(rec + 12 + 4 * i);
-		if (event.type == 1 || event.type == 2 || event.type == 4)
+		switch (event.type) {
+		case 1: case 2: case 4: case 3: case 9: case 10: case 11: case 15: case 20:
 			event.accuracy = readl(rec + 40);
-		if (event.type == 5 || event.type == 27)
+			break;
+		case 5: case 17: case 18: case 19: case 22: case 25: case 27:
 			memset(event.word + 1, 0, 5 * sizeof(s32));
+			break;
+		}
 	}
 	if (!event.action)
 		hf->received[pos]++;
@@ -281,7 +343,7 @@ static int hf_start(struct scp_k10a *s)
 		ret = hub_configure(s);
 	if (!ret) {
 		for (i = 0; i < HF_COUNT; i++) {
-			if (hf_board[i].type == 27)
+			if (!hf_physical(hf_board[i].type))
 				continue;
 			ret = hub_query(s, hf_board[i].type - 1, 5);
 			if (ret)
@@ -301,10 +363,7 @@ static int hf_start(struct scp_k10a *s)
 	if (!ret && !(hf->present & BIT(0)))
 		ret = -ENODEV;
 	if (!ret) {
-		/* NanoHub produces devori events via an on-change request, not
-		 * GET_SENSOR_INFO. Only actual type 26 records supply its values.
-		 */
-		hf->present |= BIT(hf_index(27));
+		hf_firmware_streams(hf);
 		hf->started = true;
 		enable_irq(hf->irq[0]);
 		enable_irq(hf->irq[1]);
@@ -317,15 +376,18 @@ static int hf_start(struct scp_k10a *s)
 static int hf_command_send(struct scp_k10a *s, int index, u8 mode, u32 rate, u32 latency)
 {
 	u8 msg[K10A_PACKET_BYTES];
-	ktime_t end;
-	int ret;
+	ktime_t end, begin;
+	u32 prior;
+	int ret, attempt;
 
 	if (s->hf->stopped || !s->hf->started || s->hf->irq_faults)
 		return -ENODEV;
 	s->hf->commands++;
 	ret = hub_awake(s, true);
-	if (ret)
+	if (ret) {
+		s->hf->wake_errors++;
 		goto unlock;
+	}
 	hub_rx(s);
 	k10a_nano_config(msg, ++s->seq, hf_board[index].type, mode != 0, rate);
 	if (mode == 1 && latency) {
@@ -336,22 +398,55 @@ static int hf_command_send(struct scp_k10a *s, int index, u8 mode, u32 rate, u32
 		msg[27] = 2; /* FIFO flush */
 		k10a_le32(msg + 30, k10a_crc(msg, 30));
 	}
-	ret = hub_tx(s, 1, msg, sizeof(msg));
-	if (ret)
-		goto unlock;
-	end = ktime_add_ms(ktime_get(), 80);
-	ret = -ETIMEDOUT;
-	do {
-		hub_rx(s);
-		if (s->reply_seq == s->seq) {
-			ret = s->reply_bytes && s->reply_status ? 0 : -EREMOTEIO;
-			break;
+	/* Keep the same sequence for the entire transaction. Concurrent
+	 * flushes must never be replayed as another flush operation.
+	 */
+	prior = s->messages;
+	begin = ktime_get();
+	for (attempt = 0; attempt < (mode == 2 ? 1 : 3); attempt++) {
+		if (attempt) {
+			hub_service(s, 4);
+			if (s->messages != prior && s->reply_seq == s->seq &&
+			    s->reply_reason == 0x1091 && s->reply_bytes && s->reply_status) {
+				s->hf->late++;
+				ret = 0;
+				break;
+			}
+			s->hf->retries++;
 		}
-		usleep_range(300, 550);
-	} while (ktime_before(ktime_get(), end));
+		ret = hub_tx(s, 1, msg, sizeof(msg));
+		if (ret)
+			continue;
+		end = ktime_add_ms(ktime_get(), 160);
+		ret = -ETIMEDOUT;
+		do {
+			hub_rx(s);
+			if (s->messages != prior && s->reply_seq == s->seq) {
+				if (s->reply_reason == 0x1091 && s->reply_bytes && s->reply_status) {
+					if (ktime_ms_delta(ktime_get(), begin) > 80)
+						s->hf->late++;
+					ret = 0;
+				} else {
+					s->hf->rejected++;
+					ret = -EREMOTEIO;
+				}
+				break;
+			}
+			usleep_range(120, 230);
+		} while (ktime_before(ktime_get(), end));
+		if (!ret)
+			break;
+		if (ret == -ETIMEDOUT)
+			s->hf->timeouts++;
+		prior = s->messages;
+	}
+	if (!ret && attempt)
+		s->hf->recovered++;
 unlock:
 	if (s->awake) {
 		s->unlock_result = hub_awake(s, false);
+		if (s->unlock_result)
+			s->hf->wake_errors++;
 		ret = ret ?: s->unlock_result;
 	}
 	if (ret)
@@ -488,9 +583,12 @@ static ssize_t hf_write(struct file *file, const char __user *buf, size_t n, lof
 		return ret;
 	case 1: /* enable or batch */
 		period = get_unaligned_le64(cmd.data);
-		if (cmd.type == 27)
+		if (cmd.type == 17)
+			rate = HF_ONE_SHOT;
+		else if (cmd.type == 18 || cmd.type == 19 || cmd.type == 22 ||
+			 cmd.type == 25 || cmd.type == 27)
 			rate = HF_ON_CHANGE;
-		else if (cmd.type == 5 || cmd.type == 82)
+		else if (cmd.type == 5 || cmd.type >= 77)
 			rate = 10 * 1024;
 		else {
 			s64 requested = get_unaligned_le64(cmd.data + 8);
@@ -605,6 +703,8 @@ static ssize_t streaming_show(struct device *dev, struct device_attribute *attr,
 	n += sysfs_emit_at(buf, n, "events=%x bytes=%u header_wp=%u packet_wp=%u records=%u anchors=%u counter_syncs=%u\n",
 			   hf->notify_mask, hf->notify_length, hf->header_wp, hf->packet_wp,
 			   hf->ring_reads, hf->anchors, hf->counter_syncs);
+	n += sysfs_emit_at(buf, n, "timeouts=%u late=%u rejected=%u retries=%u recovered=%u wake_errors=%u\n",
+			   hf->timeouts, hf->late, hf->rejected, hf->retries, hf->recovered, hf->wake_errors);
 	for (i = 0; i < HF_COUNT; ++i)
 		n += sysfs_emit_at(buf, n, "type=%u supported=%u rate=%u received=%llu latency_ns=%u\n",
 				   hf_board[i].type, !!(hf->present & BIT(i)), hf->rate[i],
