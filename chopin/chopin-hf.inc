@@ -66,6 +66,8 @@ struct k10a_hf {
 	unsigned int users;
 	bool started, stopped;
 	u32 present, found, bad_event, dropped, irq_faults, commands, command_errors;
+	u32 notify_mask, notify_length, header_wp, packet_wp, ring_reads, anchors, counter_syncs;
+	bool header_live;
 	u32 rate[HF_COUNT];
 	u64 received[HF_COUNT];
 	s64 offset;
@@ -85,16 +87,34 @@ static int hf_index(unsigned int type)
 /* Convert a firmware timestamp to Android BOOTTIME. Reject a counter that
  * isn't close to our 13 MHz architectural timer at notification time.
  */
-static void hf_clock(struct k10a_hf *hf, const u8 *data)
+static void hf_clock(struct k10a_hf *hf, const u8 *data, u32 len, u64 newest)
 {
-	u64 ts = get_unaligned_le64(data + 8);
-	u64 counter = get_unaligned_le64(data + 16);
-	u64 ticks = arch_timer_read_counter() - counter;
 	s64 now = ktime_get_boottime_ns(), delta;
+	bool calibrated = false;
 
-	if (ticks > 13000000 || !ts || ts > S64_MAX / 2)
+	if (!newest || newest >= S64_MAX / 2)
 		return;
-	delta = now - ts - div_u64(1000 * ticks, 13);
+	/* Short notices still carry real records. Anchor the SCP epoch to
+	 * BOOTTIME on receipt of the newest one, preserving all firmware
+	 * sample intervals. Only refine it with a coherent clock pair.
+	 */
+	delta = now - (s64)newest;
+	if (len >= 24) {
+		u64 ts = get_unaligned_le64(data + 8);
+		u64 ticks = arch_timer_read_counter() - get_unaligned_le64(data + 16);
+
+		if (ticks <= 13000000 && ts >= newest && ts - newest < NSEC_PER_SEC) {
+			delta = now - (s64)ts - div_u64(1000 * ticks, 13);
+			hf->counter_syncs++;
+			calibrated = true;
+		}
+	}
+	if (!calibrated) {
+		if (hf->have_offset && delta >= hf->offset &&
+		    delta - hf->offset < 200 * NSEC_PER_MSEC)
+			return;
+		hf->anchors++;
+	}
 	if (hf->have_offset && abs(delta - hf->offset) < 100 * NSEC_PER_MSEC)
 		hf->offset += div_s64(delta - hf->offset, 8);
 	else
@@ -170,18 +190,35 @@ invalid:
 	hf->bad_event++;
 }
 
-static void hf_drain(struct scp_k10a *s, u32 wp)
+static void hf_drain(struct scp_k10a *s, const u8 *notice, u32 len)
 {
 	u32 rp = readl(s->fifo);
+	u32 wp = readl(s->fifo + 4);
 	u32 size = readl(s->fifo + 8);
+	struct k10a_hf *hf = s->hf;
+	void __iomem *last;
 	unsigned int n = 0;
 
+	hf->header_wp = wp;
+	hf->packet_wp = len >= 8 ? get_unaligned_le32(notice + 4) : 0;
+	if (wp)
+		hf->header_live = true;
+	/* Prefer the producer's pointer once observed. A queued notification
+	 * may have been superseded while the AP was processing a command.
+	 */
+	if (!hf->header_live && (notice[2] == 1 || notice[2] == 4) && len >= 8)
+		wp = hf->packet_wp;
 	if (!k10a_fifo_valid(rp, wp, size)) {
 		s->bad_fifo++;
 		return;
 	}
+	if (rp == wp)
+		return;
 	rmb();
+	last = s->fifo + K10A_HEADER_BYTES + (wp ?: size) - K10A_RECORD_BYTES;
+	hf_clock(hf, notice, len, readl(last + 4) | ((u64)readl(last + 8) << 32));
 	while (rp != wp && n++ < 512) {
+		hf->ring_reads++;
 		hf_dispatch(s, s->fifo + K10A_HEADER_BYTES + rp);
 		rp = k10a_next(rp);
 	}
@@ -202,9 +239,11 @@ static void hf_receive(struct scp_k10a *s, const u8 *p, u32 len)
 		hf->found |= BIT(pos);
 		if (!strncmp((const char *)p + 8, hf_board[pos].name, 16))
 			hf->present |= BIT(pos);
-	} else if (p[1] == 6 && (p[2] == 4 || p[2] == 1) && s->configured && len >= 24) {
-		hf_clock(hf, p);
-		hf_drain(s, get_unaligned_le32(p + 4));
+	} else if (p[1] == 6 && s->configured) {
+		if (p[2] < 32)
+			hf->notify_mask |= BIT(p[2]);
+		hf->notify_length = len;
+		hf_drain(s, p, len);
 	}
 }
 
@@ -528,6 +567,9 @@ static ssize_t streaming_show(struct device *dev, struct device_attribute *attr,
 		       hf->irq_faults, hf->dropped, hf->bad_event, hf->have_offset);
 	n += sysfs_emit_at(buf, n, "seq=%u reply=%u reason=%x length=%u status=%u\n", s->seq,
 			   s->reply_seq, s->reply_reason, s->reply_bytes, s->reply_status);
+	n += sysfs_emit_at(buf, n, "events=%x bytes=%u header_wp=%u packet_wp=%u records=%u anchors=%u counter_syncs=%u\n",
+			   hf->notify_mask, hf->notify_length, hf->header_wp, hf->packet_wp,
+			   hf->ring_reads, hf->anchors, hf->counter_syncs);
 	for (i = 0; i < HF_COUNT; ++i)
 		n += sysfs_emit_at(buf, n, "type=%u supported=%u rate=%u received=%llu\n",
 				   hf_board[i].type, !!(hf->present & BIT(i)), hf->rate[i], hf->received[i]);
