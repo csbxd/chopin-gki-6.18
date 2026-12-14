@@ -17,10 +17,13 @@ done
 [[ $(phone uname -r) == 6.18.67-android17-6-* && $(phone getenforce) == Enforcing ]]
 phone 'cat /proc/uptime;uname -r;getenforce;id -u;getprop init.svc.watchdogd;cat /sys/firmware/chopin_session' >"$dest/online"
 mode=--activate
-sha=$(sha256sum "$image" | cut -c1-12)
-if phone 'cd /data/adb/modules/chopin_session && test -x handset && test -x service.sh &&
-          test ! -e disable && test ! -e remove && cat module.prop' 2>/dev/null |
-   grep -Fq "本机镜像 $sha。"; then
+sha=$(sha256sum "$image" | cut -d' ' -f1)
+installed=$(phone 'cd /data/adb/modules/chopin_session && test -x handset &&
+          test -x service.sh && test ! -e disable && test ! -e remove &&
+          if [ -f boot.sha256 ]; then cat boot.sha256; else cat module.prop; fi' 2>/dev/null || :)
+# The original version 4 module predates the machine-readable pairing file.
+if [[ "$installed" == "$sha" ]] ||
+   { grep -qx 'versionCode=4' <<<"$installed" && grep -Fq "本机镜像 ${sha:0:12}。" <<<"$installed"; }; then
   # Never race the matching in-device service for BootControl or activation.
   # A subsequent independent check covers both full boot hashes and the HAL.
   mode=--observed
