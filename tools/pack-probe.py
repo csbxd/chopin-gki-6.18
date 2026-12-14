@@ -90,6 +90,7 @@ def main():
     p.add_argument("--haptic", action="store_true", help="AW8697 RAM haptics on the IIC9 AP channel")
     p.add_argument("--mic", action="store_true", help="add the MT6359 DCC mic and UL1")
     p.add_argument("--scp", action="store_true", help="inspect the K10A SCP handoff")
+    p.add_argument("--pmu", action="store_true", help="MT6360 status over IIC5")
     a = p.parse_args()
     require(not a.rpmb_readonly or a.mitee, "read-only profile requires MiTEE")
     require(not a.trial_watchdog or a.mitee, "watchdog experiment requires the trial profile")
@@ -122,6 +123,9 @@ def main():
                 "need session build with integrated WLAN and MT6359 supplies")
     require(a.st21 == (b"xiaomi,chopin-st21nfc" in drivers), "ST21 DT/module mismatch")
     require(a.scp == (b"xiaomi,chopin-scp\0" in drivers), "SCP DT/module mismatch")
+    require(a.pmu == (b"xiaomi,chopin-mt6360-observe" in drivers), "PMU DT/module mismatch")
+    if a.pmu:
+        require(a.st21 and b"chopin_i2c5_wrap" in drivers, "missing IIC5 clock")
     if a.mic:
         require(a.audio and b"mt6359-snd-codec-aif1" in drivers and
                 b"mtkaif_chosen_phase[0/1/2]" in drivers, "missing codec or calibration")
@@ -407,6 +411,10 @@ def main():
                 cp = Path(td) / "scp.dtbo"
                 run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", cp, board / "scp.dtso")
                 overlays.append(cp)
+            if a.pmu:
+                pmu = Path(td) / "pmu.dtbo"
+                run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", pmu, board / "pmu.dtso")
+                overlays.append(pmu)
             if a.btif:
                 bt = Path(td) / "bt.dtbo"
                 run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", bt, board / "bt.dtso")
@@ -496,6 +504,9 @@ def main():
         if a.scp:
             from periph_board import verify_scp
             verify_scp(merged,live,get,require)
+        if a.pmu:
+            from periph_board import verify_pmu
+            verify_pmu(merged,live,get,require)
         bus_prop = "xiaomi,chopin-display-bus"
         names = run("fdtget", "-p", merged, "/").split()
         require(("xiaomi,chopin-vm-session" in names) == a.vm_session, "session DT mismatch")

@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+/plugin/;
+
+&pio {
+	chopin_iic5: chopin-iic5 {
+		pins {
+			pinmux = <0xca01 0xcb01>;
+			input-enable;
+		};
+	};
+};
+
+&i2c5 {
+	/* The original DTBO forces this bus to 3.4 MHz. */
+	status = "reserved";
+};
+
+&{/} {
+	#address-cells = <2>;
+	#size-cells = <2>;
+	chopin-iic5@11f00000 {
+		compatible = "mediatek,mt8192-i2c";
+		reg = <0 0x11f00000 0 0x1000>, <0 0x11000500 0 0x80>;
+		interrupt-parent = <&gic>;
+		interrupts = <0 117 4>;
+		clocks = <&imp_iic_wrap_n 1>, <&infracfg_ao 10>;
+		clock-names = "main", "dma";
+		clock-div = <1>;
+		clock-frequency = <400000>;
+		mediatek,use-push-pull;
+		pinctrl-names = "default";
+		pinctrl-0 = <&chopin_iic5>;
+		status = "okay";
+		#address-cells = <1>;
+		#size-cells = <0>;
+		pmu@34 {
+			compatible = "xiaomi,chopin-mt6360-observe";
+			reg = <0x34>;
+		};
+	};
+};

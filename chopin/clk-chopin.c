@@ -30,6 +30,9 @@ static const struct mtk_clk_desc wrap_c_desc = {
 /* Original MT6885 IIC north AP wrapper uses the shared I2C0 parent. */
 static const struct mtk_gate wrap_n_gates[] = {
 	GATE_MTK(0, "chopin_i2c6_wrap", "chopin_i2c0", &wrap_c, 1, &mtk_clk_gate_ops_setclr),
+#if IS_ENABLED(CONFIG_I2C_MT65XX)
+	GATE_MTK(1, "chopin_i2c5_wrap", "chopin_iic_src", &wrap_c, 0, &mtk_clk_gate_ops_setclr),
+#endif
 };
 
 static const struct mtk_clk_desc wrap_n_desc = {

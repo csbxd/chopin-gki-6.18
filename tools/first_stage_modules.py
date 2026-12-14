@@ -8,7 +8,7 @@ import stat
 import subprocess as sp
 from guest_modules import BOARD_MODULES, CONNECTION_MODULES, BT_MODULES, ST21_MODULES, MOTOR_MODULES
 from audio_board import AUDIO_MODULES
-from guest_modules import SCP_MODULES
+from guest_modules import SCP_MODULES, PMU_MODULES
 
 WAVE_NAME = 'lib/firmware/aw8697_haptic.bin'
 WAVE_SHA256 = '7e31b22b591d5f45dcf262529b71fd2b5b3277f98553414b54d3b69d7255d4c4'
@@ -86,6 +86,9 @@ def modules(dist,gpu=False,audio=False):
     if (dist/'chopin-scp.ko').is_file():
         check('chopin-keypad.ko' in load,'SCP requires the ROM profile')
         load.extend(Path(path).name for path in SCP_MODULES)
+    if (dist/'chopin-pmu.ko').is_file():
+        check('i2c-mt65xx.ko' in load,'the PMU observer needs a real IIC adapter')
+        load.extend(Path(path).name for path in PMU_MODULES)
     inventory={}
     deps={}
     release=None

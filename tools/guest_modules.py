@@ -29,6 +29,7 @@ CONNECTION_MODULES = (
 ST21_MODULES = ('drivers/i2c/busses/i2c-mt65xx.ko', 'drivers/misc/chopin-st21nfc.ko')
 MOTOR_MODULES = ('drivers/i2c/busses/chopin-iic9.ko', 'drivers/input/misc/chopin-aw8697.ko')
 SCP_MODULES = ('drivers/misc/chopin-scp.ko',)
+PMU_MODULES = ('drivers/misc/chopin-pmu.ko',)
 ROM_MODULES=(
     'drivers/input/keyboard/chopin-keypad.ko',
     'drivers/clk/mediatek/chopin-mfg.ko',
@@ -76,6 +77,8 @@ def inventory(original,layout=False,connectivity=False,rom=False):
                 drivers+=ST21_MODULES
             if os.getenv('CHOPIN_HAPTIC')=='1':
                 drivers+=MOTOR_MODULES
+            if os.getenv('CHOPIN_PMU')=='1':
+                drivers+=PMU_MODULES
             if os.getenv('CHOPIN_SCP')=='1':
                 drivers+=SCP_MODULES
         additions=[f'    "{path}",'.encode() for path in drivers]
@@ -129,6 +132,8 @@ def stage_rom(common,enabled):
             local+=ST21_MODULES[1:]
         if os.getenv('CHOPIN_HAPTIC')=='1':
             local+=MOTOR_MODULES
+        if os.getenv('CHOPIN_PMU')=='1':
+            local+=PMU_MODULES
         if os.getenv('CHOPIN_SCP')=='1':
             local+=SCP_MODULES
             header=common/'drivers/misc/chopin-scp-wire.h'

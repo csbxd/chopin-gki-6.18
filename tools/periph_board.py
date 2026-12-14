@@ -85,3 +85,18 @@ def verify_scp(tree, live, get, require):
     for prop,expected in [('size','0 500000'), ('alignment','0 1000000'),
                           ('alloc-ranges','0 50000000 0 40000000')]:
         require(get(tree,share,prop,'x')==get(live,share,prop,'x')==expected, 'SCP share '+prop)
+
+
+def verify_pmu(tree, live, get, require):
+    orig='/i2c5@11F00000'
+    bus='/chopin-iic5@11f00000'
+    infra=get(tree,get(tree,'/__symbols__','infracfg_ao'),'phandle','u')
+    gate=get(tree,get(tree,'/__symbols__','imp_iic_wrap_n'),'phandle','u')
+    require(get(tree,orig,'status')=='reserved' and get(tree,bus,'status')=='okay'
+            and get(tree,bus,'reg','x')==get(live,orig,'reg','x')=='0 11f00000 0 1000 0 11000500 0 80'
+            and get(tree,bus,'interrupts','u')==get(live,orig,'interrupts','u')=='0 117 4'
+            and get(tree,bus,'clocks','u')==f'{gate} 1 {infra} 10'
+            and get(tree,bus,'clock-frequency','u')=='400000'
+            and get(tree,'/pinctrl/chopin-iic5/pins','pinmux','x')=='ca01 cb01'
+            and get(tree,bus+'/pmu@34','reg','x')==get(live,orig+'/subpmic@34','reg','x')=='34',
+            'unexpected MT6360 bus')
