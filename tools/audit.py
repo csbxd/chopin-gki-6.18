@@ -23,6 +23,7 @@ parser.add_argument("--st21", action="store_true", help="require the IIC7 NFC tr
 parser.add_argument("--haptic", action="store_true", help="require the IIC9 and AW8697 modules")
 parser.add_argument("--mic", action="store_true", help="require the K10A PMIC codec")
 parser.add_argument("--scp", action="store_true", help="require the K10A SCP module")
+parser.add_argument("--ccf", action="store_true", help="require modular MediaTek clock support")
 opt = parser.parse_args()
 
 def verify_dist(directory):
@@ -53,6 +54,10 @@ if manifest.find("project[@path='common']").get("upstream") != "refs/heads/andro
     raise SystemExit("wrong ACK branch")
 
 required = set()
+if opt.ccf:
+    required.add('CONFIG_COMMON_CLK_MEDIATEK=m')
+    if not opt.layout or not (opt.candidate/'chopin-ccf.ko').is_file():
+        raise SystemExit('expected modular MediaTek clock support')
 if opt.scp:
     if not opt.rom or not (opt.candidate/'chopin-scp.ko').is_file():
         raise SystemExit('SCP needs the signed ROM module')

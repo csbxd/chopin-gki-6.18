@@ -61,6 +61,8 @@ def inventory(original,layout=False,connectivity=False,rom=False):
         end=result.index(b'\n]',start)
         unit=result[start:end].splitlines()
         drivers=BOARD_MODULES+(CONNECTION_MODULES if connectivity else ())
+        if os.getenv('CHOPIN_CCF')=='1':
+            drivers+=('drivers/clk/mediatek/chopin-ccf.ko',)
         if rom:
             drivers+=ROM_MODULES
             if os.getenv('CHOPIN_BT_TAR'):

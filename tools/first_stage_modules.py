@@ -55,6 +55,9 @@ def modules(dist,gpu=False,audio=False):
     exports={row[1]:int(row[0],16) for row in (line.split() for line in
              (dist/'kernel_aarch64_Module.symvers').read_text().splitlines())}
     load=[Path(path).name for path in BOARD_MODULES]
+    if 'CONFIG_COMMON_CLK_MEDIATEK=m' in config:
+        check((dist/'chopin-ccf.ko').is_file(),'missing MediaTek clock support')
+        load.insert(0,'chopin-ccf.ko')
     if (dist/'chopin-keypad.ko').is_file():
         load.append('chopin-keypad.ko')
     if gpu:

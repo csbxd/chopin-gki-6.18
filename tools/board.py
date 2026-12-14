@@ -88,12 +88,22 @@ def stage_board(common):
             patches.append(source.parents[1] / "patches/ufs-mitee.patch")
         subprocess.run(["git","apply",*patches], cwd=common,check=True)
         active = True
+        split_clocks = modular and os.getenv('CHOPIN_CCF') == '1'
         with config.open('a') as f:
-            print("""
+            print(f"""
 config COMMON_CLK_CHOPIN
 	bool "MT6893 UFS, USB and LVTS gates for chopin"
 	depends on ARCH_MEDIATEK
-	select COMMON_CLK_MEDIATEK""", file=f)
+	select COMMON_CLK_MEDIATEK{' if m' if split_clocks else ''}""", file=f)
+        if split_clocks:
+            # clk-mtk calls into gate/mux, both of which call back into
+            # clk-mtk. Keep this graph in one board module.
+            sources='clk-mtk.o clk-pll.o clk-gate.o clk-apmixed.o clk-cpumux.o reset.o clk-mux.o'
+            prefix='obj-$(CONFIG_COMMON_CLK_MEDIATEK) += '
+            makefile=make.read_text()
+            if makefile.count(prefix+sources)!=1:
+                raise ValueError('unexpected MediaTek clock Makefile')
+            make.write_text(makefile.replace(prefix+sources,prefix+'chopin-ccf.o\nchopin-ccf-y := '+sources))
         with make.open('a') as f:
             print(f"\n{obj} += clk-chopin.o", file=f)
         # Android's read-only debugfs rejects the optional writable test client.

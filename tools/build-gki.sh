@@ -97,6 +97,10 @@ if [[ ${CHOPIN_SCP:-0} == 1 && ${CHOPIN_ROM:-0} != 1 ]]; then
   echo "K10A SCP requires the modular ROM configuration" >&2
   exit 1
 fi
+if [[ ${CHOPIN_CCF:-0} == 1 && ${CHOPIN_GUESTS:-0} != layout ]]; then
+  echo "CCF module needs the modular layout" >&2
+  exit 1
+fi
 startup=()
 if [[ -n ${KLEAF_OUT:-} ]]; then
   [[ $KLEAF_OUT == /* && $KLEAF_OUT != / ]] || { echo "Use an absolute KLEAF_OUT directory" >&2; exit 1; }
