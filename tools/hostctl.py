@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Switch an already installed lab15 host between chopin A and B. No image writes."""
+"""Switch an already installed, recorded host between chopin A and B. No image writes."""
 import argparse
 import hashlib
 import json
@@ -22,6 +22,7 @@ BIN = '/data/data/cn.classfun.droidvm'
 VM = BIN + '/bin/droidvm'
 DS = '/data/local/Droidspaces/bin/droidspaces'
 VM_NAME, DS_NAME = 'Alpine-KVM', 'alpine-ds'
+BOOT_RECORDS = ('95-host.json', '105-wireless.json')
 
 
 def require(ok, message):
@@ -91,7 +92,16 @@ def replace_record(before, new):
 
 def digest(path):
     require(path.is_file() and path.stat().st_size==134217728,'need full local boot backup')
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    with path.open('rb') as stream:
+        return hashlib.file_digest(stream,'sha256').hexdigest()
+
+
+def host_record(sha):
+    for name in BOOT_RECORDS:
+        record=json.loads((ROOT/'results'/name).read_text())
+        if sha==record['boot_sha256']:
+            return name
+    raise RuntimeError('unrecognized host image, check the paired archive')
 
 
 def check_installed(archive, backup):
@@ -114,11 +124,11 @@ def check_installed(archive, backup):
             'misc not available or has pending operation')
     require(shell('test ! -s /metadata/ota/state && test -d /metadata/ota/snapshots && '
                   'ls -A /metadata/ota/snapshots |wc -l')=='0','check OTA state')
-    expected=json.loads((ROOT/'results/95-host.json').read_text())['boot_sha256']
     sums={name:sha for sha,name in (line.split() for line in (backup/'SHA256SUMS').read_text().splitlines())}
     image,control=archive/'awake-host-a.img',archive/'original-a.img'
-    require(digest(image)==expected and digest(control)==sums['boot_a.img']!=expected,
-            'unexpected lab15 archive')
+    expected=digest(image)
+    source=host_record(expected)
+    require(digest(control)==sums['boot_a.img']!=expected,'unexpected control backup')
     for part in ('boot','dtbo','vendor_boot','vbmeta','vbmeta_system','vbmeta_vendor'):
         for side in 'ab':
             wanted=expected if part=='boot' and side=='a' else sums[part+'_a.img']
@@ -129,7 +139,8 @@ def check_installed(archive, backup):
     check_pair(record,current)
     require(state()==[1,current,2,0,1,1] and meta()==record,
             'need B selected, both successful, no merge')
-    print('verified',slot,release,'next=_b','both_bootable=1','paired_partitions=12',flush=True)
+    print('verified',slot,release,'next=_b','both_bootable=1','paired_partitions=12',
+          'host='+source,flush=True)
     return slot,image,control
 
 
@@ -239,7 +250,7 @@ def prepare_guest_devices(started_here=False):
         android=int(shell('date +%s'))
         if abs(android-int(time.time()))<60:
             clock=('set -e; test "$(hostname)" = alpine-vm; test -b /dev/vda; '
-                   'test "$(uname -r)" != "'+shell('uname -r')+'"; '
+                   'test "$(uname -r)" != '+shlex.quote(shell('uname -r'))+'; '
                    f'if [ "$(cut -d. -f1 /proc/uptime)" -lt 180 ] && [ "$(date +%s)" -lt {android-120} ]; '
                    f'then date -u -s @{android} >/dev/null; fi')
             sp.run([TOOLS/'guest-console.py',clock],check=True,timeout=18)

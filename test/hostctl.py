@@ -1,10 +1,21 @@
 """Validate synthetic BootControl records. No connection to a device."""
 from pathlib import Path
 import runpy
+import json
 import struct
 import zlib
 
 host=runpy.run_path(str(Path(__file__).resolve().parents[1]/'tools/hostctl.py'))
+
+for path in host['BOOT_RECORDS']:
+    digest=json.loads((host['ROOT']/'results'/path).read_text())['boot_sha256']
+    assert host['host_record'](digest)==path and len(bytes.fromhex(digest))==32
+try:
+    host['host_record']('0'*64)
+except RuntimeError:
+    pass
+else:
+    raise SystemExit('accepted an unrecorded image')
 
 def record(a,b,slot=b'_a'):
     raw=slot+b'\0\0BCAB\x01\x02\0\0'+bytes([a,0,b,0])+bytes(12)
