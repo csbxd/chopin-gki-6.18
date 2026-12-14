@@ -1,0 +1,9 @@
+{
+  "ble_turning_on_sample_s": 27.18,
+  "on_sample_s": 29.63,
+  "stack_crashes": 0,
+  "transport": "stpbt",
+  "external_pairing_tested": false,
+  "tx_dma_irqs": 101,
+  "rx_dma_irqs": 279
+}
