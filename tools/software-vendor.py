@@ -13,6 +13,9 @@ if opts & {"--late-warnings", "--camera-control", "--vm-session"}:
         raise SystemExit("This experiment requires the monitored extended display profile")
 vk, _, mapper, allocsvc, alloclib = map(Path, names.read_text().splitlines())
 pan="--g77" in opts
+mapper4="--mapper4" in opts
+if mapper4 and not pan:
+    raise SystemExit("The linear Gralloc4 transport requires the G77 ROM profile")
 if pan and not {"--native-udc","--vm-session","--defer-missing-media"} <= opts:
     raise SystemExit("G77 build requires the modular ROM profile")
 egl_src=dest.parent/"egl" if pan else dest.parents[1]/"softpipe/egl"
@@ -44,7 +47,15 @@ if pan:
 for name in libraries:
     shutil.copyfile(egl_src/name,egl/name)
     (egl/name).chmod(0o644)
-for lib in (mapper,alloclib,dest.parent/"linear"/"gralloc.default.so"):
+if mapper4:
+    graphics=dest.parent/"graphics4"
+    mapper=graphics/"android.hardware.graphics.mapper@4.0-impl-mediatek.so"
+    allocsvc=graphics/"android.hardware.graphics.allocator@4.0-service-mediatek"
+    if (not (vendor/"lib64/hw"/mapper.name).is_file() or
+            b'HIDL_FETCH_IMapper' not in mapper.read_bytes() or
+            b'/dev/dma_heap/system' not in allocsvc.read_bytes()):
+        raise SystemExit("Expected a paired Mapper and Allocator 4.0")
+for lib in ([mapper] if mapper4 else [mapper,alloclib])+[dest.parent/"linear"/"gralloc.default.so"]:
     target=root/"lib64/hw"/lib.name
     if target.is_symlink(): raise ValueError("refusing to overwrite symlink")
     shutil.copyfile(lib,target)
@@ -58,7 +69,8 @@ for exe in (hwc,allocsvc):
 
 for partition in ("system","vendor"):
     libroot=root.parent/partition/"lib64"
-    shutil.copyfile(dest.parent/"compat"/partition/"libui.so",libroot/"libui.so")
+    source=(out/partition/"lib64" if mapper4 else dest.parent/"compat"/partition)/"libui.so"
+    shutil.copyfile(source,libroot/"libui.so")
     (libroot/"libui.so").chmod(0o644)
 
 def edit(name, changes):
@@ -76,11 +88,11 @@ edit("build.prop", [
     ("ro.surface_flinger.supports_background_blur=1\n","ro.surface_flinger.supports_background_blur=0\n"),
     ("ro.hwui.use_vulkan=\n","ro.hwui.use_vulkan=false\n"),
 ])
-edit("etc/vintf/manifest.xml", [
+edit("etc/vintf/manifest.xml", [] if mapper4 else [
     ("@4.0::IMapper/default","@2.0::IMapper/default"),
     ("@4.0::IAllocator/default","@2.0::IAllocator/default"),
 ])
-edit("etc/init/android.hardware.graphics.allocator@4.0-service-mediatek.rc", [
+edit("etc/init/android.hardware.graphics.allocator@4.0-service-mediatek.rc", [] if mapper4 else [
     ("allocator@4.0::IAllocator","allocator@2.0::IAllocator"),
 ])
 if "--native-udc" in opts:
@@ -166,6 +178,15 @@ if "--watchdogd" in sys.argv[4:]:
             raise SystemExit("Unexpected session profile")
         block = block.replace(b"    timeout_period 420\n", b"")
         block = block.replace(b"reboot,trial-timeout", b"reboot,host-watchdog")
+    if mapper4:
+        # Android's MTK C2 store requests these nonsecure names even for
+        # software decoders. The aliases retain the normal device policy.
+        block += b"""
+on init
+    symlink system /dev/dma_heap/mtk_mm
+    symlink system-uncached /dev/dma_heap/mtk_mm-uncached
+    restorecon /dev/dma_heap/mtk_mm /dev/dma_heap/mtk_mm-uncached
+"""
     rc.write_bytes(source + b"\n" + block)
     rc.chmod(0o644)
     subprocess.run(["out/host/linux-x86/bin/host_init_verifier", rc], check=True)

@@ -12,6 +12,9 @@ import sys
 commands, out = (Path(x).resolve() for x in sys.argv[1:3])
 dma_heap = '--dma-heap' in sys.argv[3:]
 cached = '--cached' in sys.argv[3:]
+mapper4 = '--mapper4' in sys.argv[3:]
+if mapper4 and not cached:
+    raise SystemExit('--mapper4 requires cached DMA-BUF')
 if cached and not dma_heap:
     raise SystemExit('--cached needs --dma-heap')
 cc1, cc2, ld, strip = map(shlex.split, commands.read_text().splitlines())
@@ -57,6 +60,38 @@ if dma_heap:
         raise ValueError('unexpected AOSP allocation path')
 if cached:
     gr=gr.replace('/dev/dma_heap/system-uncached','/dev/dma_heap/system')
+if mapper4:
+    # Mesa's portable Android loader uses gralloc0 only to ask for offsets
+    # with usage=0. All actual CPU access is through the Gralloc4 mapper.
+    gr = '#include "wire.h"\n' + gr
+    pos = gr.index('struct private_module_t HAL_MODULE_INFO_SYM = {')
+    gr = gr[:pos] + '''static int describe_yuv(gralloc_module_t const*, buffer_handle_t h,
+                        int usage, int, int, int, int, android_ycbcr* out) {
+    chopin::Wire w;
+    chopin::Layout l;
+    if (!out || usage || !chopin::readWire(h, w, l) || !l.chromaStride ||
+        !chopin::validSize(h->data[0], l)) return -EINVAL;
+    *out = {};
+    out->ystride = l.stride;
+    out->cstride = l.chromaStride;
+    out->chroma_step = 1;
+    out->cr = reinterpret_cast<void*>(uintptr_t(l.vOffset));
+    out->cb = reinterpret_cast<void*>(uintptr_t(l.uOffset));
+    return 0;
+}
+
+static int release_yuv(gralloc_module_t const* mod, buffer_handle_t h) {
+    chopin::Wire w;
+    chopin::Layout l;
+    if (chopin::readWire(h, w, l) && l.chromaStride) return 0;
+    return gralloc_unlock(mod, h);
+}
+
+''' + gr[pos:]
+    gr = gr.replace('.unlock = gralloc_unlock,',
+                    '.unlock = release_yuv,\n        .lock_ycbcr = describe_yuv,')
+    if gr.count('.lock_ycbcr = describe_yuv,') != 1:
+        raise SystemExit('unknown gralloc0 interface')
 (out/'gralloc.cpp').write_text(gr)
 fb = (src/'framebuffer.cpp').read_text()
 a = fb.index('    if (hnd->flags & private_handle_t::PRIV_FLAGS_FRAMEBUFFER)')
@@ -168,6 +203,21 @@ if cached:
     mapper=mapper[:unlock]+'    private_handle_t* hnd = (private_handle_t*)handle;\n'+op.replace(
         'SYNC_ACTION','SYNC_END')+mapper[unlock:]
     (out/'mapper.cpp').write_text('#include <linux/dma-buf.h>\n#include <sys/ioctl.h>\n'+mapper)
+if mapper4:
+    fb = '#include "wire.h"\n' + fb
+    start = fb.index('    if (private_handle_t::validate(buffer)', fb.index('static int fb_post('))
+    end = fb.index('    private_module_t* m', start)
+    fb = fb[:start] + '''    chopin::Wire w;
+    chopin::Layout l;
+    if (!chopin::readWire(buffer, w, l) || !chopin::validSize(buffer->data[0], l) ||
+        w.desc.width != 1080 || w.desc.height != 2400 || l.stride != 1088 ||
+        (w.desc.format != chopin::RGBA && w.desc.format != chopin::RGBX))
+        return -EINVAL;
+    // The fb device owns its private handle. The foreign frame is a single
+    // validated DMA-BUF. Do not propagate a producer's userspace address.
+    private_handle_t frame(buffer->data[0], l.pixels, 0);
+    const private_handle_t* hnd = &frame;
+''' + fb[end:]
 (out/'framebuffer.cpp').write_text(fb)
 
 def replace(args, flag, path):
@@ -185,6 +235,8 @@ if cached:
                 for s in cc1]
     sources.append((mapper_cmd,'mapper'))
 for cc, name in sources:
+    if mapper4:
+        cc.insert(-1, '-I' + str(Path(__file__).resolve().parents[1]/'chopin/graphics'))
     assert cc[-1] == str(src/(name+'.cpp'))
     cc[-1] = str(out/(name+'.cpp'))
     old = replace(cc, '-o', name+'.o')
