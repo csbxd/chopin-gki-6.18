@@ -55,7 +55,9 @@ def main():
     ap=argparse.ArgumentParser()
     ap.add_argument('image',type=Path)
     ap.add_argument('control',type=Path)
-    ap.add_argument('--activate',action='store_true')
+    action=ap.add_mutually_exclusive_group()
+    action.add_argument('--activate',action='store_true')
+    action.add_argument('--observed',action='store_true',help='verify completed on-device admission')
     args=ap.parse_args()
     require(shell('getprop ro.product.device')=='chopin' and
             shell('getprop ro.boot.slot_suffix')=='_a' and
@@ -78,12 +80,16 @@ def main():
     require([boot(i) for i in ('1','2','3','4','7 i32 1')]==[1,0,2,0,1],
             'known-good B is not the next boot')
     first=watchdog()
-    a=sample(0)
+    a=sample(int(args.observed))
     scan()
     time.sleep(2)
-    b=sample(0)
+    b=sample(int(args.observed))
     scan()
     require(b['samples']>a['samples'] and first==watchdog(), 'stalled monitor')
+    if args.observed:
+        require(boot('7 i32 0')==1, 'Android has not marked A successful')
+        print('HOST_ON_DEVICE_NEXT_B')
+        return
     require(float(shell('cat /proc/uptime').split()[0])<140, 'too close to startup deadline')
     if args.activate:
         shell('echo activate >/sys/firmware/chopin_session')
