@@ -24,7 +24,7 @@ parser.add_argument("--haptic", action="store_true", help="require the IIC9 and 
 parser.add_argument("--mic", action="store_true", help="require the K10A PMIC codec")
 parser.add_argument("--scp", action="store_true", help="require the K10A SCP module")
 parser.add_argument("--ccf", action="store_true", help="require modular MediaTek clock support")
-parser.add_argument("--pmu", action="store_true", help="require the read-only IIC5 PMU observer")
+parser.add_argument("--pmu", action="store_true", help="require the IIC5 PMU observer")
 parser.add_argument("--hf", action="store_true", help="require the K10A sensor HAL transport")
 opt = parser.parse_args()
 

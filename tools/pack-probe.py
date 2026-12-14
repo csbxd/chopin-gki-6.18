@@ -91,6 +91,7 @@ def main():
     p.add_argument("--mic", action="store_true", help="add the MT6359 DCC mic and UL1")
     p.add_argument("--scp", action="store_true", help="inspect the K10A SCP handoff")
     p.add_argument("--pmu", action="store_true", help="MT6360 status over IIC5")
+    p.add_argument("--torch", action="store_true", help="enable the guarded low-current FLED1 torch")
     p.add_argument("--hf", action="store_true", help="activate the Android sensor interface")
     a = p.parse_args()
     require(not a.rpmb_readonly or a.mitee, "read-only profile requires MiTEE")
@@ -130,6 +131,9 @@ def main():
     require(a.pmu == (b"xiaomi,chopin-mt6360-observe" in drivers), "PMU DT/module mismatch")
     if a.pmu:
         require(a.st21 and b"chopin_i2c5_wrap" in drivers, "missing IIC5 clock")
+    if a.torch:
+        require(a.pmu and b"xiaomi,k10a-low-torch" in drivers and b"chopin:torch" in drivers,
+                "missing torch profile")
     if a.mic:
         require(a.audio and b"mt6359-snd-codec-aif1" in drivers and
                 b"mtkaif_chosen_phase[0/1/2]" in drivers, "missing codec or calibration")
@@ -423,6 +427,10 @@ def main():
                 pmu = Path(td) / "pmu.dtbo"
                 run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", pmu, board / "pmu.dtso")
                 overlays.append(pmu)
+            if a.torch:
+                led = Path(td) / "torch.dtbo"
+                run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", led, board / "torch.dtso")
+                overlays.append(led)
             if a.btif:
                 bt = Path(td) / "bt.dtbo"
                 run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", bt, board / "bt.dtso")
@@ -524,6 +532,11 @@ def main():
         if a.pmu:
             from periph_board import verify_pmu
             verify_pmu(merged,live,get,require)
+            torch_props=run('fdtget','-p',merged,'/chopin-iic5@11f00000/pmu@34').split()
+            require(('xiaomi,k10a-low-torch' in torch_props)==a.torch,'torch mode mismatch')
+            if a.torch:
+                require(get(live,'/mt6360_pmu_dts/fled','fled1_tor_cur','u')=='37500',
+                        'K10A FLED1 current mismatch')
         bus_prop = "xiaomi,chopin-display-bus"
         names = run("fdtget", "-p", merged, "/").split()
         require(("xiaomi,chopin-vm-session" in names) == a.vm_session, "session DT mismatch")
