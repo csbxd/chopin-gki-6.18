@@ -67,10 +67,15 @@ def verify_scp(tree, live, get, require):
     wanted=get(tree,driver,'reg-names').split()
     require(wanted==['scp_sram_base','scp_clkreg','scp_cfgreg_core0','scp_cfgreg_core1',
                      'mbox1_base','mbox1_clr','mbox2_base','mbox2_set','mbox2_clr',
-                     'mbox3_base','mbox3_clr','mbox4_base','mbox4_clr']
+                     'mbox3_base','mbox3_clr','mbox4_base','mbox4_clr',
+                     'scp_cfgreg','mbox3_set']
             and get(tree,driver,'reg','x').split()==
             [word for n in wanted for word in regs[4*names.index(n):4*names.index(n)+4]],
             'SCP monitor resource mismatch')
+    infra=get(tree,'/__symbols__','infracfg_ao')
+    require(get(tree,driver,'xiaomi,infra','u')==get(tree,infra,'phandle','u') and
+            get(tree,infra,'reg','x')==get(live,infra,'reg','x')=='0 10001000 0 1000',
+            'SCP wakeup registration')
     for prop,fmt in [('reg','x'),('reg-names','s'),('interrupts','u'),('interrupt-names','s')]:
         require(get(tree,cp,prop,fmt)==get(live,cp,prop,fmt), 'changed SCP '+prop)
     require(get(tree,cp,'reg','x').startswith('0 10500000 0 180000 0 10724000 0 1000 ')

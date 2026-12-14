@@ -5,12 +5,14 @@
 #include <linux/delay.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
+#include <linux/mfd/syscon.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
 #include <linux/of_reserved_mem.h>
 #include <linux/platform_device.h>
+#include <linux/regmap.h>
 #include <linux/sizes.h>
 #include <linux/unaligned.h>
 #include "chopin-scp-wire.h"
@@ -30,16 +32,26 @@
 #define READY_PIN1	BIT(15)
 #define MPOOL_IN	BIT(17)
 #define MPOOL_OUT	BIT(0)
+#define LOGGER_ADDR	(K10A_FIFO + SZ_1M)
+#define LOGGER_SIZE	0x180000
+#define LOGGER_RX	BIT(12)
+#define LOGGER_TX	BIT(3)
+#define LOGGER_INIT	0x4c4f4701
 
 struct scp_k10a {
 	struct device *dev;
 	void __iomem *clk, *core[2], *tcm;
 	void __iomem *m1, *m1_rx, *m2, *m2_tx, *m2_rx, *fifo;
 	void __iomem *m3, *m3_rx, *m4, *m4_rx;
+	void __iomem *cfg, *m3_tx, *logger;
+	struct regmap *infra;
 	struct mutex lock;
 	bool image_reserved, share_reserved;
 	bool attempted, ready, initialized, configured;
 	bool owned;
+	bool logger_init, logger_sent, awake, spm_acked;
+	int lock_result, unlock_result;
+	u32 logger_offset, logger_bytes;
 	unsigned int packets, ack, notify, malformed, busy, tx, messages;
 	u32 seen1, seen2, ready_size, id_mask, action_mask, seq;
 	u32 seen3, seen4, ready_size1;
@@ -218,6 +230,17 @@ static void hub_rx(struct scp_k10a *s)
 		writel(READY_PIN1, s->m3_rx);
 	}
 	s->ready = s->ready_size == SCP_TCM_BYTES || s->ready_size1 == SCP_TCM_BYTES;
+	if (s->ready && !s->spm_acked) {
+		writel(0xff, s->cfg + 0x94); /* MT6885 SCP_TO_SPM_REG */
+		s->spm_acked = true;
+	}
+	if (c & LOGGER_RX) {
+		if (readl(s->m3 + 12 * 8) == LOGGER_INIT) {
+			s->logger_init = true;
+			s->logger_offset = readl(s->m3 + 12 * 8 + 4);
+		}
+		writel(LOGGER_RX, s->m3_rx);
+	}
 	if (b & MPOOL_IN)
 		hub_pool(s, s->m2, s->m2_rx);
 	if (d & MPOOL_IN)
@@ -257,6 +280,61 @@ static bool stock_handoff(struct scp_k10a *s)
 	return true;
 }
 
+/* MT6885 AP wake signalling. Never alter the shared clock mux or PMIC.
+ * Only the two owner-specific request bits are used and each operation
+ * is bounded. Drop the AP request on every exit from the diagnostic.
+ */
+static int hub_awake(struct scp_k10a *s, bool enable)
+{
+	u32 value, bit = enable ? BIT(0) : BIT(1);
+	int ret, clear;
+
+	ret = regmap_write(s->infra, 0xb14, 0xa0 | bit);
+	if (ret)
+		return ret;
+	ret = regmap_read_poll_timeout(s->infra, 0xb14, value,
+				       (value & 0xf0) == 0xa0 && !(value & bit), 15, 50000);
+	clear = regmap_write(s->infra, 0xb18, 0xa0 | bit);
+	if (!ret)
+		s->awake = enable;
+	return ret ?: clear;
+}
+
+static void prepare_logger(struct scp_k10a *s)
+{
+	/* Follow the shipping SCP shared-memory allocation. The first 24
+	 * bytes describe the ring, followed by two 32-bit cursors.
+	 */
+	static const u32 control[] = { 0x504c5402, 24, 0, 24, 32, SZ_1M, 0, 0 };
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(control); ++i)
+		writel(control[i], s->logger + 4 * i);
+	wmb();
+}
+
+static int reply_logger(struct scp_k10a *s)
+{
+	static const u32 msg[6] = { LOGGER_INIT, LOGGER_ADDR, LOGGER_SIZE };
+	u32 pending;
+	int i;
+
+	/* Do not write through any TCM pointer supplied in the notification. */
+	if (!s->logger_init || !s->ready || s->logger_sent)
+		return -EINVAL;
+	if (readl_poll_timeout(s->m3_tx, pending, !(pending & LOGGER_TX), 100, 20000))
+		return -EBUSY;
+	for (i = 0; i < ARRAY_SIZE(msg); i++)
+		writel_relaxed(msg[i], s->m3 + 3 * 8 + 4 * i);
+	wmb();
+	writel(LOGGER_TX, s->m3_tx);
+	s->logger_sent = true;
+	if (readl_poll_timeout(s->m3_tx, pending, !(pending & LOGGER_TX), 100, 50000))
+		return -ETIMEDOUT;
+	writel(1, s->logger + 8);
+	return 0;
+}
+
 static int hub_cold_start(struct scp_k10a *s)
 {
 	ktime_t end;
@@ -264,8 +342,10 @@ static int hub_cold_start(struct scp_k10a *s)
 	if (!stock_handoff(s))
 		return -ENODEV;
 	s->fifo = devm_ioremap_wc(s->dev, K10A_FIFO, SZ_1M);
-	if (!s->fifo)
+	s->logger = devm_ioremap_wc(s->dev, LOGGER_ADDR, LOGGER_SIZE);
+	if (!s->fifo || !s->logger)
 		return -ENOMEM;
+	prepare_logger(s);
 	/* LK already staged the loader, both firmware images and their data.
 	 * Follow reset_scp(SCP_ALL_ENABLE) from MT6893. No TCM rewrite, PMIC,
 	 * clock rate or vendor firmware changes. Only release core zero.
@@ -280,6 +360,17 @@ static int hub_cold_start(struct scp_k10a *s)
 	end = ktime_add_ms(ktime_get(), 5500);
 	do {
 		hub_rx(s);
+		if (s->ready && !s->awake) {
+			s->lock_result = hub_awake(s, true);
+			if (s->lock_result)
+				return s->lock_result;
+		}
+		if (s->ready && s->logger_init && !s->logger_sent) {
+			int ret = reply_logger(s);
+
+			if (ret)
+				return ret;
+		}
 		if (s->ready && s->initialized)
 			return 0;
 		usleep_range(800, 1400);
@@ -407,6 +498,15 @@ static ssize_t measure_store(struct device *dev, struct device_attribute *attr,
 	ret = hub_cold_start(s);
 	if (!ret)
 		ret = hub_measure(s);
+	if (s->logger_sent) {
+		s->logger_bytes = readl(s->logger + 28);
+		writel(0, s->logger + 8);
+	}
+	if (s->awake) {
+		s->unlock_result = hub_awake(s, false);
+		if (s->unlock_result && !ret)
+			ret = s->unlock_result;
+	}
 	s->last_result = ret;
 	return ret ? ret : (ssize_t)count;
 }
@@ -425,6 +525,9 @@ static ssize_t result_show(struct device *dev, struct device_attribute *attr, ch
 		       s->initialized, s->configured, s->accel_info);
 	n += sysfs_emit_at(buf, n, "mbox3=%x mbox4=%x ready1_size=%x\n",
 			   s->seen3, s->seen4, s->ready_size1);
+	n += sysfs_emit_at(buf, n, "spm=%u lock=%d unlock=%d held=%u logger=%u reply=%u position=%u\n",
+			   s->spm_acked, s->lock_result, s->unlock_result, s->awake,
+			   s->logger_init, s->logger_sent, s->logger_bytes);
 	n += sysfs_emit_at(buf, n, "mbox1=%x mbox2=%x ids=%x actions=%x rx=%u tx=%u notify=%u ack=%u crc_ok=%u invalid=%u busy=%u\n",
 			   s->seen1, s->seen2, s->id_mask, s->action_mask, s->packets,
 			   s->tx, s->notify, s->ack, s->messages, s->malformed, s->busy);
@@ -477,9 +580,15 @@ static int scp_k10a_probe(struct platform_device *pdev)
 	s->m3_rx = scp_window(pdev, "mbox3_clr", 0x107fe10c, 4);
 	s->m4 = scp_window(pdev, "mbox4_base", 0x107ff000, 256);
 	s->m4_rx = scp_window(pdev, "mbox4_clr", 0x107ff10c, 4);
+	s->cfg = scp_window(pdev, "scp_cfgreg", 0x10724000, SZ_4K);
+	s->m3_tx = scp_window(pdev, "mbox3_set", 0x107fe100, 4);
+	s->infra = syscon_regmap_lookup_by_phandle(dev->of_node, "xiaomi,infra");
+	if (IS_ERR(s->infra))
+		return dev_err_probe(dev, PTR_ERR(s->infra), "SCP wake regmap\n");
 	if (IS_ERR(s->m1) || IS_ERR(s->m1_rx) || IS_ERR(s->m2) ||
 	    IS_ERR(s->m2_tx) || IS_ERR(s->m2_rx) || IS_ERR(s->m3) ||
-	    IS_ERR(s->m3_rx) || IS_ERR(s->m4) || IS_ERR(s->m4_rx))
+	    IS_ERR(s->m3_rx) || IS_ERR(s->m4) || IS_ERR(s->m4_rx) ||
+	    IS_ERR(s->cfg) || IS_ERR(s->m3_tx))
 		return dev_err_probe(dev, -ENODEV, "SCP mailbox mapping\n");
 	platform_set_drvdata(pdev, s);
 	return devm_device_add_group(dev, &scp_k10a_group);
