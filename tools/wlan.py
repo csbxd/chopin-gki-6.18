@@ -10,6 +10,7 @@ import tarfile
 
 REV = 'db705ec9e0791ddf3792f6dcd66daa8e9ae55f40'
 DIGEST = '45531ddc5822f08339f4357784cc6d2576e3c5de1e9e0d3efcb85cd982b74562'
+BT_DIGEST = '690a66ab34b1798f29ba465b15bba19ee08f315f5e3af3d12818f00e6de4b337'
 SUB = 'drivers/misc/mediatek'
 PARTS = [SUB + '/' + path for path in ('connectivity', 'clkbuf', 'include')]
 
@@ -50,6 +51,23 @@ def stage_wlan(common):
         if os.getenv('CHOPIN_GUESTS')=='layout':
             subprocess.run(['git','apply',patch.with_name('chopin-radio-modules.patch')],
                            cwd=common, check=True)
+            if bt:=os.getenv('CHOPIN_BT_TAR'):
+                payload=Path(bt).read_bytes()
+                if hashlib.sha256(payload).hexdigest()!=BT_DIGEST:
+                    raise ValueError('expected pinned MT6893 BTIF archive')
+                with tarfile.open(fileobj=io.BytesIO(payload),mode='r:') as src:
+                    for item in src:
+                        if item.isdir():
+                            continue
+                        if not item.isfile() or not item.name.startswith(SUB+'/btif/'):
+                            raise ValueError('unexpected BTIF archive path')
+                        src.extract(item,common,filter='data')
+                with kconfig.open('a') as out:
+                    print('source "drivers/misc/mediatek/btif/Kconfig"',file=out)
+                with make.open('a') as out:
+                    print('obj-$(CONFIG_MTK_BTIF) += mediatek/btif/',file=out)
+                subprocess.run(['git','apply',patch.with_name('chopin-bt.patch')],
+                               cwd=common,check=True)
         else:
             modules.write_bytes(saved[modules].replace(rfkill, b''))
         yield

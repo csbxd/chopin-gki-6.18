@@ -1,0 +1,80 @@
+diff --git a/drivers/misc/mediatek/connectivity/bt/mt66xx/btif/Makefile b/drivers/misc/mediatek/connectivity/bt/mt66xx/btif/Makefile
+index a270f65..41f2a10 100644
+--- a/drivers/misc/mediatek/connectivity/bt/mt66xx/btif/Makefile
++++ b/drivers/misc/mediatek/connectivity/bt/mt66xx/btif/Makefile
+@@ -9,5 +9,5 @@ ccflags-y += -D BUILD_QA_DBG=0
+ ccflags-y += -D CONNAC20_CHIPID=$(BT_PLATFORM)
+ ccflags-y += -D CHIP_IF_BTIF
+-ccflags-y += -D USE_DEVICE_NODE=0
++ccflags-y += -D USE_DEVICE_NODE=1
+ ccflags-y += -D CUSTOMER_FW_UPDATE=0
+ ccflags-y += -D PM_QOS_CONTROL=0
+diff --git a/drivers/misc/mediatek/connectivity/bt/mt66xx/btmtk_main.c b/drivers/misc/mediatek/connectivity/bt/mt66xx/btmtk_main.c
+index 4d1d7fb..b9ef321 100644
+--- a/drivers/misc/mediatek/connectivity/bt/mt66xx/btmtk_main.c
++++ b/drivers/misc/mediatek/connectivity/bt/mt66xx/btmtk_main.c
+@@ -3377,6 +3377,8 @@ unsigned long dummy_func(const char *ptr) {
+ }
+
++#if USE_DEVICE_NODE == 0
+ static void bt_schedule_bdaddr_reapply(void);
+ static int btmtk_set_bdaddr_vendor(struct btmtk_dev *bdev);
++#endif
+
+ static int bt_open(struct hci_dev *hdev)
+@@ -3458,4 +3460,5 @@ static int bt_open(struct hci_dev *hdev)
+ 	main_info.reset_stack_flag = HW_ERR_NONE;
+
++#if USE_DEVICE_NODE == 0
+ 	/* Prevent the kernel from auto-powering off a freshly opened
+ 	 * controller.  On this port HCI_AUTO_OFF is still set when BlueZ
+@@ -3472,4 +3475,5 @@ static int bt_open(struct hci_dev *hdev)
+
+ 	bt_schedule_bdaddr_reapply();
++#endif
+
+ 	if (bdev->bt_cfg.support_bt_single_sku) {
+@@ -3503,8 +3507,10 @@ failed:
+ }
+
++#if USE_DEVICE_NODE == 0
+ static int btmtk_read_bdaddr(struct btmtk_dev *bdev);
+ static int btmtk_set_bdaddr_vendor(struct btmtk_dev *bdev);
+ static int btmtk_load_bdaddr(struct btmtk_dev *bdev);
+ static void bt_schedule_bdaddr_reapply(void);
++#endif
+
+ static int bt_setup(struct hci_dev *hdev)
+@@ -3522,4 +3528,5 @@ static int bt_setup(struct hci_dev *hdev)
+ 		}
+
++#if USE_DEVICE_NODE == 0
+ 		ret = btmtk_load_bdaddr(bdev);
+ 		if (ret)
+@@ -3527,4 +3534,5 @@ static int bt_setup(struct hci_dev *hdev)
+ 		else
+ 			bt_schedule_bdaddr_reapply();
++#endif
+
+ 		return ret;
+@@ -4131,4 +4139,5 @@ static int main_exit(void)
+
+
++#if USE_DEVICE_NODE == 0
+ /*
+  * Mainline xaga: the Bluetooth address is stored in the nvdata partition as
+@@ -4290,4 +4299,6 @@ schedule_delayed_work(&bt_bdaddr_defer_work,
+ }
+
++#endif
++
+ int __init main_driver_init(void)
+ {
+@@ -4312,5 +4323,7 @@ int __init main_driver_init(void)
+ 	}
+
++#if USE_DEVICE_NODE == 0
+ 	btmtk_schedule_bdaddr_load();
++#endif
+
+ 	ret = btmtk_schedule_fwlog_init();

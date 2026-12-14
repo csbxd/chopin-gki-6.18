@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+/plugin/;
+
+&btif {
+	clocks = <&infracfg_ao 8>, <&infracfg_ao 10>;
+	clock-names = "btifc", "apdmac";
+	status = "okay";
+};

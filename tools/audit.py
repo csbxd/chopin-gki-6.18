@@ -16,6 +16,7 @@ profile.add_argument("--guests", action="store_true", help="also require the exp
 profile.add_argument("--layout", action="store_true", help="require the GKI layout guest profile")
 parser.add_argument("--wlan", action="store_true", help="also require the MT6893 driver profile")
 parser.add_argument("--rom", action="store_true", help="verify the ROM modules")
+parser.add_argument("--btif", action="store_true", help="verify Android BTIF transport")
 opt = parser.parse_args()
 
 def verify_dist(directory):
@@ -46,6 +47,8 @@ if manifest.find("project[@path='common']").get("upstream") != "refs/heads/andro
     raise SystemExit("wrong ACK branch")
 
 required = set()
+if opt.btif:
+    required.update(('CONFIG_MTK_BTIF=m','CONFIG_UHID=y','CONFIG_BT=m'))
 configs=["chopin_defconfig", "board.config"]
 if opt.rom:
     configs.append("rom.config")

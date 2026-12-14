@@ -31,6 +31,10 @@ ROM_MODULES=(
     'drivers/gpu/drm/scheduler/gpu-sched.ko',
     'drivers/gpu/drm/panfrost/panfrost.ko',
 )
+BT_MODULES=(
+    'drivers/misc/mediatek/btif/common/btif_drv.ko',
+    PREFIX+'bt/mt66xx/btif/bt_drv_6893.ko',
+)
 
 
 def inventory(original,layout=False,connectivity=False,rom=False):
@@ -55,6 +59,8 @@ def inventory(original,layout=False,connectivity=False,rom=False):
         drivers=BOARD_MODULES+(CONNECTION_MODULES if connectivity else ())
         if rom:
             drivers+=ROM_MODULES
+            if os.getenv('CHOPIN_BT_TAR'):
+                drivers+=BT_MODULES
         additions=[f'    "{path}",'.encode() for path in drivers]
         if any(line in unit for line in additions):
             raise ValueError('duplicate board module')

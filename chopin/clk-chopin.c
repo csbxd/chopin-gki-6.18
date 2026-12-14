@@ -43,6 +43,12 @@ static const struct mtk_gate_regs bank2 = {
 	.set_ofs = 0xa4, .clr_ofs = 0xa8, .sta_ofs = 0xac,
 };
 
+#if IS_ENABLED(CONFIG_MTK_BTIF)
+static const struct mtk_gate_regs apdma_bank = {
+	.set_ofs = 0xd0, .clr_ofs = 0xd4, .sta_ofs = 0xd8,
+};
+#endif
+
 #define CHOPIN_GATE(id, name, bit) \
 	GATE_MTK(id, name, NULL, &bank2, bit, &mtk_clk_gate_ops_setclr)
 
@@ -55,6 +61,12 @@ static const struct mtk_gate gates[] = {
 	GATE_MTK(7, "chopin_spi0", NULL, &bank1, 1, &mtk_clk_gate_ops_setclr),
 	GATE_MTK(6, "chopin_i2c0", NULL, &bank0, 11, &mtk_clk_gate_ops_setclr),
 	GATE_MTK(5, "chopin_therm", NULL, &bank0, 10, &mtk_clk_gate_ops_setclr),
+#if IS_ENABLED(CONFIG_MTK_BTIF)
+	GATE_MTK(8, "chopin_btif", NULL, &bank0, 31, &mtk_clk_gate_ops_setclr),
+	GATE_MTK(9, "chopin_apdma_ps", NULL, &bank1, 18, &mtk_clk_gate_ops_setclr),
+	GATE_MTK(10, "chopin_apdma", "chopin_apdma_ps", &apdma_bank, 31,
+		 &mtk_clk_gate_ops_setclr),
+#endif
 };
 
 static const struct mtk_clk_desc chopin_desc = {
