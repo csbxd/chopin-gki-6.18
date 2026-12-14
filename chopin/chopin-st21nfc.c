@@ -28,7 +28,38 @@ struct chopin_st21 {
 	unsigned int trigger;
 	u8 frame[260];
 	u64 rx, tx, errors;
+	u32 rx_nack, tx_nack, timeouts, resumed, groups;
+	unsigned int pending;
+	unsigned long retry_until;
 };
+
+/* The Android HAL owns retries. Observe consecutive transfers of the same
+ * direction and length, without logging frames or replaying NCI commands.
+ */
+static int st21_result(struct chopin_st21 *st, bool read, size_t len, int result)
+{
+	unsigned int tag = read ? len : len + sizeof(st->frame);
+	bool retry = st->pending == tag && time_before_eq(jiffies, st->retry_until);
+
+	if (result == len) {
+		st->resumed += retry;
+		st->pending = 0;
+		return 0;
+	}
+	st->errors++;
+	st->groups += !retry;
+	st->pending = tag;
+	st->retry_until = jiffies + msecs_to_jiffies(30);
+	if (result == -ENXIO) {
+		if (read)
+			st->rx_nack++;
+		else
+			st->tx_nack++;
+	} else if (result == -ETIMEDOUT) {
+		st->timeouts++;
+	}
+	return result < 0 ? result : -EIO;
+}
 
 static void st21_free(struct kref *refs)
 {
@@ -102,10 +133,9 @@ static ssize_t st21_read(struct file *file, char __user *buf, size_t n, loff_t *
 	if (ret) {
 		st21_mask(st);
 		ret = i2c_master_recv(st->client, st->frame, n);
-		if (ret < 0 || ret != n) {
-			st->errors++;
-			return ret < 0 ? ret : -EIO;
-		}
+		ret = st21_result(st, true, n, ret);
+		if (ret)
+			return ret;
 		st->rx += n;
 	} else {
 		/* ST's HAL expects idle octets on reads without READY. */
@@ -129,10 +159,9 @@ static ssize_t st21_write(struct file *file, const char __user *buf, size_t n, l
 	if (copy_from_user(st->frame, buf, n))
 		return -EFAULT;
 	ret = i2c_master_send(st->client, st->frame, n);
-	if (ret < 0 || ret != n) {
-		st->errors++;
-		return ret < 0 ? ret : -EIO;
-	}
+	ret = st21_result(st, false, n, ret);
+	if (ret)
+		return ret;
 	st->tx += n;
 	return n;
 }
@@ -206,6 +235,7 @@ static int st21_release(struct inode *inode, struct file *file)
 	if (st->client)
 		st21_mask(st);
 	memzero_explicit(st->frame, sizeof(st->frame));
+	st->pending = 0;
 	st->opened = false;
 	mutex_unlock(&st->io);
 	st21_put(st);
@@ -230,8 +260,10 @@ static ssize_t transfers_show(struct device *dev, struct device_attribute *attr,
 	struct chopin_st21 *st = dev_get_drvdata(dev);
 
 	guard(mutex)(&st->io);
-	return sysfs_emit(buf, "rx=%llu tx=%llu errors=%llu trigger=%u open=%u\n",
-			  st->rx, st->tx, st->errors, st->trigger, st->opened);
+	return sysfs_emit(buf, "rx=%llu tx=%llu errors=%llu trigger=%u open=%u "
+			  "rx_nack=%u tx_nack=%u timeouts=%u groups=%u resumed=%u\n",
+			  st->rx, st->tx, st->errors, st->trigger, st->opened,
+			  st->rx_nack, st->tx_nack, st->timeouts, st->groups, st->resumed);
 }
 static DEVICE_ATTR_RO(transfers);
 
