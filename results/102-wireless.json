@@ -22,5 +22,7 @@
     "function": "statsParseIPV4Info",
     "uptime_s": 192.672647
   },
-  "fallback_to_b": true
+  "fallback_to_b": true,
+  "scanning_worked_before_connect": true,
+  "connection_request_accepted": true
 }
