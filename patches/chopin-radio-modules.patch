@@ -36,6 +36,22 @@ index b70b78a..cd70b69 100755
 +obj-m += $(MODULE_NAME).o
  PATH_TO_CONNINFRA_DRV := $(KO_CODE_PATH)
  endif
+diff --git a/drivers/misc/mediatek/connectivity/conninfra/core/conninfra_core.c b/drivers/misc/mediatek/connectivity/conninfra/core/conninfra_core.c
+index fe4b2bb..a1a2817 100644
+--- a/drivers/misc/mediatek/connectivity/conninfra/core/conninfra_core.c
++++ b/drivers/misc/mediatek/connectivity/conninfra/core/conninfra_core.c
+@@ -19,4 +19,5 @@
+ #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
+
++#include <linux/export.h>
+ #include "consys_hw.h"
+ #include "conninfra_core.h"
+@@ -2062,4 +2063,5 @@ void conninfra_core_pre_cal_blocking(void)
+ 		pr_debug("blocking spent [%lu]", diff);
+ }
++EXPORT_SYMBOL_NS_GPL(conninfra_core_pre_cal_blocking, "MT6893_CONNINFRA");
+ #endif
+
 diff --git a/drivers/misc/mediatek/connectivity/wlan_adaptor/Makefile b/drivers/misc/mediatek/connectivity/wlan_adaptor/Makefile
 index 3cc94ac..e724bc9 100644
 --- a/drivers/misc/mediatek/connectivity/wlan_adaptor/Makefile
@@ -51,6 +67,16 @@ index 3cc94ac..e724bc9 100644
 +obj-m += $(MODULE_NAME).o
  endif
 
+diff --git a/drivers/misc/mediatek/connectivity/wlan_adaptor/wifi_pwr_on.c b/drivers/misc/mediatek/connectivity/wlan_adaptor/wifi_pwr_on.c
+index efa27ab..08d1bd3 100644
+--- a/drivers/misc/mediatek/connectivity/wlan_adaptor/wifi_pwr_on.c
++++ b/drivers/misc/mediatek/connectivity/wlan_adaptor/wifi_pwr_on.c
+@@ -28,4 +28,5 @@
+
+ MODULE_LICENSE("Dual BSD/GPL");
++MODULE_IMPORT_NS("MT6893_CONNINFRA");
+
+ #define PFX                         "[WIFI-FW] "
 diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/Makefile b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/Makefile
 index 33ebd0f..9339798 100644
 --- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/Makefile
