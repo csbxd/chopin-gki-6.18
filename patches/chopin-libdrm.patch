@@ -1,0 +1,48 @@
+diff --git a/xf86drm.c b/xf86drm.c
+index 6ca5626..7c82505 100644
+--- a/xf86drm.c
++++ b/xf86drm.c
+@@ -50,4 +50,5 @@
+ #define stat_t struct stat
+ #include <sys/ioctl.h>
++#include "panfrost_drm.h"
+ #include <sys/time.h>
+ #include <stdarg.h>
+@@ -4391,4 +4392,37 @@ static int drmProcessPlatformDevice(drmDevicePtr *device,
+     dev->businfo.platform = (drmPlatformBusInfoPtr)ptr;
+
++    /* Android applications may use the dedicated render node but have
++     * no need to read platform uevents. Identify this one GPU by DRM ioctls.
++     * Never infer its identity from a minor number alone. */
++    if (node_type == DRM_NODE_RENDER && !strcmp(node, "/dev/dri/renderD128")) {
++        int fd = open(node, O_RDWR | O_CLOEXEC | O_NOFOLLOW);
++        if (fd >= 0) {
++            drmVersionPtr v = drmGetVersion(fd);
++            struct drm_panfrost_get_param param = {
++                .param = DRM_PANFROST_PARAM_GPU_PROD_ID,
++            };
++            bool g77 = v && v->name && !strcmp(v->name, "panfrost") &&
++                !drmIoctl(fd, DRM_IOCTL_PANFROST_GET_PARAM, &param) && param.value == 0x9080;
++            if (v)
++                drmFreeVersion(v);
++            close(fd);
++            if (g77) {
++                strcpy(dev->businfo.platform->fullname, "/mali@13000000");
++                if (fetch_deviceinfo) {
++                    char **ids = calloc(2, sizeof(*ids));
++                    if (!ids || !(ids[0] = strdup("mediatek,mt6893-mali"))) {
++                        free(ids);
++                        ret = -ENOMEM;
++                        goto free_device;
++                    }
++                    ptr += sizeof(drmPlatformBusInfo);
++                    dev->deviceinfo.platform = (drmPlatformDeviceInfoPtr)ptr;
++                    dev->deviceinfo.platform->compatible = ids;
++                }
++                *device = dev;
++                return 0;
++            }
++        }
++    }
+     ret = drmParseOFBusInfo(maj, min, dev->businfo.platform->fullname);
+     if (ret < 0)

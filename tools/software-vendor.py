@@ -38,7 +38,10 @@ shutil.copytree(vendor/"lib64/hw",root/"lib64/hw",symlinks=True,dirs_exist_ok=Tr
 egl = root/"lib64/egl"
 egl.mkdir()
 egl.chmod(0o755)
-for name in ("libEGL_mesa.so","libGLESv1_CM_mesa.so","libGLESv2_mesa.so","libgallium_dri.so"):
+libraries=["libEGL_mesa.so","libGLESv1_CM_mesa.so","libGLESv2_mesa.so","libgallium_dri.so"]
+if pan:
+    libraries.append("libdrm_chopin.so")
+for name in libraries:
     shutil.copyfile(egl_src/name,egl/name)
     (egl/name).chmod(0o644)
 for lib in (mapper,alloclib,dest.parent/"linear"/"gralloc.default.so"):

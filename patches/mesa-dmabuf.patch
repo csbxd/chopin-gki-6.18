@@ -1,0 +1,35 @@
+--- a/src/gallium/winsys/sw/dri/dri_sw_winsys.c
++++ b/src/gallium/winsys/sw/dri/dri_sw_winsys.c
+@@ -49,4 +49,6 @@
+ #include "util/os_file.h"
+ #include <android/log.h>
++#include <linux/dma-buf.h>
++#include <sys/ioctl.h>
+
+ extern int ashmem_valid(int fd);
+@@ -338,9 +340,20 @@
+
+    uint64_t len = (uint64_t)whandle->stride * templ->height0;
+-   /* Accept Android ashmem or size-sealed memfds only. On legacy
+-    * vendor API levels ashmem uses a character device with st_size=0.
+-    */
+-   if (!len || len > INT32_MAX || !ashmem_valid(whandle->handle) ||
+-       ashmem_get_size_region(whandle->handle) < (int)len) {
++   /* Also support the board allocator's system-uncached DMA-BUF path.
++    * Check both the file length and its Linux DMA-BUF API. */
++   if (!len || len > INT32_MAX)
++      return NULL;
++   struct dma_buf_sync access = { .flags = DMA_BUF_SYNC_READ | DMA_BUF_SYNC_START };
++   bool valid = ioctl(whandle->handle, DMA_BUF_IOCTL_SYNC, &access) == 0;
++   if (valid) {
++      access.flags = DMA_BUF_SYNC_READ | DMA_BUF_SYNC_END;
++      valid = ioctl(whandle->handle, DMA_BUF_IOCTL_SYNC, &access) == 0 &&
++              lseek(whandle->handle, 0, SEEK_END) >= (off_t)len &&
++              lseek(whandle->handle, 0, SEEK_SET) == 0;
++   } else {
++      valid = ashmem_valid(whandle->handle) &&
++              ashmem_get_size_region(whandle->handle) >= (int)len;
++   }
++   if (!valid) {
+       __android_log_write(ANDROID_LOG_WARN, "ChopinEGL", "invalid linear buffer or size");
+       return NULL;

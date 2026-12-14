@@ -51,6 +51,8 @@ else:
     require(a.egl and shell('test -c /dev/dri/renderD128 && echo ok')=='ok','no render node')
     names=['libEGL_mesa.so','libGLESv1_CM_mesa.so','libGLESv2_mesa.so','libgallium_dri.so','egl-import']
     source=a.egl
+    if (source/'libdrm_chopin.so').is_file():
+        names.append('libdrm_chopin.so')
 
 dest=shell('mktemp -d /data/local/tmp/chopin-g77.XXXXXXXX')
 require(re.fullmatch('/data/local/tmp/chopin-g77[.][a-zA-Z0-9]{8}',dest),'unexpected temp name')

@@ -49,6 +49,7 @@ drivers=softpipe
 if [[ ${PAN_G77:-0} == 1 ]]; then
     drivers=panfrost,softpipe
     patch --no-backup-if-mismatch -d "$dest/source" -p1 <"$(dirname "$patchfile")/mesa-g77.patch"
+    patch --no-backup-if-mismatch -d "$dest/source" -p1 <"$(dirname "$patchfile")/mesa-dmabuf.patch"
     python3 "$(dirname "$0")/mesa-g77-reuse.py" "$dest/source" "${LIBPAN_GEN:?native libpan outputs required}"
 else
     sed -i 's/"MESA_ANDROID_NO_KMS_SWRAST", false/"MESA_ANDROID_NO_KMS_SWRAST", true/' "$dest/source/src/egl/drivers/dri2/platform_android.c"
@@ -69,3 +70,21 @@ for f in "$dest/build/src"/{egl/libEGL_mesa.so,mesa/glapi/es1api/libGLESv1_CM_me
     patchelf --set-rpath '$ORIGIN' "$out"
     readelf -d "$out" | grep -E "SONAME|RUNPATH"
 done
+if [[ ${PAN_G77:-0} == 1 ]]; then
+    # Only the bundled EGL and Gallium libraries need the board-aware platform
+    # discovery. All other Android clients keep their original libdrm.
+    mkdir -p "$dest/libdrm"
+    git -C "$ROM/external/libdrm" archive 12b44e2c3b5186a7e84a5f21830b077cb8587861 |
+        tar -xm -C "$dest/libdrm"
+    cp "$dest/source/include/drm-uapi/panfrost_drm.h" "$dest/libdrm/include/drm/"
+    patch --no-backup-if-mismatch -d "$dest/libdrm" -p1 <"$(dirname "$patchfile")/chopin-libdrm.patch"
+    meson setup "$dest/drm-build" "$dest/libdrm" --cross-file="$dest/cross.ini" \
+        --auto-features=disabled -Dtests=false -Dlibkms=false -Dinstall-test-programs=false \
+        --buildtype=release --wrap-mode=nofallback
+    ninja -j16 -C "$dest/drm-build"
+    "$bin/llvm-strip" --strip-unneeded -o "$dest/egl/libdrm_chopin.so" "$dest/drm-build/libdrm.so"
+    patchelf --set-soname libdrm_chopin.so "$dest/egl/libdrm_chopin.so"
+    for lib in libEGL_mesa.so libgallium_dri.so; do
+        patchelf --replace-needed libdrm.so libdrm_chopin.so "$dest/egl/$lib"
+    done
+fi
