@@ -371,6 +371,25 @@ index 1fdfc2c..8a72d6d 100644
 -		if (retryCount > MAX_NVRAM_READY_COUNT) {
 +		if (retryCount > PRECAL_NVRAM_READY_COUNT) {
  			pr_info("MT6893-CAL: NVRAM never appeared, skip pre-cal\n");
+diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/common/wlan_lib.c b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/common/wlan_lib.c
+index 21a67a1..2ca58d4 100644
+--- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/common/wlan_lib.c
++++ b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/common/wlan_lib.c
+@@ -6910,4 +6910,12 @@ uint32_t wlanQueryNicCapabilityV2(IN struct ADAPTER *prAdapter)
+
+-		nicCmdEventQueryNicCapabilityV2(prAdapter,
+-						prEvent->aucBuffer);
++		if (u4RxPktLength < prChipInfo->rxd_size ||
++		    prEvent->u2PacketLength > u4RxPktLength - prChipInfo->rxd_size ||
++		    prEvent->u2PacketLength < sizeof(*prEvent) ||
++		    !nicCmdEventQueryNicCapabilityV2(prAdapter, prEvent->aucBuffer,
++					prEvent->u2PacketLength - sizeof(*prEvent))) {
++			cnmMemFree(prAdapter, prEventBuff);
++			pr_err("chopin WLAN: invalid capability event\n");
++			return WLAN_STATUS_FAILURE;
++		}
++		pr_info("chopin WLAN: capabilities accepted\n");
+
 diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/common/wlan_oid.c b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/common/wlan_oid.c
 index ab97b91..e3cadbd 100644
 --- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/common/wlan_oid.c
@@ -480,14 +499,81 @@ index fc3e5da..1c25361 100644
 +	struct HW_MAC_RX_RPT_BLK rRxvBlk[];
  };
 diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/nic_cmd_event.h b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/nic_cmd_event.h
-index caf7d93..7f9460d 100644
+index caf7d93..2574b14 100644
 --- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/nic_cmd_event.h
 +++ b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/nic_cmd_event.h
+@@ -794,3 +794,3 @@ struct WIFI_CMD {
+
+-	uint8_t aucBuffer[0];
++	uint8_t aucBuffer[];
+ };
+@@ -811,3 +811,3 @@ struct WIFI_EVENT {
+
+-	uint8_t aucBuffer[0];
++	uint8_t aucBuffer[];
+ };
+@@ -981,3 +981,3 @@ struct EVENT_NIC_CAPABILITY_V2 {
+ 	uint8_t aucReserved[2];
+-	uint8_t aucBuffer[0];
++	uint8_t aucBuffer[];
+ };
+@@ -987,3 +987,3 @@ struct NIC_CAPABILITY_V2_ELEMENT {
+ 	uint32_t body_len;
+-	uint8_t aucbody[0];
++	uint8_t aucbody[];
+ };
+@@ -1422,3 +1422,3 @@ struct CMD_DEV_INFO_UPDATE {
+ 	uint8_t aucReserve[3];
+-	uint8_t aucBuffer[0];
++	uint8_t aucBuffer[];
+ 	/* CMD_DEVINFO_ACTIVE_T rCmdDevInfoActive; */
+@@ -1433,3 +1433,3 @@ struct CMD_BSS_INFO_UPDATE {
+ 	/* CMD_BSSINFO_BASIC_T rCmdBssInfoBasic; */
+-	uint8_t aucBuffer[0];
++	uint8_t aucBuffer[];
+ };
+@@ -1443,3 +1443,3 @@ struct CMD_STAREC_UPDATE {
+ 	uint32_t u4Reserve;
+-	uint8_t aucBuffer[0];
++	uint8_t aucBuffer[];
+ };
 @@ -1955,3 +1955,3 @@ struct CMD_SET_COUNTRY_CHANNEL_POWER_LIMIT_V2 {
  	uint32_t countryCode;
 -	struct CMD_CHANNEL_POWER_LIMIT_V2 rChannelPowerLimit[0];
 +	struct CMD_CHANNEL_POWER_LIMIT_V2 rChannelPowerLimit[];
  };
+@@ -2684,3 +2684,3 @@ struct CMD_SCHED_SCAN_REQ {
+ 	/* keep last */
+-	uint8_t aucIE[0];             /* MUST be the last for IE content */
++	uint8_t aucIE[];             /* MUST be the last for IE content */
+ };
+@@ -2853,3 +2853,3 @@ struct EVENT_WIFI_RDD_TEST {
+ 	uint8_t aucReserve[3];
+-	uint8_t aucBuffer[0];
++	uint8_t aucBuffer[];
+ };
+@@ -2922,3 +2922,3 @@ struct EXT_EVENT_RF_TEST_RESULT_T {
+ 	uint32_t u4PayloadLength;
+-	uint8_t  aucEvent[0];
++	uint8_t  aucEvent[];
+ };
+@@ -3193,3 +3193,3 @@ struct _CMD_EVENT_TLV_COMMOM_T {
+ 	uint8_t aucReserved[2];
+-	uint8_t aucBuffer[0];
++	uint8_t aucBuffer[];
+ };
+@@ -3199,3 +3199,3 @@ struct _CMD_EVENT_TLV_ELEMENT_T {
+ 	uint32_t body_len;
+-	uint8_t aucbody[0];
++	uint8_t aucbody[];
+ };
+@@ -3473,4 +3473,4 @@ void nicCmdEventQueryMibInfo(IN struct ADAPTER *prAdapter,
+
+-void nicCmdEventQueryNicCapabilityV2(IN struct ADAPTER
+-				     *prAdapter, IN uint8_t *pucEventBuf);
++bool nicCmdEventQueryNicCapabilityV2(struct ADAPTER *prAdapter,
++				    uint8_t *pucEventBuf, size_t length);
+
 diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/nic_init_cmd_event.h b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/nic_init_cmd_event.h
 index 5f20332..ad96766 100644
 --- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/include/nic_init_cmd_event.h
@@ -557,6 +643,77 @@ index 8d57c8e..05e428f 100644
 -		/* Fall through */
 +		fallthrough;
  	default:
+diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/nic/nic_cmd_event.c b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/nic/nic_cmd_event.c
+index 0bce332..0c45bfd 100644
+--- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/nic/nic_cmd_event.c
++++ b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/nic/nic_cmd_event.c
+@@ -3098,38 +3098,33 @@ uint32_t nicEventQueryTxResource_v1(IN struct ADAPTER
+
+-void nicCmdEventQueryNicCapabilityV2(IN struct ADAPTER *prAdapter,
+-				     IN uint8_t *pucEventBuf)
++bool nicCmdEventQueryNicCapabilityV2(struct ADAPTER *prAdapter,
++				    uint8_t *pucEventBuf, size_t length)
+ {
+-	struct EVENT_NIC_CAPABILITY_V2 *prEventNicV2 =
+-		(struct EVENT_NIC_CAPABILITY_V2 *)pucEventBuf;
+-	struct NIC_CAPABILITY_V2_ELEMENT *prElement;
+-	uint32_t tag_idx, table_idx, offset;
+-
+-	offset = 0;
+-
+-	/* process each element */
+-	for (tag_idx = 0; tag_idx < prEventNicV2->u2TotalElementNum;
+-	     tag_idx++) {
+-
+-		prElement = (struct NIC_CAPABILITY_V2_ELEMENT *)(
+-				    prEventNicV2->aucBuffer + offset);
+-
+-		for (table_idx = 0;
+-		     table_idx < (sizeof(gNicCapabilityV2InfoTable) / sizeof(
+-					  struct NIC_CAPABILITY_V2_REF_TABLE));
+-		     table_idx++) {
+-
+-			/* find the corresponding tag's handler */
+-			if (gNicCapabilityV2InfoTable[table_idx].tag_type ==
+-			    prElement->tag_type) {
+-				gNicCapabilityV2InfoTable[table_idx].hdlr(
+-					prAdapter, prElement->aucbody);
+-				break;
+-			}
++	struct EVENT_NIC_CAPABILITY_V2 *event = (void *)pucEventBuf;
++	struct NIC_CAPABILITY_V2_ELEMENT *element;
++	size_t offset = 0;
++	uint32_t tag, i;
++
++	static_assert(sizeof(*event) == 4);
++	static_assert(sizeof(*element) == 8);
++	if (length < sizeof(*event))
++		return false;
++	length -= sizeof(*event);
++	for (tag = 0; tag < event->u2TotalElementNum; tag++) {
++		if (length - offset < sizeof(*element))
++			return false;
++		element = (void *)(event->aucBuffer + offset);
++		offset += sizeof(*element);
++		if (element->body_len > length - offset)
++			return false;
++		for (i = 0; i < ARRAY_SIZE(gNicCapabilityV2InfoTable); i++) {
++			if (gNicCapabilityV2InfoTable[i].tag_type != element->tag_type)
++				continue;
++			if (!element->body_len)
++				return false;
++			gNicCapabilityV2InfoTable[i].hdlr(prAdapter, element->aucbody);
++			break;
+ 		}
+-
+-		/* move to the next tag */
+-		offset += prElement->body_len + (uint16_t) OFFSET_OF(
+-				  struct NIC_CAPABILITY_V2_ELEMENT, aucbody);
++		offset += element->body_len;
+ 	}
+-
++	return true;
+ }
 diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/nic/nic_rxd_v2.c b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/nic/nic_rxd_v2.c
 index e7dad5a..347c644 100644
 --- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/nic/nic_rxd_v2.c
