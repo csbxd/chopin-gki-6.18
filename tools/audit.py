@@ -15,6 +15,7 @@ profile=parser.add_mutually_exclusive_group()
 profile.add_argument("--guests", action="store_true", help="also require the expanded guest profile")
 profile.add_argument("--layout", action="store_true", help="require the GKI layout guest profile")
 parser.add_argument("--wlan", action="store_true", help="also require the MT6893 driver profile")
+parser.add_argument("--rom", action="store_true", help="verify the ROM modules")
 opt = parser.parse_args()
 
 def verify_dist(directory):
@@ -46,6 +47,8 @@ if manifest.find("project[@path='common']").get("upstream") != "refs/heads/andro
 
 required = set()
 configs=["chopin_defconfig", "board.config"]
+if opt.rom:
+    configs.append("rom.config")
 if opt.guests:
     configs.append("guests.config")
 if opt.layout:

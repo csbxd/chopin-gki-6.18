@@ -25,7 +25,15 @@ CONNECTION_MODULES = (
 )
 
 
-def inventory(original,layout=False,connectivity=False):
+ROM_MODULES=(
+    'drivers/input/keyboard/chopin-keypad.ko',
+    'drivers/clk/mediatek/chopin-mfg.ko',
+    'drivers/gpu/drm/scheduler/gpu-sched.ko',
+    'drivers/gpu/drm/panfrost/panfrost.ko',
+)
+
+
+def inventory(original,layout=False,connectivity=False,rom=False):
     result=original
     for module,expected in (('drivers/block/zram/zram.ko',2),
                             ('mm/zsmalloc.ko',2), ('net/8021q/8021q.ko',1)):
@@ -45,6 +53,8 @@ def inventory(original,layout=False,connectivity=False):
         end=result.index(b'\n]',start)
         unit=result[start:end].splitlines()
         drivers=BOARD_MODULES+(CONNECTION_MODULES if connectivity else ())
+        if rom:
+            drivers+=ROM_MODULES
         additions=[f'    "{path}",'.encode() for path in drivers]
         if any(line in unit for line in additions):
             raise ValueError('duplicate board module')
@@ -65,14 +75,45 @@ def stage_guests(common):
     listing=common/'bazel/modules_private.bzl'
     saved=listing.read_bytes()
     layout=os.getenv('CHOPIN_GUESTS')=='layout'
-    updated=inventory(saved,layout,bool(os.getenv('CHOPIN_WLAN_TAR')))
+    rom=os.getenv('CHOPIN_ROM')=='1'
+    updated=inventory(saved,layout,bool(os.getenv('CHOPIN_WLAN_TAR')),rom)
     patch=Path(__file__).resolve().parents[1]/'patches/chopin-gki-layout.patch'
     if layout:
         subprocess.run(['git','apply',patch],cwd=common,check=True)
     try:
         listing.write_bytes(updated)
-        yield
+        with stage_rom(common,rom):
+            yield
     finally:
         listing.write_bytes(saved)
         if layout:
             subprocess.run(['git','apply','-R',patch],cwd=common,check=True)
+
+
+@contextmanager
+def stage_rom(common,enabled):
+    if not enabled:
+        yield
+        return
+    root=Path(__file__).resolve().parents[1]
+    patch=root/'patches/chopin-g77.patch'
+    created=[]
+    saved={}
+    subprocess.run(['git','apply',patch],cwd=common,check=True)
+    try:
+        for ko in ROM_MODULES[:2]:
+            output=(common/ko).with_suffix('.c')
+            with output.open('xb') as dest:
+                created.append(output)
+                dest.write((root/'chopin'/output.name).read_bytes())
+            make=output.parent/'Makefile'
+            saved.setdefault(make,make.read_bytes())
+            with make.open('a') as f:
+                print(f'\nobj-m += {output.stem}.o',file=f)
+        yield
+    finally:
+        for path,data in saved.items():
+            path.write_bytes(data)
+        for path in created:
+            path.unlink()
+        subprocess.run(['git','apply','-R',patch],cwd=common,check=True)

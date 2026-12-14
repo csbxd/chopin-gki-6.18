@@ -61,6 +61,11 @@ if [[ ${CHOPIN_GUESTS:-0} != 0 ]]; then
     *) echo "Unknown guest profile" >&2; exit 1 ;;
   esac
 fi
+if [[ ${CHOPIN_ROM:-0} == 1 ]]; then
+  [[ ${CHOPIN_GUESTS:-0} == layout && -n ${CHOPIN_WLAN_TAR:-} ]] ||
+    { echo "ROM profile needs the modular layout and matched MT6359 patch" >&2; exit 1; }
+  cat "$root/chopin/rom.config" >> "$target/chopin_defconfig"
+fi
 startup=()
 if [[ -n ${KLEAF_OUT:-} ]]; then
   [[ $KLEAF_OUT == /* && $KLEAF_OUT != / ]] || { echo "Use an absolute KLEAF_OUT directory" >&2; exit 1; }

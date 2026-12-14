@@ -1,0 +1,7 @@
+--- a/src/panfrost/model/pan_model.c
++++ b/src/panfrost/model/pan_model.c
+@@ -84,2 +84,4 @@
++   MODEL(0x90800000u, 0xffff0000u, 0, "G77", "TTRx", MODEL_ANISO(ALL), MODEL_TB_SIZES(16384, 8192),
++                                              MODEL_RATES(2, 4, 32)),
+    VALHALL_MODEL(0x9001, 0, "G57",    "TNAx", MODEL_ANISO(ALL),  MODEL_TB_SIZES(16384,  8192),
+                                               MODEL_RATES(2, 4,  32)),

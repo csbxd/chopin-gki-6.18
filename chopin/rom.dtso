@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+/plugin/;
+
+&keypad {
+	compatible = "xiaomi,chopin-keypad";
+	xiaomi,chopin-volume-keys;
+};
+
+&main_pmic {
+	xiaomi,chopin-mfg-supplies;
+	regulators {
+		chopin_vgpu11: buck_vgpu11 {
+			regulator-name = "vgpu11";
+			regulator-enable-ramp-delay = <200>;
+		};
+		chopin_vsram: ldo_vsram_others {
+			regulator-name = "vsram_others";
+			regulator-enable-ramp-delay = <240>;
+		};
+	};
+};
+
+&g3d_config {
+	compatible = "xiaomi,chopin-mfg";
+	xiaomi,scpsys = <&scpsys>;
+	sram-supply = <&chopin_vsram>;
+	core-supply = <&chopin_vgpu11>;
+};
+
+&mali {
+	compatible = "mediatek,mt6893-mali";
+	clocks = <&g3d_config 0>;
+	clock-names = "core";
+	interrupts = <0 364 4>, <0 363 4>, <0 362 4>;
+	interrupt-names = "job", "mmu", "gpu";
+	status = "okay";
+};

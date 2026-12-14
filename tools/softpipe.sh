@@ -45,11 +45,18 @@ Version: $(awk '/^#define ZLIB_VERSION /{gsub(/"/,"",$3); print $3;exit}' "$bin/
 Libs: -lz
 PC
 # Only the simple framebuffer is present, so this driver must not require a DRM render node.
-sed -i 's/"MESA_ANDROID_NO_KMS_SWRAST", false/"MESA_ANDROID_NO_KMS_SWRAST", true/' "$dest/source/src/egl/drivers/dri2/platform_android.c"
+drivers=softpipe
+if [[ ${PAN_G77:-0} == 1 ]]; then
+    drivers=panfrost,softpipe
+    patch --no-backup-if-mismatch -d "$dest/source" -p1 <"$(dirname "$patchfile")/mesa-g77.patch"
+    python3 "$(dirname "$0")/mesa-g77-reuse.py" "$dest/source" "${LIBPAN_GEN:?native libpan outputs required}"
+else
+    sed -i 's/"MESA_ANDROID_NO_KMS_SWRAST", false/"MESA_ANDROID_NO_KMS_SWRAST", true/' "$dest/source/src/egl/drivers/dri2/platform_android.c"
+fi
 meson setup --reconfigure "$dest/build" "$dest/source" --cross-file="$dest/cross.ini" \
   --prefix=/vendor --libdir=lib64 --buildtype=release --wrap-mode=nofallback \
   -Dplatforms=android -Dandroid-stub=true -Dplatform-sdk-version=35 \
-  -Dgallium-drivers=softpipe -Dllvm=disabled -Dvulkan-drivers= -Dglx=disabled \
+  -Dgallium-drivers="$drivers" -Dllvm=disabled -Dvulkan-drivers= -Dglx=disabled \
   -Dgbm=disabled -Dopengl=false -Dgles1=enabled -Dgles2=enabled -Degl=enabled \
   -Dandroid-libbacktrace=disabled -Dandroid-libperfetto=disabled \
   -Dzstd=disabled -Dzlib=enabled -Dbuild-tests=false -Degl-lib-suffix=_mesa -Dgles-lib-suffix=_mesa \
