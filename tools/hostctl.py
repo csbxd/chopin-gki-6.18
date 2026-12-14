@@ -22,7 +22,7 @@ BIN = '/data/data/cn.classfun.droidvm'
 VM = BIN + '/bin/droidvm'
 DS = '/data/local/Droidspaces/bin/droidspaces'
 VM_NAME, DS_NAME = 'Alpine-KVM', 'alpine-ds'
-BOOT_RECORDS = ('95-host.json', '105-wireless.json', '106-gki.json', '108-rom.json', '110-rom.json', '111-rom.json', '112-rom.json', '113-rom.json', '114-rom.json', '115-rom.json', '116-rom.json', '117-rom.json', '118-rom.json')
+BOOT_RECORDS = ('95-host.json', '105-wireless.json', '106-gki.json', '108-rom.json', '110-rom.json', '111-rom.json', '112-rom.json', '113-rom.json', '114-rom.json', '115-rom.json', '116-rom.json', '117-rom.json', '118-rom.json', '119-rom.json')
 
 
 def require(ok, message):
