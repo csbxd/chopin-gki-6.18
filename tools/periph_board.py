@@ -26,3 +26,8 @@ def verify_st21(tree, live, get, require):
         require(get(live, bus, line+'-gpio-id', 'u') == str(pin), 'unexpected IIC7 GPIO')
     require(get(tree, '/pinctrl/chopin-iic7/pins', 'pinmux', 'x') == '7c01 7d01',
             'unexpected IIC7 pinmux')
+    pins = '/pinctrl/chopin-st21'
+    require(get(tree, pins+'/pins-irq', 'bias-pull-up', 'u') == '101'
+            and get(tree, pins+'/pins-reset', 'bias-pull-up', 'u') ==
+            get(live, '/pinctrl/nfc_enable_active/pins_cmd_dat', 'bias-pull-up', 'u') == '103',
+            'ST21 GPIOs require the MT6893 R1:R0 pull encoding')

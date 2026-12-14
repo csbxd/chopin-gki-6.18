@@ -21,11 +21,12 @@
 			pinmux = <0xb00>;
 			input-enable;
 			input-schmitt-enable;
-			bias-pull-up;
+			/* GPIO11 uses R1:R0, not a Boolean pull field. */
+			bias-pull-up = <101>;
 		};
 		pins-reset {
 			pinmux = <0xa00>;
-			bias-disable;
+			bias-pull-up = <103>;
 		};
 	};
 };
