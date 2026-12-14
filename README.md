@@ -2,6 +2,12 @@
 
 面向国行 Redmi Note 10 Pro 5G（M2104K10AC，MT6891Z/CZA，8 GiB）的宿主内核实验。基于 Google [android17-6.18-lts](https://android.googlesource.com/kernel/common/+/3a182c7628ca5d85d08438b5772e0033a5a6b35a/) 6.18.67，KMI generation 6，4 KiB 页。仓库保存固定清单、补丁、驱动、构建及测试程序。原版源码按清单从 Google 获取。
 
+### lab22 真机状态
+
+**设置页滑动帧耗时中位数降到 6 毫秒，蓝牙已开启，普通应用可以通过系统音频服务向内置扬声器送出双声道 PCM。** [第 116 轮](results/116-rom.json)在 Android 17 上加载 34 个首阶段模块，SELinux 为 Enforcing。[GKI 清单](results/116-kmi.json)的 10,049 个接口全部匹配。最近几轮的[显示、蓝牙和音频数据](chopin/media.md)来自不同启动，尚未统一回归。
+
+这仍是有人看护的实验版本。A 槽依赖电脑激活，普通重启返回 B。扬声器的实际听感、蓝牙配对未确认。相机、录音和完整电源管理仍待适配。没有在本轮测试 Wi-Fi、通话和移动数据。
+
 ### lab21 真机状态
 
 **Android 桌面使用 Mali-G77 MC9 硬件渲染。** [第 111 轮](results/111-rom.json)已正常开机，音量键在输入框架中注册。设置页滑动的帧耗时中位数从 117 毫秒降至 23 毫秒，仍有卡顿。详见[图形适配、启动对照和限制](chopin/panfrost.md)。相机、音频、蓝牙和完整电源管理仍需适配。Wi-Fi 和蜂窝网络未在本轮测试。
