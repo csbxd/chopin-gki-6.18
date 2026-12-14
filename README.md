@@ -2,6 +2,12 @@
 
 面向国行 Redmi Note 10 Pro 5G（M2104K10AC，MT6891Z/CZA，8 GiB）的宿主内核实验。基于 Google [android17-6.18-lts](https://android.googlesource.com/kernel/common/+/3a182c7628ca5d85d08438b5772e0033a5a6b35a/) 6.18.67，KMI generation 6，4 KiB 页。仓库保存固定清单、补丁、驱动、构建及测试程序。原版源码按清单从 Google 获取。
 
+### lab25 真机状态
+
+**原厂传感器固件已在 6.18 上返回加速度样本。** [第 127 轮](results/127-nanohub.json)连续读到 123 条，三轴均值的模约为 9.79 m/s²。这一版是单次诊断，尚未把事件送给 Android 应用。详见[协处理器交接和模块依赖](chopin/nanohub.md)。
+
+时钟共用代码移到签名模块后，[核心新增导出](results/127-imports.json)从 30 减至 14 个。Google 清单的 [10,049 个 KMI 符号](results/127-kmi.json)仍全部匹配。手机端启动模块和镜像成对使用，更新后需重新配对。
+
 ### lab24 真机状态
 
 **已验证手机端完成 A 槽选择、回退设置和 6.18 激活。** 在匹配的 B 槽内，点击 BakaSU 的“Chopin · Android 17 / 6.18 启动控制”模块的“操作”会立即重启并尝试一次 A 槽。A 槽点击同一按钮只做检查。普通重启返回 B。安装和退出方法见[手机端启动说明](chopin/onboard.md)。
