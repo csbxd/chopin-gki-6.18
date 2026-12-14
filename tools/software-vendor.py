@@ -20,7 +20,7 @@ if pan:
     code=(egl_src/"libgallium_dri.so").read_bytes()
     if b'panfrost' not in code or b'G77' not in code or b'softpipe' not in code:
         raise SystemExit("G77 or fallback driver absent")
-    if b'/dev/dma_heap/system-uncached' not in (dest.parent/"linear/gralloc.default.so").read_bytes():
+    if b'/dev/dma_heap/system' not in (dest.parent/"linear/gralloc.default.so").read_bytes():
         raise SystemExit("DMA heap gralloc required")
 out = Path("out/target/product/chopin")
 vendor = out/"vendor"

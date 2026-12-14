@@ -11,6 +11,9 @@ import sys
 
 commands, out = (Path(x).resolve() for x in sys.argv[1:3])
 dma_heap = '--dma-heap' in sys.argv[3:]
+cached = '--cached' in sys.argv[3:]
+if cached and not dma_heap:
+    raise SystemExit('--cached needs --dma-heap')
 cc1, cc2, ld, strip = map(shlex.split, commands.read_text().splitlines())
 out.mkdir(parents=True, exist_ok=True)
 src = Path('hardware/libhardware/modules/gralloc')
@@ -52,6 +55,8 @@ if dma_heap:
                     '    if (size > INT32_MAX - 65536u) return -EINVAL;\n    if (usage & GRALLOC_USAGE_PROTECTED)')
     if 'ashmem_create_region(' in gr or '64 / bytesPerPixel' not in gr:
         raise ValueError('unexpected AOSP allocation path')
+if cached:
+    gr=gr.replace('/dev/dma_heap/system-uncached','/dev/dma_heap/system')
 (out/'gralloc.cpp').write_text(gr)
 fb = (src/'framebuffer.cpp').read_text()
 a = fb.index('    if (hnd->flags & private_handle_t::PRIV_FLAGS_FRAMEBUFFER)')
@@ -128,6 +133,37 @@ if dma_heap:
     munmap(mapping, mapped);
     if (result) return result;
 ''' + fb[b:]
+if cached:
+    # simpledrm exposes a delayed shadow framebuffer. Commit the completed
+    # frame instead of waiting for the HZ / 20 writeback timer.
+    fb = fb.replace('    static bool posted = false;', '''    static bool warned = false;
+    if (fsync(m->framebuffer->fd) && !warned) {
+        ALOGW("chopin fb sync failed: %d", errno);
+        warned = true;
+    }
+    static bool posted = false;''')
+    mapper = (src/'mapper.cpp').read_text()
+    begin = mapper.index('    // this is called when a buffer is being locked')
+    end = mapper.index('    if (private_handle_t::validate',begin)
+    mapper = mapper[:begin]+mapper[end:]
+    op='''    if (!(hnd->flags & private_handle_t::PRIV_FLAGS_FRAMEBUFFER)) {
+        struct dma_buf_sync op = {};
+        op.flags = DMA_BUF_SYNC_RW | DMA_BUF_SYNC_ACTION;
+        int ret;
+        do { ret = ioctl(hnd->fd, DMA_BUF_IOCTL_SYNC, &op); }
+        while (ret < 0 && errno == EINTR);
+        if (ret < 0) return -errno;
+    }
+'''
+    lock=mapper.index('    *vaddr = (void*)hnd->base;',mapper.index('int gralloc_lock('))
+    mapper=mapper[:lock]+op.replace('SYNC_ACTION','SYNC_START')+mapper[lock:]
+    begin=mapper.index('    // we\'re done with a software buffer')
+    end=mapper.index('    if (private_handle_t::validate',begin)
+    mapper=mapper[:begin]+mapper[end:]
+    unlock=mapper.index('    return 0;',mapper.index('int gralloc_unlock('))
+    mapper=mapper[:unlock]+'    private_handle_t* hnd = (private_handle_t*)handle;\n'+op.replace(
+        'SYNC_ACTION','SYNC_END')+mapper[unlock:]
+    (out/'mapper.cpp').write_text('#include <linux/dma-buf.h>\n#include <sys/ioctl.h>\n'+mapper)
 (out/'framebuffer.cpp').write_text(fb)
 
 def replace(args, flag, path):
@@ -138,7 +174,13 @@ def replace(args, flag, path):
 
 rsp = next(x for x in ld if x.startswith('@'))
 text = Path(rsp[1:]).read_text()
-for cc, name in [(cc1, 'gralloc'), (cc2, 'framebuffer')]:
+sources=[(cc1, 'gralloc'), (cc2, 'framebuffer')]
+if cached:
+    # All three objects use the same flags in this pinned Soong module.
+    mapper_cmd=[s.replace('/gralloc.o','/mapper.o').replace('/gralloc.cpp','/mapper.cpp')
+                for s in cc1]
+    sources.append((mapper_cmd,'mapper'))
+for cc, name in sources:
     assert cc[-1] == str(src/(name+'.cpp'))
     cc[-1] = str(out/(name+'.cpp'))
     old = replace(cc, '-o', name+'.o')
@@ -152,7 +194,7 @@ if replace(strip, '-i', 'gralloc.unstripped') != unstripped:
     raise SystemExit('Mismatched strip input')
 replace(strip, '-o', 'gralloc.default.so')
 replace(strip, '-d', 'gralloc-strip.d')
-for cmd in (cc1, cc2, ld, strip):
+for cmd in [row[0] for row in sources]+[ld,strip]:
     env = os.environ.copy()
     while '=' in cmd[0]:
         k, v = cmd.pop(0).split('=', 1)
