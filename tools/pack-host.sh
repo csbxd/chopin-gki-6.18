@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Reuse the private lab15 ramdisk and the verified K10A display profile.
+# Work from the directory containing local/{phone,host,corner-src}.
+set -euo pipefail
+umask 077
+if [[ $# -ne 3 ]]; then
+    echo 'Usage: pack-host.sh KLEAF_DIST SESSION_RAMDISK NEW_OUTPUT_DIRECTORY' >&2
+    exit 2
+fi
+tools=$(cd "$(dirname "$0")" && pwd)
+dist=$(realpath -e "$1")
+ramdisk=$(realpath -e "$2")
+target=$(realpath -m "$3")
+[[ ! -e "$target" && ! -L "$3" && -f "$dist/Image.gz" ]]
+(
+    cd "$dist"
+    # Private local archives can omit vmlinux.
+    for path in Image.gz kernel_aarch64_dot_config kernel_aarch64_Module.symvers; do
+        grep -E "^[[:xdigit:]]{64}  $path$" core.sha256 | sha256sum --quiet -c -
+    done
+)
+args=()
+if grep -qx CONFIG_MTK_COMBO_WIFI=y "$dist/kernel_aarch64_dot_config"; then
+    args+=(--wlan)
+fi
+mkdir "$target"
+exec python3 "$tools/pack-probe.py" "$dist/Image.gz" --ramdisk "$ramdisk" \
+    --dir "$target" --slot a --mode nvhe --io --mitee --rpmb-readonly \
+    --trial-watchdog --vm-session --bootfb --lvts --power-key --gauge \
+    --usb-detect --touch --rtc --idle-wfi --scanout-check --light-check \
+    --light-control --display-bus observe --links --corner-patterns local/corner-src \
+    "${args[@]}"

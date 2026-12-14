@@ -3,6 +3,7 @@ from pathlib import Path
 import sys
 import shutil
 import subprocess
+import hashlib
 
 names, hwc, dest = (Path(a).resolve() for a in sys.argv[1:4])
 opts = set(sys.argv[4:])
@@ -69,6 +70,21 @@ edit("etc/vintf/manifest.xml", [
 edit("etc/init/android.hardware.graphics.allocator@4.0-service-mediatek.rc", [
     ("allocator@4.0::IAllocator","allocator@2.0::IAllocator"),
 ])
+if "--native-udc" in opts:
+    # The vendor init service originally expects the legacy MUSB name. Select
+    # the device name assigned by the unmodified USB core on this DT instead.
+    name=Path("etc/init/hw/init.mt6893.usb.rc")
+    data=(vendor/name).read_bytes()
+    old=b'setprop sys.usb.controller "musb-hdrc"'
+    if ("--vm-session" not in opts or data.count(old)!=2 or
+            hashlib.sha256(data).hexdigest() !=
+            "3d4c9e23e7ad4b95b9bcfa86f32a14e03343d44dd4771fde464cf7c7a90078cd"):
+        raise SystemExit("unexpected MT6893 USB init profile")
+    (root/name).parent.mkdir()
+    (root/name).parent.chmod(0o755)
+    (root/name).write_bytes(data.replace(old,b'setprop sys.usb.controller "11201000.mtu3_0"'))
+    (root/name).chmod(0o644)
+    subprocess.run(["out/host/linux-x86/bin/host_init_verifier",root/name],check=True)
 if "--battery-thermal" in sys.argv[4:] and "--lvts" not in sys.argv[4:]:
     raise SystemExit("battery zone requires the supervised thermal profile")
 if "--lvts" in sys.argv[4:]:
@@ -116,7 +132,6 @@ if "--extended-trial" in sys.argv[4:] and "--watchdogd" not in sys.argv[4:]:
 if "--watchdogd" in sys.argv[4:]:
     if "--lvts" not in sys.argv[4:]:
         raise SystemExit("watchdog handoff requires on-die monitoring")
-    import hashlib
     init = Path("system/etc/init/bootanim.rc")
     source = (out/init).read_bytes()
     if (hashlib.sha256(source).hexdigest() !=
