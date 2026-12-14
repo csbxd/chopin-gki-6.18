@@ -10,6 +10,7 @@
 #include <linux/workqueue.h>
 
 #define AW_ID		0x00
+#define AW_SYSST	0x01
 #define AW_INT		0x02
 #define AW_CTRL		0x04
 #define AW_GO		0x05
@@ -146,7 +147,7 @@ static int aw_stop(struct chopin_motor *m)
 
 static int aw_launch(struct chopin_motor *m, u8 wave, u8 repeats, u8 gain)
 {
-	int ret;
+	int ret, latched, state, live;
 
 	/* Only finite sequences, normal RAM play and boost bypass. */
 	if (!wave || wave > AW_WAVES || repeats > 14 || !gain || gain > 0x40)
@@ -162,17 +163,37 @@ static int aw_launch(struct chopin_motor *m, u8 wave, u8 repeats, u8 gain)
 		ret = aw_write(m, AW_CTRL, 0);
 	if (ret)
 		return ret;
-	ret = aw_read(m, AW_INT);
-	if (ret < 0 || ret & AW_FAULTS)
-		return ret < 0 ? ret : -EIO;
+	/* The standby to active transition latches a supply event. Read the
+	 * event register once as the vendor sequence does, then check live
+	 * voltage, thermal and current status before requesting any drive.
+	 */
+	latched = aw_read(m, AW_INT);
+	if (latched < 0)
+		return latched;
+	usleep_range(1500, 2000);
+	live = aw_read(m, AW_SYSST);
+	if (live < 0)
+		return live;
+	if ((live & AW_FAULTS) || (latched & (AW_FAULTS & ~BIT(5)))) {
+		dev_err(&m->client->dev, "not ready irq=%x live=%x\n", latched, live);
+		return -EIO;
+	}
 	ret = aw_write(m, AW_GO, 1);
 	if (ret)
 		return ret;
 	usleep_range(1000, 1400);
-	ret = aw_read(m, AW_STATE);
-	if (ret < 0)
-		return ret;
-	return ret & 15 ? 0 : -EIO;
+	state = aw_read(m, AW_STATE);
+	if (state < 0)
+		return state;
+	if (!(state & 15)) {
+		dev_err(&m->client->dev, "no playback state=%x go=%x irq=%x live=%x\n",
+			state, aw_read(m, AW_GO), aw_read(m, AW_INT), aw_read(m, AW_SYSST));
+		return -EIO;
+	}
+	if (!m->starts)
+		dev_info(&m->client->dev, "playback state=%x startup irq=%x live=%x\n",
+			 state, latched, live);
+	return 0;
 }
 
 static int aw_upload(struct input_dev *input, struct ff_effect *effect, struct ff_effect *old)

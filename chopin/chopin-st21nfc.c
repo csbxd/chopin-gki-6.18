@@ -189,6 +189,10 @@ static long st21_ioctl(struct file *file, unsigned int cmd, unsigned long argume
 		gpiod_set_value(st->reset, 0);
 		msleep(20);
 		gpiod_set_value(st->reset, 1);
+		/* READY may float high during controller initialization. Leave
+		 * the level IRQ masked until the ST firmware can answer reads.
+		 */
+		msleep(160);
 		return 0;
 	case ST21_IO(3):
 	case ST21_OLD(3):
