@@ -15,6 +15,8 @@ public final class Probe extends Instrumentation implements SensorEventListener 
     private int type,count,bad,changed;
     private long prev,first,largestGap;
     private double sum,last;
+    private Sensor selected;
+    private boolean scalar() { return type==Sensor.TYPE_LIGHT || type==27 || type==82; }
 
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
@@ -27,12 +29,12 @@ public final class Probe extends Instrumentation implements SensorEventListener 
     @Override public synchronized void onSensorChanged(SensorEvent event) {
         long age=SystemClock.elapsedRealtimeNanos()-event.timestamp;
         double v=event.values[0];
-        if (type!=Sensor.TYPE_LIGHT) {
+        if (!scalar()) {
             double y=event.values[1],z=event.values[2];
             v=Math.sqrt(v*v+y*y+z*z);
         }
         if (age < -20000000L || age > 5000000000L || event.timestamp<=prev ||
-                event.sensor.getType()!=type || !Double.isFinite(v)) {
+                event.sensor!=selected || !Double.isFinite(v)) {
             bad++;
             return;
         }
@@ -53,12 +55,17 @@ public final class Probe extends Instrumentation implements SensorEventListener 
         int code=0;
         try {
             if (type!=Sensor.TYPE_ACCELEROMETER && type!=Sensor.TYPE_GYROSCOPE &&
-                    type!=Sensor.TYPE_MAGNETIC_FIELD && type!=Sensor.TYPE_LIGHT)
+                    type!=Sensor.TYPE_MAGNETIC_FIELD && !scalar())
                 throw new IllegalArgumentException("unsupported test");
             result.putInt("type",type);
             if (android.os.Process.myUid()<10000) throw new IllegalStateException("UID");
-            Sensor s=manager.getDefaultSensor(type);
+            Sensor s=null;
+            if (type==82) {
+                for (Sensor candidate:manager.getSensorList(Sensor.TYPE_ALL))
+                    if (candidate.getName().equalsIgnoreCase("LUX_B")) s=candidate;
+            } else s=manager.getDefaultSensor(type);
             if (s==null) throw new IllegalStateException("absent");
+            selected=s;
             result.putString("name",s.getName());
             ui=startActivitySync(new Intent(getTargetContext(),Monitor.class)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
@@ -78,13 +85,15 @@ public final class Probe extends Instrumentation implements SensorEventListener 
                 double mean=sum/Math.max(count,1);
                 result.putDouble("meanMagnitude",mean);
                 if (bad>0 || count<1) throw new IllegalStateException("invalid events");
-                if (type!=Sensor.TYPE_LIGHT && (count<20 || changed<3 || prev-first<1000000000L))
+                if (!scalar() && (count<20 || changed<3 || prev-first<1000000000L))
                     throw new IllegalStateException("insufficient live samples");
                 if (type==Sensor.TYPE_ACCELEROMETER && (mean<7 || mean>13))
                     throw new IllegalStateException("gravity scale");
                 if (type==Sensor.TYPE_MAGNETIC_FIELD && (mean<1 || mean>1000))
                     throw new IllegalStateException("magnetic scale");
-                if (type==Sensor.TYPE_LIGHT && mean<0) throw new IllegalStateException("negative lux");
+                if ((type==Sensor.TYPE_LIGHT || type==82) && mean<0)
+                    throw new IllegalStateException("negative lux");
+                if (type==27 && (mean<0 || mean>3)) throw new IllegalStateException("orientation range");
             }
             code=-1;
         } catch (Exception ex) {
