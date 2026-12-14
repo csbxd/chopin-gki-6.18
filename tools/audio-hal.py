@@ -22,6 +22,8 @@ def use(args,flag,name):
 
 cc[-1]=str(source)
 cc.append('-Iexternal/tinyalsa/include')
+if '--mic' in sys.argv[3:]:
+    cc.append('-DCHOPIN_MIC=1')
 obj=use(cc,'-o','primary.o')
 use(cc,'-MF','primary.d')
 rsp=next(item for item in ld if item.startswith('@'))

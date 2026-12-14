@@ -66,11 +66,15 @@
         !access("/sys/class/sound/pcmC0D0p", F_OK) &&
         android::base::ReadFileToString("/proc/asound/card0/id", &card_id) &&
         card_id == "mt6893mt6359\n") {
+        const char* mic_policy = "/vendor/etc/audio_policy_chopin_capture.xml";
+        bool mic = !access("/sys/class/sound/pcmC0D1c", F_OK) &&
+                   !access((std::string(graphic_path)+mic_policy).c_str(), F_OK);
         for (const char* path : {speaker_hal,speaker_policy}) {
-            auto source = std::string(graphic_path)+path;
+            auto source = std::string(graphic_path)+
+                          ((mic && !strcmp(path,speaker_policy)) ? mic_policy : path);
             CHECK(mount(source.c_str(), path, nullptr, MS_BIND, nullptr) == 0);
         }
-        LOG(INFO) << "chopin: I2S3 media playback ready";
+        LOG(INFO) << "chopin: I2S3 media playback ready, UL1 capture=" << mic;
     }
     std::string device_list;
     const bool have_devices = android::base::ReadFileToString("/proc/devices", &device_list);

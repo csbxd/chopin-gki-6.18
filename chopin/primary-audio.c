@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Android legacy primary playback HAL for the MT6893 DL1/I2S3 sound card.
+// Android primary HAL for MT6893 DL1/I2S3 and optional MT6359 UL1 capture.
 #define LOG_TAG "ChopinPCM"
 #include <errno.h>
 #include <hardware/audio.h>
@@ -15,6 +15,11 @@
 
 struct primary {
     struct audio_hw_device dev;
+#ifdef CHOPIN_MIC
+    pthread_mutex_t lock;
+    struct capture *input;
+    bool muted;
+#endif
 };
 
 struct playback {
@@ -241,6 +246,9 @@ static void close_output(struct audio_hw_device *dev, struct audio_stream_out *s
     free(p);
 }
 
+#ifdef CHOPIN_MIC
+#include "mt6359-input.inc"
+#else
 static int start_input(struct audio_hw_device *dev, audio_io_handle_t handle,
                        audio_devices_t devices, struct audio_config *config,
                        struct audio_stream_in **stream, audio_input_flags_t flags,
@@ -252,32 +260,48 @@ static int start_input(struct audio_hw_device *dev, audio_io_handle_t handle,
 
 static void close_input(struct audio_hw_device *dev, struct audio_stream_in *stream) {}
 static size_t input_size(const struct audio_hw_device *dev, const struct audio_config *cfg) { return 0; }
+static int mute_mic(struct audio_hw_device *dev,bool value) { return -ENOSYS; }
+static int get_mute(const struct audio_hw_device *dev,bool *value) { return -ENOSYS; }
+#endif
 static int initialize(const struct audio_hw_device *dev) { return 0; }
 static int mode(struct audio_hw_device *dev, audio_mode_t m) { return 0; }
 static int volume(struct audio_hw_device *dev,float value) { return -ENOSYS; }
 static int get_volume(struct audio_hw_device *dev,float *value) { return -ENOSYS; }
 static int mute(struct audio_hw_device *dev,bool value) { return -ENOSYS; }
-static int get_mute(const struct audio_hw_device *dev,bool *value) { return -ENOSYS; }
 static int master_mute(struct audio_hw_device *dev,bool *value) { return -ENOSYS; }
 static int params(struct audio_hw_device *dev,const char *kv) { return 0; }
 static char *query(const struct audio_hw_device *dev,const char *keys) { return strdup(""); }
 static int dump(const audio_hw_device_t *dev,int fd) {
+#ifdef CHOPIN_MIC
+    dprintf(fd,"Chopin MT6893 I2S3 primary, MT6359 UL1 capture\n");
+#else
     dprintf(fd,"Chopin MT6893 I2S3 primary, playback only\n");
+#endif
     return 0;
 }
-static int shutdown_device(hw_device_t *dev) { free(dev); return 0; }
+static int shutdown_device(hw_device_t *dev) {
+#ifdef CHOPIN_MIC
+    pthread_mutex_destroy(&((struct primary *)dev)->lock);
+#endif
+    free(dev);
+    return 0;
+}
 static int open_device(const hw_module_t *mod,const char *name,hw_device_t **out)
 {
     if (!out || strcmp(name,AUDIO_HARDWARE_INTERFACE)) return -EINVAL;
     struct primary *p=calloc(1,sizeof(*p));
     if (!p) return -ENOMEM;
+#ifdef CHOPIN_MIC
+    int err=pthread_mutex_init(&p->lock,NULL);
+    if (err) { free(p); return -err; }
+#endif
     p->dev=(struct audio_hw_device){
         .common={.tag=HARDWARE_DEVICE_TAG, .version=AUDIO_DEVICE_API_VERSION_2_0,
                  .module=(struct hw_module_t *)mod, .close=shutdown_device},
         .init_check=initialize, .set_mode=mode,
         .set_voice_volume=volume,.set_master_volume=volume,.get_master_volume=get_volume,
         .set_master_mute=mute,.get_master_mute=master_mute,
-        .set_mic_mute=mute,.get_mic_mute=get_mute,
+        .set_mic_mute=mute_mic,.get_mic_mute=get_mute,
         .set_parameters=params,.get_parameters=query,.get_input_buffer_size=input_size,
         .open_output_stream=open_output,.close_output_stream=close_output,
         .open_input_stream=start_input,.close_input_stream=close_input,.dump=dump,

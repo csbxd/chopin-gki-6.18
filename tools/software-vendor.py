@@ -185,6 +185,8 @@ if "--software-display-only" in sys.argv[4:]:
         raise SystemExit("unknown PQ service")
     (root/service).write_text("# No MTK picture quality device on simpledrm.\n")
     (root/service).chmod(0o644)
+if "--mic" in opts and "--speaker" not in opts:
+    raise SystemExit("UL1 capture requires primary playback")
 if "--speaker" in opts:
     if not pan:
         raise SystemExit("speaker HAL expects the G77 ROM profile")
@@ -213,6 +215,24 @@ if "--speaker" in opts:
         raise SystemExit("unexpected audio routing modules")
     (root/policy).write_bytes(updated)
     (root/policy).chmod(0o644)
+    if "--mic" in opts:
+        if b'UL1 start 48000 Hz mono' not in data:
+            raise SystemExit('missing MT6359 capture backend')
+        p=ET.fromstring(primary)
+        ET.SubElement(p.find('attachedDevices'),'item').text='Built-In Mic'
+        port=ET.SubElement(p.find('mixPorts'),'mixPort',name='primary input',role='sink')
+        mic=ET.SubElement(p.find('devicePorts'),'devicePort',tagName='Built-In Mic',
+                          type='AUDIO_DEVICE_IN_BUILTIN_MIC',role='source')
+        for q in (port,mic):
+            ET.SubElement(q,'profile',name='',format='AUDIO_FORMAT_PCM_16_BIT',
+                          samplingRates='48000',channelMasks='AUDIO_CHANNEL_IN_MONO')
+        ET.SubElement(p.find('routes'),'route',type='mix',sink='primary input',
+                      sources='Built-In Mic')
+        mic_policy=root/'etc/audio_policy_chopin_capture.xml'
+        dual=original[:begin]+ET.tostring(p,encoding='utf-8')+original[end:]
+        ET.fromstring(dual)
+        mic_policy.write_bytes(dual)
+        mic_policy.chmod(0o644)
 if "--defer-missing-media" in opts:
     if "--vm-session" not in opts:
         raise SystemExit("media device matching needs the supervised ROM overlay")
