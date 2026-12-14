@@ -18,14 +18,24 @@ compile() {
 }
 compile ipc-scope ipc-scope
 compile gki-init init
-find init ipc-scope dev proc sys lib dummy_hcd.ko -print0 |
+files=(init ipc-scope dev proc sys lib dummy_hcd.ko)
+if [[ ${4:-} == --storage-only ]]; then
+    touch storage-only
+    files+=(storage-only)
+fi
+find "${files[@]}" -print0 |
     cpio --null -o --quiet --format=newc --owner=0:0 |gzip -n >test.cpio.gz
 timeout 90 qemu-system-aarch64 -M virt,gic-version=3,virtualization=on -accel tcg \
     -cpu cortex-a76 -smp 4 -m 1024 -nodefaults -display none -serial stdio -no-reboot \
     -kernel "$dist/Image" -initrd test.cpio.gz \
     -append 'console=ttyAMA0 panic=3 loglevel=7 kvm-arm.mode=nvhe' >boot.log 2>&1
-grep -E 'MODULE_OK|IPC_PASS|GKI_TEST_' boot.log
+grep -E 'MODULE_OK|IPC_PASS|ZRAM_PASS|GKI_TEST_' boot.log
 grep -q 'GKI_TEST_PASSED' boot.log
-grep -q 'IPC_PASS rounds=32 segments=224 forced=1 sem_undo=1 msg=1 posix_mq=1' boot.log
-[[ $(grep -c MODULE_OK boot.log) -eq $(($(wc -l <lib/modules/modules.load) + 1)) ]]
+grep -q 'ZRAM_PASS written=4194304' boot.log
+if [[ -f storage-only ]]; then
+    [[ $(grep -c MODULE_OK boot.log) -eq 2 ]]
+else
+    grep -q 'IPC_PASS rounds=32 segments=224 forced=1 sem_undo=1 msg=1 posix_mq=1' boot.log
+    [[ $(grep -c MODULE_OK boot.log) -eq 10 ]]
+fi
 if grep -Ei 'BUG: |warning: CPU:|kernel panic|signature verification failed|module verification failed|UBSAN:|GKI_TEST_FAILED' boot.log; then exit 1; fi
