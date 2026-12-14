@@ -12,8 +12,11 @@
 		compatible = "xiaomi,chopin-scp";
 		xiaomi,lk-scp = <&scp>;
 		reg = <0 0x10500000 0 0x180000>, <0 0x10721000 0 0x1000>,
-		      <0 0x10730000 0 0x1000>, <0 0x10740000 0 0x1000>;
-		reg-names = "scp_sram_base", "scp_clkreg", "scp_cfgreg_core0", "scp_cfgreg_core1";
+		      <0 0x10730000 0 0x1000>, <0 0x10740000 0 0x1000>,
+		      <0 0x107fc000 0 0x100>, <0 0x107fc10c 0 4>,
+		      <0 0x107fd000 0 0x100>, <0 0x107fd100 0 4>, <0 0x107fd10c 0 4>;
+		reg-names = "scp_sram_base", "scp_clkreg", "scp_cfgreg_core0", "scp_cfgreg_core1",
+			    "mbox1_base", "mbox1_clr", "mbox2_base", "mbox2_set", "mbox2_clr";
 		status = "okay";
 	};
 };

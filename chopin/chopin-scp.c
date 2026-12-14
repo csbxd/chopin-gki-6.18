@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// K10A sensor co-processor. Observe the bootloader handoff on demand.
+// K10A sensor co-processor. Explicit cold start only, using LK's own image.
 #include <linux/capability.h>
+#include <clocksource/arm_arch_timer.h>
 #include <linux/delay.h>
 #include <linux/io.h>
+#include <linux/iopoll.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
@@ -10,6 +12,8 @@
 #include <linux/of_reserved_mem.h>
 #include <linux/platform_device.h>
 #include <linux/sizes.h>
+#include <linux/unaligned.h>
+#include "chopin-scp-wire.h"
 
 #define SCP_TCM_BYTES	0x180000
 #define SCP_DRAM		0x9fa00000
@@ -21,12 +25,25 @@
 #define CORE_REBOOT	0x54
 #define CORE_STATUS	0x70
 #define CORE_PC		0x80
+#define K10A_FIFO	(SCP_SHARED + 0x4e300)
+#define READY_PIN	BIT(20)
+#define MPOOL_IN	BIT(17)
+#define MPOOL_OUT	BIT(0)
 
 struct scp_k10a {
 	struct device *dev;
 	void __iomem *clk, *core[2], *tcm;
+	void __iomem *m1, *m1_rx, *m2, *m2_tx, *m2_rx, *fifo;
 	struct mutex lock;
 	bool image_reserved, share_reserved;
+	bool attempted, ready, initialized, configured;
+	bool owned;
+	unsigned int packets, ack, notify, malformed, busy, tx, messages;
+	u32 seen1, seen2, ready_size, id_mask, action_mask, seq;
+	u32 samples, bad_fifo, backwards, min_delta_us, max_delta_us;
+	u32 wp, seen, off_sent, accel_info;
+	s64 xyz[3];
+	int last_result;
 };
 
 static bool scp_reserved(const char *name, phys_addr_t base)
@@ -103,6 +120,311 @@ static ssize_t handoff_show(struct device *dev, struct device_attribute *attr, c
 }
 static DEVICE_ATTR_ADMIN_RO(handoff);
 
+/* The MT6885 IPI table uses pairs of 32-bit words as mailbox pin slots.
+ * MBOX1: READY0 is pin 20. MBOX2: 34 output words and 30 input words.
+ * No interrupt line is requested during bring-up. Consume only these pins.
+ */
+static int hub_tx(struct scp_k10a *s, u32 id, const u8 *data, size_t len)
+{
+	u8 frame[34 * 4] = {};
+	u32 pending;
+	int i;
+
+	if (len > sizeof(frame) - 8 || !s->ready)
+		return -EINVAL;
+	if (readl_poll_timeout(s->m2_tx, pending, !(pending & MPOOL_OUT), 100, 20000)) {
+		s->busy++;
+		return -EBUSY;
+	}
+	k10a_le32(frame, id);
+	k10a_le32(frame + 4, len);
+	memcpy(frame + 8, data, len);
+	for (i = 0; i < sizeof(frame); i += 4)
+		writel_relaxed(get_unaligned_le32(frame + i), s->m2 + i);
+	wmb();
+	writel(MPOOL_OUT, s->m2_tx);
+	s->tx++;
+	return 0;
+}
+
+static void hub_rx(struct scp_k10a *s)
+{
+	u32 a = readl(s->m1_rx);
+	u32 b = readl(s->m2_rx);
+	u32 id, len;
+	u8 packet[112];
+	int i;
+
+	s->seen1 |= a;
+	s->seen2 |= b;
+	if (a & READY_PIN) {
+		s->ready_size = readl(s->m1 + 20 * 8);
+		s->ready = s->ready_size == SCP_TCM_BYTES;
+		writel(READY_PIN, s->m1_rx);
+	}
+	if (!(b & MPOOL_IN))
+		return;
+	id = readl(s->m2 + 34 * 4);
+	len = readl(s->m2 + 35 * 4);
+	if (!len || len > sizeof(packet) || id > 5) {
+		s->malformed++;
+		writel(MPOOL_IN, s->m2_rx);
+		return;
+	}
+	for (i = 0; i < len; i += 4)
+		k10a_le32(packet + i, readl(s->m2 + 36 * 4 + i));
+	writel(MPOOL_IN, s->m2_rx);
+	s->packets++;
+	s->id_mask |= BIT(id);
+	if (id == 3 && len >= 4) {
+		if (packet[1] < 32)
+			s->action_mask |= BIT(packet[1]);
+		if (packet[1] == 6) {
+			s->notify++;
+			if (!packet[2])
+				s->initialized = true;
+			else if (len >= 8 && (packet[2] == 1 || packet[2] == 4))
+				s->wp = get_unaligned_le32(packet + 4);
+		} else if (packet[1] == 4 && !packet[2]) {
+			s->configured = true;
+		} else if (packet[1] == 5 && packet[0] == 0 && !packet[2] &&
+			   len >= 24 && get_unaligned_le32(packet + 4) == 12 &&
+			   !strncmp((char *)packet + 8, "icm40607_acc", 12)) {
+			s->accel_info++;
+		}
+	} else if (id == 1 && len >= 14 && packet[0] == 0x31 && s->ready) {
+		u8 token[4];
+
+		/* Match the shipping CHREX transport's consumed-length receipt. */
+		k10a_le32(token, len);
+		if (!hub_tx(s, 2, token, sizeof(token)))
+			s->ack++;
+		if (packet[9] + 14 == len &&
+		    k10a_crc(packet, len - 4) == get_unaligned_le32(packet + len - 4))
+			s->messages++;
+		else
+			s->malformed++;
+	}
+}
+
+static void hub_service(struct scp_k10a *s, unsigned int ms)
+{
+	ktime_t end = ktime_add_ms(ktime_get(), ms);
+
+	do {
+		hub_rx(s);
+		usleep_range(350, 650);
+	} while (ktime_before(ktime_get(), end));
+}
+
+static bool stock_handoff(struct scp_k10a *s)
+{
+	static const u32 k10a[] = {
+		0x9fa00000, 0x2000, 0x9fa02000, 0x14d800,
+		0x9fc00000, 0x5a880, 0x9fcb5800, 0x38,
+	};
+	int i;
+
+	if (!s->image_reserved || !s->share_reserved ||
+	    readl(s->clk) != 0x100 || readl(s->clk + 4) ||
+	    readl(s->clk + 0x80) || readl(s->clk + 0x84) ||
+	    readl(s->clk + 0x2c) || readl(s->clk + 0x94) ||
+	    readl(s->core[0] + CORE_RESET) != 0xff00 ||
+	    readl(s->core[1] + CORE_RESET) != 0xff00 ||
+	    readl(s->core[0] + CORE_STATUS) || readl(s->core[1] + CORE_STATUS) ||
+	    readl(s->core[0] + CORE_REBOOT) || readl(s->core[0] + CORE_SIZE))
+		return false;
+	for (i = 0; i < ARRAY_SIZE(k10a); i++)
+		if (readl(s->tcm + 4 + i * 4) != k10a[i])
+			return false;
+	return true;
+}
+
+static int hub_cold_start(struct scp_k10a *s)
+{
+	ktime_t end;
+
+	if (!stock_handoff(s))
+		return -ENODEV;
+	s->fifo = devm_ioremap_wc(s->dev, K10A_FIFO, SZ_1M);
+	if (!s->fifo)
+		return -ENOMEM;
+	/* LK already staged the loader, both firmware images and their data.
+	 * Follow reset_scp(SCP_ALL_ENABLE) from MT6893. No TCM rewrite, PMIC,
+	 * clock rate or vendor firmware changes. Only release core zero.
+	 */
+	writel(SCP_SHARED, s->core[0] + CORE_RESV);
+	writel(SCP_BYTES, s->core[0] + CORE_SIZE);
+	if (readl(s->core[0] + CORE_RESV) != SCP_SHARED ||
+	    readl(s->core[0] + CORE_SIZE) != SCP_BYTES)
+		return -EIO;
+	writel(1, s->core[0] + CORE_RESET);
+	s->owned = true;
+	end = ktime_add_ms(ktime_get(), 5500);
+	do {
+		hub_rx(s);
+		if (s->ready && s->initialized)
+			return 0;
+		usleep_range(800, 1400);
+	} while (ktime_before(ktime_get(), end));
+	return -ETIMEDOUT;
+}
+
+static int hub_request(struct scp_k10a *s, u8 action)
+{
+	u8 req[48] = { 0, action };
+	int ret;
+
+	if (action == 4)
+		k10a_le32(req + 4, K10A_FIFO);
+	else if (action == 5)
+		k10a_le32(req + 4, 12); /* GET_SENSOR_INFO, accelerometer */
+	else if (action == 8) {
+		put_unaligned_le64(ktime_get_boottime_ns(), req + 16);
+		put_unaligned_le64(arch_timer_read_counter(), req + 24);
+	} else {
+		return -EINVAL;
+	}
+	ret = hub_tx(s, 3, req, sizeof(req));
+	if (!ret)
+		hub_service(s, 90);
+	return ret;
+}
+
+static int hub_enable(struct scp_k10a *s, bool enabled)
+{
+	u8 cfg[K10A_PACKET_BYTES];
+	int ret;
+
+	k10a_nano_config(cfg, ++s->seq, 1, enabled, 100 * 1024);
+	ret = hub_tx(s, 1, cfg, sizeof(cfg));
+	if (!ret)
+		hub_service(s, 65);
+	return ret;
+}
+
+static int hub_measure(struct scp_k10a *s)
+{
+	void __iomem *f = s->fifo;
+	u32 rp, wp, size;
+	u64 prev = 0;
+	int ret;
+
+	/* The stock VOW reservation precedes SENS_MEM. Set up the 16-byte
+	 * header once. Never clear a live producer's pointer on retries.
+	 */
+	writel(0, f);
+	writel(0, f + 4);
+	writel(K10A_FIFO_BYTES, f + 8);
+	writel(0, f + 12);
+	wmb();
+	ret = hub_request(s, 4);
+	if (ret || !s->configured)
+		return ret ?: -ENOMSG;
+	ret = hub_request(s, 5);
+	if (ret)
+		return ret;
+	ret = hub_request(s, 8);
+	if (ret)
+		return ret;
+	ret = hub_enable(s, false);
+	if (ret)
+		return ret;
+	ret = hub_enable(s, true);
+	if (ret)
+		return ret;
+	hub_service(s, 1200);
+	ret = hub_enable(s, false);
+	if (ret)
+		return ret;
+	s->off_sent = 1;
+	rp = readl(f);
+	wp = readl(f + 4);
+	size = readl(f + 8);
+	if (!wp && s->wp)
+		wp = s->wp;
+	if (!k10a_fifo_valid(rp, wp, size)) {
+		s->bad_fifo++;
+		return -EPROTO;
+	}
+	rmb();
+	while (rp != wp && s->seen < 512) {
+		void __iomem *entry = f + K10A_HEADER_BYTES + rp;
+		u32 header = readl(entry);
+		u64 ts = readl(entry + 4) | ((u64)readl(entry + 8) << 32);
+		int i;
+
+		s->seen++;
+		rp = k10a_next(rp);
+		if ((header & 0xffff) || !ts)
+			continue;
+		if (prev && ts <= prev)
+			s->backwards++;
+		if (prev && ts > prev) {
+			u32 us = min_t(u64, div_u64(ts - prev, 1000), U32_MAX);
+
+			s->min_delta_us = min_not_zero(s->min_delta_us, us);
+			s->max_delta_us = max(s->max_delta_us, us);
+		}
+		prev = ts;
+		for (i = 0; i < 3; ++i)
+			s->xyz[i] += (s32)readl(entry + 12 + 4 * i);
+		s->samples++;
+	}
+	writel(rp, f);
+	return s->samples >= 10 && !s->backwards && rp == wp ? 0 : -ENODATA;
+}
+
+static ssize_t measure_store(struct device *dev, struct device_attribute *attr,
+			     const char *buf, size_t count)
+{
+	struct scp_k10a *s = dev_get_drvdata(dev);
+	int ret;
+
+	if (!capable(CAP_SYS_ADMIN) || !sysfs_streq(buf, "accelerometer"))
+		return -EPERM;
+	guard(mutex)(&s->lock);
+	if (s->attempted)
+		return -EALREADY;
+	s->attempted = true;
+	ret = hub_cold_start(s);
+	if (!ret)
+		ret = hub_measure(s);
+	s->last_result = ret;
+	return ret ? ret : (ssize_t)count;
+}
+static DEVICE_ATTR_WO(measure);
+
+static ssize_t result_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct scp_k10a *s = dev_get_drvdata(dev);
+	int n, i;
+
+	if (!capable(CAP_SYS_ADMIN))
+		return -EPERM;
+	guard(mutex)(&s->lock);
+	n = sysfs_emit(buf, "attempted=%u owned=%u result=%d ready=%u ready_size=%x init=%u config=%u info=%u\n",
+		       s->attempted, s->owned, s->last_result, s->ready, s->ready_size,
+		       s->initialized, s->configured, s->accel_info);
+	n += sysfs_emit_at(buf, n, "mbox1=%x mbox2=%x ids=%x actions=%x rx=%u tx=%u notify=%u ack=%u crc_ok=%u invalid=%u busy=%u\n",
+			   s->seen1, s->seen2, s->id_mask, s->action_mask, s->packets,
+			   s->tx, s->notify, s->ack, s->messages, s->malformed, s->busy);
+	n += sysfs_emit_at(buf, n, "seen=%u accel=%u bad_fifo=%u backwards=%u min_us=%u max_us=%u stop_tx=%u\n",
+			   s->seen, s->samples, s->bad_fifo, s->backwards, s->min_delta_us,
+			   s->max_delta_us, s->off_sent);
+	if (s->samples)
+		for (i = 0; i < 3; i++)
+			n += sysfs_emit_at(buf, n, "mean_%c=%lld\n", 'x' + i,
+					   div_s64(s->xyz[i], s->samples));
+	return n;
+}
+static DEVICE_ATTR_ADMIN_RO(result);
+
+static struct attribute *scp_k10a_attrs[] = {
+	&dev_attr_handoff.attr, &dev_attr_measure.attr, &dev_attr_result.attr, NULL,
+};
+static const struct attribute_group scp_k10a_group = { .attrs = scp_k10a_attrs };
+
 static int scp_k10a_probe(struct platform_device *pdev)
 {
 	struct scp_k10a *s;
@@ -127,13 +449,16 @@ static int scp_k10a_probe(struct platform_device *pdev)
 	s->tcm = scp_window(pdev, "scp_sram_base", 0x10500000, SCP_TCM_BYTES);
 	if (IS_ERR(s->tcm))
 		return dev_err_probe(dev, PTR_ERR(s->tcm), "SCP TCM\n");
+	s->m1 = scp_window(pdev, "mbox1_base", 0x107fc000, 256);
+	s->m1_rx = scp_window(pdev, "mbox1_clr", 0x107fc10c, 4);
+	s->m2 = scp_window(pdev, "mbox2_base", 0x107fd000, 256);
+	s->m2_tx = scp_window(pdev, "mbox2_set", 0x107fd100, 4);
+	s->m2_rx = scp_window(pdev, "mbox2_clr", 0x107fd10c, 4);
+	if (IS_ERR(s->m1) || IS_ERR(s->m1_rx) || IS_ERR(s->m2) ||
+	    IS_ERR(s->m2_tx) || IS_ERR(s->m2_rx))
+		return dev_err_probe(dev, -ENODEV, "SCP mailbox mapping\n");
 	platform_set_drvdata(pdev, s);
-	return device_create_file(dev, &dev_attr_handoff);
-}
-
-static void scp_k10a_remove(struct platform_device *pdev)
-{
-	device_remove_file(&pdev->dev, &dev_attr_handoff);
+	return devm_device_add_group(dev, &scp_k10a_group);
 }
 
 static const struct of_device_id scp_k10a_of[] = {
@@ -144,7 +469,6 @@ MODULE_DEVICE_TABLE(of, scp_k10a_of);
 
 static struct platform_driver scp_k10a_driver = {
 	.probe = scp_k10a_probe,
-	.remove = scp_k10a_remove,
 	.driver = {
 		.name = "chopin-scp",
 		.of_match_table = scp_k10a_of,
@@ -153,4 +477,4 @@ static struct platform_driver scp_k10a_driver = {
 };
 module_platform_driver(scp_k10a_driver);
 MODULE_LICENSE("GPL");
-MODULE_DESCRIPTION("K10A SCP handoff audit");
+MODULE_DESCRIPTION("K10A SCP cold handoff and bounded accelerometer check");

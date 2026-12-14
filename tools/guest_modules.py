@@ -129,6 +129,10 @@ def stage_rom(common,enabled):
             local+=MOTOR_MODULES
         if os.getenv('CHOPIN_SCP')=='1':
             local+=SCP_MODULES
+            header=common/'drivers/misc/chopin-scp-wire.h'
+            with header.open('xb') as dest:
+                created.append(header)
+                dest.write((root/'chopin'/header.name).read_bytes())
         for ko in local:
             output=(common/ko).with_suffix('.c')
             with output.open('xb') as dest:

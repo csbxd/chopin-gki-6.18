@@ -65,7 +65,8 @@ def verify_scp(tree, live, get, require):
     names=get(live,cp,'reg-names').split()
     regs=get(live,cp,'reg','x').split()
     wanted=get(tree,driver,'reg-names').split()
-    require(wanted==['scp_sram_base','scp_clkreg','scp_cfgreg_core0','scp_cfgreg_core1']
+    require(wanted==['scp_sram_base','scp_clkreg','scp_cfgreg_core0','scp_cfgreg_core1',
+                     'mbox1_base','mbox1_clr','mbox2_base','mbox2_set','mbox2_clr']
             and get(tree,driver,'reg','x').split()==
             [word for n in wanted for word in regs[4*names.index(n):4*names.index(n)+4]],
             'SCP monitor resource mismatch')
