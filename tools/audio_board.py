@@ -127,7 +127,11 @@ def verify_audio(tree,live,get,require):
         for suffix in ['boost-peak-milliamp','boost-ind-nanohenry','boost-cap-microfarad','asp-sdout-hiz']:
             key='cirrus,'+suffix
             require(get(tree,amp,key,'u')==get(live,vendor,key,'u'),'passive mismatch '+key)
-        require(get(live,vendor,'reset-gpio','u').split()[1:]==['30','0'],'unexpected reset line')
+        require(get(live,vendor,'reset-gpio','u').split()[1:]==['30','0'] and
+                get(tree,amp,'reset-gpios','u')==gpio+' 30 0','unexpected reset line')
+        pin='/pinctrl/chopin-amp-irq'+str(irq)
+        require(get(tree,amp,'pinctrl-0','u')==get(tree,pin,'phandle','u') and
+                int(get(tree,pin+'/pins','pinmux','u'))==irq<<8,'wrong amplifier interrupt mux')
         codecs.append(get(tree,amp,'phandle','u'))
     require(get(tree,'/sound/speaker-codecs','sound-dai','u').split()==codecs and
             get(tree,parent+'/speaker-bus/amplifier@40','reset-gpios','u')==gpio+' 30 0','I2S order')

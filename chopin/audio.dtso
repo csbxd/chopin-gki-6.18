@@ -85,6 +85,25 @@
 	};
 };
 
+&pio {
+	chopin_amp_irq31: chopin-amp-irq31 {
+		pins {
+			pinmux = <0x1f00>;
+			input-enable;
+			input-schmitt-enable;
+			bias-pull-up;
+		};
+	};
+	chopin_amp_irq113: chopin-amp-irq113 {
+		pins {
+			pinmux = <0x7100>;
+			input-enable;
+			input-schmitt-enable;
+			bias-pull-up;
+		};
+	};
+};
+
 &i2c6 {
 	speaker-bus {
 		#address-cells = <1>;
@@ -94,6 +113,8 @@
 			#sound-dai-cells = <0>;
 			reg = <0x40>;
 			sound-name-prefix = "Right";
+			pinctrl-names = "default";
+			pinctrl-0 = <&chopin_amp_irq31>;
 			interrupt-parent = <&pio>;
 			interrupts = <31 8 31 0>;
 			reset-gpios = <&pio 30 0>;
@@ -107,8 +128,11 @@
 			#sound-dai-cells = <0>;
 			reg = <0x42>;
 			sound-name-prefix = "Left";
+			pinctrl-names = "default";
+			pinctrl-0 = <&chopin_amp_irq113>;
 			interrupt-parent = <&pio>;
 			interrupts = <113 8 113 0>;
+			reset-gpios = <&pio 30 0>;
 			cirrus,boost-peak-milliamp = <4500>;
 			cirrus,boost-ind-nanohenry = <1000>;
 			cirrus,boost-cap-microfarad = <15>;
