@@ -1,0 +1,587 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/* The K10A Android 17 sensor HAL uses the MediaTek HF manager ABI. */
+#include <linux/compat.h>
+#include <linux/fs.h>
+#include <linux/interrupt.h>
+#include <linux/miscdevice.h>
+#include <linux/poll.h>
+#include <linux/uaccess.h>
+
+struct hf_event {
+	s64 timestamp;
+	u8 type, accuracy, action, pad;
+	s32 word[16];
+} __packed __aligned(4);
+
+struct hf_packet {
+	u8 type, pad[3], data[164];
+};
+
+struct hf_command {
+	u8 type, action, length, padding;
+	u8 data[48];
+};
+
+struct hf_identity {
+	u8 type, padding[3];
+	u32 gain;
+	char name[16], vendor[16];
+};
+
+static_assert(sizeof(struct hf_event) == 76);
+static_assert(sizeof(struct hf_packet) == 168);
+static_assert(sizeof(struct hf_command) == 52);
+static_assert(sizeof(struct hf_identity) == 40);
+
+/* This is an allowlist, not registration. Match the firmware reply first. */
+static const struct hf_identity hf_board[] = {
+	{ 1, {}, 1000, "icm40607_acc", "mtk" },
+	{ 2, {}, 100, "akm09919", "akm" },
+	{ 4, {}, 1000000, "icm40607_gyro", "mtk" },
+	{ 5, {}, 1, "BU27030", "mtk" },
+	{ 27, {}, 1, "devori", "mtk" },
+	{ 82, {}, 1, "BU27030_BACK", "xiaomi" },
+};
+
+#define HF_COUNT ARRAY_SIZE(hf_board)
+#define HF_DEPTH 128U
+#define HF_ON_CHANGE 0xffffff01U
+
+struct hf_reader {
+	struct scp_k10a *s;
+	struct list_head link;
+	wait_queue_head_t wait;
+	u32 head, tail;
+	u32 rate[HF_COUNT];
+	u8 want[HF_COUNT];
+	u16 flush[HF_COUNT];
+	s64 stamp[HF_COUNT];
+	struct hf_event fifo[HF_DEPTH];
+};
+
+struct k10a_hf {
+	struct miscdevice misc;
+	struct list_head readers;
+	int irq[2];
+	unsigned int users;
+	bool started, stopped;
+	u32 present, found, bad_event, dropped, irq_faults, commands, command_errors;
+	u32 rate[HF_COUNT];
+	u64 received[HF_COUNT];
+	s64 offset;
+	bool have_offset;
+};
+
+static int hf_index(unsigned int type)
+{
+	int i;
+
+	for (i = 0; i < HF_COUNT; ++i)
+		if (hf_board[i].type == type)
+			return i;
+	return -1;
+}
+
+/* Convert a firmware timestamp to Android BOOTTIME. Reject a counter that
+ * isn't close to our 13 MHz architectural timer at notification time.
+ */
+static void hf_clock(struct k10a_hf *hf, const u8 *data)
+{
+	u64 ts = get_unaligned_le64(data + 8);
+	u64 counter = get_unaligned_le64(data + 16);
+	u64 ticks = arch_timer_read_counter() - counter;
+	s64 now = ktime_get_boottime_ns(), delta;
+
+	if (ticks > 13000000 || !ts || ts > S64_MAX / 2)
+		return;
+	delta = now - ts - div_u64(1000 * ticks, 13);
+	if (hf->have_offset && abs(delta - hf->offset) < 100 * NSEC_PER_MSEC)
+		hf->offset += div_s64(delta - hf->offset, 8);
+	else
+		hf->offset = delta;
+	hf->have_offset = true;
+}
+
+static void hf_enqueue(struct hf_reader *r, const struct hf_event *event)
+{
+	u32 next = (r->head + 1) & (HF_DEPTH - 1);
+
+	if (next == r->tail) {
+		WRITE_ONCE(r->tail, (r->tail + 1) & (HF_DEPTH - 1));
+		r->s->hf->dropped++;
+	}
+	r->fifo[r->head] = *event;
+	WRITE_ONCE(r->head, next);
+	wake_up_interruptible_poll(&r->wait, EPOLLIN | EPOLLRDNORM);
+}
+
+static void hf_dispatch(struct scp_k10a *s, void __iomem *rec)
+{
+	struct k10a_hf *hf = s->hf;
+	u32 header = readl(rec);
+	struct hf_event event = { .type = (header & 0xff) + 1, .action = header >> 8 };
+	struct hf_reader *r;
+	int pos = hf_index(event.type), i;
+	u64 stamp = readl(rec + 4) | ((u64)readl(rec + 8) << 32);
+	s64 now = ktime_get_boottime_ns();
+
+	if (pos < 0 || !(hf->present & BIT(pos)) || event.action > 5)
+		return;
+	if (event.action == 1) {
+		event.timestamp = now;
+	} else {
+		if (!hf->have_offset || !stamp || stamp >= S64_MAX / 2)
+			goto invalid;
+		event.timestamp = (s64)stamp + hf->offset;
+		if (event.timestamp <= 0 || event.timestamp > now + 10 * NSEC_PER_MSEC ||
+		    event.timestamp < now - 5 * NSEC_PER_SEC)
+			goto invalid;
+		for (i = 0; i < 6; i++)
+			event.word[i] = readl(rec + 12 + 4 * i);
+		if (event.type == 1 || event.type == 2 || event.type == 4)
+			event.accuracy = readl(rec + 40);
+		if (event.type == 5 || event.type == 27)
+			memset(event.word + 1, 0, 5 * sizeof(s32));
+	}
+	if (!event.action)
+		hf->received[pos]++;
+	list_for_each_entry(r, &hf->readers, link) {
+		if (event.action == 1) {
+			if (!r->flush[pos])
+				continue;
+			r->flush[pos]--;
+		} else {
+			if (!r->rate[pos])
+				continue;
+			if (event.action && !(r->want[pos] & BIT(event.action)))
+				continue;
+			if (!event.action) {
+				if (event.timestamp <= r->stamp[pos]) {
+					s->backwards++;
+					continue;
+				}
+				r->stamp[pos] = event.timestamp;
+			}
+		}
+		hf_enqueue(r, &event);
+	}
+	return;
+invalid:
+	hf->bad_event++;
+}
+
+static void hf_drain(struct scp_k10a *s, u32 wp)
+{
+	u32 rp = readl(s->fifo);
+	u32 size = readl(s->fifo + 8);
+	unsigned int n = 0;
+
+	if (!k10a_fifo_valid(rp, wp, size)) {
+		s->bad_fifo++;
+		return;
+	}
+	rmb();
+	while (rp != wp && n++ < 512) {
+		hf_dispatch(s, s->fifo + K10A_HEADER_BYTES + rp);
+		rp = k10a_next(rp);
+	}
+	if (rp != wp)
+		s->hf->dropped += ((wp + size - rp) % size) / K10A_RECORD_BYTES;
+	writel(wp, s->fifo);
+}
+
+static void hf_receive(struct scp_k10a *s, const u8 *p, u32 len)
+{
+	struct k10a_hf *hf = s->hf;
+	int pos;
+
+	if (p[1] == 5 && !p[2] && len >= 24 && get_unaligned_le32(p + 4) == 12) {
+		pos = hf_index(p[0] + 1);
+		if (pos < 0)
+			return;
+		hf->found |= BIT(pos);
+		if (!strncmp((const char *)p + 8, hf_board[pos].name, 16))
+			hf->present |= BIT(pos);
+	} else if (p[1] == 6 && (p[2] == 4 || p[2] == 1) && s->configured && len >= 24) {
+		hf_clock(hf, p);
+		hf_drain(s, get_unaligned_le32(p + 4));
+	}
+}
+
+static irqreturn_t hf_interrupt(int irq, void *data)
+{
+	struct scp_k10a *s = data;
+	void __iomem *reg = s->hf->irq[0] == irq ? s->m2_rx : s->m4_rx;
+
+	guard(mutex)(&s->lock);
+	if (!s->hf->stopped)
+		hub_rx(s);
+	if (readl(reg) & ~MPOOL_IN) {
+		/* No other receiver is claimed on these two level lines. */
+		disable_irq_nosync(irq);
+		s->hf->irq_faults++;
+	}
+	return IRQ_HANDLED;
+}
+
+static int hf_start(struct scp_k10a *s)
+{
+	struct k10a_hf *hf = s->hf;
+	int ret, i;
+
+	if (s->attempted)
+		return s->last_result;
+	s->attempted = true;
+	ret = hub_cold_start(s);
+	if (!ret)
+		ret = hub_configure(s);
+	if (!ret) {
+		for (i = 0; i < HF_COUNT; i++) {
+			ret = hub_query(s, hf_board[i].type - 1, 5);
+			if (ret)
+				break;
+		}
+		if (!ret)
+			ret = hub_request(s, 8);
+	}
+	if (s->logger_sent) {
+		s->logger_bytes = readl(s->logger + 28);
+		writel(0, s->logger + 8);
+	}
+	if (s->awake) {
+		s->unlock_result = hub_awake(s, false);
+		ret = ret ?: s->unlock_result;
+	}
+	if (!ret && !(hf->present & BIT(0)))
+		ret = -ENODEV;
+	if (!ret) {
+		hf->started = true;
+		enable_irq(hf->irq[0]);
+		enable_irq(hf->irq[1]);
+	}
+	s->last_result = ret;
+	dev_info(s->dev, "HF startup=%d queried=%x confirmed=%x\n", ret, hf->found, hf->present);
+	return ret;
+}
+
+static int hf_command_send(struct scp_k10a *s, int index, u8 mode, u32 rate)
+{
+	u8 msg[K10A_PACKET_BYTES];
+	ktime_t end;
+	int ret;
+
+	if (s->hf->stopped || !s->hf->started || s->hf->irq_faults)
+		return -ENODEV;
+	s->hf->commands++;
+	ret = hub_awake(s, true);
+	if (ret)
+		goto unlock;
+	hub_rx(s);
+	k10a_nano_config(msg, ++s->seq, hf_board[index].type, mode != 0, rate);
+	if (mode == 2) {
+		msg[27] = 2; /* FIFO flush */
+		k10a_le32(msg + 30, k10a_crc(msg, 30));
+	}
+	ret = hub_tx(s, 1, msg, sizeof(msg));
+	if (ret)
+		goto unlock;
+	end = ktime_add_ms(ktime_get(), 80);
+	ret = -ETIMEDOUT;
+	do {
+		hub_rx(s);
+		if (s->reply_seq == s->seq) {
+			ret = s->reply_bytes && s->reply_status ? 0 : -EREMOTEIO;
+			break;
+		}
+		usleep_range(300, 550);
+	} while (ktime_before(ktime_get(), end));
+unlock:
+	if (s->awake) {
+		s->unlock_result = hub_awake(s, false);
+		ret = ret ?: s->unlock_result;
+	}
+	if (ret)
+		s->hf->command_errors++;
+	return ret;
+}
+
+static int hf_apply(struct scp_k10a *s, int index)
+{
+	struct k10a_hf *hf = s->hf;
+	struct hf_reader *r;
+	u32 rate = 0, old = hf->rate[index];
+	int ret;
+
+	list_for_each_entry(r, &hf->readers, link)
+		rate = max(rate, r->rate[index]);
+	if (rate == old)
+		return 0;
+	ret = hf_command_send(s, index, rate ? 1 : 0, rate ?: old);
+	if (!ret)
+		hf->rate[index] = rate;
+	return ret;
+}
+
+static int hf_open(struct inode *inode, struct file *file)
+{
+	struct k10a_hf *hf = container_of(file->private_data, struct k10a_hf, misc);
+	struct scp_k10a *s = dev_get_drvdata(hf->misc.parent);
+	struct hf_reader *r;
+	int ret;
+
+	guard(mutex)(&s->lock);
+	if (hf->stopped || hf->users >= 24)
+		return -EBUSY;
+	ret = hf_start(s);
+	if (ret)
+		return ret;
+	r = kzalloc(sizeof(*r), GFP_KERNEL);
+	if (!r)
+		return -ENOMEM;
+	r->s = s;
+	init_waitqueue_head(&r->wait);
+	list_add_tail(&r->link, &hf->readers);
+	hf->users++;
+	file->private_data = r;
+	return nonseekable_open(inode, file);
+}
+
+static int hf_release(struct inode *inode, struct file *file)
+{
+	struct hf_reader *r = file->private_data;
+	struct scp_k10a *s = r->s;
+	int i;
+
+	guard(mutex)(&s->lock);
+	list_del(&r->link);
+	s->hf->users--;
+	for (i = 0; i < HF_COUNT; i++)
+		if (r->rate[i])
+			hf_apply(s, i);
+	kfree_sensitive(r);
+	return 0;
+}
+
+static __poll_t hf_poll(struct file *file, poll_table *wait)
+{
+	struct hf_reader *r = file->private_data;
+
+	poll_wait(file, &r->wait, wait);
+	if (READ_ONCE(r->s->hf->stopped))
+		return EPOLLHUP;
+	return READ_ONCE(r->head) != READ_ONCE(r->tail) ? EPOLLIN | EPOLLRDNORM : 0;
+}
+
+static ssize_t hf_read(struct file *file, char __user *buf, size_t n, loff_t *off)
+{
+	struct hf_reader *r = file->private_data;
+	struct hf_event event;
+	size_t copied = 0;
+
+	if (n && n < sizeof(event))
+		return -EINVAL;
+	while (n - copied >= sizeof(event) && copied < HF_DEPTH * sizeof(event)) {
+		mutex_lock(&r->s->lock);
+		if (r->head == r->tail) {
+			mutex_unlock(&r->s->lock);
+			break;
+		}
+		event = r->fifo[r->tail];
+		WRITE_ONCE(r->tail, (r->tail + 1) & (HF_DEPTH - 1));
+		mutex_unlock(&r->s->lock);
+		if (copy_to_user(buf + copied, &event, sizeof(event)))
+			return copied ? (ssize_t)copied : -EFAULT;
+		copied += sizeof(event);
+	}
+	return copied;
+}
+
+static ssize_t hf_write(struct file *file, const char __user *buf, size_t n, loff_t *off)
+{
+	struct hf_reader *r = file->private_data;
+	struct scp_k10a *s = r->s;
+	struct hf_command cmd;
+	u32 old, rate = 0;
+	s64 period;
+	int i, ret;
+
+	if (n != sizeof(cmd))
+		return -EINVAL;
+	if (copy_from_user(&cmd, buf, sizeof(cmd)))
+		return -EFAULT;
+	i = hf_index(cmd.type);
+	if (i < 0 || cmd.length > sizeof(cmd.data))
+		return -EINVAL;
+	guard(mutex)(&s->lock);
+	if (!(s->hf->present & BIT(i)) || s->hf->stopped)
+		return -ENODEV;
+	switch (cmd.action) {
+	case 2: /* flush */
+		if (!r->rate[i] || r->flush[i] == U16_MAX)
+			return -EINVAL;
+		r->flush[i]++;
+		ret = hf_command_send(s, i, 2, s->hf->rate[i]);
+		if (ret && r->flush[i])
+			r->flush[i]--;
+		return ret;
+	case 1: /* enable or batch */
+		period = get_unaligned_le64(cmd.data);
+		if (cmd.type == 27)
+			rate = HF_ON_CHANGE;
+		else if (cmd.type == 5 || cmd.type == 82)
+			rate = 10 * 1024;
+		else {
+			period = clamp_t(s64, period, 5 * NSEC_PER_MSEC, NSEC_PER_SEC);
+			rate = div_u64(1024ULL * NSEC_PER_SEC, period);
+			if (cmd.type == 2)
+				rate = min_t(u32, rate, 100 * 1024);
+		}
+		break;
+	case 0:
+		break;
+	default:
+		/* No unbounded custom commands, firmware upload or raw passthrough. */
+		return -EOPNOTSUPP;
+	}
+	old = r->rate[i];
+	r->rate[i] = rate;
+	ret = hf_apply(s, i);
+	if (ret)
+		r->rate[i] = old;
+	else if (!rate)
+		r->stamp[i] = 0;
+	/* This HAL expects zero rather than byte count on successful control. */
+	return ret;
+}
+
+static long hf_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+{
+	struct hf_reader *r = file->private_data;
+	struct hf_packet pkt;
+	void __user *user = (void __user *)arg;
+	struct k10a_hf *hf = r->s->hf;
+	int i;
+	bool present;
+
+	if (_IOC_TYPE(cmd) != 'a' || _IOC_SIZE(cmd) != sizeof(pkt))
+		return -ENOTTY;
+	if (copy_from_user(&pkt, user, sizeof(pkt)))
+		return -EFAULT;
+	i = hf_index(pkt.type);
+	scoped_guard(mutex, &r->s->lock) {
+		if (hf->stopped)
+			return -ENODEV;
+		present = i >= 0 && (hf->present & BIT(i));
+		switch (cmd) {
+		case _IOWR('a', 1, struct hf_packet):
+			pkt.data[0] = present;
+			break;
+		case _IOWR('a', 8, struct hf_packet):
+			pkt.data[0] = hf->started;
+			break;
+		case _IOWR('a', 6, struct hf_packet):
+			if (!present)
+				return -EINVAL;
+			memcpy(pkt.data, &hf_board[i], sizeof(hf_board[i]));
+			break;
+		case _IOW('a', 2, struct hf_packet):
+		case _IOW('a', 3, struct hf_packet):
+		case _IOW('a', 4, struct hf_packet):
+		case _IOW('a', 5, struct hf_packet):
+			if (!present)
+				return -EINVAL;
+			if (pkt.data[0])
+				r->want[i] |= BIT(_IOC_NR(cmd));
+			else
+				r->want[i] &= ~BIT(_IOC_NR(cmd));
+			return 0;
+		default:
+			return -ENOTTY;
+		}
+	}
+	return copy_to_user(user, &pkt, sizeof(pkt)) ? -EFAULT : 0;
+}
+
+static const struct file_operations hf_fops = {
+	.owner = THIS_MODULE,
+	.open = hf_open,
+	.release = hf_release,
+	.read = hf_read,
+	.write = hf_write,
+	.poll = hf_poll,
+	.unlocked_ioctl = hf_ioctl,
+#ifdef CONFIG_COMPAT
+	.compat_ioctl = compat_ptr_ioctl,
+#endif
+};
+
+static ssize_t streaming_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct scp_k10a *s = dev_get_drvdata(dev);
+	struct k10a_hf *hf = s->hf;
+	int i, n;
+
+	guard(mutex)(&s->lock);
+	n = sysfs_emit(buf, "started=%d readers=%u found=%x present=%x commands=%u errors=%u "
+		       "irq_faults=%u dropped=%u bad_time=%u synced=%u\n", hf->started,
+		       hf->users, hf->found, hf->present, hf->commands, hf->command_errors,
+		       hf->irq_faults, hf->dropped, hf->bad_event, hf->have_offset);
+	n += sysfs_emit_at(buf, n, "seq=%u reply=%u reason=%x length=%u status=%u\n", s->seq,
+			   s->reply_seq, s->reply_reason, s->reply_bytes, s->reply_status);
+	for (i = 0; i < HF_COUNT; ++i)
+		n += sysfs_emit_at(buf, n, "type=%u supported=%u rate=%u received=%llu\n",
+				   hf_board[i].type, !!(hf->present & BIT(i)), hf->rate[i], hf->received[i]);
+	return n;
+}
+static DEVICE_ATTR_ADMIN_RO(streaming);
+
+static struct attribute *hf_attrs[] = {
+	&dev_attr_result.attr, &dev_attr_streaming.attr, NULL,
+};
+static const struct attribute_group hf_group = { .attrs = hf_attrs };
+
+static void hf_unbind(void *data)
+{
+	struct scp_k10a *s = data;
+	struct k10a_hf *hf = s->hf;
+
+	misc_deregister(&hf->misc);
+	mutex_lock(&s->lock);
+	WRITE_ONCE(hf->stopped, true);
+	mutex_unlock(&s->lock);
+}
+
+static int hf_bind(struct platform_device *pdev, struct scp_k10a *s)
+{
+	struct k10a_hf *hf;
+	struct device *dev = &pdev->dev;
+	static const char * const irq_name[] = { "mbox2", "mbox4" };
+	int i, ret;
+
+	hf = devm_kzalloc(dev, sizeof(*hf), GFP_KERNEL);
+	if (!hf)
+		return -ENOMEM;
+	s->hf = hf;
+	INIT_LIST_HEAD(&hf->readers);
+	for (i = 0; i < ARRAY_SIZE(irq_name); i++) {
+		hf->irq[i] = platform_get_irq_byname(pdev, irq_name[i]);
+		if (hf->irq[i] < 0)
+			return hf->irq[i];
+		ret = devm_request_threaded_irq(dev, hf->irq[i], NULL, hf_interrupt,
+						IRQF_ONESHOT | IRQF_NO_AUTOEN | IRQF_TRIGGER_HIGH,
+						"chopin-nanohub", s);
+		if (ret)
+			return dev_err_probe(dev, ret, "NanoHub response interrupt\n");
+	}
+	ret = devm_device_add_group(dev, &hf_group);
+	if (ret)
+		return ret;
+	hf->misc = (struct miscdevice) {
+		.minor = MISC_DYNAMIC_MINOR, .name = "hf_manager",
+		.fops = &hf_fops, .parent = dev,
+	};
+	ret = misc_register(&hf->misc);
+	if (ret)
+		return ret;
+	return devm_add_action_or_reset(dev, hf_unbind, s);
+}

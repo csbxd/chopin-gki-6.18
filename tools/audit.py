@@ -25,6 +25,7 @@ parser.add_argument("--mic", action="store_true", help="require the K10A PMIC co
 parser.add_argument("--scp", action="store_true", help="require the K10A SCP module")
 parser.add_argument("--ccf", action="store_true", help="require modular MediaTek clock support")
 parser.add_argument("--pmu", action="store_true", help="require the read-only IIC5 PMU observer")
+parser.add_argument("--hf", action="store_true", help="require the K10A sensor HAL transport")
 opt = parser.parse_args()
 
 def verify_dist(directory):
@@ -55,6 +56,8 @@ if manifest.find("project[@path='common']").get("upstream") != "refs/heads/andro
     raise SystemExit("wrong ACK branch")
 
 required = set()
+if opt.hf and (not opt.scp or b'xiaomi,android-sensors' not in (opt.candidate/'chopin-scp.ko').read_bytes()):
+    raise SystemExit('missing Android sensor interface')
 if opt.pmu and (not opt.st21 or not (opt.candidate/'chopin-pmu.ko').is_file()):
     raise SystemExit('MT6360 observer or controller missing')
 if opt.ccf:

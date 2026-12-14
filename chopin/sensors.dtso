@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+/plugin/;
+
+&{/chopin-scp@10500000} {
+	xiaomi,android-sensors;
+	interrupt-parent = <&gic>;
+	interrupts = <0 438 4>, <0 440 4>;
+	interrupt-names = "mbox2", "mbox4";
+};

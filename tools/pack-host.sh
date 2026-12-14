@@ -34,6 +34,7 @@ if [[ -e "$dist/chopin-session.ko" ]]; then
     if [[ ${LOAD_AUDIO:-0} == 1 ]]; then modules+=(--audio); fi
     if [[ -e "$dist/chopin-st21nfc.ko" ]]; then args+=(--st21); fi
     if [[ -e "$dist/chopin-scp.ko" ]]; then args+=(--scp); fi
+    if [[ ${LOAD_SENSORS:-0} == 1 ]]; then args+=(--hf); fi
     if [[ -e "$dist/chopin-pmu.ko" ]]; then args+=(--pmu); fi
     if [[ -e "$dist/chopin-aw8697.ko" ]]; then
         args+=(--haptic)

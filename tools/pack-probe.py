@@ -91,6 +91,7 @@ def main():
     p.add_argument("--mic", action="store_true", help="add the MT6359 DCC mic and UL1")
     p.add_argument("--scp", action="store_true", help="inspect the K10A SCP handoff")
     p.add_argument("--pmu", action="store_true", help="MT6360 status over IIC5")
+    p.add_argument("--hf", action="store_true", help="activate the Android sensor interface")
     a = p.parse_args()
     require(not a.rpmb_readonly or a.mitee, "read-only profile requires MiTEE")
     require(not a.trial_watchdog or a.mitee, "watchdog experiment requires the trial profile")
@@ -123,6 +124,9 @@ def main():
                 "need session build with integrated WLAN and MT6359 supplies")
     require(a.st21 == (b"xiaomi,chopin-st21nfc" in drivers), "ST21 DT/module mismatch")
     require(a.scp == (b"xiaomi,chopin-scp\0" in drivers), "SCP DT/module mismatch")
+    if a.hf:
+        require(a.scp and b"xiaomi,android-sensors" in drivers and b"hf_manager\0" in drivers,
+                "missing HF transport")
     require(a.pmu == (b"xiaomi,chopin-mt6360-observe" in drivers), "PMU DT/module mismatch")
     if a.pmu:
         require(a.st21 and b"chopin_i2c5_wrap" in drivers, "missing IIC5 clock")
@@ -411,6 +415,10 @@ def main():
                 cp = Path(td) / "scp.dtbo"
                 run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", cp, board / "scp.dtso")
                 overlays.append(cp)
+            if a.hf:
+                sensors = Path(td) / "sensors.dtbo"
+                run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", sensors, board / "sensors.dtso")
+                overlays.append(sensors)
             if a.pmu:
                 pmu = Path(td) / "pmu.dtbo"
                 run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", pmu, board / "pmu.dtso")
@@ -504,6 +512,15 @@ def main():
         if a.scp:
             from periph_board import verify_scp
             verify_scp(merged,live,get,require)
+            hub='/chopin-scp@10500000'
+            require(('xiaomi,android-sensors' in run('fdtget','-p',merged,hub).split())==a.hf,
+                    'wrong SCP mode')
+            if a.hf:
+                irq=get(live,'/scp@10700000','interrupts','u').split()
+                require(get(merged,hub,'interrupts','u')==' '.join(irq[12:15]+irq[18:21])=='0 438 4 0 440 4'
+                        and get(merged,hub,'interrupt-names')=='mbox2 mbox4'
+                        and get(merged,hub,'interrupt-parent','u')==get(merged,'/interrupt-controller','phandle','u'),
+                        'SCP received mailbox IRQ mismatch')
         if a.pmu:
             from periph_board import verify_pmu
             verify_pmu(merged,live,get,require)

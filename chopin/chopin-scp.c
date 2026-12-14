@@ -55,11 +55,18 @@ struct scp_k10a {
 	unsigned int packets, ack, notify, malformed, busy, tx, messages;
 	u32 seen1, seen2, ready_size, id_mask, action_mask, seq;
 	u32 seen3, seen4, ready_size1;
+	u32 reply_seq, reply_reason;
+	u8 reply_bytes, reply_status;
 	u32 samples, bad_fifo, backwards, min_delta_us, max_delta_us;
 	u32 wp, seen, off_sent, accel_info;
 	s64 xyz[3];
 	int last_result;
+	struct k10a_hf *hf;
 };
+
+#ifdef CHOPIN_HF
+static void hf_receive(struct scp_k10a *s, const u8 *packet, u32 len);
+#endif
 
 static bool scp_reserved(const char *name, phys_addr_t base)
 {
@@ -182,6 +189,10 @@ static void hub_pool(struct scp_k10a *s, void __iomem *base, void __iomem *rx)
 	s->packets++;
 	s->id_mask |= BIT(id);
 	if (id == 3 && len >= 4) {
+#ifdef CHOPIN_HF
+		if (s->hf)
+			hf_receive(s, packet, len);
+#endif
 		if (packet[1] < 32)
 			s->action_mask |= BIT(packet[1]);
 		if (packet[1] == 6) {
@@ -205,10 +216,15 @@ static void hub_pool(struct scp_k10a *s, void __iomem *base, void __iomem *rx)
 		if (!hub_tx(s, 2, token, sizeof(token)))
 			s->ack++;
 		if (packet[9] + 14 == len &&
-		    k10a_crc(packet, len - 4) == get_unaligned_le32(packet + len - 4))
+		    k10a_crc(packet, len - 4) == get_unaligned_le32(packet + len - 4)) {
 			s->messages++;
-		else
+			s->reply_seq = get_unaligned_le32(packet + 1);
+			s->reply_reason = get_unaligned_le32(packet + 5);
+			s->reply_bytes = packet[9];
+			s->reply_status = packet[9] ? packet[10] : 0;
+		} else {
 			s->malformed++;
+		}
 	}
 }
 
@@ -378,9 +394,9 @@ static int hub_cold_start(struct scp_k10a *s)
 	return -ETIMEDOUT;
 }
 
-static int hub_request(struct scp_k10a *s, u8 action)
+static int hub_query(struct scp_k10a *s, u8 sensor_id, u8 action)
 {
-	u8 req[48] = { 0, action };
+	u8 req[48] = { sensor_id, action };
 	int ret;
 
 	if (action == 4)
@@ -395,8 +411,13 @@ static int hub_request(struct scp_k10a *s, u8 action)
 	}
 	ret = hub_tx(s, 3, req, sizeof(req));
 	if (!ret)
-		hub_service(s, 90);
+		hub_service(s, s->hf ? 30 : 90);
 	return ret;
+}
+
+static int hub_request(struct scp_k10a *s, u8 action)
+{
+	return hub_query(s, 0, action);
 }
 
 static int hub_enable(struct scp_k10a *s, bool enabled)
@@ -411,11 +432,9 @@ static int hub_enable(struct scp_k10a *s, bool enabled)
 	return ret;
 }
 
-static int hub_measure(struct scp_k10a *s)
+static int hub_configure(struct scp_k10a *s)
 {
 	void __iomem *f = s->fifo;
-	u32 rp, wp, size;
-	u64 prev = 0;
 	int ret;
 
 	/* The stock VOW reservation precedes SENS_MEM. Set up the 16-byte
@@ -429,6 +448,18 @@ static int hub_measure(struct scp_k10a *s)
 	ret = hub_request(s, 4);
 	if (ret || !s->configured)
 		return ret ?: -ENOMSG;
+	return 0;
+}
+
+static int hub_measure(struct scp_k10a *s)
+{
+	void __iomem *f = s->fifo;
+	u32 rp, wp, size;
+	u64 prev = 0;
+	int ret = hub_configure(s);
+
+	if (ret)
+		return ret;
 	ret = hub_request(s, 5);
 	if (ret)
 		return ret;
@@ -542,6 +573,10 @@ static ssize_t result_show(struct device *dev, struct device_attribute *attr, ch
 }
 static DEVICE_ATTR_ADMIN_RO(result);
 
+#ifdef CHOPIN_HF
+#include "chopin-hf.inc"
+#endif
+
 static struct attribute *scp_k10a_attrs[] = {
 	&dev_attr_handoff.attr, &dev_attr_measure.attr, &dev_attr_result.attr, NULL,
 };
@@ -591,6 +626,10 @@ static int scp_k10a_probe(struct platform_device *pdev)
 	    IS_ERR(s->cfg) || IS_ERR(s->m3_tx))
 		return dev_err_probe(dev, -ENODEV, "SCP mailbox mapping\n");
 	platform_set_drvdata(pdev, s);
+#ifdef CHOPIN_HF
+	if (of_property_read_bool(dev->of_node, "xiaomi,android-sensors"))
+		return hf_bind(pdev, s);
+#endif
 	return devm_device_add_group(dev, &scp_k10a_group);
 }
 

@@ -105,6 +105,10 @@ if [[ ${CHOPIN_PMU:-0} == 1 && ${CHOPIN_ST21:-0} != 1 ]]; then
   echo "PMU observer needs the MT8192-class IIC module and clock" >&2
   exit 1
 fi
+if [[ ${CHOPIN_HF:-0} == 1 && ${CHOPIN_SCP:-0} != 1 ]]; then
+  echo "The Android sensor interface needs SCP support" >&2
+  exit 1
+fi
 startup=()
 if [[ -n ${KLEAF_OUT:-} ]]; then
   [[ $KLEAF_OUT == /* && $KLEAF_OUT != / ]] || { echo "Use an absolute KLEAF_OUT directory" >&2; exit 1; }

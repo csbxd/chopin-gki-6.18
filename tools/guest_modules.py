@@ -136,10 +136,14 @@ def stage_rom(common,enabled):
             local+=PMU_MODULES
         if os.getenv('CHOPIN_SCP')=='1':
             local+=SCP_MODULES
-            header=common/'drivers/misc/chopin-scp-wire.h'
-            with header.open('xb') as dest:
-                created.append(header)
-                dest.write((root/'chopin'/header.name).read_bytes())
+            names=['chopin-scp-wire.h']
+            if os.getenv('CHOPIN_HF')=='1':
+                names.append('chopin-hf.inc')
+            for name in names:
+                header=common/'drivers/misc'/name
+                with header.open('xb') as dest:
+                    created.append(header)
+                    dest.write((root/'chopin'/header.name).read_bytes())
         for ko in local:
             output=(common/ko).with_suffix('.c')
             with output.open('xb') as dest:
@@ -149,6 +153,8 @@ def stage_rom(common,enabled):
             saved.setdefault(make,make.read_bytes())
             with make.open('a') as f:
                 print(f'\nobj-m += {output.stem}.o',file=f)
+                if output.stem=='chopin-scp' and os.getenv('CHOPIN_HF')=='1':
+                    print('CFLAGS_chopin-scp.o += -DCHOPIN_HF=1',file=f)
         yield
     finally:
         for path,data in saved.items():
