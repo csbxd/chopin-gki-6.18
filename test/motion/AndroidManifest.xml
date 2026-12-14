@@ -1,0 +1,8 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.chopinlab.motionprobe">
+    <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="36" />
+    <application android:testOnly="true" android:allowBackup="false" android:label="Chopin 传感器">
+        <activity android:name=".Monitor" android:exported="false" android:excludeFromRecents="true"
+                  android:theme="@android:style/Theme.Material.NoActionBar" />
+    </application>
+    <instrumentation android:name=".Probe" android:targetPackage="org.chopinlab.motionprobe" />
+</manifest>
