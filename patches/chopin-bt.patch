@@ -9,6 +9,33 @@ index a270f65..41f2a10 100644
 +ccflags-y += -D USE_DEVICE_NODE=1
  ccflags-y += -D CUSTOMER_FW_UPDATE=0
  ccflags-y += -D PM_QOS_CONTROL=0
+diff --git a/drivers/misc/mediatek/connectivity/bt/mt66xx/btif/btmtk_char_dev.c b/drivers/misc/mediatek/connectivity/bt/mt66xx/btif/btmtk_char_dev.c
+index c60af3c..0a64903 100644
+--- a/drivers/misc/mediatek/connectivity/bt/mt66xx/btif/btmtk_char_dev.c
++++ b/drivers/misc/mediatek/connectivity/bt/mt66xx/btif/btmtk_char_dev.c
+@@ -138,4 +138,5 @@ static void bt_state_cb(u_int8_t state)
+ 			break;
+ 		}
++		fallthrough;
+ 	case RESET_END:
+ 		rstflag = CHIP_RESET_END;
+@@ -362,5 +363,5 @@ static ssize_t BT_read(struct file *filp, char __user *buf, size_t count, loff_t
+ 		retval = btmtk_receive_data(g_sbdev->hdev, i_buf, count);
+ 		if (retval < 0) {
+-			BTMTK_ERR("bt_core_receive_data failed, retval %d", retval);
++			BTMTK_ERR("bt_core_receive_data failed, retval %zd", retval);
+ 			goto OUT;
+ 		} else if (retval == 0) { /* Got nothing, wait for RX queue's signal */
+@@ -409,6 +410,8 @@ OUT:
+ }
+
+-int _ioctl_copy_evt_to_buf(uint8_t *buf, int len)
++static int _ioctl_copy_evt_to_buf(uint8_t *buf, int len)
+ {
++	if (!buf || len < 0 || (size_t)len >= sizeof(ioc_buf))
++		return -EINVAL;
+ 	BTMTK_INFO("%s", __func__);
+ 	memset(ioc_buf, 0x00, sizeof(ioc_buf));
 diff --git a/drivers/misc/mediatek/connectivity/bt/mt66xx/btmtk_main.c b/drivers/misc/mediatek/connectivity/bt/mt66xx/btmtk_main.c
 index 4d1d7fb..b9ef321 100644
 --- a/drivers/misc/mediatek/connectivity/bt/mt66xx/btmtk_main.c
