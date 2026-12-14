@@ -6,6 +6,7 @@
  */
 #include <linux/clk.h>
 #include <linux/delay.h>
+#include <linux/i2c.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
 #include <linux/leds.h>
@@ -349,6 +350,112 @@ struct chopin_light {
 	u16 applied;
 };
 
+#if IS_ENABLED(CONFIG_SND_SOC_CS35L41_I2C)
+/*
+ * Both Cirrus amplifiers and the panel controller are on I2C6. One driver
+ * owns the FIFO. Do not register a second platform master over the same
+ * registers. The codec adapter deliberately has no access to the panel,
+ * battery gauge or any other I2C address.
+ */
+static int chopin_amp_xfer(struct i2c_adapter *adapter, struct i2c_msg *msgs, int n)
+{
+	struct chopin_light *l = i2c_get_adapdata(adapter);
+	void __iomem *b = l->base;
+	u16 status;
+	int i, ret;
+
+	if (n < 1 || n > 2 || !msgs[0].buf ||
+	    (msgs[0].addr != 0x40 && msgs[0].addr != 0x42) ||
+	    (msgs[0].flags & ~I2C_M_DMA_SAFE) ||
+	    msgs[0].len != (n == 1 ? 8 : 4))
+		return -EOPNOTSUPP;
+	if (n == 2 && (msgs[1].addr != msgs[0].addr || !msgs[1].buf ||
+		       (msgs[1].flags & ~I2C_M_DMA_SAFE) != I2C_M_RD || msgs[1].len != 4))
+		return -EOPNOTSUPP;
+
+	guard(mutex)(&l->lock);
+	ret = clk_prepare_enable(l->clk);
+	if (ret)
+		return ret;
+	ret = chopin_fifo_prepare(b);
+	if (ret)
+		goto done;
+	writew(n == 2 ? CTRL_WRRD : BIT(5) | BIT(3), b + CONTROL);
+	writew(msgs[0].addr << 1, b + SLAVE_ADDR);
+	writew(0x1ff, b + INTR_STAT);
+	writew(1, b + FIFO_CLR);
+	writew(msgs[0].len, b + TX_LEN);
+	writew(n == 2 ? msgs[1].len : 0, b + RX_LEN);
+	writew(n, b + TRANS_LEN);
+	for (i = 0; i < msgs[0].len; i++)
+		writeb(msgs[0].buf[i], b + DATA_PORT);
+	writew(1, b + START);
+	ret = readw_poll_timeout(b + INTR_STAT, status,
+				 status & (XFER_ERR | COMPLETE), 15, 30000);
+	if (ret || (status & XFER_ERR)) {
+		writew(1, b + SOFTRESET);
+		ret = ret ?: -EREMOTEIO;
+		goto done;
+	}
+	if (n == 2)
+		for (i = 0; i < msgs[1].len; i++)
+			msgs[1].buf[i] = readb(b + DATA_PORT);
+	writew(status, b + INTR_STAT);
+	ret = n;
+done:
+	clk_disable_unprepare(l->clk);
+	return ret;
+}
+
+static u32 chopin_amp_caps(struct i2c_adapter *adapter)
+{
+	return I2C_FUNC_I2C;
+}
+
+static const struct i2c_algorithm chopin_amp_algo = {
+	.xfer = chopin_amp_xfer,
+	.functionality = chopin_amp_caps,
+};
+
+static const struct i2c_adapter_quirks chopin_amp_limits = {
+	.flags = I2C_AQ_COMB_WRITE_THEN_READ,
+	.max_num_msgs = 2,
+	.max_read_len = 4,
+	.max_write_len = 8,
+	.max_comb_1st_msg_len = 4,
+	.max_comb_2nd_msg_len = 4,
+};
+
+static void chopin_put_amp_node(void *node)
+{
+	of_node_put(node);
+}
+
+static int chopin_add_amp_bus(struct chopin_light *l)
+{
+	struct device_node *node = of_get_child_by_name(l->dev->of_node, "speaker-bus");
+	struct i2c_adapter *adapter;
+	int ret;
+
+	if (!node)
+		return 0;
+	ret = devm_add_action_or_reset(l->dev, chopin_put_amp_node, node);
+	if (ret)
+		return ret;
+	adapter = devm_kzalloc(l->dev, sizeof(*adapter), GFP_KERNEL);
+	if (!adapter)
+		return -ENOMEM;
+	adapter->owner = THIS_MODULE;
+	adapter->algo = &chopin_amp_algo;
+	adapter->quirks = &chopin_amp_limits;
+	adapter->dev.parent = l->dev;
+	adapter->dev.of_node = node;
+	strscpy(adapter->name, "chopin-i2c6-speakers", sizeof(adapter->name));
+	i2c_set_adapdata(adapter, l);
+	return devm_i2c_add_adapter(l->dev, adapter);
+}
+#endif
+
 /* Keep the separate I2C0 gauge read-only. Only the I2C6 probe can call
  * this helper. Never write bias, enable, boost, ramp or HBM settings.
  */
@@ -525,7 +632,15 @@ static int chopin_bl_probe(struct platform_device *pdev)
 	ret = devm_add_action_or_reset(dev, chopin_unregister_leds, leds);
 	if (ret)
 		return ret;
-	return devm_led_classdev_register(&leds->dev, &l->led);
+	ret = devm_led_classdev_register(&leds->dev, &l->led);
+	if (ret)
+		return ret;
+#if IS_ENABLED(CONFIG_SND_SOC_CS35L41_I2C)
+	ret = chopin_add_amp_bus(l);
+	if (ret)
+		dev_err(dev, "speaker bus unavailable: %d\n", ret);
+#endif
+	return 0;
 }
 
 static const struct of_device_id bl_match[] = {

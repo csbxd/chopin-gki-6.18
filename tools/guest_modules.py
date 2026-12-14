@@ -3,6 +3,7 @@ from contextlib import contextmanager
 import os
 from pathlib import Path
 import subprocess
+from audio_board import AUDIO_MODULES, stage_audio
 
 # Keep drivers in first-stage order. They are signed in the same Kleaf invocation
 # as the kernel and packaged into the board ramdisk, never the generic Image.
@@ -61,6 +62,8 @@ def inventory(original,layout=False,connectivity=False,rom=False):
             drivers+=ROM_MODULES
             if os.getenv('CHOPIN_BT_TAR'):
                 drivers+=BT_MODULES
+            if os.getenv('CHOPIN_AUDIO_TAR'):
+                drivers+=AUDIO_MODULES
         additions=[f'    "{path}",'.encode() for path in drivers]
         if any(line in unit for line in additions):
             raise ValueError('duplicate board module')
@@ -88,7 +91,7 @@ def stage_guests(common):
         subprocess.run(['git','apply',patch],cwd=common,check=True)
     try:
         listing.write_bytes(updated)
-        with stage_rom(common,rom):
+        with stage_rom(common,rom), stage_audio(common):
             yield
     finally:
         listing.write_bytes(saved)

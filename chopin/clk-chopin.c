@@ -66,6 +66,10 @@ static const struct mtk_gate gates[] = {
 	GATE_MTK(9, "chopin_apdma_ps", NULL, &bank1, 18, &mtk_clk_gate_ops_setclr),
 	GATE_MTK(10, "chopin_apdma", "chopin_apdma_ps", &apdma_bank, 31,
 		 &mtk_clk_gate_ops_setclr),
+#if IS_ENABLED(CONFIG_SND_SOC_MT8192)
+	GATE_MTK(11, "infra_ao_audio", NULL, &bank1, 25, &mtk_clk_gate_ops_setclr),
+	GATE_MTK(12, "infra_ao_audio26m", "clk26m", &bank2, 4, &mtk_clk_gate_ops_setclr),
+#endif
 #endif
 };
 

@@ -1,0 +1,104 @@
+"""Stage only the chopin-specific MT6893 ASoC and audio clock providers."""
+from contextlib import contextmanager
+import hashlib
+import io
+import os
+from pathlib import Path
+import re
+import subprocess
+import tarfile
+
+ROOT = Path(__file__).resolve().parents[1]
+DIGEST = '6623584e384413bf30f849c3387584d959add8a7ed7b6954702069c784891d09'
+CLOCK = 'drivers/clk/mediatek/'
+SOUND = 'sound/soc/mediatek/mt8192/'
+AUDIO_SOURCES = (
+    CLOCK+'clk-mt6893-afe.c', CLOCK+'clk-mt6893-apmixedsys.c', CLOCK+'clk-mt6893-topckgen.c',
+    'include/dt-bindings/clock/mediatek,mt6893-clk.h', SOUND+'mt6893-mt6359.c',
+)
+AUDIO_MODULES = (
+    CLOCK+'clk-mt6893-apmixedsys.ko', CLOCK+'clk-mt6893-topckgen.ko',
+    CLOCK+'clk-mt6893-afe.ko', 'drivers/firmware/cirrus/cs_dsp.ko',
+    'sound/soc/codecs/snd-soc-wm-adsp.ko','sound/soc/codecs/snd-soc-cs35l41-lib.ko',
+    'sound/soc/codecs/snd-soc-cs35l41.ko','sound/soc/codecs/snd-soc-cs35l41-i2c.ko',
+    'sound/soc/mediatek/common/snd-soc-mtk-common.ko',
+    SOUND+'snd-soc-mt8192-afe.ko', SOUND+'mt6893-mt6359.ko',
+)
+
+
+def select_clocks(name,text):
+    if name.endswith('apmixedsys.c'):
+        # Retain the DT slot numbers but instantiate no CPU or GPU PLLs.
+        a=text.index('static const struct mtk_pll_data plls[] = {')
+        b=text.index('\tPLL(CLK_APMIXED_APLL1,',a)
+        c=text.index('\tPLL(CLK_APMIXED_MPLL,',b)
+        d=text.index('};',c)
+        text=text[:a]+'static const struct mtk_pll_data plls[] = {\n'+text[b:c]+text[d:]
+        text=text.replace('mtk_devm_alloc_clk_data(&pdev->dev, ARRAY_SIZE(plls))',
+                          'mtk_devm_alloc_clk_data(&pdev->dev, CLK_APMIXED_APLL2 + 1)')
+        return text.replace('mediatek,mt6893-apmixedsys','xiaomi,chopin-audio-plls').replace(
+            '\t{ .compatible = "mediatek,apmixed", },\n','')
+    if not name.endswith('topckgen.c'):
+        return text
+    output=[text[:text.index('static const struct mtk_fixed_clk')],
+            '#include <linux/module.h>\n#include <linux/of.h>\n#include <linux/of_clk.h>\n']
+    def block(prefix):
+        start=text.index('static const '+prefix)
+        return text[start:text.index('\n};',start)+3]+'\n'
+    factors=re.findall(r'^\s*FACTOR\(CLK_TOP_(?:APLL[12]_D[248]|MAINPLL_D4_D4),[^\n]*\),',
+                       block('struct mtk_fixed_factor top_divs'),re.M)
+    if len(factors)!=7:
+        raise ValueError('expected seven audio factors')
+    output+=['static const struct mtk_fixed_factor top_divs[] = {',*factors,'};\n']
+    for group in ('audio','aud_intbus','aud_engen1','aud_engen2','aud_1','aud_2','audio_h','apll_mck'):
+        output.append(block('char * const '+group+'_parents'))
+    muxes=re.findall(r'\tMUX_GATE_CLR_SET_UPD\(CLK_TOP_AUD[^,]*,[^)]*\),',
+                     block('struct mtk_mux top_mtk_muxes'))
+    if len(muxes)!=7:
+        raise ValueError('expected seven audio muxes')
+    output+=['static const struct mtk_mux top_mtk_muxes[] = {',*muxes,'};\n',
+             block('struct mtk_clk_divider top_adj_divs'),
+             block('struct mtk_composite top_composites'),
+             (ROOT/'chopin/chopin-audio-top.inc').read_text()]
+    return '\n'.join(output)
+
+
+def collect(archive):
+    blob=Path(archive).read_bytes()
+    if hashlib.sha256(blob).hexdigest()!=DIGEST:
+        raise ValueError('incorrect audio source archive')
+    with tarfile.open(fileobj=io.BytesIO(blob),mode='r:') as arc:
+        return {n:select_clocks(n,arc.extractfile(n).read().decode()) for n in AUDIO_SOURCES}
+
+
+@contextmanager
+def stage_audio(common):
+    archive=os.getenv('CHOPIN_AUDIO_TAR')
+    if not archive:
+        yield
+        return
+    created=[]
+    saved={}
+    applied=False
+    patch=ROOT/'patches/chopin-audio.patch'
+    try:
+        for name,text in collect(archive).items():
+            path=common/name
+            with path.open('x') as out:
+                created.append(path)
+                out.write(text)
+            if name.endswith('.c'):
+                make=path.parent/'Makefile'
+                saved.setdefault(make,make.read_bytes())
+                with make.open('a') as out:
+                    print(f'\nobj-m += {path.stem}.o',file=out)
+        subprocess.run(['git','apply',patch],cwd=common,check=True)
+        applied=True
+        yield
+    finally:
+        if applied:
+            subprocess.run(['git','apply','-R',patch],cwd=common,check=True)
+        for path,data in saved.items():
+            path.write_bytes(data)
+        for path in created:
+            path.unlink()

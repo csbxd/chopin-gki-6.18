@@ -76,6 +76,11 @@ if [[ ${CHOPIN_DIRECT:-0} == 1 ]]; then
   sed -i '/^CONFIG_DRM_SIMPLEDRM=y$/d; /^CONFIG_DRM_FBDEV_EMULATION=y$/d; /^CONFIG_DRM_CLIENT_DEFAULT_FBDEV=y$/d' "$target/chopin_defconfig"
   printf '\n# CONFIG_DRM_SIMPLEDRM is not set\nCONFIG_FB=y\nCONFIG_FB_SIMPLE=y\n' >> "$target/chopin_defconfig"
 fi
+if [[ -n ${CHOPIN_AUDIO_TAR:-} ]]; then
+  [[ -n ${CHOPIN_BT_TAR:-} && $CHOPIN_AUDIO_TAR == /* && -f $CHOPIN_AUDIO_TAR ]] ||
+    { echo "Use the modular BT profile and a pinned audio archive" >&2; exit 1; }
+  printf '\nCONFIG_SND_SOC_MT8192=m\nCONFIG_SND_SOC_CS35L41_I2C=m\n' >> "$target/chopin_defconfig"
+fi
 startup=()
 if [[ -n ${KLEAF_OUT:-} ]]; then
   [[ $KLEAF_OUT == /* && $KLEAF_OUT != / ]] || { echo "Use an absolute KLEAF_OUT directory" >&2; exit 1; }

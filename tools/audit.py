@@ -18,6 +18,7 @@ parser.add_argument("--wlan", action="store_true", help="also require the MT6893
 parser.add_argument("--rom", action="store_true", help="verify the ROM modules")
 parser.add_argument("--btif", action="store_true", help="verify Android BTIF transport")
 parser.add_argument("--direct", action="store_true", help="verify retained simplefb display")
+parser.add_argument("--audio", action="store_true", help="verify the MT6893 ASoC profile")
 opt = parser.parse_args()
 
 def verify_dist(directory):
@@ -50,6 +51,9 @@ if manifest.find("project[@path='common']").get("upstream") != "refs/heads/andro
 required = set()
 if opt.btif:
     required.update(('CONFIG_MTK_BTIF=m','CONFIG_UHID=y','CONFIG_BT=m'))
+if opt.audio:
+    required.update(('CONFIG_SND_SOC_MT8192=m','CONFIG_SND_SOC_CS35L41_I2C=m',
+                     'CONFIG_SND_SOC_MEDIATEK=m','CONFIG_FW_CS_DSP=m','CONFIG_SND_SOC_WM_ADSP=m'))
 configs=["chopin_defconfig", "board.config"]
 if opt.rom:
     configs.append("rom.config")
