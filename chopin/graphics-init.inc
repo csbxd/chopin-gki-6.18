@@ -57,6 +57,21 @@
         }
         LOG(INFO) << "chopin: no downstream charging extension";
     }
+    // Enable the primary playback backend only when the expected AFE has
+    // registered its PCM. No changes to the control system or vendor partition.
+    const char* speaker_hal = "/vendor/lib/hw/audio.primary.mt6893.so";
+    const char* speaker_policy = "/vendor/etc/audio_policy_configuration.xml";
+    std::string card_id;
+    if (!access((std::string(graphic_path)+speaker_hal).c_str(), F_OK) &&
+        !access("/sys/class/sound/pcmC0D0p", F_OK) &&
+        android::base::ReadFileToString("/proc/asound/card0/id", &card_id) &&
+        card_id == "mt6893mt6359\n") {
+        for (const char* path : {speaker_hal,speaker_policy}) {
+            auto source = std::string(graphic_path)+path;
+            CHECK(mount(source.c_str(), path, nullptr, MS_BIND, nullptr) == 0);
+        }
+        LOG(INFO) << "chopin: I2S3 media playback ready";
+    }
     std::string device_list;
     const bool have_devices = android::base::ReadFileToString("/proc/devices", &device_list);
     for (const char* path : {"/system/etc/init/bootanim.rc",

@@ -185,6 +185,34 @@ if "--software-display-only" in sys.argv[4:]:
         raise SystemExit("unknown PQ service")
     (root/service).write_text("# No MTK picture quality device on simpledrm.\n")
     (root/service).chmod(0o644)
+if "--speaker" in opts:
+    if not pan:
+        raise SystemExit("speaker HAL expects the G77 ROM profile")
+    import xml.etree.ElementTree as ET
+    hw=Path("lib/hw/audio.primary.mt6893.so")
+    policy=Path("etc/audio_policy_configuration.xml")
+    original=(vendor/policy).read_bytes()
+    if (hashlib.sha256((vendor/hw).read_bytes()).hexdigest()!=
+            "99fb5d99177419faf8aa65da208404929e39e9188d3ef90bf229f5e2134d5e14" or
+            hashlib.sha256(original).hexdigest()!=
+            "8fcec318e8bd4d1997b995f1eb7ddb71afa241c199707179ee29dd90a0e24359"):
+        raise SystemExit("unexpected audio HAL or routing policy")
+    data=(dest.parent/"audio"/hw.name).read_bytes()
+    if data[:6]!=b'\x7fELF\x01\x01' or data[18:20]!=b'\x28\x00' or b'libtinyalsa.so' not in data:
+        raise SystemExit("not the arm32 ALSA primary HAL")
+    (root/hw).parent.mkdir(parents=True)
+    (root/"lib").chmod(0o755)
+    (root/hw).parent.chmod(0o755)
+    (root/hw).write_bytes(data)
+    (root/hw).chmod(0o644)
+    primary=(Path(__file__).resolve().parents[1]/"chopin/speaker-policy.xml").read_bytes()
+    begin=original.index(b'<module name="primary"')
+    end=original.index(b'</module>',begin)+len(b'</module>')
+    updated=original[:begin]+primary+original[end:]
+    if len(ET.fromstring(updated).findall("./modules/module[@name='primary']"))!=1:
+        raise SystemExit("unexpected audio routing modules")
+    (root/policy).write_bytes(updated)
+    (root/policy).chmod(0o644)
 if "--defer-missing-media" in opts:
     if "--vm-session" not in opts:
         raise SystemExit("media device matching needs the supervised ROM overlay")
