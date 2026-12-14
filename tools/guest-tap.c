@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Android end of a local, USB-attached passt link. No listeners or physical NICs.
-// Only forward IPv4 from the two lab addresses after Android's existing SNAT.
+// The optional Android link uses its own subnet and framework-managed DHCP.
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <errno.h>
@@ -19,6 +19,8 @@
 #include <unistd.h>
 
 #define NIC "tun-chopin"
+#define ETHER "eth98"
+static bool android_link;
 #define TABLE "6195"
 #define GATEWAY "10.231.96.1"
 #define ADDRESS "10.231.96.2"
@@ -68,12 +70,27 @@ static uint32_t word(const unsigned char *p) {
 static bool eligible(const unsigned char *frame, size_t size, bool output) {
   if (size<14) return false;
   unsigned type=frame[12]*256u+frame[13];
-  if (type==0x0806)
-    return size>=42 && (word(frame+28)==0x0ae76001 || word(frame+28)==0x0ae76002);
+  uint32_t gw=android_link ? 0x0ae76101 : 0x0ae76001;
+  uint32_t addr=gw+1;
+  if (type==0x0806) {
+    if (size<42) return false;
+    uint32_t sender=word(frame+28);
+    return sender==gw || sender==addr ||
+      (android_link && output && !sender && word(frame+38)==addr);
+  }
   if (type!=0x0800 || size<34 || frame[14]>>4!=4) return false;
   uint32_t local=word(frame+(output ? 26 : 30));
   uint32_t peer=word(frame+(output ? 30 : 26));
-  if (local!=0x0ae76002 || (peer>>8)==0xc00002 || (peer>>8)==0xc63364 ||
+  // DHCP discovery, offers, acknowledgements and renewal on the Android link.
+  if (android_link && frame[14]==0x45 && frame[23]==17 && size>=42 &&
+      !(frame[20]&0x3f) && !frame[21]) {
+    uint32_t ports=word(frame+34);
+    if (output && ports==((68u<<16)|67) && (!local || local==addr) &&
+        (peer==UINT32_MAX || peer==gw)) return true;
+    if (!output && ports==((67u<<16)|68) && peer==gw &&
+        (local==UINT32_MAX || local==addr)) return true;
+  }
+  if (local!=addr || (peer>>8)==0xc00002 || (peer>>8)==0xc63364 ||
       (peer>>8)==0xcb0071 || (peer>>8)==0xc00000) return false;
   // Exclude loopback, local, shared, link-local, benchmark and multicast space.
   return (peer>>24)!=0 && (peer>>24)!=10 && (peer>>24)!=127 && (peer>>28)<14 &&
@@ -109,16 +126,25 @@ static int relay(int tap) {
 }
 int main(int argc,char **argv) {
   struct in_addr vm,ds;
-  if (argc!=3 || !active_host() || geteuid()!=0 ||
+  if (!active_host() || geteuid()!=0) return 2;
+  android_link=argc==2 && !strcmp(argv[1],"--android");
+  if (!android_link && (argc!=3 ||
       inet_pton(AF_INET,argv[1],&vm)!=1 || inet_pton(AF_INET,argv[2],&ds)!=1 ||
-      ntohl(vm.s_addr)>>8!=0xc0a8bd || ntohl(ds.s_addr)>>16!=0xac1c) return 2;
+      ntohl(vm.s_addr)>>8!=0xc0a8bd || ntohl(ds.s_addr)>>16!=0xac1c)) return 2;
   struct sigaction sa={.sa_handler=stop};
   sigemptyset(&sa.sa_mask);
   sigaction(SIGHUP,&sa,NULL);sigaction(SIGINT,&sa,NULL);sigaction(SIGTERM,&sa,NULL);
   signal(SIGPIPE,SIG_IGN);
   int fd=open("/dev/net/tun",O_RDWR|O_CLOEXEC);
   struct ifreq ifr={.ifr_name=NIC,.ifr_flags=IFF_TAP|IFF_NO_PI|IFF_TUN_EXCL};
+  if (android_link) strcpy(ifr.ifr_name,ETHER);
   if (fd<0 || ioctl(fd,TUNSETIFF,&ifr)<0) { perror("lab TAP"); return 3; }
+  if (android_link) {
+    // EthernetTracker creates the network and owns all address and route state.
+    int ret=IP("link","set","dev",ETHER,"mtu","1500","up") ? 4 : relay(fd);
+    close(fd);
+    return ret;
+  }
   int rc=4;
   bool left=false,right=false;
   if (IP("link","set","dev",NIC,"mtu","1500","up") ||

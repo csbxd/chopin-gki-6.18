@@ -3,7 +3,18 @@
 set -euo pipefail
 umask 077
 here=$(cd "$(dirname "$0")" && pwd)
-unit=chopin-guest-uplink.service
+mode=guest
+args=()
+check="ip -4 rule show |grep -c 'lookup 6195' || :"
+needed=2
+if [[ ${1:-} == android ]];then
+  shift
+  mode=android
+  args=(--android)
+  check="ip -4 route show table all |grep -c '^default via 10[.]231[.]97[.]1 dev eth98 ' || :"
+  needed=1
+fi
+unit=chopin-$mode-uplink.service
 case ${1:-status} in
   foreground|service)
     : "${ANDROID_SERIAL:?choose the connected chopin host}"
@@ -20,9 +31,9 @@ case ${1:-status} in
     fi
     "$cc" -march=armv8-a -static -O2 -Wall -Wextra -Werror -s "$here/guest-tap.c" -o "$tmp/guest-tap"
     if [[ $1 == service ]];then
-      exec python3 "$here/guest-uplink.py" "$tmp/guest-tap"
+      exec python3 "$here/guest-uplink.py" "$tmp/guest-tap" "${args[@]}"
     else
-      python3 "$here/guest-uplink.py" "$tmp/guest-tap"
+      python3 "$here/guest-uplink.py" "$tmp/guest-tap" "${args[@]}"
     fi
     ;;
   start)
@@ -31,28 +42,32 @@ case ${1:-status} in
     command -v passt >/dev/null
     command -v adb >/dev/null
     if systemctl --user is-active --quiet "$unit";then
-      echo "A guest uplink is already running" >&2
+      echo "A $mode uplink is already running" >&2
       exit 1
     fi
     systemd-run --user --quiet --collect --unit="$unit" --service-type=exec \
-      --property=RuntimeDirectory=chopin-guest-net --property=RuntimeDirectoryMode=0700 \
+      --property=RuntimeDirectory=chopin-$mode-net --property=RuntimeDirectoryMode=0700 \
       --property=TimeoutStopSec=40s --property=KillMode=mixed \
       --setenv=ANDROID_SERIAL --setenv=PATH --setenv="CC=${CC:-}" \
-      "$here/usb-network.sh" service
+      "$here/usb-network.sh" "${args[@]#--}" service
     for _ in {1..45};do
       systemctl --user is-active --quiet "$unit" || break
-      if [[ $(timeout 3 adb -s "$ANDROID_SERIAL" shell -T "ip -4 rule show |grep -c 'lookup 6195' || :" 2>/dev/null || :) == 2 ]];then
-        echo USB_GUEST_UPLINK_ACTIVE
+      if [[ $(timeout 3 adb -s "$ANDROID_SERIAL" shell -T "$check" 2>/dev/null || :) == "$needed" ]];then
+        echo "USB_${mode^^}_UPLINK_ACTIVE"
         exit 0
       fi
       sleep .4
     done
     systemctl --user stop "$unit" 2>/dev/null || :
-    echo "Could not start guest link. Check journalctl --user -u $unit" >&2
+    echo "Could not start $mode link. Check journalctl --user -u $unit" >&2
     exit 1
     ;;
   stop) systemctl --user stop "$unit";;
   status) systemctl --user show "$unit" --property=ActiveState --property=SubState;;
-  test) exec python3 "$here/uplink-test.py";;
-  *) echo 'Usage: usb-network.sh start|status|test|stop|foreground' >&2;exit 2;;
+  test)
+    if [[ $mode == android ]];then
+      exec adb -s "${ANDROID_SERIAL:?}" shell -T 'curl -q -4 --fail --max-time 20 -sS -o /dev/null -w "http=%{http_code} tls=%{ssl_verify_result} bytes=%{size_download}\n" https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/APKINDEX.tar.gz'
+    fi
+    exec python3 "$here/uplink-test.py";;
+  *) echo 'Usage: usb-network.sh [android] start|status|test|stop|foreground' >&2;exit 2;;
 esac

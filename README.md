@@ -2,6 +2,10 @@
 
 面向国行 Redmi Note 10 Pro 5G（M2104K10AC，MT6891Z/CZA，8 GiB）的宿主内核实验。基于 Google [android17-6.18-lts](https://android.googlesource.com/kernel/common/+/3a182c7628ca5d85d08438b5772e0033a5a6b35a/) 6.18.67，KMI generation 6，4 KiB 页。仓库保存固定清单、补丁、驱动、构建及测试程序。原版源码按清单从 Google 获取。
 
+### lab19 真机状态
+
+**Android 宿主已通过 USB 获得系统级 IPv4 网络。** EthernetTracker 将临时 `eth98` 识别为默认 Ethernet 网络，普通 Android UID 的 HTTPS 下载返回 200。测试应用已卸载，详见[Android 与来宾联网说明](chopin/guest-features.md)和[实测记录](results/99-android-ethernet.json)。
+
 ### lab18 真机状态
 
 DroidSpaces 可以在启动时[指定 CPU 配额](chopin/guest-features.md)。真机验证了 1、2、4、8 核与双 vCPU KVM 同时计算。两个来宾的原生 OverlayFS 与 fuse-overlayfs 均完成读写和重挂。沿用 lab15 内核，USB 联网仍依赖电脑，掉线后需要重新连接。

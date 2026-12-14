@@ -24,3 +24,9 @@
 ## USB 中断记录
 
 两次 ADB 短暂中断时电脑内核都记录到 xHCI 总线注销并重新注册，尚未确定触发原因。第一次中断留下手机端临时程序，已校验并移除。联网工具现在会在路由就绪时删除该程序及临时目录。已验证删除后运行中的转发仍有效，手动停止正常。恢复时一次 HTTPS 握手中途关闭，随后三端重新下载并通过校验。仍需手动重建掉线的连接，未验证初始化过程中断线的清理。
+
+## Android 宿主通过 USB 上网
+
+在 A 槽启动且不运行来宾时，电脑端执行 `tools/usb-network.sh android start`。这条模式使用临时 TAP `eth98` 和 Android EthernetTracker。系统 DHCP 获取 `10.231.97.2/30`，默认网关为 `10.231.97.1`，不会修改 Android 默认路由。用 `tools/usb-network.sh android test` 可以从手机系统 curl 下载公开 HTTPS 文件。
+
+真机测试中，Android ConnectivityManager 的默认网络为 Ethernet，应用层 HTTPS 返回 200，TLS 校验通过，下载 488190 字节。测试应用只用于确认普通 UID 的网络能力，测试结束后已卸载。`results/99-android-ethernet.json` 保存结果。来宾 USB 转发仍使用另一条 `guest` 模式和 `tun-chopin`，两者不能同时启动。
