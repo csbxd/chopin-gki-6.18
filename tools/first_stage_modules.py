@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import stat
 import subprocess as sp
-from guest_modules import BOARD_MODULES
+from guest_modules import BOARD_MODULES, CONNECTION_MODULES
 
 
 def check(value, reason):
@@ -49,9 +49,13 @@ def modules(dist):
           'not a signed GKI host')
     exports={row[1]:int(row[0],16) for row in (line.split() for line in
              (dist/'kernel_aarch64_Module.symvers').read_text().splitlines())}
-    load=[Path(path).name for path in BOARD_MODULES]+['8021q.ko']
+    load=[Path(path).name for path in BOARD_MODULES]
+    load.extend(('8021q.ko','zsmalloc.ko','zram.ko'))
+    if 'CONFIG_MTK_COMBO_WIFI=y' in config:
+        load.append('rfkill.ko')
+        load.extend(Path(path).name for path in CONNECTION_MODULES)
     inventory={}
-    deps=[]
+    deps={}
     release=None
     known={}
     for name in load:
@@ -70,15 +74,39 @@ def modules(dist):
         for record in imports:
             crc,symbol=record.split()
             check(exports.get(symbol)==int(crc,16),f'{name}: incompatible {symbol}')
-        required=[known[dep.replace('-','_')] for dep in modinfo('depends').split(',') if dep]
+        deps[name]=[dep.replace('-','_') for dep in modinfo('depends').split(',') if dep]
         known[modinfo('name').replace('-','_')]=name
-        deps.append((name+': '+' '.join(required)).rstrip())
         inventory[name]=raw
-    inventory['modules.load']=('\n'.join(load)+'\n').encode()
-    inventory['modules.dep']=('\n'.join(deps)+'\n').encode()
+    ordered,lines=order_modules(load,known,deps)
+    inventory['modules.load']=('\n'.join(ordered)+'\n').encode()
+    inventory['modules.dep']=('\n'.join(lines)+'\n').encode()
     for kind in ('alias','softdep','options','blocklist'):
         inventory['modules.'+kind]=b''
     return release,inventory
+
+
+def order_modules(load,known,deps):
+    """Keep independent probes in board order. Refuse missing and cyclic imports."""
+    check(len(known)==len(load) and set(known.values())==set(load),'module name collision')
+    ordered=[]
+    pending=set()
+    lines=[]
+    def add(name):
+        if name in ordered:
+            return
+        check(name not in pending,'cyclic dependency on '+name)
+        pending.add(name)
+        direct=[]
+        for symbol in deps[name]:
+            check(symbol in known,'unpacked dependency '+symbol+' for '+name)
+            direct.append(known[symbol])
+            add(known[symbol])
+        pending.remove(name)
+        ordered.append(name)
+        lines.append((name+': '+' '.join(direct)).rstrip())
+    for name in load:
+        add(name)
+    return ordered,lines
 
 
 def confirm(ram,dist):

@@ -1,0 +1,26 @@
+type 'struct net' changed
+  member 'union { struct netns_nftables nft; unsigned char __kabi_ignored1; }' was added
+
+type 'struct task_struct' changed
+  member 'u64 __kabi_reserved1' was removed
+  member 'u64 __kabi_reserved2' was removed
+  member 'union { struct sysv_sem sysvsem; struct { u64 __kabi_reserved1; }; union { }; }' was added
+  member 'union { struct sysv_shm sysvshm; struct { u64 __kabi_reserved2; }; union { }; }' was added
+
+type 'struct drm_fb_helper' changed
+  was only declared, is now fully defined
+
+type 'struct drm_fb_helper_surface_size' changed
+  was only declared, is now fully defined
+
+type 'struct cfg80211_cached_keys' changed
+  was only declared, is now fully defined
+
+type 'struct cfg80211_cqm_config' changed
+  was only declared, is now fully defined
+
+type 'struct cfg80211_internal_bss' changed
+  was only declared, is now fully defined
+
+type 'struct nf_flowtable' changed
+  was only declared, is now fully defined
