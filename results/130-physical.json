@@ -1,0 +1,36 @@
+{
+  "orientation": {
+    "flushRequested": true,
+    "flushes": 1,
+    "invalid": 0,
+    "registered": true,
+    "samples": 0,
+    "type": 27
+  },
+  "rear_lux": {
+    "flushRequested": true,
+    "flushes": 1,
+    "invalid": 0,
+    "maximum": 0.0,
+    "minimum": 0.0,
+    "registered": true,
+    "samples": 1,
+    "type": 82
+  },
+  "torch": {
+    "requested_ma": 25,
+    "requested_duration_ms": 1000,
+    "pmu_fled_enable": [
+      "00",
+      "0a",
+      "00"
+    ],
+    "fault_flags": [
+      "00",
+      "00",
+      "00"
+    ],
+    "restored": true,
+    "independent_light_change_observed": false
+  }
+}
