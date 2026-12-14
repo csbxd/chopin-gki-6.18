@@ -56,10 +56,19 @@ def verify_haptics(tree, live, get, require):
 def verify_scp(tree, live, get, require):
     cp='/scp@10700000'
     share='/reserved-memory/reserve-memory-scp_share'
-    require(get(live,cp,'compatible')=='mediatek,scp'
-            and get(tree,cp,'compatible')=='mediatek,scp xiaomi,chopin-scp'
-            and get(tree,cp,'status')=='okay' and get(tree,cp,'core_0')=='enable',
+    driver='/chopin-scp@10500000'
+    require(get(live,cp,'compatible')==get(tree,cp,'compatible')=='mediatek,scp'
+            and get(tree,driver,'compatible')=='xiaomi,chopin-scp'
+            and get(tree,driver,'xiaomi,lk-scp','u')==get(tree,cp,'phandle','u')
+            and get(tree,driver,'status')=='okay' and get(tree,cp,'core_0')=='enable',
             'unexpected SCP node')
+    names=get(live,cp,'reg-names').split()
+    regs=get(live,cp,'reg','x').split()
+    wanted=get(tree,driver,'reg-names').split()
+    require(wanted==['scp_sram_base','scp_clkreg','scp_cfgreg_core0','scp_cfgreg_core1']
+            and get(tree,driver,'reg','x').split()==
+            [word for n in wanted for word in regs[4*names.index(n):4*names.index(n)+4]],
+            'SCP monitor resource mismatch')
     for prop,fmt in [('reg','x'),('reg-names','s'),('interrupts','u'),('interrupt-names','s')]:
         require(get(tree,cp,prop,fmt)==get(live,cp,prop,fmt), 'changed SCP '+prop)
     require(get(tree,cp,'reg','x').startswith('0 10500000 0 180000 0 10724000 0 1000 ')

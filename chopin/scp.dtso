@@ -2,7 +2,18 @@
 /dts-v1/;
 /plugin/;
 
-&scp {
-	/* LK locates this node to supply the core status. Keep its name first. */
-	compatible = "mediatek,scp", "xiaomi,chopin-scp";
+/* LK writes a four-byte nonstring status into the original mediatek,scp
+ * node. Keep that node unmodified. Validate these resources against it.
+ */
+&{/} {
+	#address-cells = <2>;
+	#size-cells = <2>;
+	chopin-scp@10500000 {
+		compatible = "xiaomi,chopin-scp";
+		xiaomi,lk-scp = <&scp>;
+		reg = <0 0x10500000 0 0x180000>, <0 0x10721000 0 0x1000>,
+		      <0 0x10730000 0 0x1000>, <0 0x10740000 0 0x1000>;
+		reg-names = "scp_sram_base", "scp_clkreg", "scp_cfgreg_core0", "scp_cfgreg_core1";
+		status = "okay";
+	};
 };
