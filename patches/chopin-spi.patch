@@ -1,22 +1,31 @@
 --- a/drivers/spi/spi-mt65xx.c
 +++ b/drivers/spi/spi-mt65xx.c
-@@ -151,6 +151,7 @@
+@@ -150,8 +150,11 @@
+  * @dev_comp:		Device data structure
   * @qos_request:	QoS request
   * @spi_clk_hz:		Current SPI clock in Hz
   * @spimem_done:	SPI-MEM operation completion
 + * @handoff:		chopin SPI0 firmware mux and FIFO only
++ * @handoff_done:	completion for one SPI0 PIO chunk
++ * @handoff_irq:	controller IRQ synchronized during FIFO recovery
   * @use_spimem:		Enables SPI-MEM
   * @dev:		Device pointer
   * @tx_dma:		DMA start for SPI-MEM TX
-@@ -172,6 +173,7 @@
+  * @rx_dma:		DMA start for SPI-MEM RX
+@@ -171,8 +174,11 @@
+ 	struct pm_qos_request qos_request;
  	u32 spi_clk_hz;
  	struct completion spimem_done;
  	bool use_spimem;
 +	bool handoff;
++	struct completion handoff_done;
++	int handoff_irq;
  	struct device *dev;
  	dma_addr_t tx_dma;
  	dma_addr_t rx_dma;
-@@ -676,9 +678,9 @@
+ };
+@@ -675,11 +681,11 @@
+ 	mtk_spi_prepare_transfer(host, xfer->speed_hz);
  	mtk_spi_setup_packet(host);
 
  	if (xfer->tx_buf) {
@@ -28,7 +37,94 @@
  		if (remainder > 0) {
  			reg_val = 0;
  			memcpy(&reg_val, xfer->tx_buf + (cnt * 4), remainder);
-@@ -769,6 +771,11 @@
+ 			writel(reg_val, mdata->base + SPI_TX_DATA_REG);
+@@ -735,8 +741,73 @@
+
+ 	return 1;
+ }
+
++/* The K10A runs only bounded PIO messages. Keep the FIFO cursor and all
++ * transfer pointers in the submitting thread. The hard IRQ acknowledges
++ * the controller and signals a controller-owned completion only.
++ */
++static irqreturn_t mtk_spi_handoff_done(int irq, void *data)
++{
++	struct mtk_spi *mdata = data;
++	u32 status = readl(mdata->base + SPI_STATUS0_REG);
++
++	if (!(status & (BIT(0) | MTK_SPI_PAUSE_INT_STATUS)))
++		return IRQ_NONE;
++	mdata->state = status & MTK_SPI_PAUSE_INT_STATUS ? MTK_SPI_PAUSED : MTK_SPI_IDLE;
++	complete(&mdata->handoff_done);
++	return IRQ_HANDLED;
++}
++
++static int mtk_spi_handoff_transfer(struct spi_controller *host,
++				    struct spi_transfer *xfer)
++{
++	struct mtk_spi *mdata = spi_controller_get_devdata(host);
++	const u8 *tx = xfer->tx_buf;
++	u8 *rx = xfer->rx_buf;
++	u32 offset = 0;
++
++	if (!tx || xfer->len > 132 || xfer->bits_per_word != 8)
++		return -EINVAL;
++	mtk_spi_prepare_transfer(host, xfer->speed_hz);
++	while (offset < xfer->len) {
++		u32 n = min(MTK_SPI_MAX_FIFO_SIZE, xfer->len - offset);
++		u32 pos;
++
++		reinit_completion(&mdata->handoff_done);
++		mdata->xfer_len = n;
++		mtk_spi_setup_packet(host);
++		for (pos = 0; pos < n; pos += 4) {
++			u32 word = 0;
++
++			memcpy(&word, tx + offset + pos, min(4U, n - pos));
++			writel(word, mdata->base + SPI_TX_DATA_REG);
++		}
++		mtk_spi_enable_transfer(host);
++		if (!wait_for_completion_timeout(&mdata->handoff_done, msecs_to_jiffies(20))) {
++			/* Quiesce the producer and drain the read-to-clear status
++			 * before deasserting CS or allowing a new message.
++			 */
++			disable_irq(mdata->handoff_irq);
++			mtk_spi_reset(mdata);
++			readl(mdata->base + SPI_STATUS0_REG);
++			mdata->state = MTK_SPI_IDLE;
++			enable_irq(mdata->handoff_irq);
++			dev_warn_ratelimited(&host->dev, "SPI0 FIFO reset after timeout\n");
++			return -ETIMEDOUT;
++		}
++		if (rx) {
++			for (pos = 0; pos < n; pos += 4) {
++				u32 word = readl(mdata->base + SPI_RX_DATA_REG);
++
++				memcpy(rx + offset + pos, &word, min(4U, n - pos));
++			}
++		}
++		offset += n;
++	}
++	return 0;
++}
++
+ static int mtk_spi_transfer_one(struct spi_controller *host,
+ 				struct spi_device *spi,
+ 				struct spi_transfer *xfer)
+ {
+@@ -758,8 +829,10 @@
+ 		}
+ 		writel(reg_val, mdata->base + SPI_CFG3_IPM_REG);
+ 	}
+
++	if (mdata->handoff)
++		return mtk_spi_handoff_transfer(host, xfer);
+ 	if (host->can_dma(host, spi, xfer))
+ 		return mtk_spi_dma_transfer(host, spi, xfer);
+ 	else
+ 		return mtk_spi_fifo_transfer(host, spi, xfer);
+@@ -768,8 +841,13 @@
+ static bool mtk_spi_can_dma(struct spi_controller *host,
  			    struct spi_device *spi,
  			    struct spi_transfer *xfer)
  {
@@ -40,7 +136,9 @@
  	/* Buffers for DMA transactions must be 4-byte aligned */
  	return (xfer->len > MTK_SPI_MAX_FIFO_SIZE &&
  		(unsigned long)xfer->tx_buf % 4 == 0 &&
-@@ -1178,6 +1185,11 @@
+ 		(unsigned long)xfer->rx_buf % 4 == 0);
+@@ -1177,8 +1255,13 @@
+ 	struct device *dev = &pdev->dev;
  	struct spi_controller *host;
  	struct mtk_spi *mdata;
  	int i, irq, ret, addr_bits;
@@ -52,7 +150,9 @@
 
  	host = devm_spi_alloc_host(dev, sizeof(*mdata));
  	if (!host)
-@@ -1198,6 +1210,7 @@
+ 		return -ENOMEM;
+@@ -1197,8 +1280,9 @@
+ 	host->use_gpio_descriptors = true;
 
  	mdata = spi_controller_get_devdata(host);
  	mdata->dev_comp = device_get_match_data(dev);
@@ -60,7 +160,9 @@
 
  	if (mdata->dev_comp->enhance_timing)
  		host->mode_bits |= SPI_CS_HIGH;
-@@ -1255,14 +1268,16 @@
+
+@@ -1254,16 +1338,18 @@
+ 		dma_set_max_seg_size(dev, SZ_16M);
  	else
  		dma_set_max_seg_size(dev, SZ_256K);
 
@@ -85,7 +187,9 @@
 
  	mdata->spi_clk = devm_clk_get(dev, "spi-clk");
  	if (IS_ERR(mdata->spi_clk))
-@@ -1272,9 +1287,11 @@
+ 		return dev_err_probe(dev, PTR_ERR(mdata->spi_clk), "failed to get spi-clk\n");
+@@ -1271,11 +1357,13 @@
+ 	mdata->spi_hclk = devm_clk_get_optional(dev, "hclk");
  	if (IS_ERR(mdata->spi_hclk))
  		return dev_err_probe(dev, PTR_ERR(mdata->spi_hclk), "failed to get hclk\n");
 
@@ -100,7 +204,9 @@
 
  	ret = clk_prepare_enable(mdata->spi_hclk);
  	if (ret < 0)
-@@ -1286,7 +1303,8 @@
+ 		return dev_err_probe(dev, ret, "failed to enable hclk\n");
+@@ -1285,9 +1373,10 @@
+ 		clk_disable_unprepare(mdata->spi_hclk);
  		return dev_err_probe(dev, ret, "failed to enable spi_clk\n");
  	}
 
@@ -110,3 +216,26 @@
 
  	if (mdata->dev_comp->no_need_unprepare) {
  		clk_disable(mdata->spi_clk);
+ 		clk_disable(mdata->spi_hclk);
+@@ -1317,11 +1406,18 @@
+ 	if (ret)
+ 		dev_notice(dev, "SPI dma_set_mask(%d) failed, ret:%d\n",
+ 			   addr_bits, ret);
+
+-	ret = devm_request_threaded_irq(dev, irq, mtk_spi_interrupt,
+-					mtk_spi_interrupt_thread,
+-					IRQF_ONESHOT, dev_name(dev), host);
++	if (chopin) {
++		mdata->handoff_irq = irq;
++		init_completion(&mdata->handoff_done);
++		ret = devm_request_irq(dev, irq, mtk_spi_handoff_done,
++				       IRQF_NO_THREAD, dev_name(dev), mdata);
++	} else {
++		ret = devm_request_threaded_irq(dev, irq, mtk_spi_interrupt,
++						mtk_spi_interrupt_thread,
++						IRQF_ONESHOT, dev_name(dev), host);
++	}
+ 	if (ret)
+ 		return dev_err_probe(dev, ret, "failed to register irq\n");
+
+ 	pm_runtime_enable(dev);

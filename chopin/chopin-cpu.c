@@ -368,6 +368,7 @@ static int retune_sp(struct cpu_view *v, unsigned int id, unsigned int khz)
 	struct cpufreq_frequency_table *opp;
 	void __iomem *mux, *pll;
 	u32 old, saved, source, next, post, pcw;
+	unsigned long flags;
 	bool ok;
 
 	lockdep_assert_held(&v->lock);
@@ -395,7 +396,7 @@ static int retune_sp(struct cpu_view *v, unsigned int id, unsigned int khz)
 	saved = readl(pll);
 	next = (saved & ~(PLL_PCW | PLL_POS | BIT(31))) |
 	       FIELD_PREP(PLL_POS, post) | FIELD_PREP(PLL_PCW, pcw);
-	preempt_disable();
+	local_irq_save(flags);
 	writel(source & ~CLK_SRC, mux);
 	ok = !(readl(mux) & CLK_SRC);
 	if (ok) {
@@ -412,7 +413,7 @@ static int retune_sp(struct cpu_view *v, unsigned int id, unsigned int khz)
 	writel(source, mux);
 	if ((readl(mux) ^ source) & CLK_SRC)
 		ok = false;
-	preempt_enable();
+	local_irq_restore(flags);
 	if (!ok || domain_rate(v, id) != khz) {
 		v->errors++;
 		return -EIO;
@@ -464,6 +465,7 @@ static int retune_big(struct cpu_view *v, unsigned int khz)
 	u32 pcw = div_u64((u64)khz << (14 + post), 26000);
 	u32 old = domain_rate(v, 1);
 	int i, ret;
+	unsigned long flags;
 	bool ok;
 
 	cpufreq_for_each_entry(opp, table)
@@ -486,7 +488,7 @@ static int retune_big(struct cpu_view *v, unsigned int khz)
 			return ret;
 	}
 	/* 26 MHz is independent of all CPU supply and PLL settings. */
-	preempt_disable();
+	local_irq_save(flags);
 	ok = big_parent(v, 0);
 	if (ok && !big_program(v, after)) {
 		big_program(v, before);
@@ -494,7 +496,7 @@ static int retune_big(struct cpu_view *v, unsigned int khz)
 	}
 	if (!big_parent(v, 1))
 		ok = false;
-	preempt_enable();
+	local_irq_restore(flags);
 	for (i = 1; i <= 4; i++)
 		if (domain_rate(v, i) != khz)
 			ok = false;
@@ -590,7 +592,7 @@ static int policy_init(struct cpufreq_policy *p)
 	p->freq_table = base ? (v->tracked ? big_table : boot_table) :
 				(v->tracked ? little_table : fixed_little);
 	p->cpuinfo.transition_latency = v->tracked && base ? 1500000 : 100000;
-	p->transition_delay_us = v->tracked && base ? 3600 : 2500;
+	p->transition_delay_us = v->tracked && base ? 4800 : 5000;
 	if (base && v->tracked) {
 		v->cap = 1162000;
 		ret = freq_qos_add_request(&p->constraints, &v->qos, FREQ_QOS_MAX, v->cap);

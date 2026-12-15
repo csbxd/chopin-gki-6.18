@@ -17,6 +17,7 @@ struct chopin_touch {
 	struct input_dev *input;
 	struct mutex lock;
 	atomic_t startup_irqs;
+	unsigned int transactions, transfer_errors;
 	bool ready;
 	u8 tx[132] __aligned(4);
 	u8 rx[68] __aligned(4);
@@ -244,6 +245,9 @@ static irqreturn_t nvt_irq(int irq, void *data)
 	input = ts->input;
 	mutex_lock(&ts->lock);
 	ret = nvt_read(ts, NVT_EVENT, frame, sizeof(frame));
+	ts->transactions++;
+	if (ret)
+		ts->transfer_errors++;
 	mutex_unlock(&ts->lock);
 	if (ret)
 		return IRQ_HANDLED;
@@ -274,6 +278,9 @@ static ssize_t reset_state_show(struct device *dev, struct device_attribute *att
 
 	mutex_lock(&ts->lock);
 	ret = nvt_read(ts, NVT_EVENT + 0x60, &state, 1);
+	ts->transactions++;
+	if (ret)
+		ts->transfer_errors++;
 	mutex_unlock(&ts->lock);
 	if (ret)
 		return ret;
@@ -281,8 +288,17 @@ static ssize_t reset_state_show(struct device *dev, struct device_attribute *att
 }
 static DEVICE_ATTR_RO(reset_state);
 
+static ssize_t bus_stats_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct chopin_touch *ts = dev_get_drvdata(dev);
+
+	guard(mutex)(&ts->lock);
+	return sysfs_emit(buf, "reads=%u errors=%u\n", ts->transactions, ts->transfer_errors);
+}
+static DEVICE_ATTR_RO(bus_stats);
+
 static struct attribute *chopin_ts_attrs[] = {
-	&dev_attr_reset_state.attr, NULL
+	&dev_attr_reset_state.attr, &dev_attr_bus_stats.attr, NULL
 };
 ATTRIBUTE_GROUPS(chopin_ts);
 
