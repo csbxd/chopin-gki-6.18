@@ -10,7 +10,8 @@
 #define K10A_STRIDE 4352u
 #define K10A_BYTES (K10A_HEIGHT * K10A_STRIDE)
 #define K10A_COUNT 3u
-#define K10A_VERSION 3u
+#define K10A_VERSION 4u
+#define K10A_BANDS 4u
 
 struct k10a_pulse {
 	__aligned_u64 monotonic_ns;
@@ -41,10 +42,17 @@ struct k10a_window {
 	__aligned_u64 cutoff_ns;
 };
 
+struct k10a_band {
+	__u32 index;
+	__u32 sequence;
+	__aligned_u64 cutoff_ns;
+};
+
 #define K10A_CAPS	_IOR('F', 0x76, struct k10a_caps)
 #define K10A_VSYNC	_IOR('F', 0x7a, struct k10a_pulse)
 #define K10A_WINDOW	_IOWR('F', 0x7b, struct k10a_window)
 #define K10A_NEW_FRAME	_IOR('F', 0x7c, struct k10a_frame)
 #define K10A_COMPLETE	_IOW('F', 0x7d, struct k10a_frame)
+#define K10A_BAND	_IOWR('F', 0x7e, struct k10a_band)
 
 #endif

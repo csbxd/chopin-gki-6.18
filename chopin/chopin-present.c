@@ -58,6 +58,7 @@ struct display {
 	int mode_result;
 	bool active, stopped, available, halt_at_eof, parked;
 	u32 windows[2], window_timeouts;
+	u32 bands[K10A_BANDS], missed, band_timeouts;
 	bool ready;
 };
 
@@ -443,6 +444,88 @@ static long scan_window(struct display *d, void __user *arg)
 	return -ETIMEDOUT;
 }
 
+/* One complete frame is copied behind the two physical readers, in four
+ * 600-line bands. The first band anchors the frame sequence. The remaining
+ * bands stay in that same frame, including the wrap at the last EOF.
+ * Keep a guard of 64 lines ahead of the returning reader. */
+static long band_window(struct display *d, void __user *arg)
+{
+	struct k10a_band req;
+	const u32 rows = K10A_HEIGHT / K10A_BANDS;
+	const u32 total = K10A_HEIGHT + 2 + 18 + 54;
+	u32 period, stop, start;
+	u64 end;
+
+	if (copy_from_user(&req, arg, sizeof(req)))
+		return -EFAULT;
+	if (req.index >= K10A_BANDS || !d->active_hz)
+		return -EINVAL;
+	period = READ_ONCE(d->measured_ns);
+	if (period < 7600000 || period > 17500000)
+		return -ERANGE;
+	start = req.index == K10A_BANDS - 1 ? K10A_HEIGHT : (req.index + 1) * rows + 28;
+	stop = total + req.index * rows - 64;
+	end = ktime_get_ns() + 2 * period;
+	do {
+		u32 lo, hi, a, b, seq, left, nap;
+		u64 now;
+
+		req.cutoff_ns = 0;
+		scoped_guard(spinlock_irqsave, &d->lock) {
+			if (!live(d) || !arm(d) || !matches(d))
+				return -EIO;
+			now = ktime_get_ns();
+			seq = d->pulse.sequence;
+			a = readl(d->rd[0] + LINE_IN);
+			b = readl(d->rd[1] + LINE_IN);
+			lo = min(a, b);
+			hi = max(a, b);
+			if (hi > K10A_HEIGHT)
+				return -EIO;
+			if (!req.index) {
+				req.sequence = seq;
+				/* The first request may choose the next frame. */
+				if (hi > 1500)
+					lo = hi = 0;
+			} else if (seq - req.sequence == 1) {
+				/* A latched 2400 just after EOF is the vertical
+				 * porch of the frame which has finished. */
+				if (lo > 2350 && now - d->pulse.monotonic_ns < period / 8) {
+					lo = K10A_HEIGHT;
+					hi = total;
+				} else {
+					lo += total;
+					hi += total;
+				}
+			} else if (seq != req.sequence) {
+				lo = hi = stop;
+			}
+			if (req.index && hi + 300 >= stop) {
+				/* Delayed by at least a safe window. Never overwrite
+				 * rows already being consumed in the new pass. */
+				d->missed++;
+				req.sequence = seq;
+				lo = min(a, b);
+				hi = max(a, b);
+			}
+			if (lo >= start && hi < stop &&
+			    (req.index != K10A_BANDS - 1 || seq != req.sequence)) {
+				req.cutoff_ns = now + div_u64((u64)(stop - hi) * period, total);
+				d->bands[req.index]++;
+			}
+		}
+		if (req.cutoff_ns)
+			return copy_to_user(arg, &req, sizeof(req)) ? -EFAULT : 0;
+		left = lo < start ? start - lo : 1;
+		nap = div_u64((u64)left * period, total * 1000);
+		nap = clamp_t(u32, nap, 55, 1700);
+		usleep_range(nap - 30, nap + 40);
+	} while (ktime_get_ns() < end);
+	scoped_guard(spinlock_irqsave, &d->lock)
+		d->band_timeouts++;
+	return -ETIMEDOUT;
+}
+
 static long present_ioctl(struct file *file, unsigned int cmd, unsigned long value)
 {
 	struct display *d = file->private_data;
@@ -461,6 +544,8 @@ static long present_ioctl(struct file *file, unsigned int cmd, unsigned long val
 	if (cmd == K10A_WINDOW)
 		return scan_window(d, arg);
 	if (file->f_mode & FMODE_WRITE) {
+		if (cmd == K10A_BAND)
+			return band_window(d, arg);
 		if (cmd == K10A_NEW_FRAME)
 			return new_frame(d, arg);
 		if (cmd == K10A_COMPLETE)
@@ -660,6 +745,9 @@ static ssize_t stats_show(struct device *dev, struct device_attribute *attr, cha
 			   d->mode_result);
 	n += sysfs_emit_at(buf, n, "timing_ready=%u upper=%u lower=%u timeouts=%u\n",
 			   d->ready, d->windows[0], d->windows[1], d->window_timeouts);
+	n += sysfs_emit_at(buf, n, "bands=%u,%u,%u,%u missed=%u band_timeouts=%u\n",
+			   d->bands[0], d->bands[1], d->bands[2], d->bands[3],
+			   d->missed, d->band_timeouts);
 	n += sysfs_emit_at(buf, n, "owner=%u issued=%llu completed=%llu cancelled=%u full=%u\n",
 			   d->timeline.claimed, d->timeline.issued, d->timeline.completed,
 			   d->timeline.cancelled, d->timeline.full);
