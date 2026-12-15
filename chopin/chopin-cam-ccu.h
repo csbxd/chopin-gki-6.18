@@ -23,6 +23,7 @@ static const struct ccu_segment ccu_sections[] = {
 
 struct cam_control {
 	struct receiver *r;
+	struct control_core *core;
 	const struct firmware *fw;
 	struct platform_device *client[2];
 	u32 stage, attached, refs, ports, checks, maps, bytes;
