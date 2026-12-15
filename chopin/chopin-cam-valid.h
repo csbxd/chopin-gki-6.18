@@ -8,6 +8,7 @@
 
 #define PREVIEW_ENGINES 0x11110440110ULL
 #define TRANSFER_ENGINES 0x44444004000ULL
+#define PV_MAX_EXTRA 24
 
 static const struct preview_key *preview_key_at(u32 position)
 {
@@ -31,17 +32,18 @@ static const struct preview_key *transfer_key_at(u32 position)
 
 static const struct preview_key *preview_job_key(u32 position, u32 count)
 {
+	u32 extra;
+
 	if (count == PV_COPY_COUNT)
 		return transfer_key_at(position);
-	if (count == PV_COUNT + 1) {
-		/* A following request can repeat the COLOR0 control step. */
-		if (position == PV_PREFIX)
-			return preview_key_at(44);
-		if (position > PV_PREFIX)
-			position--;
-	} else if (count != PV_COUNT) {
+	if (count < PV_COUNT || count > PV_COUNT + PV_MAX_EXTRA)
 		return NULL;
-	}
+	extra = count - PV_COUNT;
+	/* Following requests can repeat the COLOR0 control step before tile 0. */
+	if (position >= PV_PREFIX && position < PV_PREFIX + extra)
+		return preview_key_at(44);
+	if (position >= PV_PREFIX + extra)
+		position -= extra;
 	return preview_key_at(position);
 }
 
@@ -106,7 +108,7 @@ static int preview_validate(struct cam_heap *h, const struct mdp_submit *s,
 	u32 i;
 
 	*rejected = 0;
-	if (!ops || s->secure || (s->count != PV_COUNT && s->count != PV_COUNT + 1) ||
+	if (!ops || s->secure || s->count < PV_COUNT || s->count > PV_COUNT + PV_MAX_EXTRA ||
 	    s->flags != PREVIEW_ENGINES ||
 	    s->reads || s->extension)
 		return -EOPNOTSUPP;
@@ -122,7 +124,7 @@ static int preview_validate(struct cam_heap *h, const struct mdp_submit *s,
 			return -ERANGE;
 		if (op->op)
 			continue;
-		if (s->count == PV_COUNT + 1 && i == PV_PREFIX &&
+		if (i >= PV_PREFIX && i < PV_PREFIX + (s->count - PV_COUNT) &&
 		    (op->mask != ops[44].mask || op->value > 65535))
 			return -EINVAL;
 		if (op->engine == PV_MSFDL && op->value != 1)
@@ -137,7 +139,7 @@ static int preview_validate(struct cam_heap *h, const struct mdp_submit *s,
 		    op->value != 640)
 			return -EINVAL;
 	}
-	*rejected = PV_COUNT + 1;
+	*rejected = s->count + 1;
 	if (b->format != 12 || b->tiles != PV_TILES || b->layout != 7 || b->checked != 7 || !b->cq ||
 	    b->w[0] != 266 || b->w[1] != 262 || b->w[2] != 112 ||
 	    b->last != 640 || b->stride != 640 || b->c_stride != 640)

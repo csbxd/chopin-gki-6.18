@@ -38,14 +38,19 @@ int main(void){
   }
  }
  assert(!preview_validate(&h,&job,items,&b,&stop)&&!stop);
- struct mdp_op follow[PV_COUNT+1];
- memcpy(follow,items,PV_PREFIX*sizeof(items[0]));
- follow[PV_PREFIX]=items[44];
- memcpy(follow+PV_PREFIX+1,items+PV_PREFIX,(PV_COUNT-PV_PREFIX)*sizeof(items[0]));
- job.count=PV_COUNT+1;
- assert(!preview_validate(&h,&job,follow,&b,&stop)&&!stop);
- follow[PV_PREFIX].engine=3;
- assert(preview_validate(&h,&job,follow,&b,&stop)==-EPROTO&&stop==PV_PREFIX+1);
+ struct mdp_op follow[PV_COUNT+PV_MAX_EXTRA];
+ for(u32 extra=1;extra<=PV_MAX_EXTRA;extra++){
+  memcpy(follow,items,PV_PREFIX*sizeof(items[0]));
+  for(u32 e=0;e<extra;e++)follow[PV_PREFIX+e]=items[44];
+  memcpy(follow+PV_PREFIX+extra,items+PV_PREFIX,(PV_COUNT-PV_PREFIX)*sizeof(items[0]));
+  job.count=PV_COUNT+extra;
+  assert(!preview_validate(&h,&job,follow,&b,&stop)&&!stop);
+ }
+ follow[PV_PREFIX+1].engine=3;
+ job.count=PV_COUNT+2;
+ assert(preview_validate(&h,&job,follow,&b,&stop)==-EPROTO&&stop==PV_PREFIX+2);
+ job.count=PV_COUNT+PV_MAX_EXTRA+1;
+ assert(preview_validate(&h,&job,follow,&b,&stop)==-EOPNOTSUPP);
  job.count=PV_COUNT;
  for(int j=0;j<PV_COUNT;j++){
   struct mdp_op saved=items[j];

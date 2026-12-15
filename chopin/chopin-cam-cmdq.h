@@ -389,7 +389,7 @@ static int mdp_inspect(struct mdp_file *f, void __user *data)
 		preview_source(f, &m->input, ops, s.count);
 	if (m->r->execute) {
 		rc = preview_submit(f, &s, ops, data);
-		if (!rc && (s.count == 421 || s.count == 422)) {
+		if (!rc && s.count != 200) {
 			struct cam_heap *h = m->r->heap;
 
 			guard(mutex)(&h->map_lock);

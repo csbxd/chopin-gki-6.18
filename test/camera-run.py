@@ -46,7 +46,7 @@ static void writel(u32 value,void *p){
 }
 ''' + source[source.index('static int preview_token('):source.index('static int preview_submit(')] + r'''
 int main(void) {
- struct mdp_op ops[PV_COUNT+1]={};
+ struct mdp_op ops[PV_COUNT+PV_MAX_EXTRA]={};
  for(int i=0;i<PV_COUNT;i++){
   const struct preview_key *k=preview_key_at(i);
   ops[i].engine=k->unit;ops[i].offset=k->offset;
@@ -78,19 +78,25 @@ int main(void) {
   }
   cases++;
  }
- for(int i=0;i<PV_COUNT+1;i++){
-  const struct preview_key *k=preview_job_key(i,PV_COUNT+1);
-  assert(k);
-  ops[i].engine=k->unit;ops[i].offset=k->offset;
-  ops[i].mask=k->action==PV_FULL?U32_MAX:1;ops[i].value=1;
- }
- {
+ for(u32 extra=1;extra<=3;extra++){
+  for(u32 i=0;i<PV_COUNT+extra;i++){
+   const struct preview_key *k=preview_job_key(i,PV_COUNT+extra);
+   assert(k);
+   ops[i].engine=k->unit;ops[i].offset=k->offset;
+   ops[i].mask=k->action==PV_FULL?U32_MAX:1;ops[i].value=1;
+  }
   struct preview_link l={.gce=gce};
   struct mdp_discovery m={};
   for(int i=0;i<38;i++)l.unit[i]=engines[i];
   fault=0;nstart=nend=0;memset(events,0,sizeof(events));gce[0x60/4]=99;
-  assert(!preview_run(&l,&m,ops,PV_COUNT+1)&&!l.on&&nstart==3&&nend==3&&m.presented==3&&m.executed==422&&!m.aborted);
+  assert(!preview_run(&l,&m,ops,PV_COUNT+extra)&&!l.on&&nstart==3&&nend==3&&m.presented==3&&m.executed==PV_COUNT+extra&&!m.aborted);
+  cases++;
+ }
+ {
+  struct preview_link l={.gce=gce};
+  struct mdp_discovery m={};
   assert(preview_run(&l,&m,ops,100)==-EINVAL);
+  assert(preview_run(&l,&m,ops,PV_COUNT+PV_MAX_EXTRA+1)==-EINVAL);
   cases+=2;
  }
  for(int i=0;i<PV_COPY_COUNT;i++){

@@ -80,7 +80,7 @@ static int preview_run(struct preview_link *l, struct mdp_discovery *m,
 	u32 tiles = copy ? PV_COPY_TILES : PV_TILES;
 	int rc, i;
 
-	if (count != PV_COUNT && count != PV_COUNT + 1 && count != PV_COPY_COUNT)
+	if ((count < PV_COUNT || count > PV_COUNT + PV_MAX_EXTRA) && count != PV_COPY_COUNT)
 		return -EINVAL;
 	m->phase = 2;
 	rc = preview_open(l);
