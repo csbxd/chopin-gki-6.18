@@ -1,0 +1,20 @@
+{
+  "vendor": "none",
+  "kernel_device": true,
+  "device_label": "fingerprint_device",
+  "stock_service_running": true,
+  "aidl_registered": true,
+  "irq15": true,
+  "init_observed": false,
+  "driver": {
+    "vfp": 3300000,
+    "open": 3,
+    "init": 0,
+    "reset": 4,
+    "clock": 3,
+    "listener": 0,
+    "unsupported": 6
+  },
+  "enrollment_tested": false,
+  "unlock_tested": false
+}
