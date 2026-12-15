@@ -29,6 +29,10 @@ def parse_sample(lines):
         for key in ('issued','completed','cancelled','full'):
             out[key]=int(re.search(r'\b'+key+r'=(\d+)',lines)[1])
         require(0<=out['issued']-out['completed']<=4,'invalid outstanding frame count')
+    bands=re.search(r'\bbands=(\d+),(\d+),(\d+),(\d+) missed=(\d+) band_timeouts=(\d+)',lines)
+    if bands:
+        out['bands']=list(map(int,bands.groups()[:4]))
+        out['missed'],out['band_timeouts']=map(int,bands.groups()[4:])
     require('dsi_errors=0\n' in lines and lines.count('err=0 ovlerr=0 matched=1')==2,
             'scanout status')
     require(not any(out[k] for k in ('bad','failures','expired')), 'display driver error')
@@ -53,7 +57,7 @@ time=[float(s) for s in parts[1::2]]
 window=[parse_sample(s) for s in parts[2::2]]
 require(len(window)>=5 and time[-1]-time[0]>2,'short motion sample')
 first,last=window[0],window[-1]
-key='lower' if 'lower' in first else 'flips'
+key='completed' if 'completed' in first else 'lower' if 'lower' in first else 'flips'
 for a,b in zip(window,window[1:]):
     require(a['period_ns']==b['period_ns'] and a['irq'] < b['irq'] and a[key] < b[key]
             and a['starts']==b['starts'], 'not a continuous sample')
@@ -62,7 +66,12 @@ changes={k:last[k]-first[k] for k in ('irq','queued','flips','replaced','skipped
 require(changes['intervals']>0 and changes['sum_ns']>0,'missing timestamps')
 changes['physical_hz']=round(changes['intervals'] * 1e9 / changes['sum_ns'],3)
 changes['seconds']=round(time[-1]-time[0],3)
-if key=='flips':
+if 'bands' in first:
+    changes['bands']=[b-a for a,b in zip(first['bands'],last['bands'])]
+    changes['band_timeouts']=last['band_timeouts']-first['band_timeouts']
+    changes['missed']=last['missed']-first['missed']
+    changes['transport']='four_band_primary'
+elif key=='flips':
     changes['flips_per_s']=round(changes['flips'] / changes['seconds'],3)
 else:
     for field in ('lower','upper','timeouts'):
@@ -88,7 +97,7 @@ copy=re.findall(r'120 copies avg_us=(\d+) max_us=(\d+)',(root/'copy').read_text(
 check=dict(stable_services=True, sf_period_ns=int(pre[4]), app=app, hardware_sample=changes,
            recent_120_frame_copy_windows_us=[dict(mean=int(a),peak=int(b)) for a,b in copy[-4:]],
            optical_confirmation=False)
-if key=='lower':
+if key!='flips':
     log=(root/'copy').read_text()
     trace=re.findall(r'K10A primary ([a-z0-9_= -]+)',log)
     check['cumulative_primary']=[{k:int(v) for k,v in re.findall(r'(\w+)=(-?\d+)',line)}
@@ -103,7 +112,11 @@ if key=='lower':
     if len(reports)>=2 and all(b['shown']-a['shown']==60 for a,b in zip(reports,reports[1:])):
         subset={k:reports[-1][k]-reports[0][k] for k in
                 ('submitted','shown','replaced','late','waits_failed')}
-        subset['max_half_copy_us']=max(r['max_copy_us'] for r in reports[1:])
+        part='max_band_copy_us' if 'bands' in first else 'max_half_copy_us'
+        subset[part]=max(r['max_copy_us'] for r in reports[1:])
         subset['min_slack_us']=min(r['min_slack_us'] for r in reports[1:])
+        if 'bands' in first:
+            subset['max_acquire_us']=max(r['max_wait_us'] for r in reports[1:])
+            subset['max_queue_us']=max(r['queue_us'] for r in reports[1:])
         check['inside_scroll']=subset
 print(json.dumps(check,indent=2))

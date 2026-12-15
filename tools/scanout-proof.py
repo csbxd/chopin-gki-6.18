@@ -10,7 +10,7 @@ fields=('target_hz','active_hz','measured_ns','commands','rollbacks','mode_resul
         'qualified','test','memory','readout','known','wrong','other','dark',
         'passes','distinct','timing_ready','upper','lower','timeouts',
         'writer','front','bad','failures','stopped','reference_points','restored',
-        'owner','issued','completed','cancelled','full')
+        'owner','issued','completed','cancelled','full','missed','band_timeouts')
 for name in fields:
     found=re.findall(r'\b'+name+r'=(-?\d+)\b',data)
     if found:
