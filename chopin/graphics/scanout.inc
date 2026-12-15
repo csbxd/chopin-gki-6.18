@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Included in AOSP gralloc.default's framebuffer.cpp only for this board.
 #include "scan-copy.h"
+#include "primary.h"
 #include <time.h>
 
 namespace {
@@ -10,6 +11,8 @@ struct Scanout {
     int rate = 0;
     uint64_t copies = 0, sum = 0, worst = 0;
     uint32_t verified = 0;
+    bool timed = false;
+    chopin::Primary primary;
 
     static bool palette(const uint32_t* ptr, unsigned slot) {
         // This table is produced once before Android starts. On compositor
@@ -17,7 +20,7 @@ struct Scanout {
         const volatile uint32_t* p = ptr;
         for (unsigned j = 0; j < 4; j++) {
             for (unsigned half = 0; half < 2; half++) {
-                unsigned level = 16 + 2 * (slot * 8 + j * 2 + half);
+                unsigned level = 16 + 2 * (((slot + 1) % 3) * 8 + j * 2 + half);
                 unsigned y = 600 * j + 300;
                 unsigned x = 540 * half + 270;
                 if (p[y * (K10A_STRIDE / 4) + x] != (0xff000000u | 0x010101u * level))
@@ -30,6 +33,20 @@ struct Scanout {
     void connect() {
         if (fd >= 0) return;
         int display = open(K10A_PRESENT_NODE, O_RDWR | O_CLOEXEC);
+        if (display < 0 && errno == EOPNOTSUPP) {
+            int reader = open(K10A_PRESENT_NODE, O_RDONLY | O_CLOEXEC);
+            k10a_caps info{};
+            if (reader >= 0 && !ioctl(reader, K10A_CAPS, &info) &&
+                info.version == K10A_VERSION && !info.pages && info.stride == K10A_STRIDE &&
+                info.period_ns >= 8000000 && info.period_ns <= 17400000 && primary.start(reader)) {
+                fd = reader;
+                timed = true;
+                rate = (1000000000000ULL + info.period_ns / 2) / info.period_ns;
+                ALOGI("K10A timed primary ready: %d mHz", rate);
+                return;
+            }
+            if (reader >= 0) close(reader);
+        }
         if (display < 0) {
             ALOGW("K10A fb0 fallback, no queue: %d", errno);
             return;
@@ -68,7 +85,8 @@ struct Scanout {
         return uint64_t(t.tv_sec) * 1000000000 + t.tv_nsec;
     }
 
-    int submit(const uint32_t* pixels) {
+    int submit(const uint32_t* pixels, uint32_t* dest) {
+        if (timed) return primary.queue(pixels, dest);
         k10a_buffer item{};
         if (ioctl(fd, K10A_ACQUIRE, &item)) return -errno;
         if (item.slot >= K10A_COUNT) return -EPROTO;

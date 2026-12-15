@@ -233,7 +233,7 @@ if present:
 ''' + fb[pos:]
     pos = fb.index('    for (size_t y = 0; y < rows;')
     fb = fb[:pos] + '''    if (displayQueue.fd >= 0) {
-        int err = displayQueue.submit(src);
+        int err = displayQueue.submit(src, dst);
         op.flags = DMA_BUF_SYNC_READ | DMA_BUF_SYNC_END;
         if (ioctl(hnd->fd, DMA_BUF_IOCTL_SYNC, &op) && !err) err = -errno;
         munmap(mapping, mapped);
