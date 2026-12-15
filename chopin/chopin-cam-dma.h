@@ -13,17 +13,26 @@
  */
 #define CAM_DMA_START	0x200000000ULL
 #define CAM_DMA_LIMIT	(0x300000000ULL - SZ_8M)
+#define CCU_DDR_START	0x240000000ULL
+#define CCU_CTRL_START	0x244000000ULL
 
-static struct iommu_domain *mdp_domain(struct device *dev)
+static struct iommu_domain *camera_domain(struct device *dev, u64 base)
 {
 	struct iommu_domain *dom = iommu_get_domain_for_dev(dev);
+	u64 end = base == CAM_DMA_START ? CAM_DMA_LIMIT : base + SZ_64M;
 
-	if (!dom || !iommu_is_dma_domain(dom) ||
-	    dom->geometry.aperture_start != CAM_DMA_START ||
-	    dom->geometry.aperture_end != CAM_DMA_LIMIT - 1 ||
+	if ((base != CAM_DMA_START && base != CCU_DDR_START && base != CCU_CTRL_START) ||
+	    !dom || !iommu_is_dma_domain(dom) ||
+	    dom->geometry.aperture_start != base ||
+	    dom->geometry.aperture_end != end - 1 ||
 	    !dom->geometry.force_aperture)
 		return NULL;
 	return dom;
+}
+
+static struct iommu_domain *mdp_domain(struct device *dev)
+{
+	return camera_domain(dev, CAM_DMA_START);
 }
 
 static int mdp_endpoint_probe(struct platform_device *pdev)
@@ -32,6 +41,7 @@ static int mdp_endpoint_probe(struct platform_device *pdev)
 	struct cam *cam;
 	struct cam_mdp *m;
 	struct iommu_domain *domain;
+	u64 base = CAM_DMA_START;
 	int rc;
 
 	if (!dev->parent || !of_device_is_compatible(dev->parent->of_node,
@@ -47,11 +57,16 @@ static int mdp_endpoint_probe(struct platform_device *pdev)
 	domain = iommu_get_domain_for_dev(dev);
 	if (!domain)
 		return m->probe_result = -ENXIO;
+	if (of_device_is_compatible(dev->of_node, "xiaomi,k10a-ccu-ddr"))
+		base = CCU_DDR_START;
+	else if (of_device_is_compatible(dev->of_node, "xiaomi,k10a-ccu-ctrl"))
+		base = CCU_CTRL_START;
 	m->geometry = iommu_is_dma_domain(domain) |
-		      ((domain->geometry.aperture_start == CAM_DMA_START) << 1) |
-		      ((domain->geometry.aperture_end == CAM_DMA_LIMIT - 1) << 2) |
+		      ((domain->geometry.aperture_start == base) << 1) |
+		      ((domain->geometry.aperture_end ==
+		       (base == CAM_DMA_START ? CAM_DMA_LIMIT : base + SZ_64M) - 1) << 2) |
 		      (!!domain->geometry.force_aperture << 3);
-	if (!mdp_domain(dev))
+	if (!camera_domain(dev, base))
 		return m->probe_result = -ERANGE;
 	rc = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(34));
 	if (rc)
@@ -73,6 +88,8 @@ static const struct of_device_id endpoint_ids[] = {
 	{ .compatible = "xiaomi,k10a-camera-camsv" },
 	{ .compatible = "xiaomi,k10a-camera-dip-a" },
 	{ .compatible = "xiaomi,k10a-camera-dip-b" },
+	{ .compatible = "xiaomi,k10a-ccu-ddr" },
+	{ .compatible = "xiaomi,k10a-ccu-ctrl" },
 	{}
 };
 MODULE_DEVICE_TABLE(of, endpoint_ids);
@@ -185,11 +202,20 @@ static bool mdp_iova_ok(u64 addr, size_t size)
 	return addr + size <= 0x240000000ULL || addr >= 0x248000000ULL;
 }
 
-static int mdp_map_for(struct cam_mdp *m, struct device *dev,
-		       struct dma_buf *buf, struct camera_mapping *win)
+static bool camera_range_ok(u64 base, u64 start, size_t length)
+{
+	if (base == CAM_DMA_START)
+		return mdp_iova_ok(start, length);
+	return (base == CCU_DDR_START || base == CCU_CTRL_START) &&
+	       length && length <= SZ_64M && IS_ALIGNED(start | length, PAGE_SIZE) &&
+	       start >= base && start <= base + SZ_64M - length;
+}
+
+static int camera_map_for(struct cam_mdp *m, struct device *dev,
+			  struct dma_buf *buf, struct camera_mapping *win, u64 base)
 {
 	struct dma_buf_attachment *a;
-	struct iommu_domain *domain;
+	struct iommu_domain *domain, *main;
 	struct scatterlist *sg;
 	struct sg_table *sgt;
 	size_t pos = 0;
@@ -197,8 +223,9 @@ static int mdp_map_for(struct cam_mdp *m, struct device *dev,
 
 	if (!m->bound || !m->pm_on || !m->allowed || !mdp_powered(m->r))
 		return -EHOSTDOWN;
-	domain = mdp_domain(dev);
-	if (!domain || domain != mdp_domain(&m->endpoint->dev) ||
+	domain = camera_domain(dev, base);
+	main = mdp_domain(&m->endpoint->dev);
+	if (!domain || !main || ((domain == main) != (base == CAM_DMA_START)) ||
 	    (readl(m->larb + 0x380) & 0xff01) != 0xaa01)
 		return -EXDEV;
 	a = dma_buf_attach(buf, dev);
@@ -214,7 +241,7 @@ static int mdp_map_for(struct cam_mdp *m, struct device *dev,
 	if (!sgt->nents || !sgt->sgl)
 		goto mismatch;
 	win->start = sg_dma_address(sgt->sgl);
-	if (!mdp_iova_ok(win->start, buf->size))
+	if (!camera_range_ok(base, win->start, buf->size))
 		goto mismatch;
 	for_each_sgtable_dma_sg(sgt, sg, i) {
 		if (sg_dma_address(sg) != win->start + pos || sg_dma_len(sg) > buf->size - pos)
@@ -230,7 +257,8 @@ static int mdp_map_for(struct cam_mdp *m, struct device *dev,
 		if (sg->offset || !IS_ALIGNED(sg->length, PAGE_SIZE) || sg->length > buf->size - pos)
 			goto mismatch;
 		for (off = 0; off < sg->length; off += PAGE_SIZE) {
-			if (iommu_iova_to_phys(domain, win->start + pos) != sg_phys(sg) + off)
+			if (iommu_iova_to_phys(domain, win->start + pos) != sg_phys(sg) + off ||
+			    (domain != main && iommu_iova_to_phys(main, win->start + pos) != sg_phys(sg) + off))
 				goto mismatch;
 			pos += PAGE_SIZE;
 		}
@@ -245,12 +273,18 @@ mismatch:
 	return -ERANGE;
 }
 
+static int mdp_map_for(struct cam_mdp *m, struct device *dev,
+		       struct dma_buf *buf, struct camera_mapping *win)
+{
+	return camera_map_for(m, dev, buf, win, CAM_DMA_START);
+}
+
 static int mdp_map_buf(struct cam_mdp *m, struct dma_buf *buf, struct camera_mapping *win)
 {
 	return mdp_map_for(m, &m->endpoint->dev, buf, win);
 }
 
-static int mdp_test_for(struct cam_mdp *m, struct device *dev)
+static int camera_test_for(struct cam_mdp *m, struct device *dev, u64 base)
 {
 	struct camera_mapping win = {};
 	struct dma_heap *heap;
@@ -267,22 +301,29 @@ static int mdp_test_for(struct cam_mdp *m, struct device *dev)
 	if (IS_ERR(buf))
 		return PTR_ERR(buf);
 	m->stage = 16;
-	rc = mdp_map_for(m, dev, buf, &win);
+	rc = camera_map_for(m, dev, buf, &win, base);
 	if (!rc) {
 		dma_addr_t start = win.start;
+		struct iommu_domain *main = mdp_domain(&m->endpoint->dev);
 		int i;
 
 		m->stage = 17;
 		mdp_unmap_buf(&win);
-		domain = mdp_domain(dev);
+		domain = camera_domain(dev, base);
 		for (i = 0; i < SZ_16K; i += PAGE_SIZE)
-			if (!domain || iommu_iova_to_phys(domain, start + i))
+			if (!domain || !main || iommu_iova_to_phys(domain, start + i) ||
+			    (domain != main && iommu_iova_to_phys(main, start + i)))
 				rc = -EIO;
 	}
 	dma_buf_put(buf);
 	if (!rc)
 		m->tests++;
 	return rc;
+}
+
+static int mdp_test_for(struct cam_mdp *m, struct device *dev)
+{
+	return camera_test_for(m, dev, CAM_DMA_START);
 }
 
 static int mdp_selftest(struct cam_mdp *m)

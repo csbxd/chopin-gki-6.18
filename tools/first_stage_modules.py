@@ -14,6 +14,8 @@ from guest_modules import SCP_MODULES, PMU_MODULES, PRESENT_MODULES, CPU_MODULES
 from guest_modules import CAMERA_MODULES, CAMERA_IOMMU_MODULES
 
 WAVE_NAME = 'lib/firmware/aw8697_haptic.bin'
+CCU_NAME = 'lib/firmware/chopin-lib3a.ccu'
+CCU_SHA256 = 'f48b4c3b5f538f814029124f63d5e879628d7828e960c6e9cae0ca179480a08e'
 WAVE_SHA256 = '7e31b22b591d5f45dcf262529b71fd2b5b3277f98553414b54d3b69d7255d4c4'
 
 
@@ -184,6 +186,9 @@ def confirm(ram,dist):
     names={n[len('lib/modules/'):]:payload for n,(mode,payload) in content.items()
            if n.startswith('lib/modules/') and stat.S_ISREG(mode)}
     check(names==expected,'packed modules differ from Kleaf dist')
+    if b'firmware=chopin-lib3a.ccu' in names.get('chopin-camera.ko', b''):
+        check(CCU_NAME in content and stat.S_ISREG(content[CCU_NAME][0]) and
+              hashlib.sha256(content[CCU_NAME][1]).hexdigest()==CCU_SHA256, 'CCU firmware mismatch')
     if 'chopin-aw8697.ko' in names:
         check(WAVE_NAME in content and stat.S_ISREG(content[WAVE_NAME][0]) and
               hashlib.sha256(content[WAVE_NAME][1]).hexdigest()==WAVE_SHA256, 'AW8697 wave file mismatch')
@@ -200,6 +205,7 @@ def main():
     p.add_argument('--gpu', action='store_true', help='load the verified G77 modules before Android')
     p.add_argument('--audio',action='store_true',help='also load the speaker card at boot')
     p.add_argument('--waves',type=Path,help='private matching vendor AW8697 firmware')
+    p.add_argument('--ccu',type=Path,help='private matching K10A vendor lib3a.ccu')
     for field in ('dist','ramdisk','output'):
         p.add_argument(field,type=Path)
     args=p.parse_args()
@@ -209,6 +215,13 @@ def main():
           n=='lib/modules' or n.startswith('lib/modules/') for n in existing),'module path occupied')
     release,files=modules(args.dist,args.gpu,args.audio)
     parts=[ram[:pos],entry(0x70000,'lib/modules',stat.S_IFDIR|0o755,b'')]
+    check(bool(args.ccu)==(b'firmware=chopin-lib3a.ccu' in files.get('chopin-camera.ko',b'')),
+          'camera controller and private CCU firmware must match')
+    if args.ccu:
+        check(CCU_NAME not in existing and stat.S_ISDIR(existing['lib/firmware'][0]),'CCU path')
+        blob=args.ccu.read_bytes()
+        check(hashlib.sha256(blob).hexdigest()==CCU_SHA256,'wrong CCU firmware')
+        parts.append(entry(0x6fffe,CCU_NAME,stat.S_IFREG|0o600,blob))
     check(bool(args.waves)==('chopin-aw8697.ko' in files), 'driver and wave file must match')
     if args.waves:
         check(WAVE_NAME not in existing and stat.S_ISDIR(existing['lib/firmware'][0]),'firmware path')

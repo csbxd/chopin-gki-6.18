@@ -239,8 +239,20 @@ def verify_memory(tree, live, get, require):
             get(tree,m4u,'mediatek,larbs','u')==' '.join(ph(tree,k) for k in mdp_larbs) and
             all(get(tree,k,'mediatek,smi','u')==ph(tree,common) for k in mdp_larbs),'M4U topology')
     require(get(tree,camera,'#clock-cells','u')=='1','camera clock identifier width')
-    irqs=[318,319,320,323,324,325,326,327,328,332,333]
-    names=['cam1','cam2','cam3']+[f'camsv{i}' for i in range(1,9)]
+    ccu='/ccu@1a101000'
+    for t in (live,tree):
+        require(get(t,ccu,'reg','x')=='0 1a101000 0 1000' and
+                get(t,ccu,'compatible')=='mediatek,ccu' and
+                get(t,ccu,'interrupts','u')=='0 329 4' and
+                get(t,ccu,'clock-names')=='CCU_CLK_CAM_CCU CCU_CLK_TOP_MUX CAM_PWR MDP_PWR',
+                'wrong camera controller hardware')
+    for name,controller,ports in (('ddr',m4u,[425,426]),('ctrl',mmu0,[452,453])):
+        path=camera+'/ccu-'+name+'-dma'
+        require(get(tree,path,'compatible')=='xiaomi,k10a-ccu-'+name and
+                get(tree,path,'iommus','u')==' '.join(ph(tree,controller)+' '+str(p) for p in ports),
+                'CCU dedicated DMA region '+name)
+    irqs=[318,319,320,323,324,325,326,327,328,332,333,329]
+    names=['cam1','cam2','cam3']+[f'camsv{i}' for i in range(1,9)]+['ccu']
     require(get(tree,camera,'interrupts','u')==' '.join(f'0 {i} 4' for i in irqs)
             and get(tree,camera,'interrupt-parent','u')==ph(tree,'/interrupt-controller')
             and get(tree,camera,'interrupt-names')==' '.join(names),'ISP interrupt topology')

@@ -43,7 +43,8 @@ struct dma_buf_attachment {struct dma_buf *dmabuf;};
 struct scatterlist {u64 da,pa;u32 dma_len,length,offset;};
 struct sg_table {struct scatterlist *sgl;u32 nents,orig_nents;};
 static struct device bus;
-static struct iommu_domain dom;
+static struct iommu_domain dom,ccu;
+static struct device ctrl;
 static struct platform_device endpoint;
 static struct cam_mdp m;
 static u32 larb[256];
@@ -55,6 +56,7 @@ static struct scatterlist sglist[4];
 static int fault,allocated,attached,mapped,checks;
 static u64 base;
 static struct iommu_domain *iommu_get_domain_for_dev(struct device *d){
+ if(d==&ctrl)return &ccu;
  assert(d==&endpoint.dev);return fault==1?NULL:&dom;
 }
 static bool iommu_is_dma_domain(struct iommu_domain *d){return d->translated;}
@@ -69,7 +71,7 @@ static struct dma_buf *dma_heap_buffer_alloc(struct dma_heap *h,size_t n,u32 f,u
 }
 static void dma_buf_put(struct dma_buf *b){assert(b==&buf&&allocated==1&&!mapped&&!attached);allocated--;}
 static struct dma_buf_attachment *dma_buf_attach(struct dma_buf *b,struct device *d){
- assert(d==&endpoint.dev&&b==&buf&&allocated==1);
+ assert((d==&endpoint.dev||d==&ctrl)&&b==&buf&&allocated==1);
  if(fault==4)return ERR_PTR(-EIO);
  a.dmabuf=b;attached++;return &a;
 }
@@ -90,7 +92,8 @@ static void dma_buf_detach(struct dma_buf *b,struct dma_buf_attachment *att){
 #define sg_dma_len(s) ((s)->dma_len)
 #define sg_phys(s) ((s)->pa)
 static u64 iommu_iova_to_phys(struct iommu_domain *d,u64 address){
- assert(d==&dom&&address>=base&&address<base+SZ_16K);
+ assert((d==&dom||d==&ccu)&&address>=base&&address<base+SZ_16K);
+ if(fault==40 && d==&dom)return 0;
  unsigned int i=(address-base)>>PAGE_SHIFT;
  if(!mapped)return fault==7?1:0;
  return sglist[i].pa+(fault==6&&i==3?PAGE_SIZE:0);
@@ -150,7 +153,24 @@ int main(void){
  prep();sglist[1].length--;reject();
  prep();sglist[3].dma_len++;reject();
  prep();sglist[2].offset=4;reject();
- printf("Camera DMA: %d mapping and rollback checks plus 14 aperture checks passed\n",checks);
+ for(int i=0;i<2;i++){
+  u64 lo=i?CCU_CTRL_START:CCU_DDR_START;
+  assert(camera_range_ok(lo,lo,SZ_64M)&&camera_range_ok(lo,lo+SZ_64M-PAGE_SIZE,PAGE_SIZE));
+  assert(!camera_range_ok(lo,lo-1,PAGE_SIZE)&&!camera_range_ok(lo,lo+SZ_64M,PAGE_SIZE));
+  assert(!camera_range_ok(lo,lo+PAGE_SIZE,SZ_64M)&&!camera_range_ok(lo,lo,PAGE_SIZE+1));
+  assert(!camera_range_ok(lo,UINT64_MAX-PAGE_SIZE+1,PAGE_SIZE));
+  for(int j=0;j<4;j++){
+   prep();base=lo+SZ_64M-SZ_16K;
+   for(int k=0;k<4;k++)sglist[k].da=base+k*PAGE_SIZE;
+   ccu=(struct iommu_domain){{lo,lo+SZ_64M-1,true},true};
+   if(j==1)fault=40;
+   if(j==2)ccu.geometry.aperture_start+=PAGE_SIZE;
+   if(j==3)sglist[0].da=lo-PAGE_SIZE;
+   assert((camera_test_for(&m,&ctrl,lo)==0)==(j==0));
+   assert(!mapped&&!allocated&&!attached);
+  }
+ }
+ printf("Camera DMA: %d mapping and rollback checks plus 28 aperture checks passed\n",checks);
 }
 '''
 with tempfile.TemporaryDirectory() as temp:

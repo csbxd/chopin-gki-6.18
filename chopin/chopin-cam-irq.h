@@ -30,7 +30,7 @@ struct isp_interrupts {
 	u32 sv_module, sv_tg, sv_vf, sv_state, sv_dma, sv_irq;
 	u32 target, phase, before, trigger, ack, after, final, dma_status;
 	u32 ccu, camtm, control;
-	u32 drained_vf, drained_tg, busy;
+	u32 drained_vf, drained_tg, busy, masked;
 	bool access;
 	unsigned int keys;
 	char names[ISP6S_KEYS][32];
@@ -272,10 +272,26 @@ static int isp_irq_close(struct receiver *r)
 		if (!display_bus_ready(r->mdp) || (readl(r->cg) & K10A_ISP_GATES))
 			goto fault;
 		for (i = K10A_ISP_LINES - 1; i >= 0; --i) {
+			struct isp_source *p = hw->source + i;
+			int j;
+
 			hw->stage = 120 + i;
 			rc = isp_reset_source(hw, i, true);
-			if (rc || isp_pending_enable(&hw->source[i]))
+			if (rc)
 				goto fault;
+			/* The provider can leave RAW interrupt masks enabled
+			 * after a reset. All IRQs and mappings have stopped.
+			 */
+			if (isp_pending_enable(p)) {
+				if (p->sv)
+					writel(0, p->base + 0x18);
+				else
+					for (j = 0; j < 6; j++)
+						writel(0, p->base + 0x100 + j * 0x10);
+				if (isp_pending_enable(p))
+					goto fault;
+				hw->masked |= BIT(i);
+			}
 			hw->closed |= BIT(i);
 		}
 		hw->access = false;
@@ -304,7 +320,7 @@ static int isp_irq_open(struct receiver *r, bool test)
 	hw->keys = 1;
 	memset(hw->names, 0, sizeof(hw->names));
 	hw->closed = hw->idle = hw->enabled = hw->observed = hw->reset_mask = 0;
-	hw->drained_tg = hw->drained_vf = hw->busy = 0;
+	hw->drained_tg = hw->drained_vf = hw->busy = hw->masked = 0;
 	hw->sv_module = hw->sv_tg = hw->sv_vf = hw->sv_state = hw->sv_dma = hw->sv_irq = 0;
 	hw->cg = readl(r->cg) & K10A_ISP_GATES;
 	rc = raw_clk(r->cg, hw->cg, true);
@@ -411,8 +427,8 @@ static int isp_irq_stats(struct receiver *r, char *buf, int n)
 	written += sysfs_emit_at(buf, n + written, "isp_reset=%u phase=%u before=%x trigger=%x ack=%x after=%x final=%x status=%x control=%x ccu=%x camtm=%x\n",
 				 hw->target, hw->phase, hw->before, hw->trigger, hw->ack, hw->after,
 				 hw->final, hw->dma_status, hw->control, hw->ccu, hw->camtm);
-	written += sysfs_emit_at(buf, n + written, "isp_drain=%x tg=%x busy=%x\n",
-				 hw->drained_vf, hw->drained_tg, hw->busy);
+	written += sysfs_emit_at(buf, n + written, "isp_drain=%x tg=%x busy=%x masked=%x\n",
+				 hw->drained_vf, hw->drained_tg, hw->busy, hw->masked);
 	return written + sysfs_emit_at(buf, n + written, "isp_run=%u reset_mask=%x resets=%u closed=%x cg=%x votes=%u changes=%u maps=%u\n",
 				       hw->access, hw->reset_mask, hw->resets, hw->closed, hw->cg,
 				       hw->votes, hw->calls, hw->maps);

@@ -114,11 +114,22 @@
 	interrupt-parent = <&gic>;
 	interrupts = <0 318 4>, <0 319 4>, <0 320 4>,
 		     <0 323 4>, <0 324 4>, <0 325 4>, <0 326 4>,
-		     <0 327 4>, <0 328 4>, <0 332 4>, <0 333 4>;
+		     <0 327 4>, <0 328 4>, <0 332 4>, <0 333 4>, <0 329 4>;
 	interrupt-names = "cam1", "cam2", "cam3", "camsv1", "camsv2", "camsv3",
-			  "camsv4", "camsv5", "camsv6", "camsv7", "camsv8";
+			  "camsv4", "camsv5", "camsv6", "camsv7", "camsv8", "ccu";
 	#clock-cells = <1>;
 	xiaomi,k10a-camera-mdp;
+	/* These pairs have their own 64 MiB apertures. Do not fold them
+	 * into the RAW clients on the same LARB or use pseudo IDs here.
+	 */
+	ccu-ddr-dma {
+		compatible = "xiaomi,k10a-ccu-ddr";
+		iommus = <&cam_m4u 425>, <&cam_m4u 426>;
+	};
+	ccu-ctrl-dma {
+		compatible = "xiaomi,k10a-ccu-ctrl";
+		iommus = <&cam_m4u0 452>, <&cam_m4u0 453>;
+	};
 	dip-a-dma {
 		compatible = "xiaomi,k10a-camera-dip-a";
 		iommus = <&cam_m4u 288>, <&cam_m4u 289>, <&cam_m4u 290>, <&cam_m4u 291>,
