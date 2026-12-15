@@ -22,6 +22,8 @@
 | [189](../results/189-camera.json) | 170 个映射最高占用 133,256 KiB，超过旧的 128 MiB 会话上限。提高会话映射额度、区分复用的描述符并恢复两个闲置 DIP 核后，映射、ISP 导入与 DIP 的错误计数都为 0。原厂服务在设置图形缓冲区状态时退出。主摄的 0x5081 读回 0，未开启传输。 |
 | [190](../results/190-camera.json) | 主摄以 4624×3472 输出内部测试图案。RAW A 收到 284 次中断，包含 31 次帧开始与 11 次第一阶段软件完成事件，DMA 错误为 0。未向应用交付 YUV。服务在 AI 白平衡加载模型时退出，MDP 也缺少回读申请和任务执行接口。RAW A 等待帧结束超时，驱动保留内存和供电直到重启。 |
 | [191](../results/191-camera.json) | 在传感器仍有帧同步时关闭取景，时序发生器状态从 2 变为 1。11 路完成复位，175 个映射归零，529 次 ISP 导入全部释放。相机关电后打开显示设置并返回，[新增 279 帧](../results/191-cam-display.json)。 |
+| [192](../results/192-camera.json) | 在 M4U1 的 LARB2 上只启用 WROT0 的 66 号端口。它两次完成 DMA 映射、逐页对照和撤销。首次观察到[后处理请求的操作顺序](../results/192-mdp-preview.json)。三次被拒的复位都发生在 RAW A 已设置时序模式、取景仍关、时序处于空闲状态时。 |
+| [193](../results/193-camera.json) | 12 次复位、400 个回读槽分配和释放均通过。三块图像分别宽 266、262 和 112 像素，高度均为 480。Y 与交错色度的行跨度都是 640 字节，两者的横向偏移均为 0、266、528。核对了输入命令和两平面的地址范围，尚未执行后处理。 |
 
 第 190 轮的 [MDP 能力与设备信息](../results/190-mdp-probe.json)和[图形缓冲区状态读写](../results/190-meta-probe.json)与同一手机的 4.14 结果一致。[中断统计](../results/190-irq.json)将 RAW 的 SOF、SW_PASS1_DONE 与应用收到的图像分开计数。关停传感器后打开显示设置并返回，界面又[完成 170 帧](../results/190-cam-display.json)，双路显示无校验失败。该次采样时 RAW 电源仍保留。
 
@@ -44,6 +46,12 @@
 - 使用同一台设备的私有 `/vendor/firmware/lib3a.ccu`。打包时设置 `CHOPIN_CCU_FW` 指向本地文件。打包工具和模块都会检查 SHA-256，模块另行检查架构、入口和四个加载段。固件、校准数据、用户缓冲区内容均不随仓库分发。
 - [控制器启动](chopin-ccu-boot.h)会先做单独的启动与关断检查。中断处理只在控制器上电时读状态。固件返回的通信区位置要匹配配套 ELF，随后才允许[原厂相机进程](chopin-ccu-hal.h)使用该接口。
 - 关闭时先等相机文件和映射释放，停止 CCU 和取景，等待传感器时序空闲，再复位 RAW 和 CAMSV。设备仍在工作时不会撤销其正在使用的内存。遇到关断错误需要检查记录并恢复到正常启动状态。
+
+### 主摄测试预览
+
+第 100 版加入单独启用的 `tiles` 路径。它只接受配套原厂服务在内置测试图案模式下提交的主摄 640×480 请求。软件核对[固定操作顺序](chopin-cam-order.h)、输出覆盖范围和当前会话内的 DMA-BUF 映射，随后使用有序的 CPU 写入和 GCE-M 真实事件。该路径没有实现通用命令队列调度。
+
+每块图像在互斥器触发前清除旧事件，等待 WROT0 帧开始、DIP 线程 0 完成和 WROT0 写出完成。三个逻辑编号依次是 14、43、33，设备树映射到事件 272、33、291。只有三次写出全部完成且设备恢复空闲，才向提交任务的文件返回可领取一次的任务编号。超时后保留正在使用的缓冲区。
 
 ## 离线检查
 
@@ -70,6 +78,8 @@ python3 test/camera-preview.py
 python3 test/camera-bus.py
 python3 test/camera-mdp.py
 python3 test/camera-meta.py
+python3 test/camera-link.py
+python3 test/camera-run.py
 python3 tools/camera-mdp.py "$MDP_SOURCE" "$LIVE_DTS" chopin/chopin-cmdq-data.h --check
 python3 tools/camera-dip.py "$DIP_SOURCE" chopin/chopin-dip-settings.h --check
 python3 tools/camera-modes.py "$IMGSENSOR" chopin/chopin-sensor-modes.h --check

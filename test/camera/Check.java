@@ -27,7 +27,7 @@ import java.util.Collections;
 import java.nio.ByteBuffer;
 
 /** Observe Camera2 lifecycle callbacks. Only the explicit chart mode requests
- * a single frame with the kernel's OV color bars already enforced. No storage. */
+ * frames, with the kernel's OV test pattern enforced. No storage. */
 public final class Check extends Activity {
     private final Handler ui = new Handler(Looper.getMainLooper());
     private static final String TAG = "ChopinCamCheck";
@@ -35,6 +35,8 @@ public final class Check extends Activity {
     private CameraDevice device;
     private ImageReader sink;
     private boolean closing, configured, chart, received;
+    private int requested = 1, images, completed;
+    private long firstStamp, lastStamp;
 
     private void finishTest(String result) {
         if (done) return;
@@ -50,6 +52,7 @@ public final class Check extends Activity {
         super.onCreate(state);
         TextView label = new TextView(this);
         chart = getIntent().getBooleanExtra("chart", false);
+        if (chart) requested = Math.max(1, Math.min(12, getIntent().getIntExtra("frames", 1)));
         label.setText(chart ? "Chopin  ·  Camera2\n正在检查传感器内置彩条，不保存图像" :
             "Chopin  ·  Camera2\n正在检查相机接口，不采集画面");
         label.setGravity(Gravity.CENTER);
@@ -76,6 +79,14 @@ public final class Check extends Activity {
         device.close();
     }
 
+    private void closeChart(CameraCaptureSession session) {
+        if (done || closing || received || images != requested || completed != requested) return;
+        received = true;
+        Log.i(TAG, "burst_images=" + images + " completed=" + completed
+            + " interval_us=" + ((lastStamp - firstStamp) / 1000));
+        ui.postDelayed(() -> { session.close(); closeCamera(); }, 180);
+    }
+
     private void testChart(CameraCaptureSession session) {
         try {
             sink.setOnImageAvailableListener(source -> {
@@ -99,25 +110,34 @@ public final class Check extends Activity {
                             high = Math.max(high, value);
                         }
                     }
-                    received = true;
+                    long stamp = im.getTimestamp();
+                    if (images > 0 && stamp <= lastStamp) {
+                        finishTest("non_monotonic_timestamp");
+                        return;
+                    }
+                    if (images == 0) firstStamp = stamp;
+                    lastStamp = stamp;
+                    images++;
                     Log.i(TAG, "yuv=1 width=640 height=480 luma_bins=" + Integer.bitCount(levels)
-                          + " luma_range=" + (high-low));
+                          + " luma_range=" + (high-low) + " index=" + images);
                 } catch (RuntimeException e) {
                     finishTest("reader_" + e.getClass().getSimpleName());
                     return;
                 }
-                ui.postDelayed(() -> { session.close(); closeCamera(); }, 180);
+                closeChart(session);
             }, ui);
             CaptureRequest.Builder b = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
             b.addTarget(sink.getSurface());
             b.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF);
             b.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON);
             b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF);
-            session.captureSingleRequest(b.build(), getMainExecutor(),
+            session.captureBurstRequests(Collections.nCopies(requested, b.build()), getMainExecutor(),
                 new CameraCaptureSession.CaptureCallback() {
                     @Override public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest r,
                                                               TotalCaptureResult result) {
-                        Log.i(TAG, "frame_complete=1");
+                        completed++;
+                        Log.i(TAG, "frame_complete=1 index=" + completed);
+                        closeChart(s);
                     }
                     @Override public void onCaptureFailed(CameraCaptureSession s, CaptureRequest r,
                                                            CaptureFailure failure) {
@@ -125,7 +145,7 @@ public final class Check extends Activity {
                         finishTest("request_failed");
                     }
                 });
-            Log.i(TAG, "submitted=1");
+            Log.i(TAG, "submitted=1 count=" + requested);
         } catch (CameraAccessException e) {
             finishTest("request_access_" + e.getReason());
         } catch (RuntimeException e) {
@@ -136,7 +156,7 @@ public final class Check extends Activity {
     private void configure() {
         if (done || device == null) return;
         try {
-            sink = ImageReader.newInstance(640,480,ImageFormat.YUV_420_888,2);
+            sink = ImageReader.newInstance(640,480,ImageFormat.YUV_420_888,requested == 1 ? 2 : 4);
             OutputConfiguration target = new OutputConfiguration(sink.getSurface());
             device.createCaptureSession(new SessionConfiguration(SessionConfiguration.SESSION_REGULAR,
                 Collections.singletonList(target), getMainExecutor(), new CameraCaptureSession.StateCallback(){
