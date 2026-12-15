@@ -156,6 +156,10 @@ def stage_rom(common,enabled):
             local+=GOODIX_MODULES
         if os.getenv('CHOPIN_CAMERA_ID')=='1':
             local+=CAMERA_MODULES
+            header=common/'drivers/misc/chopin-receiver.h'
+            with header.open('xb') as dest:
+                created.append(header)
+                dest.write((root/'chopin'/header.name).read_bytes())
         if os.getenv('CHOPIN_PRESENT')=='1':
             local+=PRESENT_MODULES
             header=common/'drivers/misc/chopin-present.h'

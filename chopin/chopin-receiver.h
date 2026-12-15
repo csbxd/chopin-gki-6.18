@@ -1,0 +1,376 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/* MT6893 sensor discovery ABI. Included only by the K10A sensor module. */
+#ifndef CHOPIN_RECEIVER_H
+#define CHOPIN_RECEIVER_H
+
+struct sensor_range {
+	u32 start, bytes;
+};
+struct sensor_regions {
+	struct sensor_range core, phy, gpio;
+};
+struct camera_mclk {
+	u8 on, pad[3];
+	u32 mhz;
+	u8 tg, pad2[3];
+};
+struct camera_feature {
+	u32 slot, number;
+	u64 result, size;
+};
+struct camera_info {
+	u32 id;
+	u8 name[32];
+	u32 pad;
+	u64 reserved;
+};
+
+#define SEN_GET_RANGES	_IOWR('s', 40, struct sensor_regions)
+#define SEN_SET_MCLK	_IOWR('s', 60, struct camera_mclk)
+#define KD_FEATURE	_IOWR('i', 15, struct camera_feature)
+#define KD_CHECK_ID	3041
+#define KD_SELECT	3107
+#define KD_ALIVE	3108
+
+static const struct sensor_regions sen_ranges = {
+	.core = { 0x1a004000, 0xa000 },
+	.phy = { 0x11c80000, 0x10000 },
+	.gpio = { U32_MAX, 0 },
+};
+static const char * const sensor_names[] = {
+	"ov64b40sunny_mipi_raw", "ov16a1qofilm_mipi_raw",
+	"gc02m1sunny_mipi_raw", "imx355sunny_mipi_raw",
+};
+
+struct receiver {
+	struct cam *cam;
+	struct miscdevice sen, kd;
+	void __iomem *spm, *infra, *cg;
+	bool armed;
+	u8 mclk_before[ARRAY_SIZE(sensors)];
+	unsigned long enabled;
+	u32 sen_opens, kd_opens, sen_users, kd_users;
+	u32 range_queries, clock_calls, maps, selections;
+	u32 last_sen, last_kd, last_feature, map_kind, map_kb;
+	int last_result;
+};
+
+static bool camera_uid(void)
+{
+	return uid_eq(current_euid(), KUIDT_INIT(1047));
+}
+
+static int sen_open(struct inode *inode, struct file *file)
+{
+	struct receiver *r = container_of(file->private_data, struct receiver, sen);
+
+	if (!camera_uid())
+		return -EACCES;
+	guard(mutex)(&r->cam->lock);
+	if (!r->armed || r->cam->fault)
+		return -EHOSTDOWN;
+	r->sen_users++;
+	r->sen_opens++;
+	file->private_data = r;
+	return 0;
+}
+
+static int kd_open(struct inode *inode, struct file *file)
+{
+	struct receiver *r = container_of(file->private_data, struct receiver, kd);
+
+	if (!camera_uid())
+		return -EACCES;
+	guard(mutex)(&r->cam->lock);
+	if (!r->armed || r->cam->fault)
+		return -EHOSTDOWN;
+	r->kd_opens++;
+	r->kd_users++;
+	file->private_data = r;
+	return 0;
+}
+
+static int sen_clk(struct receiver *r, unsigned int i, bool on)
+{
+	struct attempt a = { .cam = r->cam, .sensor = &sensors[i] };
+	int rc;
+
+	if (!!(r->enabled & BIT(i)) == on)
+		return 0;
+	if (on) {
+		rc = mux_read(a.cam, a.sensor, &r->mclk_before[i]);
+		if (rc)
+			return rc;
+		if (r->mclk_before[i] != CAMTG_24M) {
+			rc = mux_apply(&a, CAMTG_24M);
+			if (rc) {
+				if (mux_apply(&a, r->mclk_before[i]))
+					r->cam->fault = true;
+				return rc;
+			}
+		}
+		r->enabled |= BIT(i);
+	} else {
+		if (r->mclk_before[i] != CAMTG_24M) {
+			rc = mux_apply(&a, r->mclk_before[i]);
+			if (rc) {
+				r->cam->fault = true;
+				return rc;
+			}
+		}
+		r->enabled &= ~BIT(i);
+	}
+	r->clock_calls++;
+	return 0;
+}
+
+static int sen_close(struct inode *inode, struct file *file)
+{
+	struct receiver *r = file->private_data;
+	int i;
+
+	guard(mutex)(&r->cam->lock);
+	if (--r->sen_users == 0)
+		for (i = 0; i < ARRAY_SIZE(sensors); i++)
+			sen_clk(r, i, false);
+	return 0;
+}
+
+static int kd_close(struct inode *inode, struct file *file)
+{
+	struct receiver *r = file->private_data;
+
+	guard(mutex)(&r->cam->lock);
+	r->kd_users--;
+	return 0;
+}
+
+static long sen_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+{
+	static const u8 timing_generator[] = { 0, 4, 3, 2 };
+	struct receiver *r = file->private_data;
+	struct camera_mclk m;
+	void __user *out = (void __user *)arg;
+	int i;
+
+	if (!camera_uid())
+		return -EACCES;
+	guard(mutex)(&r->cam->lock);
+	r->last_sen = _IOC_NR(cmd);
+	switch (cmd) {
+	case SEN_GET_RANGES:
+		r->range_queries++;
+		return copy_to_user(out, &sen_ranges, sizeof(sen_ranges)) ? -EFAULT : 0;
+	case SEN_SET_MCLK:
+		if (copy_from_user(&m, out, sizeof(m)))
+			return -EFAULT;
+		if (m.on > 1 || m.mhz != 24)
+			return -EINVAL;
+		for (i = 0; i < ARRAY_SIZE(timing_generator); i++)
+			if (timing_generator[i] == m.tg)
+				return sen_clk(r, i, m.on);
+		return -EINVAL;
+	default:
+		return -ENOTTY;
+	}
+}
+
+static long kd_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+{
+	struct receiver *r = file->private_data;
+	struct camera_feature query;
+	struct camera_info info = {};
+	u32 __user *lenp;
+	u32 len, bytes;
+	int rc;
+
+	if (!camera_uid())
+		return -EACCES;
+	guard(mutex)(&r->cam->lock);
+	r->last_kd = _IOC_NR(cmd);
+	if (cmd != KD_FEATURE)
+		return -ENOTTY;
+	if (copy_from_user(&query, (void __user *)arg, sizeof(query)))
+		return -EFAULT;
+	r->last_feature = query.number;
+	if (query.slot >= ARRAY_SIZE(sensors))
+		return -ENODEV;
+	switch (query.number) {
+	case KD_SELECT:
+		bytes = sizeof(info);
+		break;
+	case KD_CHECK_ID:
+		bytes = sizeof(info.id);
+		break;
+	case KD_ALIVE:
+		return identify_slot(r->cam, query.slot);
+	default:
+		return -EOPNOTSUPP;
+	}
+	lenp = u64_to_user_ptr(query.size);
+	if (get_user(len, lenp))
+		return -EFAULT;
+	if (len < bytes)
+		return -EMSGSIZE;
+	rc = identify_slot(r->cam, query.slot);
+	if (rc)
+		return rc;
+	info.id = r->cam->sample[query.slot].id;
+	strscpy(info.name, sensor_names[query.slot], sizeof(info.name));
+	if (copy_to_user(u64_to_user_ptr(query.result), &info, bytes) || put_user(bytes, lenp))
+		return -EFAULT;
+	r->selections++;
+	return 0;
+}
+
+/* Mappings are intentionally unavailable until this particular boot
+ * shows both domains active, reset released, isolation and bus protection
+ * cleared, and the SENINF gate open. Never map a GPIO or ISP DMA window.
+ */
+static bool sen_live(struct receiver *r)
+{
+	u32 domains = BIT(19) | BIT(23);
+	u32 state = readl(r->spm + 0x16c) & readl(r->spm + 0x170);
+	u32 cam = readl(r->spm + 0x35c);
+
+	if ((state & domains) != domains || (cam & 0x111f) != 0x0d)
+		return false;
+	if ((readl(r->infra + 0x710) & BIT(1)) || (readl(r->infra + 0x250) & BIT(22)) ||
+	    (readl(r->infra + 0x2d0) & 0x3f))
+		return false;
+	return !(readl(r->cg) & BIT(8));
+}
+
+static int sen_mmap(struct file *file, struct vm_area_struct *area)
+{
+	struct receiver *r = file->private_data;
+	const struct sensor_range *region;
+	size_t size = area->vm_end - area->vm_start;
+	unsigned long pfn = area->vm_pgoff;
+	int rc;
+
+	if (!camera_uid() || (area->vm_flags & VM_EXEC) || !(area->vm_flags & VM_SHARED))
+		return -EACCES;
+	guard(mutex)(&r->cam->lock);
+	r->maps++;
+	r->map_kb = size >> 10;
+	if (pfn == (sen_ranges.core.start >> PAGE_SHIFT)) {
+		r->map_kind = 1;
+		region = &sen_ranges.core;
+	} else if (pfn == (sen_ranges.phy.start >> PAGE_SHIFT)) {
+		r->map_kind = 2;
+		region = &sen_ranges.phy;
+	} else {
+		r->map_kind = 3;
+		return r->last_result = -EINVAL;
+	}
+	if (size != region->bytes || !r->armed)
+		return r->last_result = -EINVAL;
+	if (!sen_live(r))
+		return r->last_result = -EHOSTDOWN;
+	vm_flags_clear(area, VM_MAYEXEC);
+	vm_flags_set(area, VM_IO | VM_DONTEXPAND | VM_DONTDUMP | VM_DONTCOPY);
+	area->vm_page_prot = pgprot_device(area->vm_page_prot);
+	rc = io_remap_pfn_range(area, area->vm_start, pfn, size, area->vm_page_prot);
+	r->last_result = rc;
+	return rc;
+}
+
+static const struct file_operations sen_ops = {
+	.owner = THIS_MODULE, .open = sen_open, .release = sen_close,
+	.unlocked_ioctl = sen_ioctl, .mmap = sen_mmap,
+};
+static const struct file_operations kd_ops = {
+	.owner = THIS_MODULE, .open = kd_open, .release = kd_close,
+	.unlocked_ioctl = kd_ioctl,
+};
+
+static ssize_t receiver_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct cam *cam = dev_get_drvdata(dev);
+	struct receiver *r = cam->receiver;
+	u32 a, b, c, d;
+	int n;
+
+	guard(mutex)(&cam->lock);
+	if (regmap_read(cam->top, 0x20, &a) || regmap_read(cam->top, 0x30, &b) ||
+	    regmap_read(cam->top, 0xb0, &c) || regmap_read(cam->top, 0xc0, &d))
+		return -EIO;
+	n = sysfs_emit(buf, "mdp=%x cam=%x sts=%x,%x top=%x,%x,%x,%x\n",
+		       readl(r->spm + 0x34c), readl(r->spm + 0x35c),
+		       readl(r->spm + 0x16c), readl(r->spm + 0x170),
+		       a >> 8 & 255, b >> 16 & 255, c >> 16, d & 65535);
+	n += sysfs_emit_at(buf, n, "interconnect=%x,%x,%x ack=%x,%x,%x\n",
+			   readl(r->infra + 0x710), readl(r->infra + 0x250), readl(r->infra + 0x2d0),
+			   readl(r->infra + 0x724), readl(r->infra + 0x258), readl(r->infra + 0x2ec));
+	n += sysfs_emit_at(buf, n, "armed=%u sen_open=%u kd_open=%u active=%u,%u ranges=%u clock=%u maps=%u region=%u kb=%u result=%d\n",
+			   r->armed, r->sen_opens, r->kd_opens, r->sen_users, r->kd_users,
+			   r->range_queries, r->clock_calls, r->maps, r->map_kind, r->map_kb,
+			   r->last_result);
+	return n + sysfs_emit_at(buf, n, "sen_cmd=%u kd_cmd=%u feature=%u selections=%u\n",
+				 r->last_sen, r->last_kd, r->last_feature, r->selections);
+}
+
+static ssize_t receiver_store(struct device *dev, struct device_attribute *attr,
+			      const char *buf, size_t count)
+{
+	struct cam *cam = dev_get_drvdata(dev);
+	struct receiver *r = cam->receiver;
+
+	if (!capable(CAP_SYS_ADMIN))
+		return -EPERM;
+	guard(mutex)(&cam->lock);
+	if (r->sen_users || r->kd_users)
+		return -EBUSY;
+	if (sysfs_streq(buf, "discovery") && !cam->fault)
+		r->armed = true;
+	else if (sysfs_streq(buf, "off"))
+		r->armed = false;
+	else
+		return -EINVAL;
+	return count;
+}
+static struct device_attribute dev_attr_receiver =
+	__ATTR(receiver, 0600, receiver_show, receiver_store);
+
+static void receiver_drop(void *data)
+{
+	misc_deregister(data);
+}
+
+static int receiver_register(struct cam *cam)
+{
+	struct device *dev = cam->dev;
+	struct receiver *r;
+	int rc;
+
+	BUILD_BUG_ON(sizeof(struct camera_info) != 48);
+	BUILD_BUG_ON(sizeof(struct camera_feature) != 24);
+	BUILD_BUG_ON(sizeof(struct sensor_regions) != 24);
+	BUILD_BUG_ON(sizeof(struct camera_mclk) != 12);
+	r = devm_kzalloc(dev, sizeof(*r), GFP_KERNEL);
+	if (!r)
+		return -ENOMEM;
+	r->cam = cam;
+	cam->receiver = r;
+	r->spm = devm_ioremap(dev, 0x10006000, 0x1000);
+	r->infra = devm_ioremap(dev, 0x10001000, 0x1000);
+	r->cg = devm_ioremap(dev, 0x1a000000, 0x1000);
+	if (!r->spm || !r->infra || !r->cg)
+		return -ENOMEM;
+	r->sen = (struct miscdevice){ .minor = MISC_DYNAMIC_MINOR, .name = "seninf",
+		.fops = &sen_ops, .parent = dev, .mode = 0600 };
+	r->kd = (struct miscdevice){ .minor = MISC_DYNAMIC_MINOR, .name = "kd_camera_hw",
+		.fops = &kd_ops, .parent = dev, .mode = 0600 };
+	rc = misc_register(&r->sen);
+	if (rc)
+		return rc;
+	rc = devm_add_action_or_reset(dev, receiver_drop, &r->sen);
+	if (rc)
+		return rc;
+	rc = misc_register(&r->kd);
+	if (rc)
+		return rc;
+	return devm_add_action_or_reset(dev, receiver_drop, &r->kd);
+}
+#endif

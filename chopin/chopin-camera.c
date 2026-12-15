@@ -10,6 +10,8 @@
 #include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
 #include <linux/io.h>
+#include <linux/miscdevice.h>
+#include <linux/mm.h>
 #include <linux/mfd/syscon.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
@@ -18,6 +20,7 @@
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
+#include <linux/uaccess.h>
 
 #define CAM_IO_UV	1800000
 #define WL_EN		0x0e
@@ -68,6 +71,7 @@ struct cam {
 	struct regmap *top;
 	void __iomem *pll;
 	struct device *dev;
+	struct receiver *receiver;
 	bool fault;
 	struct id_result sample[ARRAY_SIZE(sensors)];
 };
@@ -368,25 +372,19 @@ static int sensor_cycle(struct attempt *a, struct id_result *r)
 	return rc;
 }
 
-static ssize_t identify_store(struct device *dev, struct device_attribute *attr,
-			      const char *buf, size_t count)
+static int identify_slot(struct cam *cam, int i)
 {
-	struct cam *cam = dev_get_drvdata(dev);
 	struct attempt a = { .cam = cam };
 	struct id_result *r;
-	int i;
 
-	if (!capable(CAP_SYS_ADMIN))
-		return -EPERM;
-	guard(mutex)(&cam->lock);
+	lockdep_assert_held(&cam->lock);
+	if (i < 0 || i >= ARRAY_SIZE(sensors))
+		return -EINVAL;
 	if (cam->fault)
 		return -EIO;
-	for (i = 0; i < ARRAY_SIZE(sensors); i++)
-		if (sysfs_streq(buf, sensors[i].name))
-			break;
-	if (i == ARRAY_SIZE(sensors))
-		return -EINVAL;
 	r = &cam->sample[i];
+	if (r->tests && !r->result)
+		return 0;
 	if (r->tests >= 2)
 		return -EALREADY;
 	r->tests++;
@@ -401,7 +399,23 @@ static ssize_t identify_store(struct device *dev, struct device_attribute *attr,
 		put_device(&a.rail->dev);
 	if (a.chip)
 		put_device(&a.chip->dev);
-	return r->result ? (ssize_t)r->result : (ssize_t)count;
+	return r->result;
+}
+
+static ssize_t identify_store(struct device *dev, struct device_attribute *attr,
+			      const char *buf, size_t count)
+{
+	struct cam *cam = dev_get_drvdata(dev);
+	int i, rc;
+
+	if (!capable(CAP_SYS_ADMIN))
+		return -EPERM;
+	guard(mutex)(&cam->lock);
+	for (i = 0; i < ARRAY_SIZE(sensors); i++)
+		if (sysfs_streq(buf, sensors[i].name))
+			break;
+	rc = identify_slot(cam, i);
+	return rc ? (ssize_t)rc : (ssize_t)count;
 }
 
 static ssize_t identify_show(struct device *dev, struct device_attribute *attr, char *buf)
@@ -426,7 +440,8 @@ static ssize_t identify_show(struct device *dev, struct device_attribute *attr, 
 	return n;
 }
 static struct device_attribute dev_attr_identify = __ATTR(identify, 0600, identify_show, identify_store);
-static struct attribute *cam_attrs[] = { &dev_attr_identify.attr, NULL };
+#include "chopin-receiver.h"
+static struct attribute *cam_attrs[] = { &dev_attr_identify.attr, &dev_attr_receiver.attr, NULL };
 ATTRIBUTE_GROUPS(cam);
 
 static int cam_probe(struct platform_device *pdev)
@@ -470,7 +485,7 @@ static int cam_probe(struct platform_device *pdev)
 	if (IS_ERR(cam->macro))
 		return PTR_ERR(cam->macro);
 	platform_set_drvdata(pdev, cam);
-	return 0;
+	return receiver_register(cam);
 }
 
 static const struct of_device_id cam_ids[] = {

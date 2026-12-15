@@ -74,7 +74,7 @@ static int i2c_smbus_write_byte_data(struct i2c_client *c,int reg,int v){
 }
 static int i2c_transfer(int,struct i2c_msg*,int);
 ''' + src[src.index('#define CAM_IO_UV'):src.index('static struct i2c_client *find_client')] + \
-src[src.index('static int check_wl'):src.index('static ssize_t identify_store')] + r'''
+src[src.index('static int check_wl'):src.index('static int identify_slot')] + r'''
 static int i2c_transfer(int bus,struct i2c_msg *m,int n){
  const struct sensor *s=&sensors[slot];
  assert(n==2 && !m[0].flags && m[1].flags==I2C_M_RD && m[1].len==1);
