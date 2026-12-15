@@ -5,7 +5,23 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'tools'))
-from chopin_thermal import hal_config, overlay, verified_samples, SOURCE_LIMITS
+from chopin_thermal import apply_rom_trips, hal_config, overlay, verified_samples, SOURCE_LIMITS
+
+levels=['NaN']*3+[85,90,100,117]
+vendor=dict(Sensors=[dict(Type=t,Multiplier=.001,HotThreshold=levels.copy())
+                     for t in ('CPU','GPU','NPU')])
+profile=apply_rom_trips(hal_config(),vendor)
+assert len(profile['Sensors'])==17
+assert all(z['HotThreshold']==levels for z in profile['Sensors'])
+assert overlay(rom_trips=True).count('temperature = <117000>;')==17
+assert overlay(rom_trips=True).count('temperature = <57000>;')==17
+vendor['Sensors'][0]['HotThreshold'][-1]=118
+try:
+    apply_rom_trips(hal_config(),vendor)
+except ValueError:
+    pass
+else:
+    raise AssertionError('wrong ROM table accepted')
 
 base, late = hal_config(), hal_config(late_warnings=True)
 if len({s['Name'] for s in base['Sensors']}) != 17:
