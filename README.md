@@ -2,6 +2,14 @@
 
 面向国行 Redmi Note 10 Pro 5G（M2104K10AC，MT6891Z/CZA，8 GiB）的宿主内核实验。基于 Google [android17-6.18-lts](https://android.googlesource.com/kernel/common/+/3a182c7628ca5d85d08438b5772e0033a5a6b35a/) 6.18.67，KMI generation 6，4 KiB 页。仓库保存固定清单、补丁、驱动、构建及测试程序。原版源码按清单从 Google 获取。
 
+### lab29 真机状态
+
+**修复相机关电后屏幕永久停止刷新的问题。** 旧版在第 889 帧冻结。新版在同一相机关电标志下，七次采样之间都继续刷新，完成 893 帧。测试窗口内没有新增分段超时，窗口前已有 7 次。详见[卡屏现场](results/158-display.json)和[回归记录](results/159-display.json)。
+
+**相机还不能拍照。** 已在本机读到四颗传感器的芯片 ID，主摄和前摄已通过硬件待机和 [32 KiB 标定读取](results/162-camera.json)。诊断模式下 Android 能列出主摄和前摄。主摄在配置图像输出时因设备地址映射尚未接通，原厂相机进程会重启。日用配置默认不启动这项服务。[Camera2 测试结果](results/164-camera.json) · [适配说明和复核方法](chopin/camera.md)
+
+第 164 轮基于 Google Android 17 的 6.18.67 内核。核对了 [10,049 个必需符号](results/164-kmi.json)和 [17 个结构的布局](results/164-layout.json)。通过内核内嵌证书核验了 [46 个首阶段模块的签名](results/164-signatures.json)，其中 [28 个仅依赖稳定接口](results/164-imports.json)。本机自编译版本未经 Google 认证。深度休眠、完整充电管理和视频硬件编解码仍待适配。
+
 ### lab28 真机状态
 
 **原厂指纹服务已在 GKI 上连续两次成功打开 Goodix。** 设备树和驱动使用本机 MT6360 LDO1、GPIO14、GPIO15 和 SPI1 时钟。Android 系统接口、厂商模块选择和指纹控制驱动分别检查。[第 154 轮](results/154-fp.json)和[第二次启动](results/155-fp.json)均完成初始化。[手机端启动模块](results/155-onboard.json)在开机 31 秒完成激活，并启用调频。未测试个人指纹录入或解锁。详见[硬件适配记录](chopin/side.md)。

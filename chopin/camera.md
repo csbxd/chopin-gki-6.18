@@ -56,6 +56,12 @@
 
 [第 163 轮](../results/163-camera.json)原厂服务分配并共享了 38 个 DMA-BUF。原先的 IMEM 报错不再出现。驱动未实现客户名称和缓冲区标签，原厂库拒绝了这 38 个缓冲区。关闭主摄时，进程在 `releaseAlphaMap` 中退出，重启后 PID 改变。服务停止后该接口的客户端和句柄均为零。
 
+[第 164 轮](../results/164-camera.json)用相同的测试应用对比 B 和 A。B 的主摄通过打开、640 × 480 YUV 输出配置和关闭回调。A 的主摄返回打开回调后，配置失败，原厂进程重启。两边均未提交任何拍摄请求。
+
+这次客户端命名、缓冲区标签、分配、共享和导入均实际发生。第一次请求设备地址的端口为 416，按原厂 `mt6885-larb-port.h` 对应 MDP 路径上第 13 号本地仲裁器的 0 号相机端口。驱动没有经硬件验证的设备地址映射，返回不支持，原厂库连续尝试 50 次后中止。调试节点已注销，客户端和句柄都回到零。
+
+同轮时钟引脚配置接受了原机的两种请求。新内核使用 mA 单位，原机使用引脚组的编码，4 mA 对应 1，8 mA 对应 3。按原驱动方式只在下次上电选取保存的配置。该轮上电时已恢复为 4 mA，没有实测 8 mA 运行。
+
 ## 在开发机上复核
 
 传感器描述表的生成器校验[原厂输入文件摘要](../tools/camera-table-sources.json)，只取指定四个驱动的静态属性。运行前应以实际路径设置变量，并使用尚不存在的输出文件。
@@ -68,6 +74,7 @@ python3 test/camera-abi.py
 python3 test/camera-bus.py
 python3 test/camera-standby.py
 python3 test/camera-heap.py
+python3 tools/verify-camera-modules.py "$DIST" "$IMAGE_DIR/modules.json"
 python3 tools/camera-metadata.py "$VENDOR_IMGSENSOR" "$NEW_HEADER"
 cmp "$NEW_HEADER" chopin/chopin-sensor-info.h
 python3 tools/camera-standby.py "$VENDOR_IMGSENSOR" "$NEW_STANDBY"
