@@ -86,6 +86,18 @@ for partition in ("system","vendor"):
     shutil.copyfile(source,libroot/"libui.so")
     (libroot/"libui.so").chmod(0o644)
 
+if "--g77-scratch" in opts:
+    original=out/"system/lib64/libhwui.so"
+    hwui=dest.parent/"hwui/libhwui.so"
+    if (not present or hashlib.sha256(original.read_bytes()).hexdigest() !=
+            "85c2c9f6aab1fdd7415f540acbe0a4e5aedce4271422c459e53d4e039f22da1c" or
+            hashlib.sha256(hwui.read_bytes()).hexdigest() !=
+            "4cce28e2451791322e2517b69ea2c99a846d7c20f8680653e28289992ae21136"):
+        raise SystemExit("Not the paired arm64 G77 scratch texture trial")
+    target=root.parent/"system/lib64/libhwui.so"
+    shutil.copyfile(hwui,target)
+    target.chmod(0o644)
+
 def edit(name, changes):
     text = (vendor/name).read_text()
     for a,b in changes:

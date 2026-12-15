@@ -101,4 +101,10 @@
     }
     const char* ui = "/system/lib64/libui.so";
     CHECK(mount((std::string(graphic_path) + ui).c_str(), ui, nullptr, MS_BIND, nullptr) == 0);
+    const char* hwui = "/system/lib64/libhwui.so";
+    auto renderer = std::string(graphic_path) + hwui;
+    if (access(renderer.c_str(), F_OK) == 0) {
+        CHECK(mount(renderer.c_str(), hwui, nullptr, MS_BIND, nullptr) == 0);
+        LOG(INFO) << "chopin: G77 scratch texture trial";
+    }
     LOG(INFO) << "chopin: graphics test mounted";
