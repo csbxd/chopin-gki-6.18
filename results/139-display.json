@@ -1,0 +1,215 @@
+{
+  "stable_services": true,
+  "sf_period_ns": 8333333,
+  "app": {
+    "mode_hz": 120.0,
+    "draws_per_s": 94.386,
+    "draws": 493,
+    "gaps_over_1_5_periods": 141,
+    "median_us": 8234,
+    "p95_us": 16470
+  },
+  "hardware_sample": {
+    "irq": 576,
+    "verified": 576,
+    "intervals": 576,
+    "sum_ns": 4743254846,
+    "gaps": 0,
+    "fast": 0,
+    "physical_hz": 121.436,
+    "seconds": 4.75,
+    "lower": 430,
+    "upper": 431,
+    "timeouts": 0,
+    "lower_windows_per_s": 90.526,
+    "transport": "timed_primary",
+    "fixed_primary": true,
+    "paired_bases": true,
+    "display_error_latches": 0,
+    "samples": 11
+  },
+  "recent_120_frame_copy_windows_us": [],
+  "optical_confirmation": false,
+  "cumulative_primary": [
+    {
+      "submitted": 448,
+      "shown": 420,
+      "replaced": 28,
+      "waits_failed": 1,
+      "late": 34,
+      "max_copy_us": 1744,
+      "min_slack_us": 1771
+    },
+    {
+      "submitted": 508,
+      "shown": 480,
+      "replaced": 28,
+      "waits_failed": 1,
+      "late": 35,
+      "max_copy_us": 3464,
+      "min_slack_us": -511
+    },
+    {
+      "submitted": 568,
+      "shown": 540,
+      "replaced": 28,
+      "waits_failed": 1,
+      "late": 35,
+      "max_copy_us": 1427,
+      "min_slack_us": 1998
+    },
+    {
+      "submitted": 628,
+      "shown": 600,
+      "replaced": 28,
+      "waits_failed": 1,
+      "late": 35,
+      "max_copy_us": 1899,
+      "min_slack_us": 1874
+    },
+    {
+      "submitted": 689,
+      "shown": 660,
+      "replaced": 29,
+      "waits_failed": 1,
+      "late": 35,
+      "max_copy_us": 2402,
+      "min_slack_us": 1202
+    },
+    {
+      "submitted": 750,
+      "shown": 720,
+      "replaced": 29,
+      "waits_failed": 1,
+      "late": 35,
+      "max_copy_us": 2145,
+      "min_slack_us": 1634
+    },
+    {
+      "submitted": 809,
+      "shown": 780,
+      "replaced": 29,
+      "waits_failed": 1,
+      "late": 35,
+      "max_copy_us": 1833,
+      "min_slack_us": 1664
+    },
+    {
+      "submitted": 870,
+      "shown": 840,
+      "replaced": 30,
+      "waits_failed": 1,
+      "late": 37,
+      "max_copy_us": 3938,
+      "min_slack_us": -197
+    },
+    {
+      "submitted": 932,
+      "shown": 900,
+      "replaced": 32,
+      "waits_failed": 1,
+      "late": 43,
+      "max_copy_us": 4579,
+      "min_slack_us": -919
+    },
+    {
+      "submitted": 992,
+      "shown": 960,
+      "replaced": 32,
+      "waits_failed": 1,
+      "late": 44,
+      "max_copy_us": 4284,
+      "min_slack_us": -703
+    },
+    {
+      "submitted": 1052,
+      "shown": 1020,
+      "replaced": 32,
+      "waits_failed": 1,
+      "late": 44,
+      "max_copy_us": 2709,
+      "min_slack_us": 1098
+    },
+    {
+      "submitted": 1112,
+      "shown": 1080,
+      "replaced": 32,
+      "waits_failed": 1,
+      "late": 44,
+      "max_copy_us": 2300,
+      "min_slack_us": 1146
+    },
+    {
+      "submitted": 1172,
+      "shown": 1140,
+      "replaced": 32,
+      "waits_failed": 1,
+      "late": 44,
+      "max_copy_us": 1958,
+      "min_slack_us": 1805
+    },
+    {
+      "submitted": 1232,
+      "shown": 1200,
+      "replaced": 32,
+      "waits_failed": 1,
+      "late": 44,
+      "max_copy_us": 2772,
+      "min_slack_us": 836
+    },
+    {
+      "submitted": 1293,
+      "shown": 1260,
+      "replaced": 32,
+      "waits_failed": 1,
+      "late": 44,
+      "max_copy_us": 2715,
+      "min_slack_us": 1063
+    },
+    {
+      "submitted": 1352,
+      "shown": 1320,
+      "replaced": 32,
+      "waits_failed": 1,
+      "late": 44,
+      "max_copy_us": 2230,
+      "min_slack_us": 1551
+    },
+    {
+      "submitted": 1412,
+      "shown": 1380,
+      "replaced": 32,
+      "waits_failed": 1,
+      "late": 44,
+      "max_copy_us": 2009,
+      "min_slack_us": 1448
+    },
+    {
+      "submitted": 1473,
+      "shown": 1440,
+      "replaced": 32,
+      "waits_failed": 1,
+      "late": 44,
+      "max_copy_us": 1807,
+      "min_slack_us": 1566
+    },
+    {
+      "submitted": 1532,
+      "shown": 1500,
+      "replaced": 32,
+      "waits_failed": 1,
+      "late": 44,
+      "max_copy_us": 1789,
+      "min_slack_us": 1697
+    }
+  ],
+  "inside_scroll": {
+    "submitted": 360,
+    "shown": 360,
+    "replaced": 0,
+    "late": 0,
+    "waits_failed": 0,
+    "max_half_copy_us": 2772,
+    "min_slack_us": 836
+  }
+}

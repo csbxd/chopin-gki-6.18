@@ -1,0 +1,214 @@
+[
+  {
+    "profile": "boot",
+    "app_ns": 11400000,
+    "sf_ns": 10900000,
+    "settings": {
+      "frames": 379,
+      "jank": 64,
+      "median_ms": 13,
+      "p90_ms": 20,
+      "p95_ms": 21,
+      "gpu_irqs": 1526,
+      "same_compositor_and_framework": true
+    },
+    "rolling_sample": {
+      "frames": 118,
+      "schedule_delay": {
+        "median_ms": 0.0,
+        "p95_ms": 0.0
+      },
+      "ui_through_sync_queue": {
+        "median_ms": 0.761,
+        "p95_ms": 1.87
+      },
+      "sync_wait": {
+        "median_ms": 2.941,
+        "p95_ms": 9.765
+      },
+      "issue_through_swap": {
+        "median_ms": 8.27,
+        "p95_ms": 9.998
+      },
+      "swap_call": {
+        "median_ms": 0.978,
+        "p95_ms": 2.0
+      },
+      "dequeue_buffer": {
+        "median_ms": 3.074,
+        "p95_ms": 6.931
+      },
+      "queue_buffer": {
+        "median_ms": 0.355,
+        "p95_ms": 0.821
+      },
+      "gpu_after_swap": {
+        "median_ms": 1.976,
+        "p95_ms": 2.828
+      },
+      "total": {
+        "median_ms": 15.464,
+        "p95_ms": 31.419
+      }
+    }
+  },
+  {
+    "profile": "runtime",
+    "app_ns": 9200000,
+    "sf_ns": 7200000,
+    "settings": {
+      "frames": 352,
+      "jank": 114,
+      "median_ms": 14,
+      "p90_ms": 26,
+      "p95_ms": 27,
+      "gpu_irqs": 1521,
+      "same_compositor_and_framework": true
+    },
+    "rolling_sample": {
+      "frames": 119,
+      "schedule_delay": {
+        "median_ms": 0.0,
+        "p95_ms": 0.0
+      },
+      "ui_through_sync_queue": {
+        "median_ms": 0.544,
+        "p95_ms": 1.35
+      },
+      "sync_wait": {
+        "median_ms": 7.983,
+        "p95_ms": 14.672
+      },
+      "issue_through_swap": {
+        "median_ms": 8.107,
+        "p95_ms": 13.686
+      },
+      "swap_call": {
+        "median_ms": 1.148,
+        "p95_ms": 1.61
+      },
+      "dequeue_buffer": {
+        "median_ms": 3.229,
+        "p95_ms": 8.54
+      },
+      "queue_buffer": {
+        "median_ms": 0.448,
+        "p95_ms": 0.721
+      },
+      "gpu_after_swap": {
+        "median_ms": 1.637,
+        "p95_ms": 2.701
+      },
+      "total": {
+        "median_ms": 27.133,
+        "p95_ms": 35.038
+      }
+    }
+  },
+  {
+    "profile": "runtime",
+    "app_ns": 15600000,
+    "sf_ns": 10800000,
+    "settings": {
+      "frames": 374,
+      "jank": 33,
+      "median_ms": 11,
+      "p90_ms": 20,
+      "p95_ms": 21,
+      "gpu_irqs": 1499,
+      "same_compositor_and_framework": true
+    },
+    "rolling_sample": {
+      "frames": 117,
+      "schedule_delay": {
+        "median_ms": 0.0,
+        "p95_ms": 0.0
+      },
+      "ui_through_sync_queue": {
+        "median_ms": 0.746,
+        "p95_ms": 1.555
+      },
+      "sync_wait": {
+        "median_ms": 0.144,
+        "p95_ms": 9.595
+      },
+      "issue_through_swap": {
+        "median_ms": 7.533,
+        "p95_ms": 9.768
+      },
+      "swap_call": {
+        "median_ms": 0.955,
+        "p95_ms": 1.64
+      },
+      "dequeue_buffer": {
+        "median_ms": 3.492,
+        "p95_ms": 7.002
+      },
+      "queue_buffer": {
+        "median_ms": 0.348,
+        "p95_ms": 0.641
+      },
+      "gpu_after_swap": {
+        "median_ms": 1.859,
+        "p95_ms": 2.748
+      },
+      "total": {
+        "median_ms": 11.369,
+        "p95_ms": 31.463
+      }
+    }
+  },
+  {
+    "profile": "runtime",
+    "app_ns": 17300000,
+    "sf_ns": 8200000,
+    "settings": {
+      "frames": 391,
+      "jank": 29,
+      "median_ms": 12,
+      "p90_ms": 20,
+      "p95_ms": 21,
+      "gpu_irqs": 1583,
+      "same_compositor_and_framework": true
+    },
+    "rolling_sample": {
+      "frames": 117,
+      "schedule_delay": {
+        "median_ms": 0.0,
+        "p95_ms": 0.0
+      },
+      "ui_through_sync_queue": {
+        "median_ms": 0.799,
+        "p95_ms": 2.538
+      },
+      "sync_wait": {
+        "median_ms": 0.054,
+        "p95_ms": 9.424
+      },
+      "issue_through_swap": {
+        "median_ms": 5.615,
+        "p95_ms": 9.54
+      },
+      "swap_call": {
+        "median_ms": 0.865,
+        "p95_ms": 1.606
+      },
+      "dequeue_buffer": {
+        "median_ms": 1.633,
+        "p95_ms": 6.911
+      },
+      "queue_buffer": {
+        "median_ms": 0.319,
+        "p95_ms": 0.606
+      },
+      "gpu_after_swap": {
+        "median_ms": 1.89,
+        "p95_ms": 2.998
+      },
+      "total": {
+        "median_ms": 11.076,
+        "p95_ms": 30.067
+      }
+    }
+  }
+]
