@@ -51,7 +51,7 @@ for row in rows:
           row['suspends']==0 and row['kvm_vcpus']==[0,1], 'process changed or suspended')
     check(g['active']==1 and not g['stopping'] and g['zones']==17 and
           g['limit'] in (450,500) and 0<g['cell']<g['limit'] and
-          0<g['peak']<=g['max_chip']<84000 and 10<g['level']<=100 and
+          0<g['peak']<=g['max_chip']<117000 and 10<g['level']<=100 and
           -1<row['uptime_s']-g['last']<4, 'bad guard sample')
     check(row['panel_bound'], 'panel handoff lost')
 check(('Linux version '+a['release']+' ').encode() in kernel,'wrong kernel')

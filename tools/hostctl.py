@@ -288,7 +288,7 @@ def stop():
 def admit():
     require(not shell('pidof crosvm || true') and
             not json.loads(shell(f'{DS} show --json'))['running'], 'stop guests before switching')
-    require(0<int(shell('cat /sys/class/power_supply/battery/temp'))<=440 and
+    require(0<int(shell('cat /sys/class/power_supply/battery/temp'))<450 and
             int(shell('cat /sys/class/power_supply/battery/capacity'))>45,'temperature or charge gate')
 
 

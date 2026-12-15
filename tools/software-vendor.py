@@ -184,6 +184,11 @@ if "--lvts" in sys.argv[4:]:
     if not (vendor / "etc/thermal_info_config.json").is_file():
         raise SystemExit("Missing MediaTek thermal HAL configuration")
     profile = hal_config(late_warnings="--late-warnings" in opts)
+    if "--rom-trips" in opts:
+        from chopin_thermal import apply_rom_trips
+        if "--late-warnings" in opts or "--battery-thermal" not in opts:
+            raise SystemExit("Use one complete thermal profile")
+        apply_rom_trips(profile,json.loads((vendor/"etc/thermal_info_config.json").read_text()))
     if "--battery-thermal" in sys.argv[4:]:
         stock = json.loads((vendor / "etc/thermal_info_config.json").read_text())
         cell, = [row for row in stock["Sensors"] if row["Type"] == "BATTERY"]

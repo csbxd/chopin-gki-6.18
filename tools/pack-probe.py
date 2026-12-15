@@ -409,7 +409,7 @@ def main():
                 overlays.append(keys)
             if a.lvts:
                 thermal = Path(td) / "thermal.dtso"
-                thermal.write_text(chopin_thermal.overlay())
+                thermal.write_text(chopin_thermal.overlay(rom_trips=a.cpu_observe))
                 out = thermal.with_suffix(".dtbo")
                 run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", out, thermal)
                 overlays.append(out)
@@ -797,7 +797,7 @@ def main():
                 require("wakeup-source" in run("fdtget", "-p", tree, key_node + "/power-key").split(),
                         "wakeup source")
         if a.lvts:
-            chopin_thermal.verify(merged, get, require)
+            chopin_thermal.verify(merged, get, require,rom_trips=a.cpu_observe)
         if a.bootfb:
             require("xiaomi,chopin-bootfb" in run("fdtget","-p",merged,"/").split(),
                     "overlay did not survive DTBO")

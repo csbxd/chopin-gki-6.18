@@ -57,7 +57,7 @@ static inline bool ready_sample(const char *line,int now,int expected,unsigned *
                &active,&stopping,&samples,&last,&zones,&peak,&cell,&limit,&level,
                &max_chip,&max_cell,&extra)!=11) return false;
     if (active!=expected || stopping!=0 || samples<10 || last<=0 || last>now || now-last>=3 ||
-        zones!=17 || peak<=0 || peak>=80000 || cell<=0 || cell>=440 ||
+        zones!=17 || peak<=0 || peak>=117000 || cell<=0 || cell>=limit ||
         (limit!=450 && limit!=500) || level<=10 || level>100 ||
         max_chip<peak || max_cell<cell) return false;
     *count=(unsigned)samples;

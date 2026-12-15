@@ -50,8 +50,8 @@ int main(void)
     strstr(bad,"verified=1")[9]='0';
     assert(!scan_valid(bad));
     unsigned count;
-    int good[]={0,0,10,23,17,79999,439,450,11,80500,443};
-    int reject[]={1,1,9,22,16,80000,440,451,10,71000,400};
+    int good[]={0,0,10,23,17,84664,449,450,11,84665,449};
+    int reject[]={1,1,9,22,16,117000,450,451,10,71000,400};
     for (int test=-1;test<11;test++) {
         char buffer[512];
         int x[11];

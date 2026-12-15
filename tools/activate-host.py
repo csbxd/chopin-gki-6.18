@@ -21,46 +21,28 @@ def boot(op):
     require(m, 'unreadable BootControl service')
     return int(m[1],16)
 
-class WarmSample(Exception):
-    """The boot monitor is live but its current reading cannot be admitted."""
-
-def sample(active, allow_wait=False):
+def sample(active):
     raw = shell('cat /sys/firmware/chopin_session')
     fields = dict(word.split('=') for word in raw.split())
     require(all(v.isdigit() for v in fields.values()), 'invalid guard reading')
     s = {k:int(v) for k,v in fields.items()}
     up = float(shell('cat /proc/uptime').split()[0])
     require(s['active']==active and s['stopping']==0 and s['samples']>=10 and
-            s['zones']==17 and 0 < s['peak'] < 84000 and 0 < s['cell'] < 440 and
+            s['zones']==17 and 0 < s['peak'] < 117000 and 0 < s['cell'] < s['limit'] and
             s['limit'] in (450,500) and 10 < s['level'] <= 100 and
             0 <= up-s['last'] < 3, 'session not ready or sensor limits exceeded')
-    if s['peak']>=80000:
-        if allow_wait and not active and up < 128:
-            raise WarmSample
-        raise SystemExit('chip too warm for admission')
     print(raw,flush=True)
     return s
 
 def check_pair(observed, activate):
-    # Wait only for an otherwise valid sample below the activation limit.
-    # Discard an interrupted pair and recheck the entire display sequence.
+    # Require fresh independent samples without a second lab cooldown threshold.
     first=watchdog()
-    for attempt in range(60):
-        try:
-            a=sample(int(observed),activate)
-            scan()
-            time.sleep(2)
-            b=sample(int(observed),activate)
-            scan()
-        except WarmSample:
-            require(watchdog()==first,'watchdog changed during cooldown')
-            if not attempt:
-                print('Waiting for two fresh readings below 80 C',flush=True)
-            time.sleep(1)
-            continue
-        require(b['samples']>a['samples'] and first==watchdog(), 'stalled monitor')
-        return
-    raise SystemExit('no cool pair before boot deadline')
+    a=sample(int(observed))
+    scan()
+    time.sleep(2)
+    b=sample(int(observed))
+    scan()
+    require(b['samples']>a['samples'] and first==watchdog(), 'stalled monitor')
 
 def scan():
     output = shell('cat /sys/firmware/chopin_scanout')

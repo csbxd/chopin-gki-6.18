@@ -255,7 +255,7 @@ static bool control_idle(void)
     if (!prop("sys.boot_completed","1") ||
         !read_text("/sys/class/power_supply/battery/temp",temp,sizeof(temp)) ||
         !read_text("/sys/class/power_supply/battery/capacity",capacity,sizeof(capacity)) ||
-        atoi(temp)<=0 || atoi(temp)>=440 || atoi(capacity)<=45 || atoi(capacity)>100)
+        atoi(temp)<=0 || atoi(temp)>=450 || atoi(capacity)<=45 || atoi(capacity)>100)
         return false;
     DIR *d=opendir("/proc");
     if (!d) return false;

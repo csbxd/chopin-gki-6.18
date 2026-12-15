@@ -30,8 +30,8 @@ def capture():
     now = float(state[7].split()[0])
     check(guard['active']==1 and not guard['stopping'] and guard['zones']==17
           and -1<now-guard['last']<4 and guard['limit'] in (450,500)
-          and 0<guard['cell']<guard['limit'] and 0<guard['peak']<84000
-          and guard['level']>10 and guard['max_chip']<84000, 'unexpected session guard')
+          and 0<guard['cell']<guard['limit'] and 0<guard['peak']<117000
+          and guard['level']>10 and guard['max_chip']<117000, 'unexpected session guard')
     ids = adb('pidof crosvm; pidof droidvmd; pidof watchdogd; pidof system_server; pidof surfaceflinger').splitlines()
     check(len(ids)==5 and all(pid.isdigit() for pid in ids),'ambiguous process IDs')
     running = json.loads(adb('/data/local/Droidspaces/bin/droidspaces show --json'))['running']

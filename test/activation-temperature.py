@@ -1,4 +1,4 @@
-"""Synthetic checks for cooldown without any device or boot writes."""
+"""Synthetic checks for fresh samples without any device or boot writes."""
 import importlib.util
 from pathlib import Path
 from unittest.mock import patch
@@ -30,12 +30,10 @@ def exercise(peaks,expected,uptime=40,flags="",activate_request=True,watchdogs=N
     assert expected==draws,(expected,draws)
 
 exercise([70000,74000],[1,2])
-exercise([81000,82500,73000,79999],[3,4])
-exercise([75000,80000,79000,72000],[1,3,4])
-exercise([84000],None)
-exercise([80000],None,uptime=127)
-exercise([81000],None,activate_request=False)
-exercise([81000],None,watchdogs=["7","8"])
-for extra in ("cell=440","stopping=1","zones=16","last=21","level=10","active=1"):
+exercise([81000,82500],[1,2])
+exercise([84664,81000],[1,2])
+exercise([117000],None)
+exercise([81000,81200],None,watchdogs=["7","8"])
+for extra in ("cell=450","stopping=1","zones=16","last=21","level=10","active=1"):
     exercise([81200],None,flags=extra)
-print("Two complete cool scans required. Invalid or unsafe readings rejected.")
+print("Fresh samples and watcher identity checked, no independent chip cooldown.")

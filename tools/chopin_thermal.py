@@ -29,7 +29,13 @@ DOMAINS = {
     'mcu': ('11278000', 170, 'big0 big1 big2 big3 little0 little1 little2 little3'.split()),
 }
 
-def overlay():
+def overlay(*, rom_trips=False):
+    # The paired B image uses mtktscpu-sysrst at 117 C, and reports
+    # cpu_adaptive_0 from 57 C at a 200 ms interval. Its adaptive power
+    # controller is not part of the ACK. Do not fake a cooling device.
+    critical = 117000 if rom_trips else 90000
+    notice = 57000 if rom_trips else 65000
+    poll = 200 if rom_trips else 500
     lines = ['// SPDX-License-Identifier: GPL-2.0-only', '/dts-v1/;', '/plugin/;',
              '&{/therm_ctrl@1100b000} { status = "disabled"; };',
              '&{/eem_fsm@11278000} { status = "disabled"; };',
@@ -47,17 +53,17 @@ def overlay():
     for domain, (_, _, sensors) in DOMAINS.items():
         for index, name in enumerate(sensors):
             lines.append(f'''        lvts-{name} {{
-            polling-delay = <500>;
-            polling-delay-passive = <250>;
+            polling-delay = <{poll}>;
+            polling-delay-passive = <{min(poll,250)}>;
             thermal-sensors = <&lvts_{domain} {index}>;
             trips {{
                 monitor {{
-                    temperature = <65000>;
+                    temperature = <{notice}>;
                     hysteresis = <2000>;
                     type = "passive";
                 }};
                 critical {{
-                    temperature = <90000>;
+                    temperature = <{critical}>;
                     hysteresis = <5000>;
                     type = "critical";
                 }};
@@ -65,7 +71,7 @@ def overlay():
         }};''')
     return '\n'.join(lines + ['    };', '};', ''])
 
-def verify(tree, get, require):
+def verify(tree, get, require, *, rom_trips=False):
     for domain, (address, irq, sensors) in DOMAINS.items():
         path = '/lvts@' + address
         require(get(tree, path, 'compatible') == 'mediatek,mt6893-lvts-' + domain, path)
@@ -78,8 +84,24 @@ def verify(tree, get, require):
             zone = '/thermal-zones/lvts-' + name
             require(get(tree, zone, 'thermal-sensors', 'u') == f'{phandle} {index}', name)
             trip = zone + '/trips/critical'
-            require(get(tree, trip, 'temperature', 'u') == '90000' and
+            require(get(tree, trip, 'temperature', 'u') == ('117000' if rom_trips else '90000') and
                     get(tree, trip, 'type') == 'critical', name + ' trip')
+            if rom_trips:
+                require(get(tree,zone+'/trips/monitor','temperature','u')=='57000' and
+                        get(tree,zone,'polling-delay','u')=='200','CPU monitor mismatch')
+
+def apply_rom_trips(profile, stock):
+    """Use the installed ROM's CPU/GPU/NPU severity levels on real LVTS zones."""
+    tables={}
+    for kind in ('CPU','GPU','NPU'):
+        row,=[s for s in stock['Sensors'] if s.get('Type')==kind]
+        if row['HotThreshold']!=['NaN']*3+[85,90,100,117] or row['Multiplier']!=.001:
+            raise ValueError('unexpected paired ROM thermal table')
+        tables[kind]=row['HotThreshold']
+    for s in profile['Sensors']:
+        s['HotThreshold']=tables.get(s['Type'],tables['CPU'])
+        s['HotHysteresis']=[0,0,0,2,2,2,2]
+    return profile
 
 def hal_config(*, late_warnings=False):
     # ThermalHelper looks up a watched sensor's name as a zone name too.
