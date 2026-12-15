@@ -12,6 +12,7 @@ function get(id) {
 let status="slot=A release=6.18.67-android17-6-4k level=97 cell=403 peak=54200 " +
            "active=1 stopping=0 watchdog=running zones=17 torch=0 started=1 irq_faults=0 " +
            "display_active_hz=120 display_measured_ns=8234855 display_timing_ready=1 " +
+           "big_now=1985000 big_cap=2600000 big_governor=schedutil " +
            "display_owner=1 display_completed=973 complete=1";
 const actions=[];
 const ctx=vm.createContext({
@@ -32,6 +33,8 @@ assert.equal(get("cell").textContent,"40.3");
 assert.equal(get("peak").textContent,"54.2");
 assert.equal(get("display-mode").textContent,"120 Hz");
 assert.equal(get("display-hz").textContent,"121.4 Hz");
+assert.equal(get("cpu-now").textContent,"1985 MHz");
+assert.equal(get("cpu-cap").textContent,"2600 MHz");
 assert.equal(get("completed").textContent,"973");
 assert.equal(get("low").disabled,false);
 get("low").onclick();

@@ -35,6 +35,11 @@ function draw(v) {
     text("peak", number(v.peak,1000,1));
     text("watchdog", v.watchdog === "running" ? "运行中" : "未确认");
     text("zones", active ? v.zones+" 个温区" : "—");
+    const bigMHz = khz => active && v.big_governor === "schedutil" &&
+        Number(khz) >= 400000 && Number(khz) <= 2600000 ?
+        Math.round(Number(khz)/1000)+" MHz" : "—";
+    text("cpu-now", bigMHz(v.big_now));
+    text("cpu-cap", bigMHz(v.big_cap));
     const panel = primary && v.display_timing_ready === "1" &&
         ["60","90","120"].includes(v.display_active_hz);
     const ns = Number(v.display_measured_ns);

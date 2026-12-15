@@ -48,6 +48,12 @@ if [ "$board" = A ]; then
     if [ -r "$node" ]; then
         head -n 1 "$node"
     fi
+    freq=/sys/devices/system/cpu/cpufreq/policy4
+    if [ -r "$freq/scaling_cur_freq" ] && [ "$(cat "$freq/scaling_driver")" = chopin ]; then
+        echo "big_now=$(cat "$freq/scaling_cur_freq")"
+        echo "big_cap=$(cat "$freq/scaling_max_freq")"
+        echo "big_governor=$(cat "$freq/scaling_governor")"
+    fi
     timing=/sys/bus/platform/devices/chopin-present/stats
     if [ -r "$timing" ]; then
         awk '{
