@@ -21,6 +21,18 @@ struct mdp_info {
 };
 _Static_assert(sizeof(struct mdp_info) == 6032, "paired 64-bit ABI");
 
+/* Compare the complete read-only layout without exporting the contents. */
+static uint32_t checksum(const void *ptr, size_t length) {
+    const unsigned char *bytes = ptr;
+    uint32_t crc = ~0u;
+    for (size_t i = 0; i < length; ++i) {
+        crc ^= bytes[i];
+        for (int n = 0; n < 8; ++n)
+            crc = (crc >> 1) ^ ((crc & 1) ? 0xedb88320u : 0);
+    }
+    return ~crc;
+}
+
 int main(void) {
     int fd = open("/dev/mtk_mdp", O_RDONLY | O_CLOEXEC);
     if (fd < 0) { perror("open"); return 1; }
@@ -37,7 +49,10 @@ int main(void) {
     for (int i = 0; i < 44; i++)
         groups += data.subsys[i].name[0] != 0;
     printf("{\"capabilities\":%u,\"structure_bytes\":%zu,\"in_range_events\":%d,"
-           "\"named_subsystems\":%d,\"mutex_present\":%s}\n",
-           caps, sizeof(data), events, groups, data.mutex_base ? "true" : "false");
+           "\"named_subsystems\":%d,\"mutex_present\":%s,\"events_crc\":\"%08x\","
+           "\"groups_crc\":\"%08x\",\"layout_crc\":\"%08x\"}\n",
+           caps, sizeof(data), events, groups, data.mutex_base ? "true" : "false",
+           checksum(data.event, sizeof(data.event)), checksum(data.subsys, sizeof(data.subsys)),
+           checksum(&data, sizeof(data)));
     return 0;
 }

@@ -106,6 +106,7 @@ struct receiver {
 	struct isp_buffers *buffers;
 	struct image_bus *images;
 	struct dip_client *dip;
+	struct mdp_discovery *discovery;
 	struct cam_control *ccu;
 	struct control_provider *provider;
 	u32 image_isolation[2], owned_img;
@@ -1131,6 +1132,7 @@ static const struct file_operations cal_ops = {
 #include "chopin-cam-image.h"
 static void receiver_drop(void *data);
 #include "chopin-cam-dip.h"
+#include "chopin-cam-cmdq.h"
 #include "chopin-cam-ccu.h"
 #include "chopin-ccu-loader.h"
 #include "chopin-ccu-boot.h"
@@ -1182,6 +1184,7 @@ static ssize_t receiver_show(struct device *dev, struct device_attribute *attr, 
 	n += isp_buffer_stats(r, buf, n);
 	n += image_stats(r, buf, n);
 	n += dip_stats(r, buf, n);
+	n += mdp_info_stats(r, buf, n);
 	n += ccu_stats(r, buf, n);
 	n += controller_stats(r, buf, n);
 	n += controller_boot_stats(r, buf, n);
@@ -1214,7 +1217,8 @@ static ssize_t receiver_store(struct device *dev, struct device_attribute *attr,
 		return -EPERM;
 	guard(mutex)(&cam->lock);
 	if (r->sen_users || r->kd_users || r->cal_users || r->isp_users ||
-	    (r->dip && r->dip->users) || (r->provider && r->provider->users))
+	    (r->dip && r->dip->users) || (r->provider && r->provider->users) ||
+	    (r->discovery && r->discovery->users))
 		return -EBUSY;
 	if (sysfs_streq(buf, "power") && !r->armed && !r->proven && !cam->fault) {
 		int rc = receiver_vote(r, true);
@@ -1447,6 +1451,9 @@ static int receiver_register(struct cam *cam)
 		if (rc)
 			return rc;
 		rc = dip_setup(r);
+		if (rc)
+			return rc;
+		rc = mdp_info_setup(r);
 		if (rc)
 			return rc;
 		rc = ccu_setup(r);
