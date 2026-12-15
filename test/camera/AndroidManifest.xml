@@ -4,6 +4,7 @@
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
     <application android:testOnly="true" android:allowBackup="false" android:label="Chopin 相机检查">
         <activity android:name=".Check" android:permission="android.permission.DUMP"
+                  android:showWhenLocked="true" android:turnScreenOn="true"
                   android:exported="true" android:excludeFromRecents="true"
                   android:theme="@android:style/Theme.Material.NoActionBar" />
     </application>
