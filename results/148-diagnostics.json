@@ -1,0 +1,108 @@
+{
+  "stable": false,
+  "stock_thresholds_match": true,
+  "hardware_samples": 165,
+  "max_milliC": 96561,
+  "hottest_zone": "lvts-big2",
+  "cpu_capacity": [
+    241,
+    241,
+    241,
+    241,
+    917,
+    917,
+    917,
+    1024
+  ],
+  "max_kHz": [
+    2000000,
+    2600000
+  ],
+  "warmed_medians": {
+    "cpu0": {
+      "cycles_per_us": 1965.9,
+      "adds_per_us": 1963.7,
+      "copy_MB_s": 3322.1
+    },
+    "cpu4": {
+      "cycles_per_us": 2431.8,
+      "adds_per_us": 2431.4,
+      "copy_MB_s": 10828.1
+    },
+    "cpu7": {
+      "cycles_per_us": 2594.3,
+      "adds_per_us": 2594.0,
+      "copy_MB_s": 11686.6
+    }
+  },
+  "finished_control": {
+    "slot": "_a",
+    "view": "local",
+    "hwui_frames": 698,
+    "hwui_janky": 339,
+    "hwui_jank_pct": 48.57,
+    "median_ms": 23,
+    "p95_ms": 29,
+    "gpu_median_ms": 5,
+    "interval_sample": 118,
+    "median_interval_hz": 121.44,
+    "battery_before_deciC": 379,
+    "battery_after_deciC": 380,
+    "start_view_count": 62,
+    "start_image_views": 0,
+    "finish_view_count": 62,
+    "finish_image_views": 0,
+    "frequency": {
+      "governor": "schedutil",
+      "changes": 2803,
+      "policies": {
+        "policy0": {
+          "mean_MHz": 1747.0,
+          "percent_by_kHz": {
+            "500000": 0.19,
+            "750000": 4.87,
+            "1000000": 10.4,
+            "1250000": 5.34,
+            "1450000": 4.2,
+            "1625000": 3.53,
+            "1791000": 3.91,
+            "1800000": 0.38,
+            "2000000": 67.18
+          }
+        },
+        "policy4": {
+          "mean_MHz": 2466.2,
+          "percent_by_kHz": {
+            "730000": 2.38,
+            "902000": 0.57,
+            "1046000": 0.48,
+            "1162000": 0.57,
+            "1451000": 1.05,
+            "1624000": 1.05,
+            "1740000": 0.67,
+            "1855000": 1.05,
+            "1985000": 0.76,
+            "2200000": 1.62,
+            "2354000": 6.57,
+            "2507000": 0.86,
+            "2600000": 82.38
+          }
+        }
+      }
+    },
+    "display_delta": {
+      "irq": 1276,
+      "missed": 10,
+      "band_timeouts": 4,
+      "completed": 700,
+      "cancelled": 2,
+      "full": 0
+    }
+  },
+  "second_capture_complete": false,
+  "spi0_timeouts": 50,
+  "first_timeout_s": 92.656832,
+  "last_timeout_s": 115.372834,
+  "kernel_oops": true,
+  "automatic_fallback_to_b": true
+}
