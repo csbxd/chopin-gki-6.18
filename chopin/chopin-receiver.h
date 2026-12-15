@@ -275,8 +275,8 @@ static bool camera_uid(void)
 	return uid_eq(current_euid(), KUIDT_INIT(1047));
 }
 
-#include "chopin-cam-heap.h"
 #include "chopin-cam-mdp.h"
+#include "chopin-cam-heap.h"
 
 static int sen_open(struct inode *inode, struct file *file)
 {
@@ -288,7 +288,7 @@ static int sen_open(struct inode *inode, struct file *file)
 	guard(mutex)(&r->cam->lock);
 	if (!r->armed || r->cam->fault)
 		return -EHOSTDOWN;
-	if (!r->sen_users) {
+	if (!r->sen_users && (!r->mdp || !r->mdp->pm_on)) {
 		rc = receiver_vote(r, true);
 		if (rc)
 			return rc;
@@ -525,6 +525,8 @@ static int sen_close(struct inode *inode, struct file *file)
 		ov_end(r);
 		for (i = 0; i < ARRAY_SIZE(sensors); i++)
 			sen_clk(r, i, false);
+		if (r->mdp && r->mdp->pm_on)
+			return 0;
 		return receiver_vote(r, false);
 	}
 	return 0;
@@ -1061,9 +1063,20 @@ static ssize_t receiver_store(struct device *dev, struct device_attribute *attr,
 			return rc;
 		r->proven = true;
 	} else if (sysfs_streq(buf, "off")) {
+		int rc = 0;
+
+		if (atomic_read(&r->heap->clients))
+			return -EBUSY;
 		cam_heap_drop(r->heap);
 		r->armed = false;
 		r->visible = 0;
+		if (r->mdp && r->mdp->pm_on) {
+			rc = mdp_endpoint_stop(r->mdp);
+			rc = mdp_quiesce(r->mdp) ?: rc;
+			r->mdp->last = rc;
+		}
+		if (rc)
+			return rc;
 	} else if (!cam->fault && r->proven && !r->armed) {
 		if (sysfs_streq(buf, "discovery"))
 			r->visible = GENMASK(3, 0);
@@ -1074,6 +1087,27 @@ static ssize_t receiver_store(struct device *dev, struct device_attribute *attr,
 
 			if (rc)
 				return rc;
+			r->visible = BIT(0) | BIT(1);
+		} else if (sysfs_streq(buf, "mapped")) {
+			struct cam_mdp *m = r->mdp;
+			int rc;
+
+			if (!m || !m->test_ok || atomic_read(&r->heap->clients))
+				return -EHOSTDOWN;
+			rc = mdp_wake(m);
+			if (!rc)
+				rc = mdp_endpoint_start(m);
+			if (!rc) {
+				r->heap->mdp = m;
+				rc = cam_heap_enable(r->heap);
+			}
+			if (rc) {
+				r->heap->mdp = NULL;
+				rc = mdp_endpoint_stop(m) ?: rc;
+				rc = mdp_quiesce(m) ?: rc;
+				m->last = rc;
+				return rc;
+			}
 			r->visible = BIT(0) | BIT(1);
 		} else if (sysfs_streq(buf, "main"))
 			r->visible = BIT(0);

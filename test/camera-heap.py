@@ -47,6 +47,14 @@ struct mutex {int dummy;};
 struct file {void *private_data;};
 struct inode {int dummy;};
 struct dma_buf {size_t size;int refs;struct dma_buf *file;const char *exp_name;};
+struct cam_mdp {bool test_ok,pm_on;};
+struct camera_mapping {u64 start;};
+static int pinned;
+static int mdp_map_buf(struct cam_mdp *m,struct dma_buf *b,struct camera_mapping *item){
+ assert(m->test_ok && m->pm_on && b->refs);
+ item->start=0x298000000ULL; pinned++;return 0;
+}
+static void mdp_unmap_buf(struct camera_mapping *item){assert(item->start&&pinned);item->start=0;pinned--;}
 struct dma_heap {const char *name;};
 struct idr {void *map[513];};
 static bool authorized,fail_copy;
@@ -95,6 +103,9 @@ int main(void){
  _Static_assert(sizeof(struct cam_ion_alloc)==32 && sizeof(struct cam_ion_query)==24 &&
                 sizeof(struct cam_ion_custom)==16 && sizeof(struct cam_ion_heap)==52,"ABI");
  struct cam_heap h={0};
+ struct cam_mdp mdp={true,true};
+ struct cam_iova_item list[CAM_IOVA_LIMIT]={};
+ h.map_list=list;
  struct file f={&h.dev},g={&h.dev};
  assert(cam_heap_open(NULL,&f)==-ENODEV);h.online=true;
  assert(cam_heap_open(NULL,&f)==-ENODEV);authorized=true;
@@ -128,8 +139,22 @@ int main(void){
  assert(!call(g,CI_SYNC,req) && installed->refs==1);
  fail_copy=true;assert(call(g,CI_IMPORT,req)==-EFAULT && installed->refs==1);
  fail_copy=false;assert(!call(g,CI_IMPORT,req)&&installed->refs==2);
+ struct cam_iova_request io={.code=8,.handle=req.handle,.port=416};
+ opt.data=(uintptr_t)&io;
+ assert(call(g,CI_CUSTOM,opt)==-EOPNOTSUPP && !pinned);
+ h.mdp=&mdp;mdp.pm_on=false;
+ assert(call(g,CI_CUSTOM,opt)==-EHOSTDOWN && !pinned);
+ mdp.pm_on=true;io.security=1;
+ assert(call(g,CI_CUSTOM,opt)==-EOPNOTSUPP && !pinned);
+ io.security=0;io.port=448;
+ assert(call(g,CI_CUSTOM,opt)==-EOPNOTSUPP && !pinned);
+ io.port=416;
+ assert(!call(g,CI_CUSTOM,opt) && io.address==0x298000000ULL && io.length==65536);
+ assert(!call(g,CI_CUSTOM,opt) && pinned==1 && h.iovas==2 && h.map_bytes==65536);
  dma_buf_put(installed);installed=NULL;held_fd=0;
- assert(!call(g,CI_FREE,req.handle)&&!in_use);
+ assert(!call(g,CI_FREE,req.handle)&&in_use==1);
+ assert(call(g,CI_CUSTOM,opt)==-EINVAL);
+ cam_heap_unmap(&h);assert(!pinned&&!h.map_count&&!h.map_bytes&&!in_use);
  for(int i=0;i<512;i++)assert(!call(g,CI_ALLOC,a));
  assert(call(g,CI_ALLOC,a)==-ENOSPC && in_use==512);
  a.length=SZ_64M;a.flags=1;
@@ -147,5 +172,6 @@ int main(void){
 with tempfile.TemporaryDirectory() as scratch:
     exe=Path(scratch)/'heap'
     subprocess.run(['cc','-Wall','-Werror','-O2','-fsanitize=undefined','-fno-sanitize-recover=all',
+                    '-I',Path(__file__).resolve().parents[1]/'chopin',
                     '-o',exe,'-xc','-'],input=setup+implementation+tests,text=True,check=True)
     subprocess.run([exe],check=True)

@@ -58,6 +58,7 @@ struct cam_ion_handle {
 #define CI_CUSTOM	_IOWR('I', 6, struct cam_ion_custom)
 #define CI_SYNC		_IOWR('I', 7, struct cam_ion_fd)
 #define CI_QUERY	_IOWR('I', 8, struct cam_ion_query)
+#define CAM_IOVA_LIMIT	256
 
 struct cam_heap {
 	struct miscdevice dev;
@@ -65,6 +66,12 @@ struct cam_heap {
 	atomic_t opens, clients, active, allocs, imports, shares, syncs;
 	atomic_t failures, system_ops, mm_ops, bad_op, error, flags, mask;
 	atomic_t named, labeled, probes, last_port;
+	struct mutex map_lock;
+	struct cam_mdp *mdp;
+	struct cam_iova_item *map_list;
+	u32 map_count;
+	size_t map_bytes;
+	atomic_t iovas;
 };
 struct cam_heap_client {
 	struct cam_heap *heap;
@@ -264,6 +271,8 @@ static int cam_heap_fd(struct cam_heap_client *c, unsigned int op, void __user *
 	return 0;
 }
 
+#include "chopin-cam-iova.h"
+
 /* Only handle-scoped debug attributes are retained. Values and names
  * are opaque to the driver and never included in logs or sysfs.
  */
@@ -290,6 +299,8 @@ static int cam_heap_info(struct cam_heap_client *c, u32 type, u32 sub, void __us
 		if (get_user(port, (s32 __user *)data + 4))
 			return -EFAULT;
 		atomic_set(&c->heap->last_port, port);
+		if (sub == 8)
+			return cam_heap_iova(c, data);
 		return -EOPNOTSUPP;
 	}
 	if (type != 1 || (sub != 1 && sub != 2))
@@ -395,6 +406,7 @@ static void cam_heap_drop(void *arg)
 		WRITE_ONCE(h->online, false);
 		misc_deregister(&h->dev);
 	}
+	cam_heap_unmap(h);
 }
 
 static int cam_heap_setup(struct device *dev, struct cam_heap **out)
@@ -408,8 +420,14 @@ static int cam_heap_setup(struct device *dev, struct cam_heap **out)
 	BUILD_BUG_ON(sizeof(struct cam_ion_custom) != 16);
 	BUILD_BUG_ON(sizeof(struct cam_ion_label) != 80);
 	BUILD_BUG_ON(sizeof(struct cam_ion_name) != 56);
+	BUILD_BUG_ON(sizeof(struct cam_iova_request) != 56);
+	BUILD_BUG_ON(offsetof(struct cam_iova_request, address) != 40);
 	h = devm_kzalloc(dev, sizeof(*h), GFP_KERNEL);
 	if (!h)
+		return -ENOMEM;
+	mutex_init(&h->map_lock);
+	h->map_list = devm_kcalloc(dev, CAM_IOVA_LIMIT, sizeof(*h->map_list), GFP_KERNEL);
+	if (!h->map_list)
 		return -ENOMEM;
 	h->dev = (struct miscdevice){ .minor = MISC_DYNAMIC_MINOR, .name = "ion",
 		.fops = &cam_heap_ops, .parent = dev, .mode = 0600 };
@@ -427,8 +445,9 @@ static int cam_heap_stats(struct cam_heap *h, char *buf, int n)
 			     atomic_read(&h->bad_op), atomic_read(&h->error),
 			     atomic_read(&h->system_ops), atomic_read(&h->mm_ops),
 			     atomic_read(&h->mask), atomic_read(&h->flags));
-	return written + sysfs_emit_at(buf, n + written, "ion_probes=%d named=%d labeled=%d last_port=%d\n",
+	return written + sysfs_emit_at(buf, n + written, "ion_probes=%d named=%d labeled=%d last_port=%d iovas=%d mapped=%u\n",
 			atomic_read(&h->probes), atomic_read(&h->named),
-			atomic_read(&h->labeled), atomic_read(&h->last_port));
+			atomic_read(&h->labeled), atomic_read(&h->last_port),
+			atomic_read(&h->iovas), READ_ONCE(h->map_count));
 }
 #endif
