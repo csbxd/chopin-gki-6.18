@@ -1060,6 +1060,9 @@ static ssize_t receiver_show(struct device *dev, struct device_attribute *attr, 
 			   r->isp_enabled, r->isp_opens, r->isp_users, r->isp_clocks, r->isp_unknown,
 			   r->isp_requests, r->isp_map_calls, r->isp_windows);
 	n += isp_irq_stats(r, buf, n);
+	n += sysfs_emit_at(buf, n, "img1=%x img2=%x mux=%x,%x mm2=%x mm2ack=%x\n",
+			   readl(r->spm + 0x330), readl(r->spm + 0x334), (a >> 16) & 0x8f,
+			   (a >> 24) & 0x8f, readl(r->infra + 0xdc8), readl(r->infra + 0xdd8));
 	n += sysfs_emit_at(buf, n, "unsupported");
 	for (i = 0; i < ARRAY_SIZE(r->unsupported); i++)
 		if (r->unsupported[i])

@@ -128,6 +128,14 @@ int main(void){
  }
  init();drop_clock=1;assert(isp_irq_trial(&r)==-ETIMEDOUT);released();
  init();drop_clock=2;assert(isp_irq_trial(&r)==-EIO&&c.fault&&m.live);
+ for(int i=3;i<11;++i){
+  init();registers[i][0x10/4]=BIT(4);
+  assert(isp_irq_trial(&r)==-EBUSY && hw.sv_dma==BIT(i-3));released();
+  init();registers[i][0x10/4]=BIT(0)|BIT(8);
+  assert(!isp_irq_trial(&r)&&hw.sv_module==257&&!hw.sv_dma);released();
+  init();registers[i][0x16c/4]=0x200;
+  assert(isp_irq_trial(&r)==-EBUSY && hw.sv_state==3);released();
+ }
  printf("%d reset, power and interrupt cases tested across all 11 engines\n",tests);
 }
 '''

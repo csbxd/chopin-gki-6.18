@@ -24,6 +24,7 @@ struct isp_interrupts {
 	struct wakeup_source *wake;
 	u32 installed, idle, active, enabled, observed, closed, cg, unexpected;
 	u32 resets, reset_mask, stage, votes, calls, maps;
+	u32 sv_module, sv_tg, sv_vf, sv_state, sv_dma, sv_irq;
 	bool access;
 	bool checked;
 	int last;
@@ -117,7 +118,10 @@ static bool isp_source_idle(struct isp_source *p)
 	if (!isp_tg_idle(p))
 		return false;
 	if (p->sv)
-		return !readl(p->base + 0x10);
+		/* ISP6s CAMSV MODULE_EN also carries non-DMA functions.
+		 * The paired viewfinder code tests only IMGO at bit 4.
+		 */
+		return !(readl(p->base + 0x10) & BIT(4));
 	return !readl(p->base + 0x14) && !readl(p->base + 0x18);
 }
 
@@ -244,6 +248,7 @@ static int isp_irq_open(struct receiver *r, bool test)
 		return -EHOSTDOWN;
 	hw->stage = 1;
 	hw->closed = hw->idle = hw->enabled = hw->observed = hw->reset_mask = 0;
+	hw->sv_module = hw->sv_tg = hw->sv_vf = hw->sv_state = hw->sv_dma = hw->sv_irq = 0;
 	hw->cg = readl(r->cg) & K10A_CAMSV_GATES;
 	rc = raw_clk(r->cg, hw->cg, true);
 	if (rc)
@@ -253,6 +258,17 @@ static int isp_irq_open(struct receiver *r, bool test)
 
 		hw->stage = 10 + i;
 		p->events = p->empty = 0;
+		if (p->sv) {
+			u32 mod = readl(p->base + 0x10);
+			u32 state = readl(p->base + 0x16c) >> 8 & 0x3f;
+
+			hw->sv_module |= mod;
+			hw->sv_dma |= !!(mod & BIT(4)) << (i - 3);
+			hw->sv_tg |= (readl(p->base + 0x130) & 1) << (i - 3);
+			hw->sv_vf |= (readl(p->base + 0x134) & 1) << (i - 3);
+			hw->sv_state |= state;
+			hw->sv_irq |= readl(p->base + 0x18);
+		}
 		if (isp_source_idle(p))
 			hw->idle |= BIT(i);
 		if (isp_pending_enable(p))
@@ -321,6 +337,8 @@ static int isp_irq_stats(struct receiver *r, char *buf, int n)
 	written = sysfs_emit_at(buf, n, "isp_irq=%x checked=%u stage=%u last=%d idle_mask=%x enabled_mask=%x active=%x events=%x empty=%u\n",
 				hw->installed, hw->checked, hw->stage, hw->last, hw->idle, hw->enabled,
 				hw->active, hw->observed, hw->unexpected);
+	written += sysfs_emit_at(buf, n + written, "isp_sv=%x tg=%x vf=%x state=%x dma=%x irq=%x\n",
+				 hw->sv_module, hw->sv_tg, hw->sv_vf, hw->sv_state, hw->sv_dma, hw->sv_irq);
 	return written + sysfs_emit_at(buf, n + written, "isp_run=%u reset_mask=%x resets=%u closed=%x cg=%x votes=%u changes=%u maps=%u\n",
 				       hw->access, hw->reset_mask, hw->resets, hw->closed, hw->cg,
 				       hw->votes, hw->calls, hw->maps);
