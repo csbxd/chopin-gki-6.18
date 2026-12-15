@@ -650,21 +650,21 @@ def main():
                     and get(merged, bus6, "clocks", "x") ==
                     get(merged, wrapper6, "phandle", "x") + " 0", "I2C6 handoff mismatch")
         if a.cpu_observe:
-            bus="/spmi@10027000"
+            cpu_bus="/spmi@10027000"
             driver="/chopin-cpu@10027000"
             for tree in (live,merged):
                 for path,reg in [
-                    (bus,"0 10027000 0 e00 0 10027f00 0 8c 0 10029000 0 100"),
-                    (bus+"/mt6315@6","6 0 b 1"), (bus+"/mt6315@7","7 0 b 1"),
+                    (cpu_bus,"0 10027000 0 e00 0 10027f00 0 8c 0 10029000 0 100"),
+                    (cpu_bus+"/mt6315@6","6 0 b 1"), (cpu_bus+"/mt6315@7","7 0 b 1"),
                     ("/apmixed@1000c000","0 1000c000 0 e00"),
                     ("/mcucfg@0c530000","0 c530000 0 10000"),
                     ("/topckgen@10000000","0 10000000 0 1000"),
                     ("/pwrap@10026000","0 10026000 0 1000 0 10028000 0 1000")]:
                     require(get(tree,path,"reg","x")==reg,"CPU resource mismatch "+path)
-                require(get(tree,bus,"ap_swinf_no","u")=="2" and
-                        get(tree,bus,"swinf_ch_start","u")=="4" and
-                        get(tree,bus,"compatible")=="mediatek,mt6885-pmif","unexpected PMIF model")
-            require(get(merged,bus,"status")=="reserved" and
+                require(get(tree,cpu_bus,"ap_swinf_no","u")=="2" and
+                        get(tree,cpu_bus,"swinf_ch_start","u")=="4" and
+                        get(tree,cpu_bus,"compatible")=="mediatek,mt6885-pmif","unexpected PMIF model")
+            require(get(merged,cpu_bus,"status")=="reserved" and
                     get(merged,driver,"compatible")=="xiaomi,chopin-cpu-observe" and
                     get(merged,driver,"reg","x")=="0 10027000 0 e00" and
                     get(merged,driver,"xiaomi,wrapper","x")==
