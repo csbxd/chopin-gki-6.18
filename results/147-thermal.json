@@ -1,0 +1,14 @@
+{
+  "early_performance_trial": true,
+  "guard_reboot": true,
+  "uptime_s": 43.371961,
+  "peak_milliC": 84664,
+  "cell_deciC": 385,
+  "forced_at_s": 53.482625,
+  "read_errors_after_timeout": 6,
+  "read_errors_earlier": 0,
+  "recovered_slot": "B",
+  "data_rw_after_reboot": true,
+  "data_test_bytes": 12371336,
+  "data_hash_matched": true
+}
