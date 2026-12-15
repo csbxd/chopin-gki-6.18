@@ -27,6 +27,7 @@ typedef uint32_t u32;
 struct cam { u32 *top; bool fault; int lock; void *pll; };
 struct receiver {
   struct cam *cam;
+  struct cam_mdp *mdp;
   void *spm, *infra, *cg;
   bool domain_owned, gate_owned, proven;
   u32 owned_raw, raw_isolation;

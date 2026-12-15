@@ -104,4 +104,5 @@ int main(void){
  printf("%d MDP clock handoff, timeout and isolation checks passed\n",tests);
 }
 '''
-fixture['run'](code)
+if __name__=='__main__':
+    fixture['run'](code)
