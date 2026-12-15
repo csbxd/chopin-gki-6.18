@@ -15,11 +15,13 @@ def one(section, start):
     return dict(pair.split('=', 1) for pair in row.split())
 
 
-def analyze(data):
+def analyze(data, both=False):
     parts = re.split(r'^\[(\w+)\] ', data, flags=re.M)
     routed = 'ready' in parts[1::2]
     names = ['started', 'before'] + (['ready'] if routed else []) + ['complete', 'after', 'end']
     check(parts[1::2] == names, 'incomplete sample')
+    check(routed or not both, 'missing dual controller test')
+    count, stage, probes = (64, 50, 5) if both else (41, 30, 3)
     samples = {}
     for name, section in zip(parts[1::2], parts[2::2]):
         display = one(section, 'available=')
@@ -38,10 +40,22 @@ def analyze(data):
             done = name in ('complete', 'after', 'end')
             check(ports['refs'] == ports['error'] == '0', 'unfinished RAW route')
             check([int(ports[k]) for k in ('routes', 'ports', 'stage')] ==
-                  ([1, 41, 30] if done else [0, 0, 0]), 'wrong route count or stage')
+                  ([1, count, stage] if done else [0, 0, 0]), 'wrong route count or stage')
             counters = one(section,'bus=')
             check([int(counters[k]) for k in ('tests','maps','pages')] ==
-                  ([3, 3, 12] if done else [1, 1, 4]), 'incomplete buffer map')
+                  ([probes, probes, 4*probes] if done else [1, 1, 4]), 'incomplete buffer map')
+            if both:
+                for i in range(2):
+                    pipe = one(section, f'pipe={i} ')
+                    check(pipe['matched'] == pipe['enabled'] == '1' and
+                          pipe['larb'] == pipe['err'] == pipe['ovlerr'] == '0', 'scanout changed')
+                if done:
+                    observation = one(section, 'display_checked=')
+                    check(observation == dict(display_checked='1', gates='0', bus='0', irq='3fff',
+                                              table='1', shared='1', direct='1'),
+                          'unverified M4U0 state')
+                    check(one(section,'probes=') == dict(probes='5', probe_result='0', geometry='15',
+                                                       pm='0'), 'incomplete endpoint checks')
             if name == 'ready':
                 check(trace['checked'] == '1' and trace['mask'] == '7' and
                       trace['cycles'] == '2', 'power sequence not proven')
@@ -65,12 +79,17 @@ def analyze(data):
     report = dict(samples=samples, clocks_released=True, raw_engines=3, frames_captured=0,
                   panel_hz=120, completed_after=samples['end']['completed']-samples['complete']['completed'])
     if routed:
-        report.update(verified_ports=41, route_probes=3, mapped_pages=12,
+        report.update(verified_ports=count, route_probes=probes, mapped_pages=4*probes,
                       display_observation=one(last,'display_checked='))
+        if both:
+            report['display_direct_paths']=2
+            report['new_band_timeouts']=samples['end']['band_timeouts']-samples['started']['band_timeouts']
     return report
 
 
 if __name__ == '__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('capture',type=Path)
-    print(json.dumps(analyze(parser.parse_args().capture.read_text()),indent=2))
+    parser.add_argument('--both', action='store_true', help='require both MMUs and all 64 camera ports')
+    args=parser.parse_args()
+    print(json.dumps(analyze(args.capture.read_text(), args.both),indent=2))

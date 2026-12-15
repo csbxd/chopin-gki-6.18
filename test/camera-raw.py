@@ -116,4 +116,5 @@ int main(void){
  printf("%d RAW gate combinations and failures, cold and warm, display check at each transition\n",tests);
 }
 '''
-mem['fixture']['run'](code)
+if __name__ == '__main__':
+    mem['fixture']['run'](code)

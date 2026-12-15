@@ -30,7 +30,7 @@ static void write_gate(u32 mask,void *p){
   assert(r.domain_owned && !cam.fault);
   if(i==0)assert(mask==BIT(31));
   if(i==1)assert(mask==BIT(8)||mask==BIT(12)||mask==BIT(1));
-  if(i==2)assert(mask==BIT(0));
+  if(i==2)assert(mask==BIT(0)||mask==BIT(2));
   if(calls++==failed)return;
   if(p==base[i]+1)base[i][0]|=mask;
   else base[i][0]&=~mask;
