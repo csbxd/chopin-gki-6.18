@@ -39,14 +39,97 @@ struct main_af {
 	struct receiver *r;
 	u32 opens, users, moves, errors, inits, parks;
 	u32 curr_pos, inf_pos, macro_pos;
+	u8 rail_orig_en, rail_orig_sel;
 	int last;
-	bool selected, hw_init;
+	bool selected, hw_init, rail_on;
 };
 
 static bool af_powered(const struct receiver *r)
 {
 	return r->armed && !r->cam->fault && r->held && !r->held_slot &&
 	       r->cam->occupied && r->held->chip && r->held->cal;
+}
+
+static int af_rail_set(struct i2c_client *rail, int reg, u8 val, u8 orig_en)
+{
+	int rc;
+
+	if (reg == WL_SEL(1))
+		return -EPERM;
+	if (reg == WL_EN && ((val ^ orig_en) & BIT(1)))
+		return -EPERM;
+	rc = i2c_smbus_write_byte_data(rail, reg, val);
+	if (rc)
+		return rc;
+	rc = i2c_smbus_read_byte_data(rail, reg);
+	return rc < 0 ? rc : rc == val ? 0 : -EIO;
+}
+
+/* Main camera AF VCM 2.8 V rail is WL2866D2 LDO3 (0x06=128, 0x0e bit 3).
+ * Never alter WL2 LDO1 (bit 1), which supplies the active display panel.
+ */
+static int af_rail_up(struct main_af *af)
+{
+	struct i2c_client *rail;
+	int en, sel, rc;
+
+	if (af->rail_on)
+		return 0;
+	rail = find_client(af->r->cam, "xiaomi,regulators", 1);
+	if (!rail)
+		return -ENXIO;
+	if (rail->addr != 0x28 || rail->dev.driver) {
+		put_device(&rail->dev);
+		return -EBUSY;
+	}
+	en = i2c_smbus_read_byte_data(rail, WL_EN);
+	sel = i2c_smbus_read_byte_data(rail, WL_SEL(3));
+	if (en < 0 || sel < 0) {
+		rc = en < 0 ? en : sel;
+		goto out;
+	}
+	if (en & BIT(3)) {
+		rc = -EBUSY;
+		goto out;
+	}
+	af->rail_orig_en = en;
+	af->rail_orig_sel = sel;
+	rc = af_rail_set(rail, WL_SEL(3), 128, en);
+	if (!rc)
+		rc = af_rail_set(rail, WL_EN, en | BIT(3), en);
+	if (!rc) {
+		af->rail_on = true;
+		usleep_range(5000, 5500);
+	} else {
+		af_rail_set(rail, WL_EN, en, en);
+		af_rail_set(rail, WL_SEL(3), sel, en);
+	}
+out:
+	put_device(&rail->dev);
+	return rc;
+}
+
+static int af_rail_down(struct main_af *af)
+{
+	struct i2c_client *rail;
+	int en, rc;
+
+	if (!af->rail_on)
+		return 0;
+	rail = find_client(af->r->cam, "xiaomi,regulators", 1);
+	if (!rail)
+		return -ENXIO;
+	en = i2c_smbus_read_byte_data(rail, WL_EN);
+	if (en < 0) {
+		rc = en;
+	} else {
+		rc = af_rail_set(rail, WL_EN, en & ~BIT(3), en);
+		if (!rc)
+			rc = af_rail_set(rail, WL_SEL(3), af->rail_orig_sel, en);
+	}
+	af->rail_on = false;
+	put_device(&rail->dev);
+	return rc;
 }
 
 static int af_i2c_write(struct i2c_client *cl, const u8 *buf, u16 len)
@@ -126,43 +209,44 @@ static int af_park_hw(struct main_af *af)
 	u8 sleep_cmd[2] = { 0x02, 0x01 };
 	int rc = 0;
 
-	if (!af->hw_init)
+	if (!af->hw_init && !af->rail_on)
 		return 0;
-	af->hw_init = false;
-	if (!af_powered(r))
-		return 0;
-	cl = find_client(r->cam, "xiaomi,main-af", 0);
-	if (!cl)
-		return -ENXIO;
-	if (cl->addr == 0x0c && !cl->dev.driver) {
-		u32 pos = af->curr_pos;
+	if (af->hw_init && af_powered(r)) {
+		af->hw_init = false;
+		cl = find_client(r->cam, "xiaomi,main-af", 0);
+		if (cl) {
+			if (cl->addr == 0x0c && !cl->dev.driver) {
+				u32 pos = af->curr_pos;
 
-		if (pos > 800) {
-			pos = 800;
-			rc = af_write_pos(cl, pos);
-			usleep_range(3000, 3500);
-		}
-		while (!rc && pos > AF_PARK_POS + 50) {
-			pos -= 50;
-			rc = af_write_pos(cl, pos);
-			usleep_range(3000, 3500);
-		}
-		while (!rc && pos + 50 < AF_PARK_POS) {
-			pos += 50;
-			rc = af_write_pos(cl, pos);
-			usleep_range(3000, 3500);
-		}
-		if (!rc)
-			rc = af_write_pos(cl, AF_PARK_POS);
-		if (!rc) {
-			af->curr_pos = AF_PARK_POS;
-			usleep_range(2000, 2500);
-			rc = af_i2c_write(cl, sleep_cmd, sizeof(sleep_cmd));
-			af->parks++;
+				if (pos > 800) {
+					pos = 800;
+					rc = af_write_pos(cl, pos);
+					usleep_range(3000, 3500);
+				}
+				while (!rc && pos > AF_PARK_POS + 50) {
+					pos -= 50;
+					rc = af_write_pos(cl, pos);
+					usleep_range(3000, 3500);
+				}
+				while (!rc && pos + 50 < AF_PARK_POS) {
+					pos += 50;
+					rc = af_write_pos(cl, pos);
+					usleep_range(3000, 3500);
+				}
+				if (!rc)
+					rc = af_write_pos(cl, AF_PARK_POS);
+				if (!rc) {
+					af->curr_pos = AF_PARK_POS;
+					usleep_range(2000, 2500);
+					rc = af_i2c_write(cl, sleep_cmd, sizeof(sleep_cmd));
+					af->parks++;
+				}
+			}
+			put_device(&cl->dev);
 		}
 	}
-	put_device(&cl->dev);
-	return rc;
+	af->hw_init = false;
+	return af_rail_down(af) ?: rc;
 }
 
 static int af_move_to(struct main_af *af, u32 pos)
@@ -175,6 +259,9 @@ static int af_move_to(struct main_af *af, u32 pos)
 		return -EINVAL;
 	if (!af_powered(r))
 		return -EHOSTDOWN;
+	rc = af_rail_up(af);
+	if (rc)
+		return rc;
 	cl = find_client(r->cam, "xiaomi,main-af", 0);
 	if (!cl)
 		return -ENXIO;

@@ -22,6 +22,9 @@ typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32; typedef uint64_t
 #define usleep_range(a,b) assert((a)<(b))
 #define I2C_M_RD 1
 #define CAP_SYS_ADMIN 21
+#define BIT(n) (1U<<(n))
+#define WL_EN 0x0e
+#define WL_SEL(i) (3+(i))
 struct inode {int dummy;};
 struct file {void *private_data;};
 struct miscdevice {int id;};
@@ -36,14 +39,24 @@ static bool camera_uid(void){return is_cam;}
 static bool capable(int c){(void)c;return is_admin;}
 static int copy_from_user(void *d,const void *s,size_t n){if(!s)return 1;memcpy(d,s,n);return 0;}
 static int copy_to_user(void *d,const void *s,size_t n){if(!d)return 1;memcpy(d,s,n);return 0;}
-static u8 vcm_regs[32], eeprom_vendor=1;
+static u8 vcm_regs[32], wl2_regs[16]={[0x0e]=0x02,[0x06]=0x40}, eeprom_vendor=1;
 static int i2c_writes, i2c_reads, pos_writes;
 static u16 last_pos_written;
 static struct i2c_client af_client={.addr=0x0c,.adapter=2};
+static struct i2c_client wl2_client={.addr=0x28,.adapter=9};
 static struct i2c_client *find_client(struct cam *c,const char *p,int i){
+ if(!strcmp(p,"xiaomi,regulators")&&i==1)return &wl2_client;
  assert(!strcmp(p,"xiaomi,main-af")&&i==0);return &af_client;
 }
-static void put_device(struct device *d){assert(d==&af_client.dev);}
+static void put_device(struct device *d){assert(d==&af_client.dev||d==&wl2_client.dev);}
+static int i2c_smbus_read_byte_data(struct i2c_client *cl,u8 reg){
+ assert(cl==&wl2_client&&reg<16);return wl2_regs[reg];
+}
+static int i2c_smbus_write_byte_data(struct i2c_client *cl,u8 reg,u8 val){
+ assert(cl==&wl2_client&&reg!=WL_SEL(1));
+ if(reg==WL_EN)assert((val&BIT(1))==(wl2_regs[WL_EN]&BIT(1)));
+ wl2_regs[reg]=val;return 0;
+}
 static int read_calibration(struct attempt *a){
  assert(a->cal_offset==1&&a->cal_size==1);*a->cal_data=eeprom_vendor;return 0;
 }
@@ -97,13 +110,13 @@ int main(void){
 
  /* Power main sensor and move to 900 (Sunny vendor=1). */
  c.occupied=true;
- assert(!af_ioctl(&f,AFIOC_T_MOVETO,900)&&af.hw_init&&af.curr_pos==900&&vcm_regs[7]==0x66&&last_pos_written==900);
+ assert(!af_ioctl(&f,AFIOC_T_MOVETO,900)&&af.hw_init&&af.rail_on&&wl2_regs[WL_EN]==0x0a&&wl2_regs[WL_SEL(3)]==128&&af.curr_pos==900&&vcm_regs[7]==0x66&&last_pos_written==900);
  struct af_motor_info info={};
  assert(!af_ioctl(&f,AFIOC_G_MOTORINFO,(uintptr_t)&info)&&info.current_pos==900&&info.macro_pos==1023&&info.is_open);
 
- /* Release smoothly parks from 900 -> 800 -> ... -> 512 and enters sleep (reg 0x02=1). */
+ /* Release smoothly parks from 900 -> 800 -> ... -> 512, sleeps and drops WL2 LDO3 while keeping LDO1 display bit. */
  int before_park=pos_writes;
- assert(!af_release(NULL,&f)&&!af.users&&!af.hw_init&&af.parks==1);
+ assert(!af_release(NULL,&f)&&!af.users&&!af.hw_init&&!af.rail_on&&wl2_regs[WL_EN]==0x02&&wl2_regs[WL_SEL(3)]==0x40&&af.parks==1);
  assert(pos_writes>before_park+4&&last_pos_written==512&&vcm_regs[2]==0x01);
 
  /* Ofilm vendor=7 uses reg 0x07=0x6f and 0x10=0x01. */

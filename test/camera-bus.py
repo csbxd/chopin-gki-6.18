@@ -89,6 +89,7 @@ int main(void){
  test(9,0x5a,0,1,2,2,I2C_M_RD,0);
  test(9,0x28,0x0308,2,0,1,0,1);
  test(9,0x28,0x0408,2,0,1,0,0);
+ test(9,0x28,0x0680,2,0,1,0,1);
  test(8,0x37,0xf000,1,1,2,I2C_M_RD,1);
  test(8,0x1a,0x16,2,1,2,I2C_M_RD,1);
  for(int index=2;index<=4;index+=2){

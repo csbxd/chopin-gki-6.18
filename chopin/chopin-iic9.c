@@ -128,9 +128,10 @@ static bool camera_message(struct chopin_iic9 *iic, struct i2c_msg *m, int n)
 	if (iic->index == 9 && m->addr == 0x28) {
 		if (m->len != (n == 2 ? 1 : 2))
 			return false;
-		if (p[0] == 0x03 || p[0] == 0x05 || p[0] == 0x0e)
+		/* Never write 0x04 (WL2 LDO1 display rail). Allow LDO0/2/3 and enable. */
+		if (p[0] == 0x03 || p[0] == 0x05 || p[0] == 0x06 || p[0] == 0x0e)
 			return true;
-		return n == 2 && (p[0] == 0x04 || p[0] == 0x06);
+		return n == 2 && p[0] == 0x04;
 	}
 	if (iic->index == 2 && m->addr == 0x0c) {
 		/* DW9800VAF main camera VCM: init registers, 10-bit DAC and readback. */
