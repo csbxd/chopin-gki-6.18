@@ -23,13 +23,17 @@ typedef uint16_t u16;typedef uint8_t u8;
 #define min_t(t,x,y) ((t)(x)<(t)(y)?(t)(x):(t)(y))
 #define GFP_KERNEL 0
 #define kcalloc(n,s,f) calloc(n,s)
+#define kvcalloc(n,s,f) calloc(n,s)
 #define kzalloc(n,f) calloc(1,n)
 #define kfree(x) free(x)
 typedef uint32_t u32; typedef uint64_t u64; typedef int32_t s32;
 #define __user
 #define BIT(n) (1U<<(n))
 #define BIT_ULL(n) (1ULL<<(n))
+#define GENMASK(h,l) ((UINT32_MAX>>(31-(h))) & (UINT32_MAX<<(l)))
+#define GENMASK_ULL(h,l) ((UINT64_MAX>>(63-(h))) & (UINT64_MAX<<(l)))
 #define guard(x) (void)
+#define get_user(v,p) ((p)?((v)=*(p),0):-EFAULT)
 #define put_user(v,p) ((p)?(*(p)=(v),0):1)
 #define copy_to_user(p,v,n) ((p)?(memcpy((p),(v),(n)),0):1)
 #define copy_from_user(p,v,n) ((v)?(memcpy((p),(v),(n)),0):1)
@@ -40,10 +44,11 @@ struct miscdevice {int id;};
 struct file {void *private_data;};
 struct dma_buf {u32 size;};
 struct cam_iova_item {struct dma_buf *buf;u32 region;struct {u64 start;} map;};
-struct cam_heap {int map_lock;u32 map_count;struct cam_iova_item map_list[2];};
+struct cam_heap {int map_lock;u32 map_count;struct cam_iova_item map_list[4];};
 #define lower_32_bits(x) ((u32)(x))
-struct receiver {bool armed,chart,execute;struct {int lock;} *cam;struct cam_heap *heap;};
+struct receiver {bool armed,chart,live,execute;struct {int lock;} *cam;struct cam_heap *heap;};
 #define kfree_sensitive(x) free(x)
+#define kvfree_sensitive(x,sz) free(x)
 #define U32_MAX UINT32_MAX
 static bool cq_mapped(struct cam_heap *h,u32 value){return h && value==0x50000000;}
 static bool admin,camera;
@@ -98,9 +103,13 @@ int main(void) {
  r.execute=true;assert(mdp_info_ioctl(&f,MDP_WAIT,(uintptr_t)&wait)==-ENOENT);
  ((struct mdp_file *)f.private_data)->completed[0]=1;
  assert(mdp_info_ioctl(&g,MDP_WAIT,(uintptr_t)&wait)==-ENOENT);
- wait.count=3;assert(mdp_info_ioctl(&f,MDP_WAIT,(uintptr_t)&wait)==-EOPNOTSUPP);
- wait.count=0;assert(!mdp_info_ioctl(&f,MDP_WAIT,(uintptr_t)&wait)&&m.waits==1);
+ u32 rbid=0, rbval=0;
+ ((struct mdp_file *)f.private_data)->slots[0].data[0]=0x12345678;
+ wait.count=1;wait.ids=(uintptr_t)&rbid;wait.values=(uintptr_t)&rbval;
+ assert(!mdp_info_ioctl(&f,MDP_WAIT,(uintptr_t)&wait)&&m.waits==1&&rbval==0x12345678);
  assert(mdp_info_ioctl(&f,MDP_WAIT,(uintptr_t)&wait)==-ENOENT);
+ struct mdp_read_readback rbreq={.count=1,.ids=(uintptr_t)&rbid,.values=(uintptr_t)&rbval};
+ rbval=0;assert(!mdp_info_ioctl(&f,MDP_RB_READ,(uintptr_t)&rbreq)&&rbval==0x12345678);
  struct dma_buf buf={.size=640*720};
  h.map_count=1;h.map_list[0].buf=&buf;h.map_list[0].map.start=0x250000000ULL;
  struct preview_scan scan={.base=0x50000000,.chroma=0x50000000+640*480,

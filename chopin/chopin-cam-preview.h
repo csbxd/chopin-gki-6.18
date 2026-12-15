@@ -90,13 +90,23 @@ static int ov_gain(struct receiver *r, u32 value)
 	return rc;
 }
 
+static bool ov_stream_allowed(const struct receiver *r)
+{
+	return r->chart || r->live;
+}
+
+static u32 ov_pattern_word(const struct receiver *r, u32 slot)
+{
+	return r->chart ? ov_chart_words[slot] : (ov_chart_words[slot] & ~0xffU);
+}
+
 static int ov_set_control(struct receiver *r, struct file *file, const struct camera_feature *q)
 {
 	u32 size, value;
 	int rc;
 
 	r->last_control = q->number;
-	if (!r->held || !r->chart || r->owner != file || q->slot != r->held_slot ||
+	if (!r->held || !ov_stream_allowed(r) || r->owner != file || q->slot != r->held_slot ||
 	    q->slot > 1 || r->cam->fault || !sen_live(r))
 		return r->output_error = -EACCES;
 	if (q->number == KD_SET_PDAF) {
@@ -150,11 +160,11 @@ static int ov_stream_bit(struct receiver *r, bool on)
 
 	if (!a || !a->chip || r->held_slot > 1)
 		return -ENODEV;
-	if (on && (!r->chart || !r->mode_set || !r->isp_enabled || r->cam->fault ||
+	if (on && (!ov_stream_allowed(r) || !r->mode_set || !r->isp_enabled || r->cam->fault ||
 		   !r->raw || r->raw->endpoints != 15 || !r->mdp->pm_on || !sen_live(r)))
 		return -EHOSTDOWN;
 	if (on) {
-		u32 chart = ov_chart_words[r->held_slot];
+		u32 chart = ov_pattern_word(r, r->held_slot);
 
 		rc = ov_check(r, 6, chart >> 8, (u8)chart);
 		if (rc)
@@ -202,7 +212,7 @@ static int ov_set_mode(struct receiver *r, u32 slot, u32 mode)
 
 	if (slot > 1 || mode >= ARRAY_SIZE(ov_modes[slot]) || !ov_modes[slot][mode].regs)
 		return -EINVAL;
-	if (!r->armed || !a || r->held_slot != slot || !r->chart ||
+	if (!r->armed || !a || r->held_slot != slot || !ov_stream_allowed(r) ||
 	    !r->isp_enabled || !r->domain_owned || r->cam->fault || !sen_live(r))
 		return -EHOSTDOWN;
 	if (r->streaming)
@@ -237,15 +247,19 @@ static int ov_set_mode(struct receiver *r, u32 slot, u32 mode)
 		if (rc)
 			return rc;
 	}
-	rc = ov_setting(a, ov_chart_words[slot]);
-	if (rc) {
-		r->output_step = 4;
-		return rc;
+	{
+		u32 pat = ov_pattern_word(r, slot);
+
+		rc = ov_setting(a, pat);
+		if (rc) {
+			r->output_step = 4;
+			return rc;
+		}
+		usleep_range(1000, 1500);
+		rc = ov_check(r, 5, pat >> 8, (u8)pat);
+		if (rc)
+			return rc;
 	}
-	usleep_range(1000, 1500);
-	rc = ov_check(r, 5, ov_chart_words[slot] >> 8, (u8)ov_chart_words[slot]);
-	if (rc)
-		return rc;
 	r->scenario[slot] = mode;
 	r->frame_lines = (expect[6] << 8) | expect[7];
 	r->width = (expect[0] << 8) | expect[1];
@@ -278,7 +292,7 @@ static int ov_change_stream(struct receiver *r, struct file *file, u32 slot, boo
 
 	if (slot > 1 || !r->held || r->held_slot != slot || r->owner != file)
 		return -EACCES;
-	if (on && !r->chart)
+	if (on && !ov_stream_allowed(r))
 		return -EOPNOTSUPP;
 	if (on && !r->mode_set)
 		rc = ov_set_mode(r, slot, r->scenario[slot]);

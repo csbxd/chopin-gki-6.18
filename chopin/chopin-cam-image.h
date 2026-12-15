@@ -12,10 +12,10 @@ struct image_bus {
 	struct receiver *r;
 	struct isp_island unit[3];
 	void __iomem *larb[3];
-	struct platform_device *output;
-	void __iomem *output_larb;
+	struct platform_device *output[2];
+	void __iomem *output_larb[2];
 	u32 output_port, output_count, output_ports;
-	bool output_on;
+	u32 output_on;
 	u32 stage, cycles, ports, active, last_clock[3], start[3];
 	bool verified;
 	int last;
@@ -268,60 +268,69 @@ static int image_attach(struct image_bus *b, int i, bool test)
 	return test ? mdp_test_for(m, &pdev->dev) : 0;
 }
 
-/* WROT0 and the following RDMA2/WROT2 pair use LARB2. Check all
- * three ports on the same M4U1 camera domain before any transfer.
+/* MDP even (LARB2: RDMA0/2, WROT0/2) and odd (LARB3: RDMA1/3, WROT1/3)
+ * share the M4U1 camera domain. Check all 8 ports before any transfer.
  */
 static int image_output_get(struct image_bus *b, bool probe)
 {
+	static const char *const names[2] = { "mdp-even-dma", "mdp-odd-dma" };
 	struct cam_mdp *m = b->r->mdp;
-	struct platform_device *pdev = b->output;
 	struct device *parent = b->r->cam->dev;
 	struct device_node *node;
-	int rc;
+	int lane, port, rc;
 
 	b->stage = 45;
 	if (b->output_on || m->post_refs != 7 || raw_display_check(b->r->raw, true))
 		return -EBUSY;
-	if (!pdev) {
-		node = of_get_child_by_name(parent->of_node, "mdp-even-dma");
-		if (!node)
-			return -ENODEV;
-		pdev = of_platform_device_create(node, NULL, parent);
-		of_node_put(node);
-		if (!pdev)
-			return -ENODEV;
-		rc = devm_add_action_or_reset(parent, raw_drop_endpoint, pdev);
-		if (rc)
-			return rc;
-		b->output = pdev;
-	}
-	b->stage++;
-	if (platform_get_drvdata(pdev) != m || !mdp_domain(&pdev->dev) ||
-	    mdp_domain(&pdev->dev) != mdp_domain(&m->endpoint->dev))
-		return -EXDEV;
-	b->stage++;
-	rc = pm_runtime_resume_and_get(&pdev->dev);
-	if (rc < 0)
-		return rc;
-	b->output_on = true;
-	b->stage++;
-	if (!mdp_powered(b->r) || (readl(m->mdp + 0x100) & BIT(31)) ||
-	    (readl(m->mdp + 0x110) & (BIT(1) | BIT(8) | BIT(12))))
-		return -EHOSTDOWN;
-	b->output_port = readl(b->output_larb + 0x388) & 0xff01;
 	b->output_ports = 0;
-	if (b->output_port != 0xaa01 ||
-	    (readl(b->output_larb + 0x384) & 0xff01) != 0xaa01 ||
-	    (readl(b->output_larb + 0x38c) & 0xff01) != 0xaa01)
-		return -EIO;
-	b->output_ports = 3;
-	b->stage++;
-	if (probe) {
-		rc = mdp_test_for(m, &pdev->dev);
-		if (rc)
+	for (lane = 0; lane < 2; lane++) {
+		struct platform_device *pdev = b->output[lane];
+
+		b->stage = 45;
+		if (!pdev) {
+			node = of_get_child_by_name(parent->of_node, names[lane]);
+			if (!node)
+				return -ENODEV;
+			pdev = of_platform_device_create(node, NULL, parent);
+			of_node_put(node);
+			if (!pdev)
+				return -ENODEV;
+			rc = devm_add_action_or_reset(parent, raw_drop_endpoint, pdev);
+			if (rc)
+				return rc;
+			b->output[lane] = pdev;
+		}
+		b->stage++;
+		if (platform_get_drvdata(pdev) != m || !mdp_domain(&pdev->dev) ||
+		    mdp_domain(&pdev->dev) != mdp_domain(&m->endpoint->dev))
+			return -EXDEV;
+		b->stage++;
+		rc = pm_runtime_resume_and_get(&pdev->dev);
+		if (rc < 0)
 			return rc;
-		b->output_count++;
+		b->output_on |= BIT(lane);
+		b->stage++;
+		if (!mdp_powered(b->r) || (readl(m->mdp + 0x100) & BIT(31)) ||
+		    (readl(m->mdp + 0x110) & (BIT(1) | BIT(8) | BIT(12))))
+			return -EHOSTDOWN;
+		for (port = 0; port < 4; port++) {
+			u32 val = readl(b->output_larb[lane] + 0x380 + 4 * port) & 0xff01;
+
+			if (!lane && port == 2)
+				b->output_port = val;
+			if (val != 0xaa01)
+				return -EIO;
+			b->output_ports++;
+		}
+		b->stage++;
+		if (probe) {
+			rc = mdp_test_for(m, &pdev->dev);
+			if (rc)
+				return rc;
+		}
 	}
+	if (probe)
+		b->output_count++;
 	return 0;
 }
 
@@ -330,14 +339,16 @@ static int image_stop(struct image_bus *b)
 	struct cam_mdp *m = b->r->mdp;
 	int i, rc = 0;
 
-	if (b->output_on) {
-		rc = pm_runtime_put_sync_suspend(&b->output->dev);
-		if (rc < 0) {
-			b->r->cam->fault = true;
-			return rc;
+	for (i = 1; i >= 0; i--) {
+		if (b->output_on & BIT(i)) {
+			int ret = pm_runtime_put_sync_suspend(&b->output[i]->dev);
+
+			b->output_on &= ~BIT(i);
+			if (ret < 0) {
+				b->r->cam->fault = true;
+				return ret;
+			}
 		}
-		b->output_on = false;
-		rc = 0;
 	}
 	for (i = 2; i >= 0; i--) {
 		if (m->post_refs & BIT(i)) {
@@ -434,8 +445,9 @@ static int image_setup(struct receiver *r)
 		return -ENOMEM;
 	r->images = b;
 	b->r = r;
-	b->output_larb = devm_ioremap(dev, 0x1f003000, 0x1000);
-	if (!b->output_larb)
+	b->output_larb[0] = devm_ioremap(dev, 0x1f003000, 0x1000);
+	b->output_larb[1] = devm_ioremap(dev, 0x1f004000, 0x1000);
+	if (!b->output_larb[0] || !b->output_larb[1])
 		return -ENOMEM;
 	for (i = 0; i < 3; i++) {
 		static const u32 bases[3] = { 0x15020000, 0x15820000, 0x1b000000 };
@@ -469,7 +481,7 @@ static int image_stats(struct receiver *r, char *buf, int n)
 			     r->mdp->post_refs, r->owned_img, r->image_isolation[0],
 			     r->image_isolation[1], r->image_isolation[2], b->last_clock[0],
 			     b->last_clock[1], b->last_clock[2], b->start[0], b->start[1],
-			     b->start[2], !!b->output, b->output_on,
+			     b->start[2], !!b->output[0] + !!b->output[1], b->output_on,
 			     b->output_port, b->output_count, b->output_ports);
 }
 #endif

@@ -2,19 +2,74 @@
 /* ISP6s operations for the paired 64-bit K10A camera provider. */
 #ifndef CHOPIN_CAM_ISP_H
 #define CHOPIN_CAM_ISP_H
+#ifdef __KERNEL__
+#include <linux/ktime.h>
+#include <asm/sysreg.h>
+#endif
 
 struct isp_level {
 	u32 current_mhz, target_mhz;
 };
-#define K10A_ISP_RESET	  _IOW('k', 0, unsigned long)
-#define K10A_ISP_WAKE	  _IOWR('k', 13, unsigned long)
-#define K10A_ISP_VF	  _IOW('k', 24, unsigned long)
-#define K10A_ISP_VIRTUAL  _IOWR('k', 49, unsigned long)
-#define K10A_ISP_UPDATE	  _IOWR('k', 20, u32)
-#define K10A_ISP_RATES	  _IOWR('k', 21, struct isp_rates)
-#define K10A_ISP_CURRENT  _IOWR('k', 22, struct isp_level)
-#define K10A_SV_CURRENT	  _IOWR('k', 40, struct isp_level)
-#define K10A_SV_RATES	  _IOWR('k', 41, struct isp_rates)
+struct isp_bw {
+	u32 peak, avg;
+};
+struct isp_pm_qos_info {
+	u32 module;
+	struct isp_bw port_bw[32];
+};
+struct isp_sv_pm_qos_info {
+	u32 module;
+	struct isp_bw port_bw[2];
+};
+#define K10A_ISP_RESET	     _IOW('k', 0, unsigned long)
+#define K10A_ISP_DROP_FRAME  _IOWR('k', 12, unsigned long)
+#define K10A_ISP_WAKE	     _IOWR('k', 13, unsigned long)
+#define K10A_ISP_UPDATE	     _IOWR('k', 20, u32)
+#define K10A_ISP_RATES	     _IOWR('k', 21, struct isp_rates)
+#define K10A_ISP_CURRENT     _IOWR('k', 22, struct isp_level)
+#define K10A_ISP_GLOBAL_TIME _IOWR('k', 23, u64)
+#define K10A_ISP_VF	     _IOW('k', 24, unsigned long)
+#define K10A_ISP_PM_QOS	     _IOWR('k', 35, u32)
+#define K10A_SV_PM_QOS	     _IOWR('k', 36, u32)
+#define K10A_ISP_PM_QOS_INFO _IOWR('k', 37, struct isp_pm_qos_info)
+#define K10A_SV_PM_QOS_INFO  _IOWR('k', 38, struct isp_sv_pm_qos_info)
+#define K10A_SV_CURRENT	     _IOWR('k', 40, struct isp_level)
+#define K10A_SV_RATES	     _IOWR('k', 41, struct isp_rates)
+#define K10A_ISP_HWP1DONE    _IOWR('k', 43, unsigned char *)
+#define K10A_ISP_VIRTUAL     _IOWR('k', 49, unsigned long)
+
+static int isp_global_time(struct receiver *r, void __user *out)
+{
+	u64 ticks[2], global[2];
+	u64 now_cnt, freq, mono, boot, delta_ns;
+
+	if (copy_from_user(ticks, out, sizeof(ticks)))
+		return -EFAULT;
+#ifdef __KERNEL__
+	now_cnt = read_sysreg(cntvct_el0);
+	freq = read_sysreg(cntfrq_el0);
+#else
+	now_cnt = ticks[0];
+	freq = 13000000ULL;
+#endif
+	mono = ktime_get_mono_fast_ns();
+	boot = ktime_get_boot_fast_ns();
+	if (!freq)
+		freq = 13000000ULL;
+	if (now_cnt >= ticks[0]) {
+		delta_ns = mult_frac(now_cnt - ticks[0], NSEC_PER_SEC, freq);
+		global[0] = mono > delta_ns ? (mono - delta_ns) / 1000ULL : 0;
+		global[1] = boot > delta_ns ? (boot - delta_ns) / 1000ULL : 0;
+	} else {
+		delta_ns = mult_frac(ticks[0] - now_cnt, NSEC_PER_SEC, freq);
+		global[0] = (mono + delta_ns) / 1000ULL;
+		global[1] = (boot + delta_ns) / 1000ULL;
+	}
+	if (copy_to_user(out, global, sizeof(global)))
+		return -EFAULT;
+	r->isp_times++;
+	return 0;
+}
 
 static bool isp_ready(struct receiver *r)
 {
@@ -159,7 +214,7 @@ static int isp_viewfinder(struct receiver *r, void __user *data)
 	if (p->sv ? (args[0] != 10 && args[0] != 11) : args[0] > 1)
 		return -EINVAL;
 	enable = args[0] & 1;
-	if (enable && !r->chart)
+	if (enable && !ov_stream_allowed(r))
 		return -EACCES;
 	vf = p->base + (p->sv ? 0x134 : 0x1f04);
 	val = readl(vf);
@@ -205,6 +260,44 @@ static long isp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	switch (cmd) {
 	case K10A_ISP_VF:
 		return isp_viewfinder(r, out);
+	case K10A_ISP_GLOBAL_TIME:
+		return isp_global_time(r, out);
+	case K10A_ISP_DROP_FRAME:
+		if (get_user(word, (u32 __user *)out))
+			return -EFAULT;
+		if (word >= K10A_ISP_LINES)
+			return -EINVAL;
+		return put_user(0U, (u32 __user *)out) ? -EFAULT : 0;
+	case K10A_ISP_HWP1DONE:
+		if (get_user(word, (u32 __user *)out))
+			return -EFAULT;
+		if (word >= K10A_ISP_LINES)
+			return -EINVAL;
+		return put_user(r->irq->source[word].completed, (u32 __user *)out) ? -EFAULT : 0;
+	case K10A_ISP_PM_QOS:
+	case K10A_SV_PM_QOS:
+		if (copy_from_user(pair, out, sizeof(pair)))
+			return -EFAULT;
+		r->isp_qos++;
+		return 0;
+	case K10A_ISP_PM_QOS_INFO: {
+		struct isp_pm_qos_info info;
+
+		BUILD_BUG_ON(sizeof(info) != 260);
+		if (copy_from_user(&info, out, sizeof(info)))
+			return -EFAULT;
+		r->isp_qos++;
+		return 0;
+	}
+	case K10A_SV_PM_QOS_INFO: {
+		struct isp_sv_pm_qos_info info;
+
+		BUILD_BUG_ON(sizeof(info) != 20);
+		if (copy_from_user(&info, out, sizeof(info)))
+			return -EFAULT;
+		r->isp_qos++;
+		return 0;
+	}
 	case K10A_ISP_VIRTUAL:
 		if (copy_from_user(pair, out, sizeof(pair)))
 			return -EFAULT;

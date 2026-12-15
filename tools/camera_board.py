@@ -142,7 +142,8 @@ def verify_memory(tree, live, get, require):
     dip_a='/smi_larb9@1502e000'
     dip_b='/smi_larb11@1582e000'
     even='/smi_larb2@1f003000'
-    mdp_larbs=[larb,raw_a,raw_c,dip_a,even]
+    odd='/smi_larb3@1f004000'
+    mdp_larbs=[larb,raw_a,raw_c,dip_a,even,odd]
     mmu0='/camera-mmu@1411a000'
     smi0='/smi_common@1411f000'
     larb14='/smi_larb14@1a002000'
@@ -168,7 +169,7 @@ def verify_memory(tree, live, get, require):
                 ph(t,larb) not in get(t,disp,'mediatek,larbs','u').split(),
                 'display uses selected camera port')
         for route,num,base in [(raw_a,16,'1a00f000'),(raw_c,18,'1a011000'),
-                               (even,2,'1f003000'),
+                               (even,2,'1f003000'),(odd,3,'1f004000'),
                                (larb14,14,'1a002000'),(raw_b,17,'1a010000'),
                                (dip_a,9,'1502e000'),(dip_b,11,'1582e000'),
                                (ipe_larb,20,'1b00f000')]:
@@ -267,7 +268,8 @@ def verify_memory(tree, live, get, require):
             and get(tree,camera,'interrupt-parent','u')==ph(tree,'/interrupt-controller')
             and get(tree,camera,'interrupt-names')==' '.join(names),'ISP interrupt topology')
     for child,suffix,ports in [
-            ('mdp-even-dma','mdp-even',[65,66,67]),
+            ('mdp-even-dma','mdp-even',[64,65,66,67]),
+            ('mdp-odd-dma','mdp-odd',[96,97,98,99]),
             ('dip-a-dma','dip-a',range(288,303)),('dip-b-dma','dip-b',range(352,367)),
             ('ipe-rsc-dma','ipe-rsc',[644,645]),
             ('camera-dma','port416',range(416,425)),
@@ -282,6 +284,7 @@ def verify_memory(tree, live, get, require):
     for node,compat,ids,names in [
             (m4u,'iommu-mm',[2],'bclk'), (common,'smi-common',[0,1,3,2],'apb smi gals0 gals1'),
             (even,'smi-larb',[0,1],'apb smi'),
+            (odd,'smi-larb',[0,1],'apb smi'),
             (larb,'smi-larb',[4,5],'apb smi'),(raw_a,'smi-larb',[6,7],'apb smi'),
             (raw_c,'smi-larb',[8,9],'apb smi'),(raw_b,'smi-larb',[10,11],'apb smi'),
             (larb14,'smi-larb',[12,13],'apb smi'),(mmu0,'iommu-mm',[17],'bclk'),

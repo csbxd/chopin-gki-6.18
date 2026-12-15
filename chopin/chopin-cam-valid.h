@@ -1,217 +1,316 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
-/* Restrict this experimental path to the paired single back-camera
- * preview. It has exactly one contiguous, two-plane 640x480 output.
+/* Generalized safe MT6893 MDP/DIP validator. Enforce strict engine and
+ * register whitelists, hardware event filtering (never touch display),
+ * and active non-firmware DMA-BUF bounds on every DMA address register.
  */
 #ifndef CHOPIN_CAM_VALID_H
 #define CHOPIN_CAM_VALID_H
-#include "chopin-cam-order.h"
 
-#define PREVIEW_ENGINES 0x11110440110ULL
-#define TRANSFER_ENGINES 0x44444004000ULL
-#define PV_MAX_EXTRA 24
+#define MDP_ALLOWED_FLAGS	(GENMASK_ULL(43, 4) | BIT_ULL(49) | GENMASK_ULL(61, 51))
 
-static const struct preview_key *preview_key_at(u32 position)
+struct mdp_rdma_state {
+	u32 base[3];
+	u32 idx[3];
+};
+
+struct mdp_wrot_state {
+	u32 base[3];
+	u32 idx[3];
+	u32 off[3];
+	u32 stride[3];
+	u32 target, ctrl, main_buf;
+};
+
+static int dip_cq_thread(u16 offset)
 {
-	BUILD_BUG_ON(ARRAY_SIZE(preview_keys) != PV_PREFIX + PV_TILE_OPS);
-	if (position >= PV_COUNT)
-		return NULL;
-	if (position < PV_PREFIX)
-		return &preview_keys[position];
-	return &preview_keys[PV_PREFIX + (position - PV_PREFIX) % PV_TILE_OPS];
-}
-
-static const struct preview_key *transfer_key_at(u32 position)
-{
-	BUILD_BUG_ON(ARRAY_SIZE(transfer_keys) != PV_COPY_PREFIX + PV_COPY_TILE_OPS);
-	if (position >= PV_COPY_COUNT)
-		return NULL;
-	if (position < PV_COPY_PREFIX)
-		return &transfer_keys[position];
-	return &transfer_keys[PV_COPY_PREFIX + (position - PV_COPY_PREFIX) % PV_COPY_TILE_OPS];
-}
-
-static const struct preview_key *preview_job_key(u32 position, u32 count)
-{
-	u32 extra;
-
-	if (count == PV_COPY_COUNT)
-		return transfer_key_at(position);
-	if (count < PV_COUNT || count > PV_COUNT + PV_MAX_EXTRA)
-		return NULL;
-	extra = count - PV_COUNT;
-	/* Following requests can repeat the COLOR0 control step before tile 0. */
-	if (position >= PV_PREFIX && position < PV_PREFIX + extra)
-		return preview_key_at(44);
-	if (position >= PV_PREFIX + extra)
-		position -= extra;
-	return preview_key_at(position);
-}
-
-static bool preview_match(const struct preview_key *k, const struct mdp_op *op)
-{
-	if (!k || k->offset != op->offset)
-		return false;
-	if (k->action == PV_WAIT || k->action == PV_CLEAR) {
-		if (op->op != (k->action == PV_WAIT ? 3 : 5))
-			return false;
-		return k->offset == 14 || k->offset == 33 || k->offset == 43 ||
-		       k->offset == 2 || k->offset == 16 || k->offset == 21 || k->offset == 35;
-	}
-	if (op->op || op->engine != k->unit || k->offset >= 0x1000 || (k->offset & 3))
-		return false;
-	if (k->action == PV_BIT)
-		return op->mask == 1 && op->value <= 1;
-	if (k->action == PV_FULL)
-		return op->mask == U32_MAX;
-	return k->action == PV_MASKED && op->mask > 1 && op->mask != U32_MAX;
-}
-
-static int preview_address(struct cam_heap *h, const struct mdp_op *op)
-{
-	u32 need = 0;
-	bool required = false;
-
-	if (op->op)
+	if (offset == 0x208)
 		return 0;
-	switch (op->engine) {
-	case PV_DIP0:
-		required = op->offset == 4;
-		need = required ? 256 : 1;
-		break;
-	case PV_DIP1:
-		if (op->offset == 0x208) {
-			required = true;
-			need = 4096;
-		}
-		break;
-	case PV_WROT0:
-	case PV_WROT2:
-		if (op->offset == 0xf00 || op->offset == 0xf04) {
-			required = true;
-			need = op->offset == 0xf00 ? 640 * 480 : 640 * 240;
-		}
-		if (op->offset == 0xf08 && op->value)
-			return -ERANGE;
-		break;
+	if (offset >= 0x220 && offset <= 0x2ec && !((offset - 0x220) % 12))
+		return 1 + (offset - 0x220) / 12;
+	return -1;
+}
+
+static bool mdp_is_dma_addr_reg(u16 engine, u16 offset)
+{
+	if (engine >= 1 && engine <= 4)
+		return offset == 0x040 || offset == 0x048 || offset == 0x050 ||
+		       offset == 0x100 || offset == 0x108 || offset == 0x110 ||
+		       offset == 0xf00 || offset == 0xf08 || offset == 0xf10 ||
+		       (offset >= 0xf30 && offset <= 0xf3c);
+	if (engine >= 17 && engine <= 20)
+		return offset == 0x028 || offset == 0xf00 || offset == 0xf04 ||
+		       offset == 0xf08 || (offset >= 0xf34 && offset <= 0xf3c);
+	if (engine == 35 || engine == 39)
+		return true;
+	if (engine == 36 || engine == 40)
+		return dip_cq_thread(offset) >= 0;
+	if (engine == 37 || engine == 41)
+		return offset == 0xae8 || offset == 0xbe8;
+	return false;
+}
+
+static bool mdp_write_reg_allowed(u16 engine, u16 offset)
+{
+	if (engine >= MDP_UNIT_COUNT || engine == 33 || offset >= 0x1000 || (offset & 3))
+		return false;
+	switch (engine) {
+	case 0: /* MMSYS_CONFIG: routing & direct-link relay only, never CG/reset */
+		return (offset >= 0x920 && offset <= 0x92c) ||
+		       (offset >= 0xf10 && offset <= 0xf7c);
+	case 31: /* MMSYS_MUTEX: mutex 0..7 EN/CTL/MOD0/MOD1 */
+		return offset >= 0x20 && offset < 0x120 &&
+		       ((offset & 0x1f) == 0x00 || (offset & 0x1f) == 0x0c ||
+			(offset & 0x1f) == 0x10 || (offset & 0x1f) == 0x14);
+	case 34: /* IMG1_CONFIG: never CG/reset (< 0x40) */
+	case 38: /* IMG2_CONFIG */
+		return (offset >= 0x40 && offset < 0x100) ||
+		       (offset >= 0x200 && offset < 0x300);
+	case 35: /* DIP_A0 / DIP_B0: TDRI base + DMA base registers */
+	case 39:
+		return offset == 0x004 || (offset >= 0x200 && !(offset & 0xf));
+	default:
+		return true;
 	}
-	if (!need || (!op->value && !required))
-		return 0;
-	if (op->mask != U32_MAX || !preview_span(h, op->value, 0, need))
+}
+
+static int mdp_check_wrot_trigger(struct cam_heap *h, const struct mdp_wrot_state *w)
+{
+	u32 width = w->target & 0x1fff;
+	u32 height = (w->target >> 16) & 0x1fff;
+	bool rotated = !!(w->ctrl & GENMASK(26, 24));
+	int p;
+
+	if (!w->idx[0])
 		return -ERANGE;
+	if (preview_span(h, w->base[0], w->off[0], 1) != w->idx[0])
+		return -ERANGE;
+	for (p = 1; p < 3; p++) {
+		if (!w->base[p])
+			continue;
+		if (!w->idx[p] || preview_span(h, w->base[p], w->off[p], 1) != w->idx[p])
+			return -ERANGE;
+	}
+	if (!rotated && width && height && w->stride[0] && (w->ctrl & 31) == 12) {
+		u64 y_need = (u64)(height - 1) * w->stride[0] + width;
+
+		if (y_need > U32_MAX ||
+		    preview_span(h, w->base[0], w->off[0], (u32)y_need) != w->idx[0])
+			return -ERANGE;
+		if (w->base[1] && w->stride[1] && height >= 2) {
+			u64 c_need = (u64)(height / 2 - 1) * w->stride[1] + width;
+
+			if (c_need > U32_MAX ||
+			    preview_span(h, w->base[1], w->off[1], (u32)c_need) != w->idx[1])
+				return -ERANGE;
+		}
+	}
 	return 0;
 }
 
-static int preview_validate(struct cam_heap *h, const struct mdp_submit *s,
-			    const struct mdp_op *ops, const struct preview_bounds *b,
-			    u32 *rejected)
+static int mdp_validate_write(struct cam_heap *h, const struct mdp_op *op,
+			      struct mdp_rdma_state rdma[4],
+			      struct mdp_wrot_state wrot[4],
+			      u32 dip_cq_ok[2])
 {
+	u16 eng = op->engine, off = op->offset;
+	u32 val = op->value, mask = op->mask;
+
+	if (!mask || !mdp_write_reg_allowed(eng, off))
+		return -EPROTO;
+	if (eng == 31 && (off & 0x1f) == 0 && (val & mask) > 1)
+		return -EINVAL;
+
+	/* MDP_RDMA0..3 */
+	if (eng >= 1 && eng <= 4) {
+		struct mdp_rdma_state *s = &rdma[eng - 1];
+
+		if (off == 0xf00 || off == 0xf08 || off == 0xf10 ||
+		    off == 0x040 || off == 0x048 || off == 0x050) {
+			u32 p = (off >= 0xf00) ? ((off - 0xf00) >> 3) : ((off - 0x040) >> 3);
+
+			if (mask != U32_MAX)
+				return -ERANGE;
+			s->base[p] = val;
+			s->idx[p] = val ? preview_span(h, val, 0, 1) : 0;
+			if (val && !s->idx[p])
+				return -ERANGE;
+		} else if (off == 0x100 || off == 0x108 || off == 0x110) {
+			u32 p = (off - 0x100) >> 3;
+
+			if (mask != U32_MAX)
+				return -ERANGE;
+			if (val) {
+				u32 len;
+
+				if (!s->idx[p] || val < s->base[p])
+					return -ERANGE;
+				len = val > s->base[p] ? val - s->base[p] : 1;
+				if (preview_span(h, s->base[p], 0, len) != s->idx[p])
+					return -ERANGE;
+			}
+		} else if (off >= 0xf30 && off <= 0xf3c) {
+			if (val & mask)
+				return -ERANGE;
+		} else if (off == 0x000 && (val & mask & 1)) {
+			if (!s->idx[0])
+				return -ERANGE;
+		}
+		return 0;
+	}
+
+	/* MDP_WROT0..3 */
+	if (eng >= 17 && eng <= 20) {
+		struct mdp_wrot_state *w = &wrot[eng - 17];
+
+		if (off == 0xf00 || off == 0xf04 || off == 0xf08 || off == 0x028) {
+			u32 p = off == 0x028 ? 0 : ((off - 0xf00) >> 2);
+
+			if (mask != U32_MAX)
+				return -ERANGE;
+			w->base[p] = val;
+			w->idx[p] = val ? preview_span(h, val, 0, 1) : 0;
+			if (val && !w->idx[p])
+				return -ERANGE;
+		} else if (off >= 0xf34 && off <= 0xf3c) {
+			if (val & mask)
+				return -ERANGE;
+		} else if (off == 0x000) {
+			w->ctrl = (w->ctrl & ~mask) | (val & mask);
+		} else if (off == 0x008) {
+			w->main_buf = (w->main_buf & ~mask) | (val & mask);
+		} else if (off == 0x024) {
+			w->target = (w->target & ~mask) | (val & mask);
+		} else if (off == 0x02c) {
+			w->off[0] = (w->off[0] & ~mask) | (val & mask);
+		} else if (off == 0x030) {
+			w->stride[0] = ((w->stride[0] & ~mask) | (val & mask)) & 0xffff;
+		} else if (off == 0x038) {
+			w->off[1] = (w->off[1] & ~mask) | (val & mask);
+		} else if (off == 0x03c) {
+			w->stride[1] = ((w->stride[1] & ~mask) | (val & mask)) & 0xffff;
+		} else if (off == 0x068) {
+			w->off[2] = (w->off[2] & ~mask) | (val & mask);
+		} else if (off == 0x06c) {
+			w->stride[2] = ((w->stride[2] & ~mask) | (val & mask)) & 0xffff;
+		} else if (off == 0x07c && (val & mask & 1)) {
+			return mdp_check_wrot_trigger(h, w);
+		}
+		return 0;
+	}
+
+	/* DIP_A0 / DIP_B0 DMA base addresses */
+	if (eng == 35 || eng == 39) {
+		u32 need = off == 0x004 ? 256 : 1;
+
+		if (mask != U32_MAX)
+			return -ERANGE;
+		if (!val && off == 0x004)
+			return -ERANGE;
+		if (val && !preview_span(h, val, 0, need))
+			return -ERANGE;
+		return 0;
+	}
+
+	/* DIP_A1 / DIP_B1 CQ base addresses and trigger */
+	if (eng == 36 || eng == 40) {
+		int d = eng == 40;
+		int thr = dip_cq_thread(off);
+
+		if (thr >= 0) {
+			if (mask != U32_MAX)
+				return -ERANGE;
+			if (!val && thr == 0)
+				return -ERANGE;
+			if (val) {
+				if (!preview_span(h, val, 0, 256))
+					return -ERANGE;
+				dip_cq_ok[d] |= BIT(thr);
+			} else {
+				dip_cq_ok[d] &= ~BIT(thr);
+			}
+		} else if (off == 0x000) {
+			u32 trig = val & mask;
+
+			if (trig & ~GENMASK(18, 0))
+				return -EINVAL;
+			if ((trig & dip_cq_ok[d]) != trig)
+				return -ERANGE;
+		}
+		return 0;
+	}
+
+	/* DIP_A7 / DIP_B7 UFBC base addresses */
+	if ((eng == 37 || eng == 41) && (off == 0xae8 || off == 0xbe8)) {
+		if (mask != U32_MAX)
+			return -ERANGE;
+		if (val && !preview_span(h, val, 0, 1))
+			return -ERANGE;
+	}
+	return 0;
+}
+
+static int mdp_validate_job(struct mdp_file *f, const struct mdp_submit *s,
+			    const struct mdp_op *ops, u32 *rejected)
+{
+	struct cam_heap *h = f->m->r->heap;
+	struct mdp_rdma_state rdma[4] = {};
+	struct mdp_wrot_state wrot[4] = {};
+	u32 dip_cq_ok[2] = {};
 	u32 i;
+	int rc;
 
 	*rejected = 0;
-	if (!ops || s->secure || s->count < PV_COUNT || s->count > PV_COUNT + PV_MAX_EXTRA ||
-	    s->flags != PREVIEW_ENGINES ||
-	    s->reads || s->extension)
+	if (!ops || s->secure || !s->count || s->count > MDP_MAX_OPS ||
+	    (s->flags & ~MDP_ALLOWED_FLAGS) || s->reads || s->extension)
 		return -EOPNOTSUPP;
 	guard(mutex)(&h->map_lock);
 	for (i = 0; i < s->count; ++i) {
 		const struct mdp_op *op = &ops[i];
-		const struct preview_key *k = preview_job_key(i, s->count);
 
 		*rejected = i + 1;
-		if (!preview_match(k, op))
-			return -EPROTO;
-		if (preview_address(h, op))
-			return -ERANGE;
-		if (op->op)
-			continue;
-		if (i >= PV_PREFIX && i < PV_PREFIX + (s->count - PV_COUNT) &&
-		    (op->mask != ops[44].mask || op->value > 65535))
-			return -EINVAL;
-		if (op->engine == PV_MSFDL && op->value != 1)
-			return -EINVAL;
-		if (op->engine == PV_MUTEX0 && op->offset == 0x20 && op->value != 1)
-			return -EINVAL;
-		if (op->engine == PV_DIP1 && op->offset == 0 && op->value != 1)
-			return -EINVAL;
-		if (op->engine == PV_MMSYS && op->offset >= 0xf00 && op->value > 1)
-			return -EINVAL;
-		if (op->engine == PV_WROT0 && (op->offset == 0x030 || op->offset == 0x03c) &&
-		    op->value != 640)
-			return -EINVAL;
+		switch (op->op) {
+		case 0: /* WRITE */
+			rc = mdp_validate_write(h, op, rdma, wrot, dip_cq_ok);
+			if (rc)
+				return rc;
+			break;
+		case 1: /* READ -> private readback slot */
+			if (op->engine >= MDP_UNIT_COUNT || op->engine == 33 ||
+			    op->offset >= 0x1000 || (op->offset & 3))
+				return -EPROTO;
+			if (!mdp_slot_ptr(f, op->value, NULL))
+				return -EINVAL;
+			break;
+		case 2: /* POLL */
+			if (op->engine >= MDP_UNIT_COUNT || op->engine == 33 ||
+			    op->offset >= 0x1000 || (op->offset & 3))
+				return -EPROTO;
+			break;
+		case 3: /* WAIT */
+		case 4: /* WAIT_NO_CLEAR */
+		case 5: /* CLEAR */
+			if (!mdp_event_allowed(op->offset))
+				return -EPROTO;
+			break;
+		case 9: { /* WRITE_FROM_REG */
+			u16 src_off = op->value & 0xffff;
+			u16 src_eng = op->value >> 16;
+
+			if (!mdp_write_reg_allowed(op->engine, op->offset) ||
+			    mdp_is_dma_addr_reg(op->engine, op->offset))
+				return -EPROTO;
+			if (src_eng >= MDP_UNIT_COUNT || src_eng == 33 ||
+			    src_off >= 0x1000 || (src_off & 3))
+				return -EPROTO;
+			break;
+		}
+		case 14: /* NOP */
+			break;
+		default:
+			return -EOPNOTSUPP;
+		}
 	}
-	*rejected = s->count + 1;
-	if (b->format != 12 || b->tiles != PV_TILES || b->layout != 7 || b->checked != 7 || !b->cq ||
-	    b->w[0] != 266 || b->w[1] != 262 || b->w[2] != 112 ||
-	    b->last != 640 || b->stride != 640 || b->c_stride != 640)
-		return -ERANGE;
 	*rejected = 0;
 	return 0;
-}
-
-/* The two input stripes overlap at the filter boundary. Output
- * stripes have no overlap. Match a completed producer on this file
- * and reject any write back to the same attachment.
- */
-static int transfer_validate(struct mdp_file *f, const struct mdp_submit *s,
-			     const struct mdp_op *ops, u32 *rejected)
-{
-	struct mdp_discovery *m = f->m;
-	struct cam_heap *h = m->r->heap;
-	const struct preview_input *b = &m->input;
-	const struct preview_bounds *out = &m->bounds;
-	u32 i, base, target, source_index, target_index;
-
-	*rejected = 0;
-	if (!ops || s->secure || s->count != PV_COPY_COUNT || s->flags != TRANSFER_ENGINES ||
-	    s->reads || s->extension)
-		return -EOPNOTSUPP;
-	guard(mutex)(&h->map_lock);
-	for (i = 0; i < s->count; ++i) {
-		const struct mdp_op *op = ops + i;
-
-		*rejected = i + 1;
-		if (!preview_match(transfer_key_at(i), op))
-			return -EPROTO;
-		if (preview_address(h, op))
-			return -ERANGE;
-		if (op->op)
-			continue;
-		if (op->engine == PV_MUTEX0 && op->offset == 0xe0 && op->value != 1)
-			return -EINVAL;
-		if (op->engine == PV_MMSYS && op->value > 1)
-			return -EINVAL;
-		if (op->engine == PV_WROT2 && (op->offset == 0x30 || op->offset == 0x3c) &&
-		    op->value != 640)
-			return -EINVAL;
-		if (op->engine == PV_RDMA2 && (op->offset == 0x60 || op->offset == 0x90) &&
-		    (op->mask & 0xffff) != 0xffff)
-			return -EINVAL;
-		if (op->engine == PV_RDMA2 && (op->offset == 0x118 || op->offset == 0x120) &&
-		    op->value != (i < PV_COPY_PREFIX + PV_COPY_TILE_OPS ? 0 : 512))
-			return -EINVAL;
-	}
-	*rejected = PV_COPY_COUNT + 1;
-	base = ops[47].value;
-	target = ops[72].value;
-	source_index = preview_span(h, base, 0, 640 * 720);
-	target_index = preview_span(h, target, 0, 640 * 720);
-	if (!source_index || !target_index || source_index == target_index ||
-	    ops[48].value != base + 640 * 480 || ops[49].value ||
-	    ops[50].value != base + 640 * 480 || ops[51].value != base + 640 * 720 ||
-	    ops[52].value || ops[73].value != target + 640 * 480 || ops[74].value)
-		return -ERANGE;
-	*rejected = PV_COPY_COUNT + 2;
-	if (b->count != 2 || b->format != 12 || b->stride != 640 || b->c_stride != 640 ||
-	    b->width[0] != 536 || b->width[1] != 128 || b->height[0] != 480 || b->height[1] != 480 ||
-	    out->format != 12 || out->tiles != PV_COPY_TILES || out->checked != 3 ||
-	    out->layout != 3 || out->w[0] != 524 || out->w[1] != 116 || out->last != 640)
-		return -ERANGE;
-	*rejected = PV_COPY_COUNT + 3;
-	for (i = 0; i < ARRAY_SIZE(f->produced); ++i)
-		if (f->produced[i] == base) {
-			*rejected = 0;
-			return 0;
-		}
-	return -ENOENT;
 }
 #endif

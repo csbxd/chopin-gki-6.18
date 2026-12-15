@@ -26,9 +26,10 @@ struct i2c_msg {u16 addr, flags, len; u8 *buf;};
 static int clk_enable(struct clk *c){assert(!c->on);c->on=1;return 0;}
 static void clk_disable(struct clk *c){assert(c->on);c->on=0;}
 static int tx,rx,pattern;
+static bool read_zero;
 static u8 txbuf[3];
 static void writeb(u8 b,void *p){assert(tx<3);txbuf[tx++]=b;}
-static u8 readb(void *p){assert(rx<4);rx++;return pattern?pattern:rx;}
+static u8 readb(void *p){assert(rx<4);rx++;return read_zero?0:pattern?pattern:rx;}
 static void writew(u16 x,void *p){*(u16*)p=x;}
 static u16 readw(void *p){return *(u16*)p;}
 static int failure;
@@ -55,7 +56,7 @@ static void test(int bus,int device,int reg,int wlen,int rlen,int n,int flags,in
  assert(regs[RX_LEN/2]==(n==2?rlen:0));
  if(failure){assert(result==-EREMOTEIO && !rx);return;}
  assert(result==n&&rx==(n==2?rlen:0));
- for(int i=0;i<rx;i++)assert(data[i]==(pattern?pattern:i+1));
+ for(int i=0;i<rx;i++)assert(data[i]==(read_zero?0:pattern?pattern:i+1));
 }
 int main(void){
  iic.bus.data=&iic;
@@ -95,6 +96,10 @@ int main(void){
   pattern=value;test(index,0x10,reg,2,1,2,I2C_M_RD,1);pattern=0;
   test(index,0x10,0x100,3,0,1,0,1);
   test(index,0x10,0x100,3,0,1,0,0);
+  addr[2]=0;test(index,0x10,reg,3,0,1,0,1);
+  read_zero=true;test(index,0x10,reg,2,1,2,I2C_M_RD,1);read_zero=false;
+  addr[2]=1;test(index,0x10,0x100,3,0,1,0,1);
+  test(index,0x10,0x100,3,0,1,0,0);
   addr[2]=0;test(index,0x10,0x100,3,0,1,0,1);
   addr[2]=0xa0;test(index,0x10,0x3208,3,0,1,0,1);
   addr[2]=0xa1;test(index,0x10,0x3208,3,0,1,0,index==2);
@@ -102,8 +107,8 @@ int main(void){
   test(index,0x10,0x3501,3,0,1,0,1);
   test(index,0x10,0x3509,3,0,1,0,1);
   test(index,0x51,0x3509,3,0,1,0,0);
-  test(index,0x10,reg,3,0,1,0,0);
-  test(index,0x10,0x0100,3,0,1,0,0);
+  addr[2]=0x42;test(index,0x10,reg,3,0,1,0,0);
+  addr[2]=1;test(index,0x10,0x0100,3,0,1,0,0);
   for(int k=0;k<11;k++){
    const struct ov_table *table=&ov_modes[index==4][k];
    for(int j=0;j<table->count;j++){

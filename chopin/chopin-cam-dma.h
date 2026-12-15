@@ -88,6 +88,7 @@ static const struct of_device_id endpoint_ids[] = {
 	{ .compatible = "xiaomi,k10a-camera-camsv" },
 	{ .compatible = "xiaomi,k10a-camera-dip-a" },
 	{ .compatible = "xiaomi,k10a-camera-mdp-even" },
+	{ .compatible = "xiaomi,k10a-camera-mdp-odd" },
 	{ .compatible = "xiaomi,k10a-camera-dip-b" },
 	{ .compatible = "xiaomi,k10a-camera-ipe-rsc" },
 	{ .compatible = "xiaomi,k10a-ccu-ddr" },

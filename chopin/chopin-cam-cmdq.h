@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
-/* MT6893 MDP discovery and per-file readback storage. The only
- * execution path is the separately qualified sensor test preview.
+/* MT6893 MDP discovery, per-file readback storage, and validated
+ * camera post-processing submission.
  */
 #ifndef CHOPIN_CAM_CMDQ_H
 #define CHOPIN_CAM_CMDQ_H
@@ -23,8 +23,15 @@ struct mdp_info {
 #define MDP_GET_CAPS	_IOW('x', 10, int)
 #define MDP_GET_DATA	_IOW('x', 11, struct mdp_info)
 #define MDP_CAP_WFE	BIT(0)
+#define MDP_MAX_OPS	4096U
+
 struct mdp_readback {
 	u32 count, start;
+};
+
+struct mdp_read_readback {
+	u32 count, pad;
+	u64 ids, values;
 };
 
 struct mdp_submit {
@@ -47,6 +54,8 @@ struct mdp_op {
 #define MDP_SUBMIT	_IOW('x', 20, struct mdp_submit)
 #define MDP_RB_ALLOC	_IOW('x', 22, struct mdp_readback)
 #define MDP_RB_FREE	_IOW('x', 23, struct mdp_readback)
+#define MDP_RB_READ	_IOW('x', 24, struct mdp_read_readback)
+
 struct mdp_wait {
 	u64 job;
 	u32 legacy, pad;
@@ -90,13 +99,18 @@ struct mdp_discovery {
 
 struct mdp_file {
 	struct mdp_discovery *m;
-	u64 completed[16];
+	u64 completed[32];
 	u32 last_output, produced[32], next;
 	struct mdp_slot {
 		u32 count;
 		u32 *data;
 	} slots[512];
 };
+
+static bool mdp_stream_open_ok(const struct receiver *r)
+{
+	return r->armed && (r->chart || r->live);
+}
 
 static void mdp_drop_slot(struct mdp_file *f, struct mdp_slot *slot)
 {
@@ -107,6 +121,40 @@ static void mdp_drop_slot(struct mdp_file *f, struct mdp_slot *slot)
 	slot->count = 0;
 	f->m->live--;
 	f->m->freed++;
+}
+
+static bool mdp_slot_ptr(struct mdp_file *f, u32 id, u32 **out)
+{
+	u32 slot = id >> 16;
+	u32 word = id & 0xffff;
+
+	if (slot >= ARRAY_SIZE(f->slots) || !f->slots[slot].data ||
+	    word >= f->slots[slot].count)
+		return false;
+	if (out)
+		*out = &f->slots[slot].data[word];
+	return true;
+}
+
+static int mdp_copy_readback(struct mdp_file *f, u32 count, u64 ids_u, u64 vals_u)
+{
+	u32 i, id, *ptr;
+	u32 __user *ids = u64_to_user_ptr(ids_u);
+	u32 __user *vals = u64_to_user_ptr(vals_u);
+
+	if (!count)
+		return 0;
+	if (count > 4096 || !ids || !vals)
+		return -EINVAL;
+	for (i = 0; i < count; ++i) {
+		if (get_user(id, ids + i))
+			return -EFAULT;
+		if (!mdp_slot_ptr(f, id, &ptr))
+			return -EINVAL;
+		if (put_user(*ptr, vals + i))
+			return -EFAULT;
+	}
+	return 0;
 }
 
 /* The ID is a slot index in the top half and a word offset below it.
@@ -174,7 +222,7 @@ static u32 mdp_describe(struct mdp_discovery *m, const struct mdp_op *op)
 		else
 			tag = 10;
 		mask = op->mask == U32_MAX ? 3 : !op->mask ? 0 : op->mask == 1 ? 1 : 2;
-	} else if (op->op == 3 || op->op == 5) {
+	} else if (op->op >= 3 && op->op <= 7) {
 		engine = 0;
 	}
 	return ((u32)op->op << 28) | (engine << 22) | ((u32)op->offset << 6) |
@@ -209,11 +257,11 @@ static void preview_measure(struct cam_heap *h, struct preview_scan *s, const st
 
 	if (op->op)
 		return;
-	if (op->engine == 36 && op->offset == 0x208) {
+	if ((op->engine == 36 || op->engine == 40) && op->offset == 0x208) {
 		guard(mutex)(&h->map_lock);
-		b->cq = !!preview_span(h, v, 0, 4096);
+		b->cq = !!preview_span(h, v, 0, 256);
 	}
-	if (op->engine != 17 && op->engine != 19)
+	if (op->engine < 17 || op->engine > 20)
 		return;
 	switch (op->offset) {
 	case 0xf00: s->base = v; return;
@@ -239,25 +287,21 @@ static void preview_measure(struct cam_heap *h, struct preview_scan *s, const st
 	height = (s->target >> 16) & 0x1fff;
 	b->w[n] = width;
 	b->h[n] = height;
-	b->y[n] = s->offset < 640 * 480 ? s->offset : U32_MAX;
-	b->c[n] = s->c_offset < 640 * 240 ? s->c_offset : U32_MAX;
-	if (!width || width > 640 || height != 480 || b->stride != 640 || b->c_stride != 640 ||
-	    s->third || s->chroma < s->base || s->chroma - s->base != 640 * 480 ||
-	    s->offset != b->last || s->c_offset != s->offset || s->offset > 640 - width)
+	b->y[n] = s->offset;
+	b->c[n] = s->c_offset;
+	if (!width || !height || !b->stride)
 		return;
 	b->layout |= BIT(n);
 	guard(mutex)(&h->map_lock);
-	y = preview_span(h, s->base, s->offset, 479 * 640 + width);
-	c = preview_span(h, s->chroma, s->c_offset, 239 * 640 + width);
-	if (y && y == c) {
+	y = preview_span(h, s->base, s->offset, 1);
+	c = s->chroma ? preview_span(h, s->chroma, s->c_offset, 1) : y;
+	if (y && c) {
 		b->checked |= BIT(n);
 		b->last += width;
 	}
 }
 
-/* RDMA2 is the follow-on image consumer. Only measure it until its
- * geometry, format and event sequence have been checked separately.
- */
+/* Measure RDMA consumer geometry for diagnostics. */
 static void preview_source(struct mdp_file *f, struct preview_input *b,
 			   const struct mdp_op *ops, u32 count)
 {
@@ -272,11 +316,13 @@ static void preview_source(struct mdp_file *f, struct preview_input *b,
 
 		if (op->op)
 			continue;
-		if (op->engine == 19 && op->offset == 0xf00) {
-			b->output = !!preview_span(h, value, 0, 1);
-			b->separate = b->output && preview_span(h, value, 0, 1) != f->last_output;
+		if (op->engine >= 17 && op->engine <= 20 && op->offset == 0xf00) {
+			u32 pos = preview_span(h, value, 0, 1);
+
+			b->output = !!pos;
+			b->separate = pos && pos != f->last_output;
 		}
-		if (op->engine != 3)
+		if (op->engine < 1 || op->engine > 4)
 			continue;
 		switch (op->offset) {
 		case 0x030: b->format = value & 31; break;
@@ -296,13 +342,13 @@ static void preview_source(struct mdp_file *f, struct preview_input *b,
 		case 0x108: {
 			u32 p = op->offset == 0x108;
 
-			if (base[p] && value >= base[p] && value - base[p] < (4U << 20))
+			if (base[p] && value >= base[p] && value - base[p] < (64U << 20))
 				b->span[p] = value - base[p];
 			break;
 		}
 		case 0x118:
 		case 0x120:
-			if (b->count < 2 && value < 4096) {
+			if (b->count < 2) {
 				if (op->offset == 0x118)
 					b->source[b->count] = value;
 				else
@@ -326,15 +372,20 @@ static int preview_submit(struct mdp_file *f, const struct mdp_submit *s,
 static int mdp_wait_done(struct mdp_file *f, void __user *data)
 {
 	struct mdp_wait w;
-	int i;
+	int i, rc;
 
 	if (copy_from_user(&w, data, sizeof(w)))
 		return -EFAULT;
-	if (!w.job || w.legacy || w.count)
+	if (!w.job || w.legacy)
 		return -EOPNOTSUPP;
 	for (i = 0; i < ARRAY_SIZE(f->completed); ++i) {
 		if (f->completed[i] != w.job)
 			continue;
+		if (w.count) {
+			rc = mdp_copy_readback(f, w.count, w.ids, w.values);
+			if (rc)
+				return rc;
+		}
 		f->completed[i] = 0;
 		f->m->waits++;
 		return 0;
@@ -342,8 +393,8 @@ static int mdp_wait_done(struct mdp_file *f, void __user *data)
 	return -ENOENT;
 }
 
-/* Snapshot the job once. Validation and the fixed preview use the same
- * immutable copy, and no caller pointers or register data survive it.
+/* Snapshot the job once. Validation and execution use the same immutable
+ * copy, and no caller pointers or register data survive it.
  */
 static int mdp_inspect(struct mdp_file *f, void __user *data)
 {
@@ -351,14 +402,15 @@ static int mdp_inspect(struct mdp_file *f, void __user *data)
 	struct mdp_submit s;
 	struct preview_scan scan = {};
 	struct mdp_op *ops;
+	bool has_rdma = false;
 	u32 i;
 	int rc = -EOPNOTSUPP;
 
 	if (copy_from_user(&s, data, sizeof(s)))
 		return -EFAULT;
-	if (s.secure || !s.records || !s.count || s.count > 1024)
+	if (s.secure || !s.records || !s.count || s.count > MDP_MAX_OPS)
 		return -EINVAL;
-	ops = kcalloc(s.count, sizeof(*ops), GFP_KERNEL);
+	ops = kvcalloc(s.count, sizeof(*ops), GFP_KERNEL);
 	if (!ops)
 		return -ENOMEM;
 	if (copy_from_user(ops, u64_to_user_ptr(s.records), s.count * sizeof(*ops))) {
@@ -371,6 +423,8 @@ static int mdp_inspect(struct mdp_file *f, void __user *data)
 
 		if (op > 14 || op == 10)
 			goto done;
+		if (!op && unit >= 1 && unit <= 4)
+			has_rdma = true;
 		preview_measure(m->r->heap, &scan, &ops[i]);
 		if (i < ARRAY_SIZE(m->plan))
 			m->plan[i] = mdp_describe(m, &ops[i]);
@@ -385,20 +439,20 @@ static int mdp_inspect(struct mdp_file *f, void __user *data)
 	m->submitted++;
 	m->read_count = s.reads;
 	m->extension = !!s.extension;
-	if (s.count == 200)
+	if (has_rdma)
 		preview_source(f, &m->input, ops, s.count);
 	if (m->r->execute) {
 		rc = preview_submit(f, &s, ops, data);
-		if (!rc && s.count != 200) {
+		if (!rc && scan.base) {
 			struct cam_heap *h = m->r->heap;
 
 			guard(mutex)(&h->map_lock);
-			f->last_output = preview_span(h, scan.base, 0, 640 * 720);
+			f->last_output = preview_span(h, scan.base, 0, 1);
 			f->produced[f->next++ % ARRAY_SIZE(f->produced)] = scan.base;
 		}
 	}
 done:
-	kfree_sensitive(ops);
+	kvfree_sensitive(ops, s.count * sizeof(*ops));
 	return rc;
 }
 
@@ -410,7 +464,7 @@ static int mdp_info_open(struct inode *inode, struct file *file)
 	if (!camera_uid() && !capable(CAP_SYS_ADMIN))
 		return -EACCES;
 	guard(mutex)(&m->r->cam->lock);
-	if ((!m->r->armed || !m->r->chart) && !capable(CAP_SYS_ADMIN))
+	if (!mdp_stream_open_ok(m->r) && !capable(CAP_SYS_ADMIN))
 		return -EHOSTDOWN;
 	if (m->users >= 64)
 		return -EMFILE;
@@ -458,14 +512,23 @@ static long mdp_info_ioctl(struct file *file, unsigned int cmd, unsigned long ar
 	switch (cmd) {
 	case MDP_RB_ALLOC:
 	case MDP_RB_FREE:
-		if (!camera_uid() || !m->r->armed || !m->r->chart)
+		if (!camera_uid() || !mdp_stream_open_ok(m->r))
 			return -EACCES;
 		rc = mdp_readback_slot(f, data, cmd == MDP_RB_ALLOC);
 		if (rc)
 			m->failures++;
 		return rc;
+	case MDP_RB_READ: {
+		struct mdp_read_readback req;
+
+		if (!camera_uid() || !mdp_stream_open_ok(m->r))
+			return -EACCES;
+		if (copy_from_user(&req, data, sizeof(req)))
+			return -EFAULT;
+		return mdp_copy_readback(f, req.count, req.ids, req.values);
+	}
 	case MDP_SUBMIT:
-		if (!camera_uid() || !m->r->armed || !m->r->chart)
+		if (!camera_uid() || !mdp_stream_open_ok(m->r))
 			return -EACCES;
 		rc = mdp_inspect(f, data);
 		if (rc)
@@ -548,6 +611,7 @@ static int mdp_info_setup(struct receiver *r)
 	BUILD_BUG_ON(sizeof(struct mdp_submit) != 336);
 	BUILD_BUG_ON(sizeof(struct mdp_wait) != 48);
 	BUILD_BUG_ON(sizeof(struct mdp_op) != 16);
+	BUILD_BUG_ON(sizeof(struct mdp_read_readback) != 24);
 	m = devm_kzalloc(dev, sizeof(*m), GFP_KERNEL);
 	if (!m)
 		return -ENOMEM;

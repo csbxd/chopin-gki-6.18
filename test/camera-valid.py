@@ -1,28 +1,36 @@
-"""The fixed preview recipe must fail closed if any step or range changes."""
+"""Generalized MDP/DIP validator: accept safe multi-lane camera jobs and reject
+every register, event, engine, readback and DMA-BUF boundary violation."""
 from pathlib import Path
 import runpy
 
 root = Path(__file__).resolve().parents[1]
 api = runpy.run_path(str(root/'test/camera-mdp.py'))
 prefix = api['code'].split('int main(void)')[0]
-checks = (root/'chopin/chopin-cam-valid.h').read_text().replace(
-    '#include "chopin-cam-order.h"', (root/'chopin/chopin-cam-order.h').read_text())
+link_src = (root/'chopin/chopin-cam-link.h').read_text()
+event_helpers = link_src[link_src.index('#define MDP_UNIT_COUNT'):link_src.index('struct preview_link')]
+event_helpers += link_src[link_src.index('static bool mdp_event_allowed('):link_src.index('static void __iomem *link_gate(')]
+checks = (root/'chopin/chopin-cam-valid.h').read_text()
+order = (root/'chopin/chopin-cam-order.h').read_text()
 code = prefix + r'''
 #define BUILD_BUG_ON(c) _Static_assert(!(c),"shape")
-''' + checks + r'''
+''' + event_helpers + order + checks + r'''
 int main(void){
- struct cam_heap h={.map_count=1};
- struct dma_buf buf={.size=640*720};
+ struct cam_heap h={.map_count=2};
+ struct dma_buf buf={.size=640*720}, big={.size=4624*3472*3/2};
  h.map_list[0].buf=&buf;h.map_list[0].map.start=0x250000000ULL;
- struct mdp_submit job={.count=PV_COUNT,.flags=PREVIEW_ENGINES};
+ h.map_list[1].buf=&big;h.map_list[1].map.start=0x260000000ULL;
+ struct receiver r={.heap=&h};
+ struct mdp_discovery m={.r=&r};
+ struct mdp_file f={.m=&m};
+ u32 slot_data[16]={};
+ f.slots[0]=(struct mdp_slot){.count=16,.data=slot_data};
+ u32 stop=0;
+
+ /* 1. Existing 421-op DIP_A + WROT0 preview recipe passes. */
+ struct mdp_submit job={.count=PV_COUNT,.flags=0x11110440110ULL};
  struct mdp_op items[PV_COUNT]={};
- struct preview_bounds b={.format=12,.w={266,262,112},.stride=640,.c_stride=640,
-                          .tiles=3,.layout=7,.checked=7,.last=640,.cq=1};
- u32 stop;
- assert(!preview_key_at(PV_COUNT)&&PV_COUNT==421);
- assert(!transfer_key_at(PV_COPY_COUNT)&&PV_COPY_COUNT==200);
  for(int i=0;i<PV_COUNT;i++){
-  const struct preview_key *k=preview_key_at(i);
+  const struct preview_key *k=(i<PV_PREFIX)?&preview_keys[i]:&preview_keys[PV_PREFIX+(i-PV_PREFIX)%PV_TILE_OPS];
   struct mdp_op *p=&items[i];
   p->engine=k->unit;p->offset=k->offset;
   if(k->action>=PV_WAIT){p->op=k->action==PV_WAIT?3:5;continue;}
@@ -34,87 +42,122 @@ int main(void){
   if(p->engine==PV_WROT0){
    if(p->offset==0xf00)p->value=0x50000000;
    if(p->offset==0xf04)p->value=0x50000000+640*480;
-   if(p->offset==0x30||p->offset==0x3c)p->value=640;
+   if(p->offset==0x000)p->value=12;
+   if(p->offset==0x030||p->offset==0x03c)p->value=640;
+   if(p->offset==0x024)p->value=(480U<<16)|200U;
   }
  }
- assert(!preview_validate(&h,&job,items,&b,&stop)&&!stop);
- struct mdp_op follow[PV_COUNT+PV_MAX_EXTRA];
- for(u32 extra=1;extra<=PV_MAX_EXTRA;extra++){
-  memcpy(follow,items,PV_PREFIX*sizeof(items[0]));
-  for(u32 e=0;e<extra;e++)follow[PV_PREFIX+e]=items[44];
-  memcpy(follow+PV_PREFIX+extra,items+PV_PREFIX,(PV_COUNT-PV_PREFIX)*sizeof(items[0]));
-  job.count=PV_COUNT+extra;
-  assert(!preview_validate(&h,&job,follow,&b,&stop)&&!stop);
- }
- follow[PV_PREFIX+1].engine=3;
- job.count=PV_COUNT+2;
- assert(preview_validate(&h,&job,follow,&b,&stop)==-EPROTO&&stop==PV_PREFIX+2);
- job.count=PV_COUNT+PV_MAX_EXTRA+1;
- assert(preview_validate(&h,&job,follow,&b,&stop)==-EOPNOTSUPP);
- job.count=PV_COUNT;
- for(int j=0;j<PV_COUNT;j++){
-  struct mdp_op saved=items[j];
-  items[j].offset^=4;assert(preview_validate(&h,&job,items,&b,&stop)==-EPROTO&&stop==j+1);
-  items[j]=saved;items[j].op=13;assert(preview_validate(&h,&job,items,&b,&stop)==-EPROTO);
-  items[j]=saved;
-  if(!saved.op){
-   items[j].engine=63;assert(preview_validate(&h,&job,items,&b,&stop)==-EPROTO);
-   items[j]=saved;items[j].mask=0;assert(preview_validate(&h,&job,items,&b,&stop)==-EPROTO);
-  }
-  items[j]=saved;
- }
- buf.size--;assert(preview_validate(&h,&job,items,&b,&stop)==-ERANGE);buf.size++;
- h.map_list[0].region=8;assert(preview_validate(&h,&job,items,&b,&stop)==-ERANGE);h.map_list[0].region=0;
- b.checked=3;assert(preview_validate(&h,&job,items,&b,&stop)==-ERANGE);b.checked=7;
- b.cq=0;assert(preview_validate(&h,&job,items,&b,&stop)==-ERANGE);b.cq=1;
- job.secure=1;assert(preview_validate(&h,&job,items,&b,&stop)==-EOPNOTSUPP);
- h.map_count=2;h.map_list[1].buf=&buf;h.map_list[1].map.start=0x260000000ULL;
- struct receiver r={.heap=&h};struct mdp_discovery m={.r=&r};
- struct mdp_file f={.m=&m};
+ assert(!mdp_validate_job(&f,&job,items,&stop)&&!stop);
+
+ /* 2. Existing 200-op RDMA2 -> WROT2 transfer recipe passes. */
  struct mdp_op copy[PV_COPY_COUNT]={};
- struct preview_scan scan={};
- job=(struct mdp_submit){.count=PV_COPY_COUNT,.flags=TRANSFER_ENGINES};
+ job=(struct mdp_submit){.count=PV_COPY_COUNT,.flags=0x44444004000ULL};
  for(int i=0;i<PV_COPY_COUNT;i++){
-  const struct preview_key *k=transfer_key_at(i);
+  const struct preview_key *k=(i<PV_COPY_PREFIX)?&transfer_keys[i]:&transfer_keys[PV_COPY_PREFIX+(i-PV_COPY_PREFIX)%PV_COPY_TILE_OPS];
   struct mdp_op *p=&copy[i];
   p->engine=k->unit;p->offset=k->offset;
   if(k->action>=PV_WAIT){p->op=k->action==PV_WAIT?3:5;continue;}
   p->mask=k->action==PV_FULL?UINT32_MAX:k->action==PV_BIT?1:0x0000ffff;
-  bool second=i>=PV_COPY_PREFIX+PV_COPY_TILE_OPS;
   if(p->engine==PV_RDMA2){
-   if(k->offset==0x30)p->value=12;
    if(k->offset==0xf00)p->value=0x50000000;
    if(k->offset==0xf08||k->offset==0x100)p->value=0x50000000+640*480;
    if(k->offset==0x108)p->value=0x50000000+640*720;
-   if(k->offset==0x60||k->offset==0x90)p->value=640;
-   if(k->offset==0x118||k->offset==0x120)p->value=second?512:0;
-   if(k->offset==0x70)p->value=480U<<16|(second?128:536);
   }else if(p->engine==PV_WROT2){
    if(k->offset==0xf00)p->value=0x60000000;
    if(k->offset==0xf04)p->value=0x60000000+640*480;
-   if(k->offset==0x30||k->offset==0x3c)p->value=640;
-   if(k->offset==0x2c||k->offset==0x38)p->value=second?524:0;
-   if(k->offset==0x24)p->value=480U<<16|(second?116:524);
-   if(k->offset==0x7c&&k->action==PV_BIT&&i%54==107%54)p->value=1;
-   if(!k->offset)p->value=12;
+   if(k->offset==0x030||k->offset==0x03c)p->value=640;
+   if(k->offset==0x024)p->value=(480U<<16)|320U;
+   if(k->offset==0x000)p->value=12;
   }else if(p->engine==PV_MUTEX0&&k->offset==0xe0)p->value=1;
-  preview_measure(&h,&scan,p);
  }
- m.bounds=scan.b;preview_source(&f,&m.input,copy,PV_COPY_COUNT);
- assert(m.input.span[0]==640*480&&m.input.span[1]==640*240&&m.input.count==2);
- assert(transfer_validate(&f,&job,copy,&stop)==-ENOENT);
- f.produced[4]=0x50000000;
- assert(!transfer_validate(&f,&job,copy,&stop)&&!stop);
- for(int i=0;i<PV_COPY_COUNT;i++){
-  copy[i].offset^=4;
-  assert(transfer_validate(&f,&job,copy,&stop)==-EPROTO&&stop==i+1);
-  copy[i].offset^=4;
+ assert(!mdp_validate_job(&f,&job,copy,&stop)&&!stop);
+
+ /* 3. Full-res 4624x3472 odd lane (RDMA1 -> WROT1 + DIP_B + READ/POLL/NOP). */
+ struct mdp_op gen[]={
+  {.op=0,.engine=40,.offset=0x220,.value=0x60000000,.mask=U32_MAX}, /* DIP_B1 CQ_THR1 */
+  {.op=0,.engine=39,.offset=0x004,.value=0x60000000,.mask=U32_MAX}, /* DIP_B0 TDRI */
+  {.op=0,.engine=39,.offset=0x200,.value=0x60000000,.mask=U32_MAX}, /* DIP_B0 IMGI */
+  {.op=0,.engine=41,.offset=0xae8,.value=0x60000000,.mask=U32_MAX}, /* DIP_B7 UFBC */
+  {.op=0,.engine=2,.offset=0xf00,.value=0x60000000,.mask=U32_MAX},  /* RDMA1 Y */
+  {.op=0,.engine=2,.offset=0x100,.value=0x60000000+4624*3472,.mask=U32_MAX},
+  {.op=0,.engine=2,.offset=0x000,.value=1,.mask=1},                 /* RDMA1 EN */
+  {.op=0,.engine=18,.offset=0xf00,.value=0x60000000,.mask=U32_MAX}, /* WROT1 Y */
+  {.op=0,.engine=18,.offset=0xf04,.value=0x60000000+4624*3472,.mask=U32_MAX},
+  {.op=0,.engine=18,.offset=0x000,.value=12,.mask=U32_MAX},
+  {.op=0,.engine=18,.offset=0x030,.value=4624,.mask=U32_MAX},
+  {.op=0,.engine=18,.offset=0x03c,.value=4624,.mask=U32_MAX},
+  {.op=0,.engine=18,.offset=0x024,.value=(3472U<<16)|4624U,.mask=U32_MAX},
+  {.op=0,.engine=18,.offset=0x07c,.value=1,.mask=1},                /* WROT1 EN */
+  {.op=0,.engine=40,.offset=0x000,.value=2,.mask=2},                /* DIP_B1 START THR1 */
+  {.op=5,.offset=15},                                               /* CLEAR WROT1_SOF */
+  {.op=3,.offset=15},                                               /* WAIT WROT1_SOF */
+  {.op=3,.offset=34},                                               /* WAIT WROT1_EOF */
+  {.op=1,.engine=18,.offset=0x0d0,.value=0},                        /* READ -> slot 0 word 0 */
+  {.op=2,.engine=18,.offset=0x07c,.value=0,.mask=1},                /* POLL */
+  {.op=9,.engine=14,.offset=0x010,.value=(18U<<16)|0x0d0},          /* WRITE_FROM_REG */
+  {.op=14},                                                         /* NOP */
+ };
+ job=(struct mdp_submit){.count=ARRAY_SIZE(gen),.flags=(1ULL<<13)|(1ULL<<41)|(1ULL<<61)};
+ assert(!mdp_validate_job(&f,&job,gen,&stop)&&!stop);
+
+ /* 4. Negative security checks: every forbidden write/event/address must fail. */
+ /* 4a. MMSYS CG and SW reset writes must be blocked. */
+ struct mdp_op bad_cg={.op=0,.engine=0,.offset=0x108,.value=1,.mask=U32_MAX};
+ job=(struct mdp_submit){.count=1,.flags=1ULL<<40};
+ assert(mdp_validate_job(&f,&job,&bad_cg,&stop)==-EPROTO&&stop==1);
+ bad_cg.offset=0x700;
+ assert(mdp_validate_job(&f,&job,&bad_cg,&stop)==-EPROTO);
+ /* 4b. IMG1/IMG2 CG writes (< 0x40) must be blocked. */
+ struct mdp_op bad_img={.op=0,.engine=34,.offset=0x004,.value=1,.mask=U32_MAX};
+ assert(mdp_validate_job(&f,&job,&bad_img,&stop)==-EPROTO);
+ bad_img.engine=38;
+ assert(mdp_validate_job(&f,&job,&bad_img,&stop)==-EPROTO);
+ /* 4c. Display GCE events (18, 37, 38, 39) must be blocked. */
+ int disp_ev[]={18,37,38,39};
+ for(int i=0;i<4;i++){
+  struct mdp_op bad_ev={.op=3,.offset=disp_ev[i]};
+  assert(mdp_validate_job(&f,&job,&bad_ev,&stop)==-EPROTO);
  }
- copy[51].value++;assert(transfer_validate(&f,&job,copy,&stop)==-ERANGE);copy[51].value--;
- copy[72].value=copy[47].value;copy[73].value=copy[48].value;
- assert(transfer_validate(&f,&job,copy,&stop)==-ERANGE);
+ /* 4d. WROT/RDMA/DIP trigger without valid DMA-BUF must be rejected. */
+ struct mdp_op no_base_wrot={.op=0,.engine=17,.offset=0x07c,.value=1,.mask=1};
+ assert(mdp_validate_job(&f,&job,&no_base_wrot,&stop)==-ERANGE);
+ struct mdp_op no_base_rdma={.op=0,.engine=1,.offset=0x000,.value=1,.mask=1};
+ assert(mdp_validate_job(&f,&job,&no_base_rdma,&stop)==-ERANGE);
+ struct mdp_op no_base_dip={.op=0,.engine=36,.offset=0x000,.value=1,.mask=1};
+ assert(mdp_validate_job(&f,&job,&no_base_dip,&stop)==-ERANGE);
+ /* 4e. Out-of-bounds WROT / RDMA / firmware IOVA must be rejected. */
+ struct mdp_op oob_wrot[]={
+  {.op=0,.engine=17,.offset=0xf00,.value=0x50000000,.mask=U32_MAX},
+  {.op=0,.engine=17,.offset=0x000,.value=12,.mask=U32_MAX},
+  {.op=0,.engine=17,.offset=0x030,.value=640,.mask=U32_MAX},
+  {.op=0,.engine=17,.offset=0x024,.value=(481U<<16)|640U,.mask=U32_MAX},
+  {.op=0,.engine=17,.offset=0x02c,.value=640*240,.mask=U32_MAX},
+  {.op=0,.engine=17,.offset=0x07c,.value=1,.mask=1},
+ };
+ job=(struct mdp_submit){.count=ARRAY_SIZE(oob_wrot),.flags=1ULL<<40};
+ assert(mdp_validate_job(&f,&job,oob_wrot,&stop)==-ERANGE&&stop==6);
+ /* Firmware region must be rejected. */
+ h.map_list[0].region=8;
+ job=(struct mdp_submit){.count=1,.flags=1ULL<<40};
+ struct mdp_op fw_addr={.op=0,.engine=17,.offset=0xf00,.value=0x50000000,.mask=U32_MAX};
+ assert(mdp_validate_job(&f,&job,&fw_addr,&stop)==-ERANGE);
+ h.map_list[0].region=0;
+ /* 4f. WRITE_FROM_REG targeting a DMA address register must be blocked. */
+ struct mdp_op bad_wfr={.op=9,.engine=17,.offset=0xf00,.value=(18U<<16)|0x0d0};
+ assert(mdp_validate_job(&f,&job,&bad_wfr,&stop)==-EPROTO);
+ /* 4g. Disallowed engine flags (WPE/RSC/FDVT) and secure=1 must be rejected. */
+ job=(struct mdp_submit){.count=1,.flags=1ULL<<0};
+ struct mdp_op nop={.op=14};
+ assert(mdp_validate_job(&f,&job,&nop,&stop)==-EOPNOTSUPP);
+ job=(struct mdp_submit){.count=1,.flags=1ULL<<40,.secure=1};
+ assert(mdp_validate_job(&f,&job,&nop,&stop)==-EOPNOTSUPP);
+ /* 4h. Invalid readback slot must be rejected. */
+ job=(struct mdp_submit){.count=1,.flags=1ULL<<40};
+ struct mdp_op bad_rd={.op=1,.engine=17,.offset=0x0d0,.value=0x00010000};
+ assert(mdp_validate_job(&f,&job,&bad_rd,&stop)==-EINVAL);
+
  (void)mdp_info_open;(void)mdp_info_ioctl;(void)mdp_info_release;(void)checksum;
- puts("421 and 422 step preview orders, 200 transfer operations, aperture and ownership checks passed");
+ puts("Generalized MDP/DIP validation: even/odd lanes, DIP_A/B, readback and all security guards passed");
 }
 '''
 runpy.run_path(str(root/'test/camera-domain.py'))['run'](code)

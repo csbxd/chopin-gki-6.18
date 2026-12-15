@@ -34,8 +34,8 @@ public final class Check extends Activity {
     private boolean done, started;
     private CameraDevice device;
     private ImageReader sink;
-    private boolean closing, configured, chart, received;
-    private int requested = 1, images, completed;
+    private boolean closing, configured, chart, jpegMode, received;
+    private int requested = 1, reqWidth = 640, reqHeight = 480, images, completed;
     private long firstStamp, lastStamp;
 
     private void finishTest(String result) {
@@ -52,6 +52,9 @@ public final class Check extends Activity {
         super.onCreate(state);
         TextView label = new TextView(this);
         chart = getIntent().getBooleanExtra("chart", false);
+        jpegMode = getIntent().getBooleanExtra("jpeg", false);
+        reqWidth = Math.max(160, Math.min(4624, getIntent().getIntExtra("width", 640)));
+        reqHeight = Math.max(120, Math.min(3472, getIntent().getIntExtra("height", 480)));
         if (chart) requested = Math.max(1, Math.min(12, getIntent().getIntExtra("frames", 1)));
         label.setText(chart ? "Chopin  ·  Camera2\n正在检查传感器内置彩条，不保存图像" :
             "Chopin  ·  Camera2\n正在检查相机接口，不采集画面");
@@ -93,23 +96,6 @@ public final class Check extends Activity {
                 if (done || received) return;
                 try (Image im = source.acquireNextImage()) {
                     if (im == null) return;
-                    if (im.getFormat() != ImageFormat.YUV_420_888 || im.getWidth() != 640 ||
-                        im.getHeight() != 480 || im.getPlanes().length != 3) {
-                        finishTest("bad_layout");
-                        return;
-                    }
-                    Image.Plane luma = im.getPlanes()[0];
-                    ByteBuffer pixels = luma.getBuffer();
-                    int levels = 0, low = 255, high = 0;
-                    for (int y = 8; y < 480; y += 16) {
-                        for (int x = 8; x < 640; x += 16) {
-                            int offset = y * luma.getRowStride() + x * luma.getPixelStride();
-                            int value = pixels.get(pixels.position() + offset) & 255;
-                            levels |= 1 << (value / 16);
-                            low = Math.min(low, value);
-                            high = Math.max(high, value);
-                        }
-                    }
                     long stamp = im.getTimestamp();
                     if (images > 0 && stamp <= lastStamp) {
                         finishTest("non_monotonic_timestamp");
@@ -118,15 +104,56 @@ public final class Check extends Activity {
                     if (images == 0) firstStamp = stamp;
                     lastStamp = stamp;
                     images++;
-                    Log.i(TAG, "yuv=1 width=640 height=480 luma_bins=" + Integer.bitCount(levels)
-                          + " luma_range=" + (high-low) + " index=" + images);
+                    if (jpegMode) {
+                        if (im.getFormat() != ImageFormat.JPEG || im.getPlanes().length != 1) {
+                            finishTest("bad_jpeg_layout");
+                            return;
+                        }
+                        ByteBuffer buf = im.getPlanes()[0].getBuffer();
+                        int len = buf.remaining();
+                        int b0 = len >= 2 ? (buf.get(buf.position()) & 255) : -1;
+                        int b1 = len >= 2 ? (buf.get(buf.position() + 1) & 255) : -1;
+                        int e0 = len >= 2 ? (buf.get(buf.position() + len - 2) & 255) : -1;
+                        int e1 = len >= 2 ? (buf.get(buf.position() + len - 1) & 255) : -1;
+                        boolean valid = len >= 128 && b0 == 0xff && b1 == 0xd8 && e0 == 0xff && e1 == 0xd9;
+                        Log.i(TAG, "jpeg=1 width=" + im.getWidth() + " height=" + im.getHeight()
+                              + " bytes=" + len + " valid=" + (valid ? 1 : 0) + " index=" + images);
+                        if (!valid) {
+                            finishTest("bad_jpeg_markers");
+                            return;
+                        }
+                    } else {
+                        if (im.getFormat() != ImageFormat.YUV_420_888 || im.getWidth() != reqWidth ||
+                            im.getHeight() != reqHeight || im.getPlanes().length != 3) {
+                            finishTest("bad_layout");
+                            return;
+                        }
+                        Image.Plane luma = im.getPlanes()[0];
+                        ByteBuffer pixels = luma.getBuffer();
+                        int levels = 0, low = 255, high = 0;
+                        int stepY = Math.max(8, reqHeight / 30);
+                        int stepX = Math.max(8, reqWidth / 40);
+                        for (int y = stepY / 2; y < reqHeight; y += stepY) {
+                            for (int x = stepX / 2; x < reqWidth; x += stepX) {
+                                int offset = y * luma.getRowStride() + x * luma.getPixelStride();
+                                int value = pixels.get(pixels.position() + offset) & 255;
+                                levels |= 1 << (value / 16);
+                                low = Math.min(low, value);
+                                high = Math.max(high, value);
+                            }
+                        }
+                        Log.i(TAG, "yuv=1 width=" + reqWidth + " height=" + reqHeight
+                              + " luma_bins=" + Integer.bitCount(levels)
+                              + " luma_range=" + (high-low) + " index=" + images);
+                    }
                 } catch (RuntimeException e) {
                     finishTest("reader_" + e.getClass().getSimpleName());
                     return;
                 }
                 closeChart(session);
             }, ui);
-            CaptureRequest.Builder b = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+            CaptureRequest.Builder b = device.createCaptureRequest(
+                jpegMode ? CameraDevice.TEMPLATE_STILL_CAPTURE : CameraDevice.TEMPLATE_PREVIEW);
             b.addTarget(sink.getSurface());
             b.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF);
             b.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON);
@@ -156,7 +183,9 @@ public final class Check extends Activity {
     private void configure() {
         if (done || device == null) return;
         try {
-            sink = ImageReader.newInstance(640,480,ImageFormat.YUV_420_888,requested == 1 ? 2 : 4);
+            sink = ImageReader.newInstance(reqWidth, reqHeight,
+                jpegMode ? ImageFormat.JPEG : ImageFormat.YUV_420_888,
+                requested == 1 ? 2 : 4);
             OutputConfiguration target = new OutputConfiguration(sink.getSurface());
             device.createCaptureSession(new SessionConfiguration(SessionConfiguration.SESSION_REGULAR,
                 Collections.singletonList(target), getMainExecutor(), new CameraCaptureSession.StateCallback(){

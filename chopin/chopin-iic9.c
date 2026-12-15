@@ -57,7 +57,7 @@ static bool sensor_control(struct chopin_iic9 *iic, u32 word)
 	if (reg == 0x0100)
 		return !value || (value == 1 && iic->pattern);
 	if (reg == (ov_chart_words[sensor] >> 8))
-		return word == ov_chart_words[sensor];
+		return word == ov_chart_words[sensor] || !value;
 	if (reg == 0x3208)
 		return value == 0 || value == 0x10 || value == 0xa0 ||
 		       (!sensor && (value == 1 || value == 0x11 || value == 0xa1));
@@ -203,10 +203,13 @@ static int iic9_xfer(struct i2c_adapter *bus, struct i2c_msg *m, int n)
 			for (i = 0; i < m[1].len; ++i)
 				m[1].buf[i] = readb(ap + DATA);
 		if (n == 2 && (iic->index == 2 || iic->index == 4) &&
-		    m->addr == 0x10 && m->len == 2 && m[1].len == 1 &&
-		    ((m->buf[0] << 16) | (m->buf[1] << 8) | m[1].buf[0]) ==
-			    ov_chart_words[iic->index == 4])
-			iic->pattern = true;
+		    m->addr == 0x10 && m->len == 2 && m[1].len == 1) {
+			u32 expected = ov_chart_words[iic->index == 4];
+			u32 seen = (m->buf[0] << 16) | (m->buf[1] << 8) | m[1].buf[0];
+
+			if (seen == expected || seen == (expected & ~0xffU))
+				iic->pattern = true;
+		}
 		ret = n;
 	}
 	writew(status, ap + STATUS);

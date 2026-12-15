@@ -1,86 +1,107 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
-/* Single camera test-pattern output. Use the three actual GCE-M hardware
- * events and ordered CPU writes to the validated preview units. No raw
- * GCE packets, physical address input, or synthetic fence completions.
+/* Validated MT6893 MDP/DIP execution using real GCE-M hardware events and
+ * ordered CPU register writes. No raw GCE command buffers, no physical
+ * address input, no display register or display event access.
  */
 #ifndef CHOPIN_CAM_RUN_H
 #define CHOPIN_CAM_RUN_H
 
-static int preview_token(struct preview_link *l, u32 id, bool wait)
+static int preview_token(struct preview_link *l, u32 id, bool wait, bool clear)
 {
 	int event, rc;
 	u32 value;
 
-	if (id != 14 && id != 43 && id != 33 &&
-	    id != 2 && id != 16 && id != 21 && id != 35)
+	if (!mdp_event_allowed(id))
 		return -EINVAL;
 	event = chopin_gce_data.event[id];
-	if (event < 0 || event >= 512)
-		return -EINVAL;
 	writel(event, l->gce + 0x60);
 	if (wait) {
-		rc = readl_poll_timeout(l->gce + 0x64, value, value == 1, 5, 125000);
+		rc = readl_poll_timeout(l->gce + 0x64, value, value == 1, 5, 2000);
+		if (rc)
+			rc = readl_poll_timeout(l->gce + 0x64, value, value == 1, 60, 498000);
 		if (rc)
 			return rc;
 	}
+	if (!clear)
+		return 0;
 	writel(event, l->gce + 0x68);
 	return readl_poll_timeout(l->gce + 0x64, value, !value, 5, 1000);
 }
 
-static int preview_tile_step(struct preview_link *l, struct mdp_discovery *m,
-			     const struct preview_key *key, const struct mdp_op *op)
+static int preview_exec_op(struct preview_link *l, struct mdp_file *f,
+			   const struct mdp_op *op)
 {
+	struct mdp_discovery *m = f->m;
 	void __iomem *reg;
-	u32 value;
+	u32 value, *slot;
 	int rc;
 
-	if (key->action == PV_CLEAR) {
-		bool copy = key->offset == 2;
-
-		if (key->offset == 16) {
-			m->event = 16;
-			return preview_token(l, 16, false);
-		}
-		/* Before the single-shot mutex trigger, discard any stale
-		 * frame status. The initial event probe can see both EOFs set.
-		 */
-		m->event = copy ? 21 : 43;
-		rc = preview_token(l, m->event, false);
+	switch (op->op) {
+	case 0: /* WRITE */
+		if (op->engine >= ARRAY_SIZE(l->unit) || !l->unit[op->engine])
+			return -EINVAL;
+		reg = l->unit[op->engine] + op->offset;
+		value = op->value;
+		if (op->mask != U32_MAX)
+			value = (readl(reg) & ~op->mask) | (value & op->mask);
+		writel(value, reg);
+		return 0;
+	case 1: /* READ -> private readback slot */
+		if (op->engine >= ARRAY_SIZE(l->unit) || !l->unit[op->engine] ||
+		    !mdp_slot_ptr(f, op->value, &slot))
+			return -EINVAL;
+		*slot = readl(l->unit[op->engine] + op->offset);
+		return 0;
+	case 2: /* POLL */
+		if (op->engine >= ARRAY_SIZE(l->unit) || !l->unit[op->engine])
+			return -EINVAL;
+		reg = l->unit[op->engine] + op->offset;
+		rc = readl_poll_timeout(reg, value,
+					(value & op->mask) == (op->value & op->mask),
+					5, 2000);
 		if (rc)
-			return rc;
-		m->event = copy ? 35 : 33;
-		rc = preview_token(l, m->event, false);
-		if (rc)
-			return rc;
-		m->event = key->offset;
-		return preview_token(l, m->event, false);
-	}
-	if (key->action == PV_WAIT) {
-		m->event = key->offset;
-		rc = preview_token(l, key->offset, true);
-		if (!rc && (key->offset == 33 || key->offset == 35))
+			rc = readl_poll_timeout(reg, value,
+						(value & op->mask) == (op->value & op->mask),
+						60, 498000);
+		return rc;
+	case 3: /* WAIT */
+	case 4: /* WAIT_NO_CLEAR */
+		m->event = op->offset;
+		rc = preview_token(l, op->offset, true, op->op == 3);
+		if (!rc && mdp_event_is_eof(op->offset))
 			m->presented++;
 		return rc;
+	case 5: /* CLEAR */
+		m->event = op->offset;
+		return preview_token(l, op->offset, false, true);
+	case 9: { /* WRITE_FROM_REG */
+		u16 src_off = op->value & 0xffff;
+		u16 src_eng = op->value >> 16;
+
+		if (op->engine >= ARRAY_SIZE(l->unit) || !l->unit[op->engine] ||
+		    src_eng >= ARRAY_SIZE(l->unit) || !l->unit[src_eng])
+			return -EINVAL;
+		value = readl(l->unit[src_eng] + src_off);
+		writel(value, l->unit[op->engine] + op->offset);
+		return 0;
 	}
-	if (key->unit >= ARRAY_SIZE(l->unit) || !l->unit[key->unit])
-		return -EINVAL;
-	reg = l->unit[key->unit] + key->offset;
-	value = op->value;
-	if (key->action != PV_FULL)
-		value = (readl(reg) & ~op->mask) | (value & op->mask);
-	writel(value, reg);
-	return 0;
+	case 14: /* NOP */
+		return 0;
+	default:
+		return -EOPNOTSUPP;
+	}
 }
 
-static int preview_run(struct preview_link *l, struct mdp_discovery *m,
+static int preview_run(struct preview_link *l, struct mdp_file *f,
 		       const struct mdp_op *ops, u32 count)
 {
-	u32 prev, start = m->presented;
-	bool copy = count == PV_COPY_COUNT;
-	u32 tiles = copy ? PV_COPY_TILES : PV_TILES;
-	int rc, i;
+	struct mdp_discovery *m = f->m;
+	u32 cleared[4] = {};
+	u32 prev;
+	int rc = 0;
+	u32 i;
 
-	if ((count < PV_COUNT || count > PV_COUNT + PV_MAX_EXTRA) && count != PV_COPY_COUNT)
+	if (!count || count > MDP_MAX_OPS)
 		return -EINVAL;
 	m->phase = 2;
 	rc = preview_open(l);
@@ -94,15 +115,25 @@ static int preview_run(struct preview_link *l, struct mdp_discovery *m,
 	m->started++;
 	m->event = 0;
 	m->executed = 0;
+	/* Discard stale state on only the validated hardware events referenced
+	 * by this job before triggering any engine or mutex.
+	 */
 	for (i = 0; i < count; ++i) {
-		const struct preview_key *key = preview_job_key(i, count);
+		u32 ev = ops[i].offset;
 
-		m->bad_step = i + 1;
-		if (!key) {
-			rc = -EINVAL;
-			break;
+		if ((ops[i].op == 3 || ops[i].op == 4 || ops[i].op == 5) &&
+		    ev < 128 && !(cleared[ev >> 5] & BIT(ev & 31))) {
+			m->bad_step = i + 1;
+			m->event = ev;
+			rc = preview_token(l, ev, false, true);
+			if (rc)
+				break;
+			cleared[ev >> 5] |= BIT(ev & 31);
 		}
-		rc = preview_tile_step(l, m, key, ops + i);
+	}
+	for (i = 0; !rc && i < count; ++i) {
+		m->bad_step = i + 1;
+		rc = preview_exec_op(l, f, ops + i);
 		if (rc)
 			break;
 		m->executed++;
@@ -111,10 +142,7 @@ static int preview_run(struct preview_link *l, struct mdp_discovery *m,
 	readl(l->gce + 0x64);
 	if (!rc) {
 		m->phase = 5;
-		if (m->presented - start != tiles)
-			rc = -EIO;
-		else
-			rc = preview_state(l);
+		rc = preview_state(l);
 	}
 	if (rc) {
 		/* Do not tear down any active DMA attachment on a lost
@@ -135,21 +163,16 @@ static int preview_submit(struct mdp_file *f, const struct mdp_submit *s,
 	struct receiver *r = m->r;
 	struct preview_link *l = r->link;
 	struct mdp_submit __user *u = data;
-	bool copy = s->count == PV_COPY_COUNT;
 	u64 id;
 	int i, rc;
 
-	if (!r->execute || !r->chart || !l || !l->verified || l->on || m->aborted ||
-	    !r->streaming || !r->mode_set || r->held_slot || !r->held ||
-	    r->width != 4624 || r->height != 3472 || !r->stream_on ||
+	if (!r->execute || (!r->chart && !r->live) || !l || !l->verified || l->on || m->aborted ||
+	    !r->held || r->held_slot > 1 || !r->stream_on ||
 	    !isp_ready(r) || !dip_live(r->dip) || !r->provider->running)
 		return -EHOSTDOWN;
 	m->attempts++;
 	m->phase = 1;
-	if (copy)
-		rc = transfer_validate(f, s, ops, &m->bad_step);
-	else
-		rc = preview_validate(r->heap, s, ops, &m->bounds, &m->bad_step);
+	rc = mdp_validate_job(f, s, ops, &m->bad_step);
 	if (rc)
 		return rc;
 	for (i = 0; i < ARRAY_SIZE(f->completed); i++)
@@ -157,16 +180,9 @@ static int preview_submit(struct mdp_file *f, const struct mdp_submit *s,
 			break;
 	if (i == ARRAY_SIZE(f->completed))
 		return -EAGAIN;
-	rc = preview_run(l, m, ops, s->count);
+	rc = preview_run(l, f, ops, s->count);
 	if (rc)
 		return rc;
-	if (copy) {
-		int j;
-
-		for (j = 0; j < ARRAY_SIZE(f->produced); j++)
-			if (f->produced[j] == ops[47].value)
-				f->produced[j] = 0;
-	}
 	id = ++m->sequence;
 	if (!id)
 		id = ++m->sequence;

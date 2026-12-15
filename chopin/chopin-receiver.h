@@ -63,6 +63,9 @@ struct isp_rates {
 #define KD_AE_FRAMES	3125
 #define KD_GET_INFO	_IOWR('i', 65, struct camera_metadata)
 #define KD_CHECK_ID	3041
+#define KD_SET_FLICKER	3042
+#define KD_SET_MAX_FPS	3058
+#define KD_GET_TEMP	3063
 #define KD_OPEN		3105
 #define KD_CLOSE	3106
 #define KD_SELECT	3107
@@ -73,11 +76,13 @@ struct isp_rates {
 #define KD_MIPI_RATE	3111
 #define KD_DRIVE	3123
 #define KD_VC2		3124
+#define KD_EXP_OFFSET	3128
 #define KD_PIXEL_CLOCK	3129
 #define KD_PERIOD	3130
 #define KD_GAIN_RANGE	3133
 #define KD_BASE_GAIN	3134
 #define KD_SHUTTER	3135
+#define KD_FRAME_CTRL	3137
 #define CAL_SET_ID	_IOW('i', 10, u32)
 #define CAL_LENGTH	16384
 
@@ -116,14 +121,14 @@ struct receiver {
 	u32 image_isolation[3], owned_img;
 	struct miscdevice isp;
 	bool isp_enabled;
-	bool chart, mode_set, streaming, execute;
+	bool chart, live, mode_set, streaming, execute;
 	u32 controls, mode_writes, scenario[2], fps[2], width, height;
 	u32 stream_on, stream_off, view_on, view_off, view_fail;
 	u32 exposures, gains, frame_lines, last_control;
 	u32 pdaf_calls, pdaf_mode, output_step, output_reg, expected, observed;
 	int output_error;
 	u32 isp_opens, isp_users, isp_clocks, isp_unknown, isp_map_calls, isp_windows;
-	u32 isp_votes, isp_rate_mhz, reset_calls, reset_failed, reset_node, reset_blocked;
+	u32 isp_votes, isp_rate_mhz, isp_times, isp_qos, reset_calls, reset_failed, reset_node, reset_blocked;
 	int reset_errno;
 	u64 isp_requests;
 	u32 owned_raw, raw_isolation;
@@ -725,6 +730,26 @@ static int sensor_query(struct receiver *r, const struct camera_feature *q)
 	}
 	if (!s->tests || s->result || s->cleanup || s->id != sensors[q->slot].id)
 		return -ENODEV;
+	if (q->number == KD_SET_FLICKER) {
+		u16 flicker[2];
+
+		if (size < sizeof(flicker))
+			return -EMSGSIZE;
+		if (copy_from_user(flicker, args, sizeof(flicker)))
+			return -EFAULT;
+		r->scalars++;
+		return 0;
+	}
+	if (q->number == KD_GET_TEMP) {
+		u32 temp = 25;
+
+		if (size < sizeof(temp))
+			return -EMSGSIZE;
+		if (put_user(temp, (u32 __user *)args) || put_user(4, length))
+			return -EFAULT;
+		r->scalars++;
+		return 0;
+	}
 	if (q->slot < 2 && (q->number == KD_CUR_PERIOD || q->number == KD_CUR_CLOCK ||
 			    q->number == KD_AE_FRAMES || q->number == KD_SET_FPS)) {
 		if (size < 4)
@@ -751,6 +776,29 @@ static int sensor_query(struct receiver *r, const struct camera_feature *q)
 		return -EMSGSIZE;
 	if (copy_from_user(pair, args, sizeof(pair)))
 		return -EFAULT;
+	if (q->number == KD_SET_MAX_FPS) {
+		if (pair[0] >= ARRAY_SIZE(sensor_modes[0]) || pair[1] > 2400)
+			return -EINVAL;
+		r->scalars++;
+		return 0;
+	}
+	if (q->number == KD_EXP_OFFSET && q->slot < 2) {
+		value = q->slot ? 6160000U : 6150000U;
+		if (put_user(value, (u32 __user *)u64_to_user_ptr(pair[1])))
+			return -EFAULT;
+		r->scalars++;
+		return 0;
+	}
+	if (q->number == KD_FRAME_CTRL && q->slot < 2) {
+		u64 result[3] = { pair[0], 1, q->slot ? 8 : 24 };
+
+		if (size < sizeof(result))
+			return -EMSGSIZE;
+		if (copy_to_user(args, result, sizeof(result)))
+			return -EFAULT;
+		r->scalars++;
+		return 0;
+	}
 	if (q->number == KD_BINNING && !q->slot) {
 		if (pair[1] >= ARRAY_SIZE(sensor_modes[0]))
 			return -EINVAL;
@@ -893,6 +941,11 @@ static long kd_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	case KD_SET_HDR:
 	case KD_SET_PDAF:
 		return ov_set_control(r, file, &query);
+	case KD_SET_FLICKER:
+	case KD_SET_MAX_FPS:
+	case KD_GET_TEMP:
+	case KD_EXP_OFFSET:
+	case KD_FRAME_CTRL:
 	case KD_PDAF_CAP:
 	case KD_HDR_CAP:
 	case KD_AWB_REQ:
@@ -1194,9 +1247,9 @@ static ssize_t receiver_show(struct device *dev, struct device_attribute *attr, 
 			   r->isp_enabled, r->isp_opens, r->isp_users, r->isp_clocks, r->isp_unknown,
 			   r->isp_requests, r->isp_map_calls, r->isp_windows);
 	n += isp_irq_stats(r, buf, n);
-	n += sysfs_emit_at(buf, n, "isp_client=%u failed=%u node=%u last=%d blocked=%u votes=%u mhz=%u\n",
+	n += sysfs_emit_at(buf, n, "isp_client=%u failed=%u node=%u last=%d blocked=%u votes=%u mhz=%u times=%u qos=%u\n",
 			   r->reset_calls, r->reset_failed, r->reset_node, r->reset_errno,
-			   r->reset_blocked, r->isp_votes, r->isp_rate_mhz);
+			   r->reset_blocked, r->isp_votes, r->isp_rate_mhz, r->isp_times, r->isp_qos);
 	n += isp_buffer_stats(r, buf, n);
 	n += image_stats(r, buf, n);
 	n += dip_stats(r, buf, n);
@@ -1214,10 +1267,11 @@ static ssize_t receiver_show(struct device *dev, struct device_attribute *attr, 
 			   r->last_control, r->exposures, r->gains, r->frame_lines);
 	n += sysfs_emit_at(buf, n, "sensor_step=%u register=%u expected=%u observed=%u pdaf_calls=%u pdaf_mode=%u\n",
 			   r->output_step, r->output_reg, r->expected, r->observed, r->pdaf_calls, r->pdaf_mode);
-	n += sysfs_emit_at(buf, n, "sensor_chart=%u set=%u controls=%u programs=%u modes=%u,%u size=%u,%u live=%u starts=%u stops=%u vf_on=%u vf_off=%u vf_errors=%u error=%d\n",
+	n += sysfs_emit_at(buf, n, "sensor_chart=%u set=%u controls=%u programs=%u modes=%u,%u size=%u,%u live=%u starts=%u stops=%u vf_on=%u vf_off=%u vf_errors=%u error=%d live_mode=%u\n",
 			   r->chart, r->mode_set, r->controls, r->mode_writes, r->scenario[0],
 			   r->scenario[1], r->width, r->height, r->streaming, r->stream_on,
-			   r->stream_off, r->view_on, r->view_off, r->view_fail, r->output_error);
+			   r->stream_off, r->view_on, r->view_off, r->view_fail, r->output_error,
+			   r->live);
 	n += sysfs_emit_at(buf, n, "img1=%x img2=%x mux=%x,%x mm2=%x mm2ack=%x ipe=%x ipe_mux=%x\n",
 			   readl(r->spm + 0x330), readl(r->spm + 0x334), (a >> 16) & 0x8f,
 			   (a >> 24) & 0x8f, readl(r->infra + 0xdc8), readl(r->infra + 0xdd8),
@@ -1286,6 +1340,7 @@ static ssize_t receiver_store(struct device *dev, struct device_attribute *attr,
 		cam_heap_drop(r->heap);
 		r->armed = false;
 		r->chart = false;
+		r->live = false;
 		r->execute = false;
 		r->visible = 0;
 		if (r->ccu && r->ccu->refs) {
@@ -1354,10 +1409,12 @@ static ssize_t receiver_store(struct device *dev, struct device_attribute *attr,
 			return rc ? rc : count;
 		} else if (sysfs_streq(buf, "isp") || sysfs_streq(buf, "post") ||
 			   sysfs_streq(buf, "pipeline") || sysfs_streq(buf, "ccupipe") ||
-			   sysfs_streq(buf, "chart") || sysfs_streq(buf, "tiles")) {
-			bool execute = sysfs_streq(buf, "tiles");
-			bool chart = execute || sysfs_streq(buf, "chart");
-			bool controller = chart || sysfs_streq(buf, "ccupipe");
+			   sysfs_streq(buf, "chart") || sysfs_streq(buf, "tiles") ||
+			   sysfs_streq(buf, "live")) {
+			bool live = sysfs_streq(buf, "live");
+			bool execute = live || sysfs_streq(buf, "tiles");
+			bool chart = !live && (execute || sysfs_streq(buf, "chart"));
+			bool controller = live || chart || sysfs_streq(buf, "ccupipe");
 			bool pipeline = controller || sysfs_streq(buf, "pipeline");
 			bool post = pipeline || sysfs_streq(buf, "post");
 			int rc;
@@ -1403,6 +1460,7 @@ static ssize_t receiver_store(struct device *dev, struct device_attribute *attr,
 				WRITE_ONCE(r->rsc->enabled, execute);
 			r->provider->active = controller;
 			r->chart = chart;
+			r->live = live;
 			r->execute = execute;
 		} else if (sysfs_streq(buf, "mapped")) {
 			struct cam_mdp *m = r->mdp;

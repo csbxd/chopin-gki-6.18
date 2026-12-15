@@ -21,9 +21,17 @@
 	status = "okay";
 };
 
-/* The paired preview uses RDMA2, WROT0 and WROT2 on LARB2.
- * Reuse the common MDP APB and SMI clock votes. */
+/* MDP even and odd lanes use LARB2 (RDMA0/2, WROT0/2) and LARB3 (RDMA1/3, WROT1/3).
+ * Reuse the common MDP APB and SMI clock votes on M4U1. */
 &smi_larb2 {
+	compatible = "mediatek,mt6893-smi-larb";
+	mediatek,smi = <&mdp_smi_common>;
+	clocks = <&chopin_camera 0>, <&chopin_camera 1>;
+	clock-names = "apb", "smi";
+	status = "okay";
+};
+
+&smi_larb3 {
 	compatible = "mediatek,mt6893-smi-larb";
 	mediatek,smi = <&mdp_smi_common>;
 	clocks = <&chopin_camera 0>, <&chopin_camera 1>;
@@ -112,7 +120,7 @@
 		interrupt-parent = <&gic>;
 		interrupts = <0 498 4>;
 		mediatek,larbs = <&smi_larb13 &smi_larb16 &smi_larb18 &smi_larb9
-				  &smi_larb2>;
+				  &smi_larb2 &smi_larb3>;
 		clocks = <&chopin_camera 2>;
 		clock-names = "bclk";
 		#iommu-cells = <1>;
@@ -151,7 +159,11 @@
 	};
 	mdp-even-dma {
 		compatible = "xiaomi,k10a-camera-mdp-even";
-		iommus = <&cam_m4u 65>, <&cam_m4u 66>, <&cam_m4u 67>;
+		iommus = <&cam_m4u 64>, <&cam_m4u 65>, <&cam_m4u 66>, <&cam_m4u 67>;
+	};
+	mdp-odd-dma {
+		compatible = "xiaomi,k10a-camera-mdp-odd";
+		iommus = <&cam_m4u 96>, <&cam_m4u 97>, <&cam_m4u 98>, <&cam_m4u 99>;
 	};
 	dip-a-dma {
 		compatible = "xiaomi,k10a-camera-dip-a";

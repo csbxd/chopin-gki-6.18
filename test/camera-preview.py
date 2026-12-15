@@ -40,7 +40,7 @@ struct cam_mdp {bool pm_on;};
 struct receiver {
  struct cam *cam;struct cam_raw *raw;struct cam_mdp *mdp;
  struct file *owner;struct attempt *held;
- bool chart,streaming,domain_owned,isp_enabled,mode_set,armed;
+ bool chart,live,streaming,domain_owned,isp_enabled,mode_set,armed;
  int held_slot,scenario[2],stream_on,stream_off,width,height,controls,mode_writes,output_error;
  u32 visible;
  u32 exposures,gains,last_control,frame_lines;
@@ -116,7 +116,17 @@ int main(void){
  }
  assert(r.stream_on==18&&r.stream_off==18&&r.mode_writes==18&&drains==18);
  assert(r.exposures==2&&r.gains==4);
- puts("18 front and rear chart scenarios, start/stop balance and lost-pattern checks passed");
+ r.chart=false;r.live=true;
+ for(q.slot=0;q.slot<2;q.slot++){
+  chart_reg=q.slot?0x5081:0x50c1;
+  chart_value=0;
+  r.held_slot=q.slot;
+  q.scenario=0;
+  assert(!ov_control(&r,&owner,&q)&&r.mode_set&&bank[chart_reg]==0);
+  assert(!ov_change_stream(&r,&owner,q.slot,true)&&bank[0x100]&&r.streaming);
+  assert(!ov_finish_output(&r)&&!bank[0x100]&&!r.streaming&&!r.mode_set);
+ }
+ puts("18 chart + live front/rear scenarios, start/stop balance and pattern checks passed");
 }
 '''
 run(code)

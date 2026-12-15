@@ -53,6 +53,7 @@ static int identify_slot(struct cam *cam, int i){
 code = header[header.index("struct sensor_range {"):header.index("struct cam_bus_gate {")]
 code += r'''
 static bool sen_live(struct receiver *r){return r->domain_owned;}
+static bool ov_stream_allowed(const struct receiver *r){return r->chart || r->live;}
 static int ov_begin(struct receiver *r, struct file *f, u32 s){return -EHOSTDOWN;}
 static int ov_end(struct receiver *r){return 0;}
 static int ov_control(struct receiver *r,struct file *f,void *d){return -ENODEV;}
@@ -85,8 +86,13 @@ struct inode;
 struct cam_mdp {bool test_ok,pm_on;};
 struct cam_raw {bool routes_ok;u32 endpoints;int error;};
 struct vm_area_struct {unsigned long vm_flags,vm_pgoff,vm_start,vm_end,vm_page_prot;};
+#define BUILD_BUG_ON(c) _Static_assert(!(c),"shape")
+#define NSEC_PER_SEC 1000000000ULL
+#define mult_frac(x,n,d) (((x)/(d))*(n)+(((x)%(d))*(n))/(d))
+static u64 ktime_get_mono_fast_ns(void){return 5000000000ULL;}
+static u64 ktime_get_boot_fast_ns(void){return 6000000000ULL;}
 #define K10A_ISP_LINES 11
-struct isp_source {struct isp_event_queue queue;bool sv;void *base;};
+struct isp_source {struct isp_event_queue queue;bool sv;void *base;u32 completed;};
 struct isp_interrupts {bool access;u32 active,maps,wake,reset,vf_stop;
  unsigned keys;char names[32][32];struct isp_source source[11];};
 static void writel(u32 v,void *p){*(u32*)p=v;}

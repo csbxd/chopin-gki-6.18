@@ -1,42 +1,74 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
-/* MT6893 single tiled preview path. MDPSYS, IMG1 and GCE-M are
- * independent of the physical display and its command engine.
+/* MT6893 MDP/DIP camera post-processing link. MDPSYS, IMG1/IMG2 and GCE-M
+ * are independent of the physical display and its command engine.
  */
 #ifndef CHOPIN_CAM_LINK_H
 #define CHOPIN_CAM_LINK_H
 
+#define MDP_UNIT_COUNT 42
+
 struct preview_link {
 	struct receiver *r;
-	void __iomem *unit[38], *gce;
-	u32 held[4], infra, initial[4], saved_infra;
+	void __iomem *unit[MDP_UNIT_COUNT], *gce;
+	u32 held[5], infra, initial[5], saved_infra;
 	u32 threads, sw_gate, pending, rot, mutex, paths, trials, stage;
 	int last;
 	bool on, verified;
 };
 
 #define LINK_INFRA	(BIT(9) | BIT(27))
-/* Even preview and transfer lanes, COLOR0 and hardware mutexes,
- * CAMIN, IMG0 async and the IMG1 MSFDL port in the MFB clock group.
+/* Even and odd MDP engines + MUTEX0, CAMIN0..3 async bridges,
+ * and IMG1/IMG2 MFB+MSS gates. Display clocks are never touched.
  */
-static const u32 link_masks[] = {
-	GENMASK(15, 4),
-	BIT(5), BIT(0), BIT(6)
+static const u32 link_masks[5] = {
+	GENMASK(30, 0),
+	BIT(5) | BIT(6) | BIT(7) | BIT(9),
+	BIT(0) | BIT(1) | BIT(8) | BIT(9),
+	BIT(6) | BIT(8),
+	BIT(6) | BIT(8),
 };
+
+static bool mdp_event_allowed(u32 id)
+{
+	int event;
+
+	if (!((id <= 11) || (id >= 14 && id <= 17) || (id >= 19 && id <= 30) ||
+	      (id >= 33 && id <= 36) || (id >= 43 && id <= 61) ||
+	      (id >= 66 && id <= 117)))
+		return false;
+	event = chopin_gce_data.event[id];
+	return event >= 0 && event < 512;
+}
+
+static inline bool mdp_event_is_eof(u32 id)
+{
+	return (id >= 33 && id <= 36) || (id >= 43 && id <= 61) ||
+	       (id >= 70 && id <= 117);
+}
 
 static void __iomem *link_gate(struct preview_link *l, int i)
 {
-	return i == 3 ? l->unit[34] : l->unit[0] + 0x100 + 16 * i;
+	if (i == 3)
+		return l->unit[34];
+	if (i == 4)
+		return l->unit[38];
+	return l->unit[0] + 0x100 + 16 * i;
 }
 
 static bool preview_powered(struct preview_link *l)
 {
 	struct receiver *r = l->r;
 	struct image_bus *b = r->images;
+	int lane, port;
 
-	return b->output_on && b->output_count == 2 && b->output_port == 0xaa01 &&
-	       dip_powered(r) && (readl(b->output_larb + 0x388) & 0xff01) == 0xaa01 &&
-	       (readl(b->output_larb + 0x384) & 0xff01) == 0xaa01 &&
-	       (readl(b->output_larb + 0x38c) & 0xff01) == 0xaa01;
+	if (b->output_on != 3 || b->output_count != 2 || b->output_port != 0xaa01 ||
+	    !dip_powered(r))
+		return false;
+	for (lane = 0; lane < 2; lane++)
+		for (port = 0; port < 4; port++)
+			if ((readl(b->output_larb[lane] + 0x380 + 4 * port) & 0xff01) != 0xaa01)
+				return false;
+	return true;
 }
 
 static int preview_state(struct preview_link *l)
@@ -48,9 +80,17 @@ static int preview_state(struct preview_link *l)
 	for (i = 0; i < ARRAY_SIZE(link_masks); i++)
 		if (readl(link_gate(l, i)) & link_masks[i])
 			return -EHOSTDOWN;
-	l->rot = (readl(l->unit[17] + 0x7c) & 1) |
-		 ((readl(l->unit[19] + 0x7c) & 1) << 1) | ((readl(l->unit[3]) & 1) << 2);
-	l->mutex = (readl(l->unit[31] + 0x20) & 1) | ((readl(l->unit[31] + 0xe0) & 1) << 1);
+	l->rot = 0;
+	for (i = 0; i < 4; i++) {
+		if (readl(l->unit[17 + i] + 0x7c) & 1)
+			l->rot |= BIT(i);
+		if (readl(l->unit[1 + i]) & 1)
+			l->rot |= BIT(4 + i);
+	}
+	l->mutex = 0;
+	for (i = 0; i < 8; i++)
+		if (readl(l->unit[31] + 0x20 + 0x20 * i) & 1)
+			l->mutex |= BIT(i);
 	l->threads = 0;
 	for (i = 0; i < 24; ++i)
 		if (readl(l->gce + 0x104 + i * 0x80) & 1)
@@ -133,32 +173,32 @@ undo:
 	return preview_close(l) ?: rc;
 }
 
-/* Observe only the hardware events used by these paths. No thread
+/* Observe only the allowed camera/MDP/DIP hardware events. No thread
  * submission or token modification. Restore the selector before return.
  */
 static int preview_observe(struct preview_link *l)
 {
-	const u32 ids[] = { 14, 43, 33, 2, 16, 21, 35 };
 	u32 prev = readl(l->gce + 0x60) & 0x3ff;
-	int rc = 0, i;
+	int rc = 0;
+	u32 id;
 
 	l->pending = 0;
 	l->paths = 0;
-	for (i = 0; i < ARRAY_SIZE(ids); i++) {
-		int event = chopin_gce_data.event[ids[i]];
+	for (id = 0; id <= 117; id++) {
+		int event;
 		u32 val;
 
-		if (event < 0 || event >= 512) {
-			rc = -EINVAL;
-			break;
-		}
+		if (!mdp_event_allowed(id))
+			continue;
+		event = chopin_gce_data.event[id];
 		writel(event, l->gce + 0x60);
 		val = readl(l->gce + 0x64);
 		if (val > 1) {
 			rc = -EIO;
 			break;
 		}
-		l->pending |= val << i;
+		if (val)
+			l->pending++;
 		l->paths++;
 	}
 	writel(prev, l->gce + 0x60);
@@ -200,12 +240,16 @@ static int preview_trial(struct receiver *r)
 
 static int preview_setup(struct receiver *r)
 {
-	static const u32 bases[38] = {
-		[3] = 0x1f008000, [9] = 0x1f00e000, [15] = 0x1f014000,
-		[19] = 0x1f018000, [23] = 0x1f01c000, [27] = 0x1f020000,
-		[13] = 0x1f012000, [17] = 0x1f016000, [21] = 0x1f01a000,
-		[25] = 0x1f01e000, [29] = 0x1f02c000, [31] = 0x1f001000,
-		[32] = 0x15010000, [37] = 0x15028000,
+	static const u32 bases[MDP_UNIT_COUNT] = {
+		[1] = 0x1f006000, [2] = 0x1f007000, [3] = 0x1f008000, [4] = 0x1f009000,
+		[5] = 0x1f00a000, [6] = 0x1f00b000, [7] = 0x1f00c000, [8] = 0x1f00d000,
+		[9] = 0x1f00e000, [10] = 0x1f00f000, [11] = 0x1f010000, [12] = 0x1f011000,
+		[13] = 0x1f012000, [14] = 0x1f013000, [15] = 0x1f014000, [16] = 0x1f015000,
+		[17] = 0x1f016000, [18] = 0x1f017000, [19] = 0x1f018000, [20] = 0x1f019000,
+		[21] = 0x1f01a000, [22] = 0x1f01b000, [23] = 0x1f01c000, [24] = 0x1f01d000,
+		[25] = 0x1f01e000, [26] = 0x1f01f000, [27] = 0x1f020000, [28] = 0x1f021000,
+		[29] = 0x1f02c000, [30] = 0x1f02d000, [31] = 0x1f001000,
+		[32] = 0x15010000, [33] = 0x15012000, [37] = 0x15028000, [41] = 0x15828000,
 	};
 	struct device *dev = r->cam->dev;
 	struct preview_link *l;
@@ -231,6 +275,9 @@ static int preview_setup(struct receiver *r)
 	l->unit[34] = r->images->unit[0].cg;
 	l->unit[35] = r->images->unit[0].core;
 	l->unit[36] = l->unit[35] + 0x1000;
+	l->unit[38] = r->images->unit[1].cg;
+	l->unit[39] = r->images->unit[1].core;
+	l->unit[40] = l->unit[39] + 0x1000;
 	return 0;
 }
 
@@ -240,9 +287,9 @@ static int preview_stats(struct receiver *r, char *buf, int n)
 
 	if (!l)
 		return 0;
-	return sysfs_emit_at(buf, n, "preview_link=%u stage=%u last=%d on=%u trials=%u paths=%u rot=%u mutex=%u threads=%x gate=%u pending=%u infra=%x gates=%x,%x,%x,%x\n",
+	return sysfs_emit_at(buf, n, "preview_link=%u stage=%u last=%d on=%u trials=%u paths=%u rot=%u mutex=%u threads=%x gate=%u pending=%u infra=%x gates=%x,%x,%x,%x,%x\n",
 			     l->verified, l->stage, l->last, l->on, l->trials, l->paths,
 			     l->rot, l->mutex, l->threads, l->sw_gate, l->pending, l->saved_infra,
-			     l->initial[0], l->initial[1], l->initial[2], l->initial[3]);
+			     l->initial[0], l->initial[1], l->initial[2], l->initial[3], l->initial[4]);
 }
 #endif
