@@ -100,6 +100,22 @@ static int io_remap_pfn_range(struct vm_area_struct *v,unsigned long base,unsign
 static int raw_display_check(struct cam_raw *s,bool active){assert(active);return s->error;}
 static u32 readl(void *reg){return *(u32 *)reg;}
 '''
+code += r'''
+#define SZ_64M (64U<<20)
+#define lower_32_bits(v) ((u32)(v))
+#define IS_ERR(x) (!(x))
+#define PTR_ERR(x) (-EBADF)
+typedef int32_t s32;
+struct dma_buf {int refs;u32 size;const char *exp_name;};
+struct cam_iova_item {struct dma_buf *buf;struct{u64 start;}map;};
+struct cam_heap {int map_lock;u32 map_count;struct cam_iova_item map_list[1];};
+static struct dma_buf a_buf={1,4096,"system"}, b_buf={1,4096,"system-uncached"};
+static struct dma_buf *test_buffer=&a_buf;
+static struct dma_buf *dma_buf_get(int fd){if(fd!=7)return NULL;test_buffer->refs++;return test_buffer;}
+static void dma_buf_put(struct dma_buf *buf){assert(buf->refs>1);buf->refs--;}
+'''
+queue=(folder/"chopin-cam-queue.h").read_text()
+code+=queue[queue.index('struct cq_buffer_ctrl {'):queue.index('static int isp_buffer_stats(')]
 code += isp[isp.index('struct isp_level {'):isp.index('static const struct file_operations isp_ops')]
 tests = r'''
 static void check_isp(void){
@@ -127,6 +143,31 @@ static void check_isp(void){
   assert(isp_ioctl(&f,SEN_ISP_RATES,0)==-ENOTTY);
   assert(isp_ioctl(&f,_IO('k',21),0)==-ENOTTY);
   assert(r.isp_clocks==4&&r.isp_unknown==1);
+  _Static_assert(sizeof(struct cq_buffer_ctrl)==40 && sizeof(struct cq_buffer_id)==104 &&
+                 sizeof(struct cq_note)==44,"ISP buffer ABI");
+  struct isp_buffers b={};
+  struct cam_heap h={.map_count=1};
+  h.map_list[0].buf=&a_buf;h.map_list[0].map.start=0x290000000ULL;
+  r.buffers=&b;r.heap=&h;
+  struct cq_note cq={.path={{7,0x90000000,0x90000004}},.exposures=1};
+  assert(!isp_ioctl(&f,K10A_ISP_NOTE,(uintptr_t)&cq)&&b.notes==1);
+  cq.path[0][1]+=4096;
+  assert(isp_ioctl(&f,K10A_ISP_NOTE,(uintptr_t)&cq)==-ERANGE && b.notes==1);
+  u8 dma_active[32]={[0]=1,[4]=1};
+  struct cq_buffer_ctrl bc={.enables=(uintptr_t)dma_active};
+  assert(!isp_ioctl(&f,K10A_ISP_BUFFER,(uintptr_t)&bc)&&b.active[0]==17);
+  bc.action=1;assert(!isp_ioctl(&f,K10A_ISP_BUFFER,(uintptr_t)&bc)&&b.active[0]==16);
+  bc.stream=32;assert(isp_ioctl(&f,K10A_ISP_BUFFER,(uintptr_t)&bc)==-EINVAL);
+  struct cq_buffer_id id={.node=7,.channel=13,.fd=7};
+  assert(!isp_ioctl(&f,K10A_ISP_IMPORT,(uintptr_t)&id)&&a_buf.refs==2);
+  assert(!isp_ioctl(&f,K10A_ISP_IMPORT,(uintptr_t)&id)&&a_buf.refs==2);
+  assert(!isp_ioctl(&f,K10A_ISP_FREE,(uintptr_t)&id)&&a_buf.refs==2);
+  test_buffer=&b_buf;
+  assert(isp_ioctl(&f,K10A_ISP_IMPORT,(uintptr_t)&id)==-ESTALE && b_buf.refs==1);
+  assert(!isp_ioctl(&f,K10A_ISP_FREE_NODE,(uintptr_t)&id)&&a_buf.refs==1);
+  assert(!isp_ioctl(&f,K10A_ISP_IMPORT,(uintptr_t)&id)&&b_buf.refs==2);
+  isp_unpin(&b,-1);
+  assert(!b.held&&b_buf.refs==1&&b.imports==b.releases&&b.imports==3);
   struct cam_event_key key={.name="camera-test"};
   assert(!isp_ioctl(&f,ISP6S_NAME,(uintptr_t)&key)&&key.id==1);
   assert(!isp_ioctl(&f,ISP6S_NAME,(uintptr_t)&key)&&key.id==1&&hw.keys==2);

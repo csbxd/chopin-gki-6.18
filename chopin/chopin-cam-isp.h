@@ -161,6 +161,12 @@ static long isp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	if (_IOC_NR(cmd) < 64)
 		r->isp_requests |= BIT_ULL(_IOC_NR(cmd));
 	switch (cmd) {
+	case K10A_ISP_BUFFER:
+	case K10A_ISP_IMPORT:
+	case K10A_ISP_FREE:
+	case K10A_ISP_FREE_NODE:
+	case K10A_ISP_NOTE:
+		return isp_buffer_ioctl(r, cmd, out);
 	case ISP6S_NAME:
 	case ISP6S_CLEAR:
 	case ISP6S_FLUSH:

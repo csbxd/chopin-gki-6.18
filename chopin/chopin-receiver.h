@@ -84,6 +84,7 @@ struct receiver {
 	struct cam_mdp *mdp;
 	struct cam_raw *raw;
 	struct isp_interrupts *irq;
+	struct isp_buffers *buffers;
 	struct image_bus *images;
 	struct dip_client *dip;
 	u32 image_isolation[2], owned_img;
@@ -1018,6 +1019,7 @@ static const struct file_operations cal_ops = {
 };
 
 #include "chopin-cam-irq.h"
+#include "chopin-cam-queue.h"
 #include "chopin-cam-isp.h"
 #include "chopin-cam-image.h"
 static void receiver_drop(void *data);
@@ -1066,6 +1068,7 @@ static ssize_t receiver_show(struct device *dev, struct device_attribute *attr, 
 			   r->isp_enabled, r->isp_opens, r->isp_users, r->isp_clocks, r->isp_unknown,
 			   r->isp_requests, r->isp_map_calls, r->isp_windows);
 	n += isp_irq_stats(r, buf, n);
+	n += isp_buffer_stats(r, buf, n);
 	n += image_stats(r, buf, n);
 	n += dip_stats(r, buf, n);
 	n += sysfs_emit_at(buf, n, "img1=%x img2=%x mux=%x,%x mm2=%x mm2ack=%x\n",
@@ -1113,6 +1116,7 @@ static ssize_t receiver_store(struct device *dev, struct device_attribute *attr,
 			rc = isp_irq_close(r);
 			if (rc)
 				return rc;
+			isp_unpin(r->buffers, -1);
 		}
 		cam_heap_drop(r->heap);
 		r->armed = false;
@@ -1271,6 +1275,12 @@ static int receiver_register(struct cam *cam)
 	if (rc)
 		return rc;
 	if (r->raw) {
+		BUILD_BUG_ON(sizeof(struct cq_buffer_ctrl) != 40);
+		BUILD_BUG_ON(sizeof(struct cq_buffer_id) != 104);
+		BUILD_BUG_ON(sizeof(struct cq_note) != 44);
+		r->buffers = devm_kzalloc(dev, sizeof(*r->buffers), GFP_KERNEL);
+		if (!r->buffers)
+			return -ENOMEM;
 		rc = image_setup(r);
 		if (rc)
 			return rc;
