@@ -1,0 +1,23 @@
+{
+  "candidate": {
+    "capabilities": 1,
+    "structure_bytes": 6032,
+    "in_range_events": 616,
+    "named_subsystems": 30,
+    "mutex_present": true,
+    "events_crc": "06d86da4",
+    "groups_crc": "b31170f3",
+    "layout_crc": "d14db542"
+  },
+  "stock": {
+    "capabilities": 1,
+    "structure_bytes": 6032,
+    "in_range_events": 616,
+    "named_subsystems": 30,
+    "mutex_present": true,
+    "events_crc": "06d86da4",
+    "groups_crc": "b31170f3",
+    "layout_crc": "d14db542"
+  },
+  "match": true
+}

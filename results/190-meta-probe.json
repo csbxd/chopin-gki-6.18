@@ -1,0 +1,17 @@
+{
+  "candidate": {
+    "query": 0,
+    "write": 0,
+    "round_trip": 1,
+    "isolated": 1,
+    "restored": 1
+  },
+  "stock": {
+    "query": 0,
+    "write": 0,
+    "round_trip": 1,
+    "isolated": 1,
+    "restored": 1
+  },
+  "match": true
+}
