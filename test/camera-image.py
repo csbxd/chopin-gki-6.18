@@ -37,6 +37,7 @@ static void write_image(u32 val,void *addr){
    }
    if(!(val&12)&&(b.stage<60||b.stage+1!=stall)){
     spm[0x16c/4]&=~p->bit;spm[0x170/4]&=~p->bit;
+    image_cg[i][0]=0xff;
    }
    if(stall!=b.stage)val=(val&~CAM_SRAM_ACK)|((val&CAM_SRAM)<<4);
    *word=val;
@@ -45,7 +46,7 @@ static void write_image(u32 val,void *addr){
   if(addr==p->cg+4||addr==p->cg+8){
    assert(!(val&~IMAGE_GATES) && (r.owned_img&p->bit));
    if(stall==b.stage)return;
-   if(addr==p->cg+4)image_cg[i][0]|=val;
+   if(addr==p->cg+4){assert(!(val&1));image_cg[i][0]|=val;}
    else image_cg[i][0]&=~val;
    return;
   }
@@ -54,7 +55,12 @@ static void write_image(u32 val,void *addr){
   if(addr!=reg+1 && addr!=reg+2)continue;
   assert(val==p->first||val==p->second);
   if(stall==b.stage)return;
-  if(addr==reg+1){*reg|=val;*ack|=val;}
+  if(addr==reg+1){
+   *reg|=val;
+   /* Replay the stuck MM2 acknowledgement from ROM 179. */
+   if(b.last_clock[i] && (image_cg[i][0]&1) && stall<0)return;
+   *ack|=val;
+  }
   else {*reg&=~val;*ack&=~val;}
   display_ok();return;
  }
@@ -119,6 +125,8 @@ int main(void){
  begin_trial();top[8]^=BIT(31);assert(image_pair_up(&b)<0);end_trial();
  begin_trial();assert(!image_pair_up(&b));engine[0][0x1000/4]=1;
  assert(image_pair_down(&b)==-EBUSY&&cam.fault&&r.owned_img==0x3000);
+ begin_trial();assert(!image_pair_up(&b));image_cg[0][0]|=1;
+ assert(image_pair_down(&b)==-ETIMEDOUT&&b.stage==61&&r.image_isolation[0]==0x100);
  printf("%d two-block image handoff cases including rollback and shared display isolation\n",tests);
 }
 '''

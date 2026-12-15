@@ -106,7 +106,11 @@ static int image_off(struct image_bus *b, int index)
 		return -EHOSTDOWN;
 	if ((b->active & BIT(index)) && readl(p->core + 0x1000))
 		return -EBUSY;
-	rc = raw_clk(p->cg, p->ungated, false);
+	/* The board's LARB9/LARB11 gates have a no-op disable. Keep
+	 * the SMI clock through both protection acknowledgements. It
+	 * resets with the power domain. Restore only the DIP clock.
+	 */
+	rc = raw_clk(p->cg, p->ungated & BIT(2), false);
 	if (rc)
 		return rc;
 	p->ungated = 0;
