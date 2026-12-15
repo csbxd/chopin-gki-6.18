@@ -1,0 +1,43 @@
+{
+  "sensors": [
+    {
+      "slot": "main",
+      "model": "OV64B40",
+      "chip_id": "6442",
+      "read_count": 1,
+      "clock_restored": true,
+      "rail_cleanup": 0
+    },
+    {
+      "slot": "front",
+      "model": "OV16A1Q",
+      "chip_id": "1641",
+      "read_count": 1,
+      "clock_restored": true,
+      "rail_cleanup": 0
+    },
+    {
+      "slot": "macro",
+      "model": "GC02M1",
+      "chip_id": "02e0",
+      "read_count": 1,
+      "clock_restored": true,
+      "rail_cleanup": 0
+    },
+    {
+      "slot": "wide",
+      "model": "IMX355",
+      "chip_id": "0355",
+      "read_count": 1,
+      "clock_restored": true,
+      "rail_cleanup": 0
+    }
+  ],
+  "parent_kHz": 2496000,
+  "vcamio_uV": 1800000,
+  "power_off_verified": true,
+  "android_devices": 0,
+  "provider_failure": "seninf init",
+  "streaming_tested": false,
+  "images_saved": false
+}
