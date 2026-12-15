@@ -12,6 +12,7 @@ code = r'''
 #include <stdio.h>
 #define __iomem
 #define BIT(x) (1U<<(x))
+#define ARRAY_SIZE(x) (sizeof(x)/sizeof(*(x)))
 #define I2C_M_RD 1
 #define I2C_M_DMA_SAFE 512
 #define dev_err_ratelimited(...)
@@ -25,8 +26,8 @@ struct i2c_msg {u16 addr, flags, len; u8 *buf;};
 static int clk_enable(struct clk *c){assert(!c->on);c->on=1;return 0;}
 static void clk_disable(struct clk *c){assert(c->on);c->on=0;}
 static int tx,rx;
-static u8 txbuf[2];
-static void writeb(u8 b,void *p){assert(tx<2);txbuf[tx++]=b;}
+static u8 txbuf[3];
+static void writeb(u8 b,void *p){assert(tx<3);txbuf[tx++]=b;}
 static u8 readb(void *p){assert(rx<4);return ++rx;}
 static void writew(u16 x,void *p){*(u16*)p=x;}
 static u16 readw(void *p){return *(u16*)p;}
@@ -78,6 +79,23 @@ int main(void){
  test(9,0x28,0x0408,2,0,1,0,0);
  test(8,0x37,0xf000,1,1,2,I2C_M_RD,1);
  test(8,0x1a,0x16,2,1,2,I2C_M_RD,1);
+ for(int index=2;index<=4;index+=2){
+  test(index,0x10,0x100,2,1,2,I2C_M_RD,1);
+  test(index,0x10,0x380f,2,1,2,I2C_M_RD,1);
+  test(index,0x10,0x3810,2,1,2,I2C_M_RD,0);
+  addr[2]=1;
+  test(index,0x10,0x100,3,0,1,0,0);
+  test(index,0x10,0x103,3,0,1,0,1);
+  test(index,0x10,0x5f80,3,0,1,0,index==2);
+  test(index,0x10,0x624f,3,0,1,0,index==2);
+  test(index,0x51,0x103,3,0,1,0,0);
+  const u32 *rows=index==2?init_ov64b40sunny:init_ov16a1qofilm;
+  int count=index==2?ARRAY_SIZE(init_ov64b40sunny):ARRAY_SIZE(init_ov16a1qofilm);
+  for(int j=0;j<count;j++){
+   addr[2]=rows[j];test(index,0x10,rows[j]>>8,3,0,1,0,1);
+   assert(txbuf[2]==addr[2]);
+  }
+ }
  failure=1;test(2,0x51,0,2,4,2,I2C_M_RD,1);
  failure=0;iic.camera=false;
  test(4,0x51,0,2,4,2,I2C_M_RD,0);
@@ -87,5 +105,6 @@ int main(void){
 with tempfile.TemporaryDirectory() as directory:
     exe = Path(directory)/'iic'
     subprocess.run(['cc','-O2','-Wall','-Werror','-fsanitize=undefined','-fno-sanitize-recover=all',
+                    '-I',Path(__file__).resolve().parents[1]/'chopin',
                     '-o',exe,'-xc','-'],input=code,text=True,check=True)
     subprocess.run([exe],check=True)

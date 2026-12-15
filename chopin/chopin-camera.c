@@ -72,7 +72,7 @@ struct cam {
 	void __iomem *pll;
 	struct device *dev;
 	struct receiver *receiver;
-	bool fault;
+	bool fault, occupied;
 	struct id_result sample[ARRAY_SIZE(sensors)];
 };
 
@@ -84,7 +84,7 @@ struct attempt {
 	struct pinctrl_state *mck;
 	u8 original_en, original_sel[4], original_clk;
 	u8 touched;
-	bool clock_owned, io_owned, pdn_high, released;
+	bool clock_owned, io_owned, pdn_high, released, retain;
 	struct i2c_client *cal;
 	u16 cal_offset, cal_size;
 	u8 *cal_data;
@@ -326,12 +326,37 @@ static int read_calibration(struct attempt *a)
 	return 0;
 }
 
+static int sensor_release(struct attempt *a, struct id_result *r)
+{
+	struct cam *cam = a->cam;
+	const struct sensor *s = a->sensor;
+	int i, undone;
+	u8 clk;
+
+	for (i = ARRAY_SIZE(s->sequence) - 1; i >= 0; --i) {
+		undone = stop_step(a, s->sequence[i].action);
+		if (undone && !r->cleanup)
+			r->cleanup = undone;
+		usleep_range(1000, 1500);
+	}
+	if (mux_read(cam, s, &clk) || clk != a->original_clk || a->touched ||
+	    check_wl(a, a->original_en) || regulator_is_enabled(cam->io))
+		r->cleanup = -EIO;
+	for (i = 0; i < 4; i++)
+		if (i2c_smbus_read_byte_data(a->rail, WL_SEL(i)) != a->original_sel[i])
+			r->cleanup = -EIO;
+	if (r->cleanup) {
+		cam->fault = true;
+		return r->cleanup;
+	}
+	return 0;
+}
+
 static int sensor_cycle(struct attempt *a, struct id_result *r)
 {
 	struct cam *cam = a->cam;
 	const struct sensor *s = a->sensor;
-	int rc, i, val, undone;
-	u8 clk;
+	int rc, i, val;
 	unsigned int parent = mclk_parent_khz(cam);
 
 	r->step = 1;
@@ -387,23 +412,11 @@ static int sensor_cycle(struct attempt *a, struct id_result *r)
 		if (!rc && a->cal)
 			rc = read_calibration(a);
 	}
-	for (i = ARRAY_SIZE(s->sequence) - 1; i >= 0; --i) {
-		undone = stop_step(a, s->sequence[i].action);
-		if (undone && !r->cleanup)
-			r->cleanup = undone;
-		usleep_range(1000, 1500);
+	if (!rc && a->retain) {
+		cam->occupied = true;
+		return 0;
 	}
-	if (mux_read(cam, s, &clk) || clk != a->original_clk || a->touched ||
-	    check_wl(a, a->original_en) || regulator_is_enabled(cam->io))
-		r->cleanup = -EIO;
-	for (i = 0; i < 4; i++)
-		if (i2c_smbus_read_byte_data(a->rail, WL_SEL(i)) != a->original_sel[i])
-			r->cleanup = -EIO;
-	if (r->cleanup) {
-		cam->fault = true;
-		return r->cleanup;
-	}
-	return rc;
+	return sensor_release(a, r) ?: rc;
 }
 
 static int identify_slot(struct cam *cam, int i)
@@ -419,6 +432,8 @@ static int identify_slot(struct cam *cam, int i)
 	r = &cam->sample[i];
 	if (r->tests && !r->result)
 		return 0;
+	if (cam->occupied)
+		return -EBUSY;
 	if (r->tests >= 2)
 		return -EALREADY;
 	r->tests++;

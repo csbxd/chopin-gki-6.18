@@ -38,6 +38,38 @@ struct chopin_iic9 {
 	bool camera;
 };
 
+#if __has_include("chopin-sensor-standby.h")
+#include "chopin-sensor-standby.h"
+#endif
+static bool standby_message(struct chopin_iic9 *iic, struct i2c_msg *m, int n)
+{
+#ifdef CHOPIN_SENSOR_STANDBY_H
+	const u32 *table;
+	u32 word;
+	int i, count;
+
+	if (!iic->camera || n != 1 || m->addr != 0x10 || m->len != 3)
+		return false;
+	word = (m->buf[0] << 16) | (m->buf[1] << 8) | m->buf[2];
+	if (iic->index == 2) {
+		/* PDC goes to the sensor's volatile calibration bank. */
+		if ((word >> 8) >= 0x5f80 && (word >> 8) < (0x5f80 + 720))
+			return true;
+		table = init_ov64b40sunny;
+		count = ARRAY_SIZE(init_ov64b40sunny);
+	} else if (iic->index == 4) {
+		table = init_ov16a1qofilm;
+		count = ARRAY_SIZE(init_ov16a1qofilm);
+	} else {
+		return false;
+	}
+	for (i = 0; i < count; i++)
+		if (table[i] == word)
+			return true;
+#endif
+	return false;
+}
+
 /* Only a 16-bit address followed by a short read is allowed for a
  * calibration EEPROM. Never send a data byte after the address.
  */
@@ -70,8 +102,10 @@ static bool camera_message(struct chopin_iic9 *iic, struct i2c_msg *m, int n)
 	if (n != 2)
 		return false;
 	if (iic->index == 2 || iic->index == 4)
-		return m->addr == 0x10 && m->len == 2 && p[0] == 0x30 &&
-		       (p[1] == 0x0b || p[1] == 0x0c);
+		return m->addr == 0x10 && m->len == 2 &&
+		       ((p[0] == 0x30 && (p[1] == 0x0b || p[1] == 0x0c)) ||
+			(p[0] == 0x01 && p[1] == 0) ||
+			(p[0] == 0x38 && p[1] >= 8 && p[1] <= 15));
 	if (iic->index == 8 && m->addr == 0x37)
 		return m->len == 1 && (p[0] == 0xf0 || p[0] == 0xf1);
 	if (iic->index == 8 && m->addr == 0x1a)
@@ -87,12 +121,12 @@ static int iic9_xfer(struct i2c_adapter *bus, struct i2c_msg *m, int n)
 	int ret, i;
 
 	if (n < 1 || n > 2 || m[0].flags & ~I2C_M_DMA_SAFE || !m[0].buf ||
-	    !m[0].len || m[0].len > 2)
+	    !m[0].len || m[0].len > 3)
 		return -EOPNOTSUPP;
 	if (n == 2 && (m[1].addr != m[0].addr || !m[1].buf ||
 		       (m[1].flags & ~I2C_M_DMA_SAFE) != I2C_M_RD))
 		return -EOPNOTSUPP;
-	if (!cal_message(iic, m, n) &&
+	if (!standby_message(iic, m, n) && !cal_message(iic, m, n) &&
 	    ((n == 2 && m[1].len != 1) ||
 	     (!(iic->index == 9 && m[0].addr == 0x5a && m[0].len == (n == 2 ? 1 : 2)) &&
 	      !camera_message(iic, m, n))))
@@ -120,9 +154,8 @@ static int iic9_xfer(struct i2c_adapter *bus, struct i2c_msg *m, int n)
 	writew(m[0].len, ap + TX_LEN);
 	writew(n == 2 ? m[1].len : 0, ap + RX_LEN);
 	writew(n, ap + COUNT);
-	writeb(m[0].buf[0], ap + DATA);
-	if (m[0].len == 2)
-		writeb(m[0].buf[1], ap + DATA);
+	for (i = 0; i < m[0].len; ++i)
+		writeb(m[0].buf[i], ap + DATA);
 	writew(1, ap + START);
 	ret = readw_poll_timeout(ap + STATUS, status, status & (XFER_ERR | COMPLETE),
 				 12, 25000);
@@ -153,7 +186,7 @@ static const struct i2c_algorithm iic9_algo = {
 };
 static const struct i2c_adapter_quirks iic9_quirks = {
 	.flags = I2C_AQ_COMB_WRITE_THEN_READ,
-	.max_num_msgs = 2, .max_write_len = 2, .max_read_len = 4,
+	.max_num_msgs = 2, .max_write_len = 3, .max_read_len = 4,
 	.max_comb_1st_msg_len = 2, .max_comb_2nd_msg_len = 4,
 };
 

@@ -4,6 +4,7 @@
 #define CHOPIN_RECEIVER_H
 
 #include "chopin-sensor-info.h"
+#include "chopin-sensor-standby.h"
 #include <linux/iopoll.h>
 
 struct sensor_range {
@@ -43,15 +44,21 @@ struct isp_rates {
 #define KD_FEATURE	_IOWR('i', 15, struct camera_feature)
 #define KD_GET_INFO	_IOWR('i', 65, struct camera_metadata)
 #define KD_CHECK_ID	3041
+#define KD_OPEN		3105
+#define KD_CLOSE	3106
 #define KD_SELECT	3107
 #define KD_ALIVE	3108
 #define KD_FPS		3059
 #define KD_CROP		3081
+#define KD_VC		3082
 #define KD_MIPI_RATE	3111
 #define KD_DRIVE	3123
 #define KD_VC2		3124
 #define KD_PIXEL_CLOCK	3129
 #define KD_PERIOD	3130
+#define KD_GAIN_RANGE	3133
+#define KD_BASE_GAIN	3134
+#define KD_SHUTTER	3135
 #define CAL_SET_ID	_IOW('i', 10, u32)
 #define CAL_LENGTH	16384
 
@@ -87,9 +94,15 @@ struct receiver {
 	int domain_err;
 	u32 visible, rate_queries, unknown_cmd;
 	u32 scalars, crops, vc2_absent, drives, failed_queries;
+	u32 vc_queries, gain_queries, failed_feature;
+	int query_error;
 	struct calibration_port cal[ARRAY_SIZE(sensors)];
 	u32 cal_users, cal_opens, cal_reads, cal_bytes, cal_errors;
 	int cal_last;
+	struct file *owner;
+	struct attempt *held;
+	u32 init_calls, standby_ok, pdc_ok, power_downs, last_write, held_slot;
+	int init_status;
 	u32 unsupported[192];
 };
 
@@ -296,6 +309,171 @@ static int kd_open(struct inode *inode, struct file *file)
 	return 0;
 }
 
+static int ov_setting(struct attempt *a, u32 word)
+{
+	u8 data[] = { word >> 16, word >> 8, word };
+	struct i2c_msg msg = { .addr = a->chip->addr, .len = 3, .buf = data };
+	int rc;
+
+	if (word >> 8 == 0x0100)
+		return -EINVAL;
+	rc = i2c_transfer(a->chip->adapter, &msg, 1);
+	return rc == 1 ? 0 : rc < 0 ? rc : -EIO;
+}
+
+static int ov_verify(struct attempt *a, u16 reg, u8 val)
+{
+	u8 addr[] = { reg >> 8, reg }, read = 0;
+	struct i2c_msg req[] = {
+		{ .addr = a->chip->addr, .len = 2, .buf = addr },
+		{ .addr = a->chip->addr, .len = 1, .flags = I2C_M_RD, .buf = &read },
+	};
+	int rc = i2c_transfer(a->chip->adapter, req, ARRAY_SIZE(req));
+
+	if (rc != ARRAY_SIZE(req))
+		return rc < 0 ? rc : -EIO;
+	return read == val ? 0 : -EIO;
+}
+
+/* On the two qualified OV64B40 module layouts, load the private PDC
+ * slice into volatile sensor registers. Never expose it to diagnostics.
+ */
+static int ov_pdc(struct attempt *a)
+{
+	struct attempt req = *a;
+	u8 vendor, *data;
+	int rc, i;
+
+	req.cal_offset = 1;
+	req.cal_size = 1;
+	req.cal_data = &vendor;
+	rc = read_calibration(&req);
+	if (rc)
+		return rc;
+	if (vendor != 1 && vendor != 7)
+		return -ENODEV;
+	data = kmalloc(720, GFP_KERNEL);
+	if (!data)
+		return -ENOMEM;
+	req.cal_offset = vendor == 1 ? 0x12d2 : 0x1e2c;
+	req.cal_size = 720;
+	req.cal_data = data;
+	rc = read_calibration(&req);
+	if (!rc && !memchr_inv(data, data[0], 720))
+		rc = -ENODATA;
+	for (i = 0; !rc && i < 720; i++)
+		rc = ov_setting(a, ((0x5f80 + i) << 8) | data[i]);
+	kfree_sensitive(data);
+	return rc;
+}
+
+static int ov_startup(struct receiver *r, unsigned int slot)
+{
+	const u32 *table = slot ? init_ov16a1qofilm : init_ov64b40sunny;
+	int count = slot ? ARRAY_SIZE(init_ov16a1qofilm) : ARRAY_SIZE(init_ov64b40sunny);
+	u8 expected[8] = {};
+	u32 seen = 0;
+	int i, rc;
+
+	for (i = 0; i < count; ++i) {
+		u16 reg = table[i] >> 8;
+
+		r->last_write = i + 1;
+		rc = ov_setting(r->held, table[i]);
+		if (rc)
+			return rc;
+		if (reg == 0x0103)
+			usleep_range(5000, 5500);
+		if (reg >= 0x3808 && reg <= 0x380f) {
+			expected[reg - 0x3808] = table[i];
+			seen |= BIT(reg - 0x3808);
+		}
+	}
+	if (seen != 255)
+		return -EINVAL;
+	if (!slot) {
+		rc = ov_pdc(r->held);
+		if (rc)
+			return rc;
+		r->pdc_ok++;
+	}
+	usleep_range(10000, 10500);
+	rc = ov_verify(r->held, 0x0100, 0);
+	for (i = 0; !rc && i < ARRAY_SIZE(expected); i++)
+		rc = ov_verify(r->held, 0x3808 + i, expected[i]);
+	if (!rc)
+		r->standby_ok++;
+	return rc;
+}
+
+static int ov_end(struct receiver *r)
+{
+	struct attempt *a = r->held;
+	struct id_result end = {};
+	int rc = 0;
+
+	lockdep_assert_held(&r->cam->lock);
+	if (!a)
+		return 0;
+	if (r->cam->occupied) {
+		rc = sensor_release(a, &end);
+		r->cam->occupied = false;
+		r->power_downs++;
+	}
+	if (a->cal)
+		put_device(&a->cal->dev);
+	if (a->chip)
+		put_device(&a->chip->dev);
+	if (a->rail)
+		put_device(&a->rail->dev);
+	kfree(a);
+	r->held = NULL;
+	r->owner = NULL;
+	return rc;
+}
+
+static int ov_begin(struct receiver *r, struct file *file, u32 slot)
+{
+	struct cam *cam = r->cam;
+	struct id_result check = {};
+	struct id_result *s = &cam->sample[slot];
+	struct attempt *a;
+	int rc = -ENXIO;
+
+	lockdep_assert_held(&cam->lock);
+	if (slot > 1 || cam->fault || !s->tests || s->result || s->id != sensors[slot].id)
+		return -ENODEV;
+	if (!r->domain_owned || !r->sen_users || !sen_live(r))
+		return -EHOSTDOWN;
+	if (r->held)
+		return r->owner == file && r->held_slot == slot ? 0 : -EBUSY;
+	a = kzalloc(sizeof(*a), GFP_KERNEL);
+	if (!a)
+		return -ENOMEM;
+	r->init_calls++;
+	r->owner = file;
+	r->held = a;
+	r->held_slot = slot;
+	r->last_write = 0;
+	a->cam = cam;
+	a->sensor = &sensors[slot];
+	a->rail = find_client(cam, "xiaomi,regulators", a->sensor->wl);
+	a->chip = find_client(cam, "xiaomi,sensors", slot);
+	a->mck = cam->mck[slot];
+	a->reset = cam->reset[slot];
+	a->retain = true;
+	if (a->rail && a->chip)
+		rc = sensor_cycle(a, &check);
+	if (!rc) {
+		a->cal = find_client(cam, "xiaomi,calibration", slot);
+		rc = a->cal && a->cal->addr == 0x51 ? ov_startup(r, slot) : -ENXIO;
+	}
+	if (rc)
+		ov_end(r);
+	r->init_status = rc;
+	return rc;
+}
+
 static int sen_clk(struct receiver *r, unsigned int i, bool on)
 {
 	struct attempt a = { .cam = r->cam, .sensor = &sensors[i] };
@@ -337,6 +515,7 @@ static int sen_close(struct inode *inode, struct file *file)
 
 	guard(mutex)(&r->cam->lock);
 	if (--r->sen_users == 0) {
+		ov_end(r);
 		for (i = 0; i < ARRAY_SIZE(sensors); i++)
 			sen_clk(r, i, false);
 		return receiver_vote(r, false);
@@ -350,6 +529,8 @@ static int kd_close(struct inode *inode, struct file *file)
 
 	guard(mutex)(&r->cam->lock);
 	r->kd_users--;
+	if (file == r->owner)
+		return ov_end(r);
 	return 0;
 }
 
@@ -431,8 +612,8 @@ static int get_info2(struct receiver *r, void __user *arg)
 	return 0;
 }
 
-/* The vendor translates values into the second u64 in the caller's
- * pair. Crop and VC2 are the only two indirect outputs here.
+/* The legacy driver puts scalar values directly in the caller's second
+ * u64. Crop and virtual channel descriptions use an indirect output.
  */
 static int sensor_query(struct receiver *r, const struct camera_feature *q)
 {
@@ -462,6 +643,31 @@ static int sensor_query(struct receiver *r, const struct camera_feature *q)
 		return -EMSGSIZE;
 	if (copy_from_user(pair, args, sizeof(pair)))
 		return -EFAULT;
+	if (q->number == KD_GAIN_RANGE || q->number == KD_BASE_GAIN || q->number == KD_SHUTTER) {
+		const u32 *entry;
+		u64 result[3] = { pair[0] };
+
+		if (q->slot >= ARRAY_SIZE(sensor_gain))
+			return -EOPNOTSUPP;
+		entry = sensor_gain[q->slot];
+		if (q->number == KD_BASE_GAIN) {
+			result[0] = entry[2];
+			result[1] = entry[3];
+			result[2] = entry[4];
+		} else if (q->number == KD_GAIN_RANGE) {
+			result[1] = entry[0];
+			result[2] = entry[1];
+		} else {
+			result[1] = entry[5];
+			result[2] = entry[6];
+		}
+		if (size < sizeof(result) && q->number != KD_SHUTTER)
+			return -EMSGSIZE;
+		if (copy_to_user(args, result, size >= sizeof(result) ? sizeof(result) : sizeof(pair)))
+			return -EFAULT;
+		r->gain_queries++;
+		return 0;
+	}
 	if (pair[0] >= ARRAY_SIZE(sensor_modes[0]))
 		return -EINVAL;
 	mode = &sensor_modes[q->slot][pair[0]];
@@ -482,6 +688,12 @@ static int sensor_query(struct receiver *r, const struct camera_feature *q)
 		if (copy_to_user(u64_to_user_ptr(pair[1]), mode->crop, sizeof(mode->crop)))
 			return -EFAULT;
 		r->crops++;
+		return 0;
+	case KD_VC:
+		if (copy_to_user(u64_to_user_ptr(pair[1]), sensor_vc[q->slot][pair[0]],
+				 sizeof(sensor_vc[0][0])))
+			return -EFAULT;
+		r->vc_queries++;
 		return 0;
 	case KD_VC2: {
 		/* These four legacy drivers never fill VC_INFO2. Mirror the
@@ -526,6 +738,12 @@ static long kd_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	if (query.slot >= ARRAY_SIZE(sensors) || !(r->visible & BIT(query.slot)))
 		return -ENODEV;
 	switch (query.number) {
+	case KD_OPEN:
+		return ov_begin(r, file, query.slot);
+	case KD_CLOSE:
+		if (r->held && (r->owner != file || r->held_slot != query.slot))
+			return -EBUSY;
+		return ov_end(r);
 	case KD_SELECT:
 		bytes = sizeof(info);
 		break;
@@ -539,11 +757,18 @@ static long kd_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	case KD_PIXEL_CLOCK:
 	case KD_PERIOD:
 	case KD_CROP:
+	case KD_VC:
 	case KD_VC2:
 	case KD_DRIVE:
+	case KD_GAIN_RANGE:
+	case KD_BASE_GAIN:
+	case KD_SHUTTER:
 		rc = sensor_query(r, &query);
-		if (rc)
+		if (rc) {
 			r->failed_queries++;
+			r->failed_feature = query.number;
+			r->query_error = rc;
+		}
 		return rc;
 	default:
 		if (query.number - 3000U < ARRAY_SIZE(r->unsupported))
@@ -696,6 +921,16 @@ static int cal_fetch(struct calibration_port *port, u8 *dst, u16 len, u16 off)
 	int rc = -ENXIO;
 
 	lockdep_assert_held(&cam->lock);
+	if (port->rx->held) {
+		struct attempt req = *port->rx->held;
+
+		if (i != port->rx->held_slot || !cam->occupied)
+			return -EBUSY;
+		req.cal_data = dst;
+		req.cal_size = len;
+		req.cal_offset = off;
+		return read_calibration(&req);
+	}
 	a.rail = find_client(cam, "xiaomi,regulators", a.sensor->wl);
 	a.chip = find_client(cam, "xiaomi,sensors", i);
 	a.cal = find_client(cam, "xiaomi,calibration", i);
@@ -780,8 +1015,13 @@ static ssize_t receiver_show(struct device *dev, struct device_attribute *attr, 
 			   r->visible, r->rate_queries, r->unknown_cmd);
 	n += sysfs_emit_at(buf, n, "scalars=%u crops=%u vc2_absent=%u drives=%u failed_queries=%u\n",
 			   r->scalars, r->crops, r->vc2_absent, r->drives, r->failed_queries);
+	n += sysfs_emit_at(buf, n, "vc_queries=%u gain_queries=%u failed_feature=%u query_error=%d\n",
+			   r->vc_queries, r->gain_queries, r->failed_feature, r->query_error);
 	n += sysfs_emit_at(buf, n, "cal_users=%u cal_opens=%u cal_reads=%u cal_bytes=%u cal_errors=%u cal_last=%d\n",
 			   r->cal_users, r->cal_opens, r->cal_reads, r->cal_bytes, r->cal_errors, r->cal_last);
+	n += sysfs_emit_at(buf, n, "init_calls=%u held=%u slot=%u init_status=%d last_write=%u standby=%u pdc=%u down=%u\n",
+			   r->init_calls, !!r->held, r->held_slot, r->init_status, r->last_write,
+			   r->standby_ok, r->pdc_ok, r->power_downs);
 	n += sysfs_emit_at(buf, n, "unsupported");
 	for (i = 0; i < ARRAY_SIZE(r->unsupported); i++)
 		if (r->unsupported[i])

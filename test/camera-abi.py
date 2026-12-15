@@ -52,6 +52,8 @@ static int identify_slot(struct cam *cam, int i){
 code = header[header.index("struct sensor_range {"):header.index("struct cam_bus_gate {")]
 code += r'''
 static bool sen_live(struct receiver *r){return r->domain_owned;}
+static int ov_begin(struct receiver *r, struct file *f, u32 s){return -EHOSTDOWN;}
+static int ov_end(struct receiver *r){return 0;}
 static int sen_clk(struct receiver *r, int i, bool on){return 0;}
 '''
 code += header[header.index("static int isp_rate("):header.index("/* Mappings are intentionally")]
@@ -108,7 +110,7 @@ int main(void) {
   u64 pair[2]={};
   u16 dst[62];
   struct camera_feature query={.result=(uintptr_t)&pair,.size=(uintptr_t)&bytes};
-  const u32 features[]={KD_FPS,KD_MIPI_RATE,KD_PIXEL_CLOCK,KD_PERIOD,KD_CROP,KD_VC2};
+  const u32 features[]={KD_FPS,KD_MIPI_RATE,KD_PIXEL_CLOCK,KD_PERIOD,KD_CROP,KD_VC,KD_VC2};
   bytes=sizeof(pair);
   for (u32 i=0;i<4;i++) {
     r.visible=1<<i;
@@ -116,13 +118,14 @@ int main(void) {
     for (u32 j=0;j<20;j++) {
       const struct sensor_scenario *v=&sensor_modes[i][j];
       const u32 scalars[]={v->fps10,v->mipi,v->pclk,v->period};
-      for (int k=0;k<6;k++) {
+      for (int k=0;k<7;k++) {
         query.number=features[k];
         memset(dst,0xcd,sizeof(dst)); pair[0]=j;pair[1]=(uintptr_t)dst;
         assert(!kd_ioctl(&f,KD_FEATURE,(uintptr_t)&query) && pair[0]==j);
         if(k<4)assert(pair[1]==scalars[k] && dst[0]==0xcdcd);
         if(k==4)assert(!memcmp(dst,v->crop,32) && dst[16]==0xcdcd);
-        if(k==5)assert(!dst[60] && dst[61]==0xcdcd);
+        if(k==5)assert(!memcmp(dst,sensor_vc[i][j],60) && dst[30]==0xcdcd);
+        if(k==6)assert(!dst[60] && dst[61]==0xcdcd);
       }
     }
   }
@@ -142,7 +145,7 @@ int main(void) {
     assert(kd_ioctl(&f,KD_FEATURE,(uintptr_t)&q)==-EOPNOTSUPP);
   }
   assert(r.unknown_cmd==2);
-  puts("sensor ABI, masks, physical ID checks, CAM clock and 480 scenario queries passed");
+  puts("sensor ABI, masks, physical ID checks, CAM clock and 560 scenario queries passed");
 }
 '''
 with tempfile.TemporaryDirectory() as temp:
