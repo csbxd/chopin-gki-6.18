@@ -2,6 +2,14 @@
 
 面向国行 Redmi Note 10 Pro 5G（M2104K10AC，MT6891Z/CZA，8 GiB）的宿主内核实验。基于 Google [android17-6.18-lts](https://android.googlesource.com/kernel/common/+/3a182c7628ca5d85d08438b5772e0033a5a6b35a/) 6.18.67，KMI generation 6，4 KiB 页。仓库保存固定清单、补丁、驱动、构建及测试程序。原版源码按清单从 Google 获取。
 
+### lab28 真机状态
+
+**原厂指纹服务已在 GKI 上连续两次成功打开 Goodix。** 设备树和驱动使用本机 MT6360 LDO1、GPIO14、GPIO15 和 SPI1 时钟。Android 系统接口、厂商模块选择和指纹控制驱动分别检查。[第 154 轮](results/154-fp.json)和[第二次启动](results/155-fp.json)均完成初始化。未测试个人指纹录入或解锁。详见[硬件适配记录](chopin/side.md)。
+
+CPU 仍使用 2.0 / 2.6 GHz 上限和 1.7 GHz 互连。小核与互连共用供电调整至 900 mV 后，[同一 MyGoolApk 固定页](results/151-mygool.json)实测 77.15 帧/秒，未跟踪中位数 22 毫秒、P95 为 29 毫秒。[温度样本](results/151-rails.json)不足以证明改善发热。工作负载、温度和频率均会变化，仍按实验版使用。
+
+第 154 轮的 [KMI 符号](results/154-kmi.json)及[结构布局](results/154-layout.json)与基线匹配。首阶段 45 个模块中，[27 个只依赖稳定符号](results/154-imports.json)。相机、完整休眠与原厂充电管理仍待适配。
+
 ### lab27 真机状态
 
 **MyGoolApk 同页拖动从 27.34 提高到 77.54 帧/秒。** 关闭跟踪后，帧耗时中位数从 57 降至 23 毫秒，P95 从 65 降至 30 毫秒。B 槽原内核同页为 107.62 帧/秒、12 和 20 毫秒。新版首页一轮为 103.52 帧/秒，因内容不同不做横向比较。[对照方法与原因](chopin/cpufreq.md) · [固定页](results/149-mygool.json) · [实际首页](results/149-feed.json)

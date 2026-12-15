@@ -1,0 +1,22 @@
+{
+  "vendor": "goodix",
+  "kernel_device": true,
+  "device_label": "fingerprint_device",
+  "stock_service_running": true,
+  "aidl_registered": true,
+  "irq15": true,
+  "init_observed": true,
+  "driver": {
+    "vfp": 3300000,
+    "open": 1,
+    "init": 1,
+    "reset": 2,
+    "clock": 9,
+    "listener": 1,
+    "unsupported": 0,
+    "fw_queries": 2,
+    "unsupported_op": 0
+  },
+  "enrollment_tested": false,
+  "unlock_tested": false
+}
