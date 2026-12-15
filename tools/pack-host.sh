@@ -38,6 +38,7 @@ if [[ -e "$dist/chopin-session.ko" ]]; then
     if [[ -e "$dist/chopin-pmu.ko" ]]; then args+=(--pmu); fi
     if [[ -e "$dist/chopin-goodix.ko" ]]; then args+=(--goodix); fi
     if [[ -e "$dist/chopin-camera.ko" ]]; then args+=(--camera-id); fi
+    if [[ -e "$dist/mtk_iommu.ko" ]]; then args+=(--camera-memory); fi
     if [[ -e "$dist/chopin-cpu.ko" ]]; then args+=(--cpu-observe); fi
     if [[ -e "$dist/chopin-present.ko" ]]; then
         args+=(--present --display-hz "${CHOPIN_DISPLAY_HZ:-60}")

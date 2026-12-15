@@ -1,0 +1,289 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/* K10A camera memory path. MDP M4U1 and LARB13 only. */
+#ifndef CHOPIN_CAM_MDP_H
+#define CHOPIN_CAM_MDP_H
+#include <linux/clk.h>
+#include <linux/clk-provider.h>
+#include <linux/dma-mapping.h>
+#include <linux/iommu.h>
+#include <linux/of_platform.h>
+#include <linux/pm_runtime.h>
+
+enum k10a_clock_id {
+	MDP_APB, MDP_SMI1, MDP_SMI2, MDP_GALS, CAM_APB, CAM_LARB13, K10A_GATE_COUNT
+};
+
+struct cam_gate {
+	struct clk_hw hw;
+	struct clk *clk;
+	struct cam_mdp *mdp;
+	void __iomem *reg;
+	u32 index, mask;
+	bool owned;
+};
+
+struct cam_mdp {
+	struct receiver *r;
+	struct cam_gate gates[K10A_GATE_COUNT];
+	void __iomem *mdp, *common, *iommu, *larb;
+	struct platform_device *endpoint;
+	bool allowed, inspected, bound, test_ok, pm_on;
+	int last;
+	u32 stage, enabled, before[3], after[3], protection[4], bus, ctl, irq, port;
+	u32 tvd_khz, preexisting, tests, maps, pages;
+};
+
+static u32 tvd_rate_khz(struct cam *cam)
+{
+	u32 word = readl(cam->pll + 0x384);
+	u32 post = FIELD_GET(GENMASK(26, 24), word);
+
+	if (!(readl(cam->pll + 0x380) & 1) || post > 4)
+		return 0;
+	return ((word & GENMASK(21, 0)) * 26000ULL) >> (14 + post);
+}
+
+/* The board stays in the LK clock profile. Never change a parent PLL
+ * or touch the display controller. Check the MDP control island first.
+ */
+static bool mdp_powered(struct receiver *r)
+{
+	u32 mux;
+
+	return domain_is(r, CAM_PARENTS | CAM_MAIN | CAM_RAW, CAM_PARENTS | CAM_MAIN) &&
+	       (readl(r->spm + 0x34c) & 0x111f) == 0xd &&
+	       !(readl(r->infra + 0x220) & (BIT(10) | BIT(23))) &&
+	       !(readl(r->infra + 0x2d0) & 0xf0cc03fc) &&
+	       !(readl(r->infra + 0xdc8) & 0xbd7) &&
+	       !(readl(r->infra + 0xbb4) & BIT(20)) &&
+	       !regmap_read(r->cam->top, 0x20, &mux) && (mux >> 8 & 0x8f) == 8 &&
+	       sen_live(r);
+}
+
+static int cam_gate_prepare(struct clk_hw *hw)
+{
+	struct cam_gate *g = container_of(hw, struct cam_gate, hw);
+	struct cam_mdp *m = g->mdp;
+	u32 val;
+	int rc;
+
+	if (!READ_ONCE(m->allowed) || !mdp_powered(m->r))
+		return -EHOSTDOWN;
+	if (!g->mask || !(readl(g->reg) & g->mask))
+		return 0;
+	writel(g->mask, g->reg + 8);
+	rc = readl_poll_timeout(g->reg, val, !(val & g->mask), 5, 5000);
+	if (rc) {
+		writel(g->mask, g->reg + 4);
+		return rc;
+	}
+	g->owned = true;
+	return 0;
+}
+
+static void cam_gate_unprepare(struct clk_hw *hw)
+{
+	struct cam_gate *g = container_of(hw, struct cam_gate, hw);
+	u32 val;
+
+	if (!g->owned || !mdp_powered(g->mdp->r))
+		return;
+	writel(g->mask, g->reg + 4);
+	if (!readl_poll_timeout(g->reg, val, val & g->mask, 5, 5000))
+		g->owned = false;
+}
+
+static unsigned long cam_gate_rate(struct clk_hw *hw, unsigned long parent)
+{
+	struct cam_gate *g = container_of(hw, struct cam_gate, hw);
+	struct cam *cam = g->mdp->r->cam;
+
+	if (g->index >= CAM_APB)
+		return mclk_parent_khz(cam) * 250UL;
+	return tvd_rate_khz(cam) * 1000UL;
+}
+
+static const struct clk_ops cam_gate_ops = {
+	.prepare = cam_gate_prepare, .unprepare = cam_gate_unprepare,
+	.recalc_rate = cam_gate_rate,
+};
+
+static int mdp_setup(struct receiver *r)
+{
+	static const u32 masks[] = { BIT(31), BIT(8), BIT(12), BIT(1), 0, BIT(0) };
+	static const char *const names[] = { "chopin_mdp_apb", "chopin_mdp_smi1",
+		"chopin_mdp_smi2", "chopin_mdp_gals", "chopin_cam_apb", "chopin_cam_larb13" };
+	struct device *dev = r->cam->dev;
+	struct clk_hw_onecell_data *provider;
+	struct cam_mdp *m;
+	int i, rc;
+
+	if (!of_property_read_bool(dev->of_node, "xiaomi,k10a-camera-mdp"))
+		return 0;
+	BUILD_BUG_ON(ARRAY_SIZE(names) != K10A_GATE_COUNT);
+	BUILD_BUG_ON(ARRAY_SIZE(masks) != K10A_GATE_COUNT);
+	m = devm_kzalloc(dev, sizeof(*m), GFP_KERNEL);
+	provider = devm_kzalloc(dev, struct_size(provider, hws, K10A_GATE_COUNT), GFP_KERNEL);
+	if (!m || !provider)
+		return -ENOMEM;
+	m->r = r;
+	m->mdp = devm_ioremap(dev, 0x1f000000, 0x1000);
+	m->common = devm_ioremap(dev, 0x1f002000, 0x1000);
+	m->iommu = devm_ioremap(dev, 0x1f027000, 0x1000);
+	m->larb = devm_ioremap(dev, 0x1a001000, 0x1000);
+	if (!m->mdp || !m->common || !m->iommu || !m->larb)
+		return -ENOMEM;
+	provider->num = K10A_GATE_COUNT;
+	for (i = 0; i < K10A_GATE_COUNT; i++) {
+		struct cam_gate *g = &m->gates[i];
+		struct clk_init_data init = {
+			.name = names[i], .ops = &cam_gate_ops,
+			.flags = CLK_IGNORE_UNUSED | CLK_GET_RATE_NOCACHE,
+		};
+
+		g->mdp = m;
+		g->index = i;
+		g->mask = masks[i];
+		g->hw.init = &init;
+		g->reg = i >= CAM_APB ? r->cg : m->mdp + (i == MDP_APB ? 0x100 : 0x110);
+		rc = devm_clk_hw_register(dev, &g->hw);
+		if (rc)
+			return rc;
+		g->clk = devm_clk_hw_get_clk(dev, &g->hw, names[i]);
+		if (IS_ERR(g->clk))
+			return PTR_ERR(g->clk);
+		provider->hws[i] = &g->hw;
+	}
+	r->mdp = m;
+	return devm_of_clk_add_hw_provider(dev, of_clk_hw_onecell_get, provider);
+}
+
+static void mdp_snapshot(struct cam_mdp *m, u32 *out)
+{
+	out[0] = readl(m->mdp + 0x100);
+	out[1] = readl(m->mdp + 0x110);
+	out[2] = readl(m->r->cg);
+}
+
+static int mdp_quiesce(struct cam_mdp *m)
+{
+	struct receiver *r = m->r;
+	u32 state[3];
+	int i, rc;
+
+	if (!m->allowed)
+		return 0;
+	while (m->enabled)
+		clk_disable_unprepare(m->gates[--m->enabled].clk);
+	WRITE_ONCE(m->allowed, false);
+	for (i = 0; i < K10A_GATE_COUNT; i++)
+		if (m->gates[i].owned)
+			goto fault;
+	if (!mdp_powered(r))
+		goto fault;
+	mdp_snapshot(m, state);
+	if (((state[0] ^ m->before[0]) & BIT(31)) ||
+	    ((state[1] ^ m->before[1]) & 0x1102) ||
+	    ((state[2] ^ m->before[2]) & BIT(0)))
+		goto fault;
+	rc = receiver_vote(r, false);
+	return rc;
+fault:
+	r->cam->fault = true;
+	return -EIO;
+}
+
+static int mdp_wake(struct cam_mdp *m)
+{
+	struct receiver *r = m->r;
+	int i, rc;
+
+	lockdep_assert_held(&r->cam->lock);
+	if (!r->proven || r->domain_owned || r->cam->fault || m->allowed)
+		return -EBUSY;
+	m->stage = 1;
+	rc = receiver_vote(r, true);
+	if (rc)
+		return rc;
+	m->stage = 2;
+	m->protection[0] = readl(r->infra + 0x220);
+	m->protection[1] = readl(r->infra + 0x2d0);
+	m->protection[2] = readl(r->infra + 0xdc8);
+	m->protection[3] = readl(r->infra + 0xbb4);
+	m->tvd_khz = tvd_rate_khz(r->cam);
+	if (!mdp_powered(r) || !m->tvd_khz)
+		return receiver_vote(r, false) ?: -EHOSTDOWN;
+	mdp_snapshot(m, m->before);
+	WRITE_ONCE(m->allowed, true);
+	for (i = 0; i < K10A_GATE_COUNT; ++i) {
+		m->stage = 3 + i;
+		rc = clk_prepare_enable(m->gates[i].clk);
+		if (rc)
+			return mdp_quiesce(m) ?: rc;
+		m->enabled++;
+	}
+	m->stage = 9;
+	mdp_snapshot(m, m->after);
+	if ((m->after[0] & BIT(31)) || (m->after[1] & 0x1102) ||
+	    (m->after[2] & BIT(0)) || !mdp_powered(r))
+		return mdp_quiesce(m) ?: -EIO;
+	/* These are reads only. The ACK drivers own all programming of
+	 * SMI routes, address translations and interrupts.
+	 */
+	m->stage = 10;
+	m->bus = readl(m->common + 0x220);
+	m->preexisting = !!readl(m->iommu);
+	m->ctl = readl(m->iommu + 0x110);
+	m->irq = readl(m->iommu + 0x124);
+	m->port = readl(m->larb + 0x380);
+	return 0;
+}
+
+static ssize_t memory_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct cam *cam = dev_get_drvdata(dev);
+	struct cam_mdp *m = cam->receiver->mdp;
+	int n;
+
+	if (!m)
+		return -ENODEV;
+	guard(mutex)(&cam->lock);
+	n = sysfs_emit(buf, "inspected=%u bound=%u verified=%u live=%u refs=%u stage=%u result=%d\n",
+		       m->inspected, m->bound, m->test_ok, m->allowed, m->enabled, m->stage, m->last);
+	n += sysfs_emit_at(buf, n, "tvd_khz=%u protection=%x,%x,%x,%x before=%x,%x,%x after=%x,%x,%x\n",
+			   m->tvd_khz, m->protection[0], m->protection[1], m->protection[2],
+			   m->protection[3], m->before[0], m->before[1], m->before[2],
+			   m->after[0], m->after[1], m->after[2]);
+	return n + sysfs_emit_at(buf, n, "bus=%x table_present=%u control=%x irq=%x larb=%x tests=%u maps=%u pages=%u\n",
+				 m->bus, m->preexisting, m->ctl, m->irq, m->port,
+				 m->tests, m->maps, m->pages);
+}
+
+static ssize_t memory_store(struct device *dev, struct device_attribute *attr,
+			    const char *buf, size_t count)
+{
+	struct cam *cam = dev_get_drvdata(dev);
+	struct receiver *r = cam->receiver;
+	struct cam_mdp *m = r->mdp;
+	int rc;
+
+	if (!capable(CAP_SYS_ADMIN))
+		return -EPERM;
+	if (!m)
+		return -ENODEV;
+	guard(mutex)(&cam->lock);
+	if (r->armed || r->held || r->sen_users || r->kd_users || r->cal_users || cam->fault)
+		return -EBUSY;
+	if (!sysfs_streq(buf, "inspect") || m->inspected)
+		return -EINVAL;
+	rc = mdp_wake(m);
+	if (!rc) {
+		rc = mdp_quiesce(m);
+		if (!rc)
+			m->inspected = true;
+	}
+	m->last = rc;
+	return rc ? rc : count;
+}
+static struct device_attribute dev_attr_memory = __ATTR(memory, 0600, memory_show, memory_store);
+#endif

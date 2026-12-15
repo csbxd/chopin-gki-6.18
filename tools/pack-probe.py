@@ -96,6 +96,7 @@ def main():
     p.add_argument("--pmu", action="store_true", help="MT6360 status over IIC5")
     p.add_argument("--goodix", action="store_true", help="K10A side fingerprint controls for the original vendor HAL")
     p.add_argument("--camera-id", action="store_true", help="K10A camera sensor identity and power test")
+    p.add_argument("--camera-memory", action="store_true", help="MT6893 SMI and MDP-side camera M4U")
     p.add_argument("--torch", action="store_true", help="enable the guarded low-current FLED1 torch")
     p.add_argument("--hf", action="store_true", help="activate the Android sensor interface")
     a = p.parse_args()
@@ -136,6 +137,10 @@ def main():
     require(a.pmu == (b"xiaomi,chopin-mt6360-observe" in drivers), "PMU DT/module mismatch")
     require(a.goodix == (b"xiaomi,chopin-goodix-controls" in drivers), "Goodix module profile")
     require(a.camera_id == (b"xiaomi,chopin-camera-id-v1" in drivers), "camera identification module")
+    if a.camera_memory:
+        require(a.camera_id and b"xiaomi,k10a-camera-mdp" in drivers and
+                b"mediatek,mt6893-iommu-mm" in drivers and b"mediatek,mt6893-smi-larb" in drivers,
+                "camera M4U provider and device profile")
     if a.camera_id:
         require(a.st21 and a.haptic and a.rom and a.vm_session and
                 b"xiaomi,chopin-camera-io" in drivers and b"chopin_i2c8_wrap" in drivers,
@@ -468,6 +473,10 @@ def main():
                 camera = Path(td) / "camera.dtbo"
                 run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", camera, board / "camera-id.dtso")
                 overlays.append(camera)
+                if a.camera_memory:
+                    memory = Path(td) / "camera-memory.dtbo"
+                    run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", memory, board / "camera-memory.dtso")
+                    overlays.append(memory)
             if a.torch:
                 led = Path(td) / "torch.dtbo"
                 run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", led, board / "torch.dtso")
@@ -575,6 +584,9 @@ def main():
         if a.camera_id:
             from camera_board import verify_camera
             verify_camera(merged,live,get,require)
+        if a.camera_memory:
+            from camera_board import verify_memory
+            verify_memory(merged,live,get,require)
         if a.pmu:
             from periph_board import verify_pmu
             verify_pmu(merged,live,get,require)

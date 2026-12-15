@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+/plugin/;
+
+/* Keep the old vendor phandle separate. Only the explicit port-416
+ * child may attach to the new domain. M4U0 remains owned by LK.
+ */
+&iommu1 {
+	status = "disabled";
+};
+
+&mdp_smi_common {
+	compatible = "mediatek,mt6893-smi-common";
+	clocks = <&chopin_camera 0>, <&chopin_camera 1>,
+		 <&chopin_camera 3>, <&chopin_camera 2>;
+	clock-names = "apb", "smi", "gals0", "gals1";
+	status = "okay";
+};
+
+&smi_larb13 {
+	compatible = "mediatek,mt6893-smi-larb";
+	mediatek,smi = <&mdp_smi_common>;
+	clocks = <&chopin_camera 4>, <&chopin_camera 5>;
+	clock-names = "apb", "smi";
+	status = "okay";
+};
+
+&{/} {
+	#address-cells = <2>;
+	#size-cells = <2>;
+	cam_m4u: camera-mmu@1f027000 {
+		compatible = "mediatek,mt6893-iommu-mm";
+		reg = <0 0x1f027000 0 0x1000>;
+		interrupt-parent = <&gic>;
+		interrupts = <0 498 4>;
+		mediatek,larbs = <&smi_larb13>;
+		clocks = <&chopin_camera 2>;
+		clock-names = "bclk";
+		#iommu-cells = <1>;
+	};
+};
+
+&chopin_camera {
+	#clock-cells = <1>;
+	xiaomi,k10a-camera-mdp;
+	camera-dma {
+		compatible = "xiaomi,k10a-camera-port416";
+		iommus = <&cam_m4u 416>;
+	};
+};

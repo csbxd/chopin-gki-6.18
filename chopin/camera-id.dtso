@@ -113,7 +113,7 @@
 	};
 };
 &{/} {
-	chopin-camera-id {
+	chopin_camera: chopin-camera-id {
 		compatible = "xiaomi,chopin-camera-id-v1";
 		io-supply = <&camera_vio>;
 		xiaomi,top = <&topckgen>;

@@ -127,3 +127,53 @@ def verify_camera(tree,live,get,require):
             get(tree,key,'xiaomi,regulators','u')==' '.join(ldos) and
             get(tree,key,'reset-gpios','u')==' '.join(resets) and
             get(tree,key,'macro-enable-gpios','u')==f'{pio} 147 0','camera device order')
+
+
+def verify_memory(tree, live, get, require):
+    """Check MDP, its MMU/port, the new clock provider and the untouched display."""
+    camera='/chopin-camera-id'
+    old='/m4u@1f027000'
+    disp='/m4u@1411a000'
+    m4u='/camera-mmu@1f027000'
+    common='/mdp_smi_common@1f002000'
+    larb='/smi_larb13@1a001000'
+    def ph(t,node):
+        return get(t,node,'phandle','u')
+    for t in (live,tree):
+        for path,addr in [(old,'1f027000'),(disp,'1411a000'),(common,'1f002000'),
+                          (larb,'1a001000'),('/mdpsys_config@1f000000','1f000000')]:
+            require(get(t,path,'reg','x')=='0 '+addr+' 0 1000','memory resource '+path)
+        require(get(t,old,'compatible')=='mediatek,iommu_v0' and
+                get(t,old,'interrupts','u')=='0 498 4' and
+                get(t,old,'cell-index','u')=='1' and
+                get(t,old,'clock-names')=='mdp-smi2-ck power' and
+                get(t,larb,'mediatek,larb-id','u')=='13' and
+                get(t,old,'mediatek,larbs','u').split().count(ph(t,larb))==1 and
+                get(t,common,'mediatek,smi-id','u')=='22','stock MDP bus mismatch')
+        require(get(t,disp,'compatible')=='mediatek,iommu_v0' and
+                get(t,disp,'interrupts','u')=='0 300 4' and
+                ph(t,larb) not in get(t,disp,'mediatek,larbs','u').split(),
+                'display uses selected camera port')
+    for key in ('mediatek,larbs','clocks','clock-names','cell-index'):
+        fmt='s' if key=='clock-names' else 'u'
+        require(get(tree,disp,key,fmt)==get(live,disp,key,fmt),'display resource modified')
+    require(get(live,common,'clock-names')=='scp-mdp mdp-smi1 mdp-smi2' and
+            get(live,larb,'clock-names')=='scp-cam cam-larb13','stock clock topology')
+    require(get(tree,old,'status')=='disabled' and
+            get(tree,m4u,'reg','x')=='0 1f027000 0 1000' and
+            get(tree,m4u,'interrupts','u')=='0 498 4' and
+            get(tree,m4u,'interrupt-parent','u')==ph(tree,'/interrupt-controller') and
+            get(tree,m4u,'#iommu-cells','u')=='1' and
+            get(tree,m4u,'mediatek,larbs','u')==ph(tree,larb) and
+            get(tree,larb,'mediatek,smi','u')==ph(tree,common),'M4U topology')
+    require(get(tree,camera,'#clock-cells','u')=='1' and
+            get(tree,camera+'/camera-dma','compatible')=='xiaomi,k10a-camera-port416' and
+            get(tree,camera+'/camera-dma','iommus','u')==ph(tree,m4u)+' 416','camera IOMMU assignment')
+    h=ph(tree,camera)
+    for node,compat,ids,names in [
+            (m4u,'iommu-mm',[2],'bclk'), (common,'smi-common',[0,1,3,2],'apb smi gals0 gals1'),
+            (larb,'smi-larb',[4,5],'apb smi')]:
+        require(get(tree,node,'compatible')=='mediatek,mt6893-'+compat and
+                get(tree,node,'clock-names')==names and
+                get(tree,node,'clocks','u')==' '.join(f'{h} {idx}' for idx in ids),
+                'camera clock provider for '+node)

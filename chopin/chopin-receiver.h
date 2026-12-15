@@ -81,6 +81,7 @@ struct calibration_port {
 struct receiver {
 	struct cam *cam;
 	struct cam_heap *heap;
+	struct cam_mdp *mdp;
 	struct miscdevice sen, kd;
 	void __iomem *spm, *infra, *cg;
 	bool armed;
@@ -275,6 +276,7 @@ static bool camera_uid(void)
 }
 
 #include "chopin-cam-heap.h"
+#include "chopin-cam-mdp.h"
 
 static int sen_open(struct inode *inode, struct file *file)
 {
@@ -1125,6 +1127,9 @@ static int receiver_register(struct cam *cam)
 	r->cg = devm_ioremap(dev, 0x1a000000, 0x1000);
 	if (!r->spm || !r->infra || !r->cg)
 		return -ENOMEM;
+	rc = mdp_setup(r);
+	if (rc)
+		return rc;
 	r->sen = (struct miscdevice){ .minor = MISC_DYNAMIC_MINOR, .name = "seninf",
 		.fops = &sen_ops, .parent = dev, .mode = 0600 };
 	r->kd = (struct miscdevice){ .minor = MISC_DYNAMIC_MINOR, .name = "kd_camera_hw",
