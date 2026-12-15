@@ -13,7 +13,7 @@ def require(ok, msg):
 
 def shell(cmd):
     return sp.check_output(['adb', '-s', os.environ['ANDROID_SERIAL'], 'shell', '-T', cmd],
-                           timeout=10, text=True).strip()
+                           timeout=10, text=True, stderr=sp.PIPE).strip()
 
 def boot(op):
     text = shell('service call android.hardware.boot.IBootControl/default ' + op)
@@ -61,14 +61,7 @@ def watchdog():
             'hardware watchdog not serviced')
     return pid
 
-def main():
-    ap=argparse.ArgumentParser()
-    ap.add_argument('image',type=Path)
-    ap.add_argument('control',type=Path)
-    action=ap.add_mutually_exclusive_group()
-    action.add_argument('--activate',action='store_true')
-    action.add_argument('--observed',action='store_true',help='verify completed on-device admission')
-    args=ap.parse_args()
+def validate_boot(args):
     require(shell('getprop ro.product.device')=='chopin' and
             shell('getprop ro.boot.slot_suffix')=='_a' and
             shell('uname -r').startswith('6.18.67-android17-6-') and
@@ -92,17 +85,62 @@ def main():
     check_pair(args.observed,args.activate)
     if args.observed:
         require(boot('7 i32 0')==1, 'Android has not marked A successful')
-        print('HOST_ON_DEVICE_NEXT_B')
         return
     require(float(shell('cat /proc/uptime').split()[0])<140, 'too close to startup deadline')
     if args.activate:
         require([boot(i) for i in ('1','2','3','4','7 i32 1')]==[1,0,2,0,1],
                 'fallback changed during admission')
+
+
+def read_boot_id():
+    value=shell('cat /proc/sys/kernel/random/boot_id')
+    require(re.fullmatch('[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}',value),
+            'invalid Android boot identifier')
+    return value
+
+
+def confirm_boot(args):
+    # A host xHCI re-enumeration can interrupt a BootControl read. Repeat
+    # the entire read-only check on the same boot. A failed check, a new
+    # boot, a metadata operation or an activation must never be replayed.
+    expected=None
+    for attempt in range(3):
+        try:
+            current=read_boot_id()
+            if expected is None:
+                expected=current
+            require(current==expected,'device restarted during admission')
+            validate_boot(args)
+            require(read_boot_id()==expected,'device restarted during checks')
+            return
+        except sp.CalledProcessError as err:
+            detail=(err.stderr or '').lower()
+            transient=err.returncode==255 or (detail.startswith('adb:') or detail.startswith('error:')) and any(
+                word in detail for word in ('device offline','not found','connection reset','closed'))
+            if not transient or attempt==2:
+                raise
+            sp.run(['adb','-s',os.environ['ANDROID_SERIAL'],'wait-for-device'],check=True,timeout=8)
+
+
+def admit(args):
+    confirm_boot(args)
+    if args.observed:
+        print('HOST_ON_DEVICE_NEXT_B')
+    elif args.activate:
         shell('echo activate >/sys/firmware/chopin_session')
         sample(1)
         print('HOST_ACTIVE_NEXT_B')
     else:
         print('HOST_READY_NEXT_B')
+
+def main():
+    ap=argparse.ArgumentParser()
+    ap.add_argument('image',type=Path)
+    ap.add_argument('control',type=Path)
+    action=ap.add_mutually_exclusive_group()
+    action.add_argument('--activate',action='store_true')
+    action.add_argument('--observed',action='store_true',help='verify completed on-device admission')
+    admit(ap.parse_args())
 
 if __name__=='__main__':
     main()
