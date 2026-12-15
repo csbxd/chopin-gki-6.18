@@ -73,13 +73,15 @@ static int preview_tile_step(struct preview_link *l, struct mdp_discovery *m,
 }
 
 static int preview_run(struct preview_link *l, struct mdp_discovery *m,
-		       const struct mdp_op *ops, bool copy)
+		       const struct mdp_op *ops, u32 count)
 {
 	u32 prev, start = m->presented;
-	u32 count = copy ? PV_COPY_COUNT : PV_COUNT;
+	bool copy = count == PV_COPY_COUNT;
 	u32 tiles = copy ? PV_COPY_TILES : PV_TILES;
 	int rc, i;
 
+	if (count != PV_COUNT && count != PV_COUNT + 1 && count != PV_COPY_COUNT)
+		return -EINVAL;
 	m->phase = 2;
 	rc = preview_open(l);
 	if (rc)
@@ -93,9 +95,13 @@ static int preview_run(struct preview_link *l, struct mdp_discovery *m,
 	m->event = 0;
 	m->executed = 0;
 	for (i = 0; i < count; ++i) {
-		const struct preview_key *key = copy ? transfer_key_at(i) : preview_key_at(i);
+		const struct preview_key *key = preview_job_key(i, count);
 
 		m->bad_step = i + 1;
+		if (!key) {
+			rc = -EINVAL;
+			break;
+		}
 		rc = preview_tile_step(l, m, key, ops + i);
 		if (rc)
 			break;
@@ -151,7 +157,7 @@ static int preview_submit(struct mdp_file *f, const struct mdp_submit *s,
 			break;
 	if (i == ARRAY_SIZE(f->completed))
 		return -EAGAIN;
-	rc = preview_run(l, m, ops, copy);
+	rc = preview_run(l, m, ops, s->count);
 	if (rc)
 		return rc;
 	if (copy) {

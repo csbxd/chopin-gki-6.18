@@ -106,13 +106,14 @@ struct receiver {
 	struct isp_buffers *buffers;
 	struct image_bus *images;
 	struct dip_client *dip;
+	struct rsc_client *rsc;
 	struct mdp_discovery *discovery;
 	struct preview_link *link;
 	u32 ge_users, ge_opens, ge_reads, ge_writes, ge_fail;
 	int ge_last;
 	struct cam_control *ccu;
 	struct control_provider *provider;
-	u32 image_isolation[2], owned_img;
+	u32 image_isolation[3], owned_img;
 	struct miscdevice isp;
 	bool isp_enabled;
 	bool chart, mode_set, streaming, execute;
@@ -1140,6 +1141,7 @@ static const struct file_operations cal_ops = {
 static void receiver_drop(void *data);
 #include "chopin-cam-dip.h"
 #include "chopin-cam-cmdq.h"
+#include "chopin-cam-rsc.h"
 #include "chopin-cam-link.h"
 #include "chopin-cam-meta.h"
 #include "chopin-cam-ccu.h"
@@ -1198,6 +1200,7 @@ static ssize_t receiver_show(struct device *dev, struct device_attribute *attr, 
 	n += isp_buffer_stats(r, buf, n);
 	n += image_stats(r, buf, n);
 	n += dip_stats(r, buf, n);
+	n += rsc_stats(r, buf, n);
 	n += mdp_info_stats(r, buf, n);
 	n += preview_stats(r, buf, n);
 	n += preview_result(r, buf, n);
@@ -1215,9 +1218,10 @@ static ssize_t receiver_show(struct device *dev, struct device_attribute *attr, 
 			   r->chart, r->mode_set, r->controls, r->mode_writes, r->scenario[0],
 			   r->scenario[1], r->width, r->height, r->streaming, r->stream_on,
 			   r->stream_off, r->view_on, r->view_off, r->view_fail, r->output_error);
-	n += sysfs_emit_at(buf, n, "img1=%x img2=%x mux=%x,%x mm2=%x mm2ack=%x\n",
+	n += sysfs_emit_at(buf, n, "img1=%x img2=%x mux=%x,%x mm2=%x mm2ack=%x ipe=%x ipe_mux=%x\n",
 			   readl(r->spm + 0x330), readl(r->spm + 0x334), (a >> 16) & 0x8f,
-			   (a >> 24) & 0x8f, readl(r->infra + 0xdc8), readl(r->infra + 0xdd8));
+			   (a >> 24) & 0x8f, readl(r->infra + 0xdc8), readl(r->infra + 0xdd8),
+			   readl(r->spm + 0x338), b & 0x8f);
 	n += sysfs_emit_at(buf, n, "unsupported");
 	for (i = 0; i < ARRAY_SIZE(r->unsupported); i++)
 		if (r->unsupported[i])
@@ -1235,8 +1239,8 @@ static ssize_t receiver_store(struct device *dev, struct device_attribute *attr,
 		return -EPERM;
 	guard(mutex)(&cam->lock);
 	if (r->sen_users || r->kd_users || r->cal_users || r->isp_users || r->ge_users ||
-	    (r->dip && r->dip->users) || (r->provider && r->provider->users) ||
-	    (r->discovery && r->discovery->users))
+	    (r->dip && r->dip->users) || (r->rsc && r->rsc->users) ||
+	    (r->provider && r->provider->users) || (r->discovery && r->discovery->users))
 		return -EBUSY;
 	if (sysfs_streq(buf, "power") && !r->armed && !r->proven && !cam->fault) {
 		int rc = receiver_vote(r, true);
@@ -1261,6 +1265,11 @@ static ssize_t receiver_store(struct device *dev, struct device_attribute *attr,
 			/* An unfinished writer still owns the camera mappings. */
 			cam->fault = true;
 			return -EBUSY;
+		}
+		if (r->rsc && READ_ONCE(r->rsc->enabled)) {
+			rc = rsc_quiesce(r->rsc);
+			if (rc)
+				return rc;
 		}
 		if (r->dip && r->dip->enabled) {
 			rc = dip_idle(r);
@@ -1331,6 +1340,10 @@ static ssize_t receiver_store(struct device *dev, struct device_attribute *attr,
 			int rc = dip_trial(r);
 
 			return rc ? rc : count;
+		} else if (sysfs_streq(buf, "rsccheck")) {
+			int rc = rsc_trial(r);
+
+			return rc ? rc : count;
 		} else if (sysfs_streq(buf, "imagecheck")) {
 			int rc = image_trial(r);
 
@@ -1349,7 +1362,8 @@ static ssize_t receiver_store(struct device *dev, struct device_attribute *attr,
 			bool post = pipeline || sysfs_streq(buf, "post");
 			int rc;
 
-			if ((execute && (!r->link || !r->link->verified || r->link->on)) ||
+			if ((execute && (!r->link || !r->link->verified || r->link->on ||
+					 !r->rsc || !r->rsc->verified)) ||
 			    (controller && (!r->provider || !r->ccu->core->service->complete)) ||
 			    (pipeline && (!r->dip || !r->dip->verified)) ||
 			    !r->irq || !r->irq->checked || !r->raw->routes_ok ||
@@ -1385,6 +1399,8 @@ static ssize_t receiver_store(struct device *dev, struct device_attribute *attr,
 			r->visible = BIT(0) | BIT(1);
 			r->isp_enabled = true;
 			r->dip->enabled = pipeline;
+			if (r->rsc)
+				WRITE_ONCE(r->rsc->enabled, execute);
 			r->provider->active = controller;
 			r->chart = chart;
 			r->execute = execute;
@@ -1482,6 +1498,9 @@ static int receiver_register(struct cam *cam)
 		if (rc)
 			return rc;
 		rc = dip_setup(r);
+		if (rc)
+			return rc;
+		rc = rsc_setup(r);
 		if (rc)
 			return rc;
 		rc = mdp_info_setup(r);

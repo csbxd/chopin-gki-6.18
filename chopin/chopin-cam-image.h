@@ -4,34 +4,57 @@
  */
 #ifndef CHOPIN_CAM_IMAGE_H
 #define CHOPIN_CAM_IMAGE_H
-#define IMAGE_DOMAINS (BIT(12) | BIT(13))
+#define IMAGE_DOMAINS (BIT(12) | BIT(13) | BIT(14))
 #define IMAGE_GATES (BIT(0) | BIT(2))
+#define IPE_GATES (BIT(1) | BIT(2) | BIT(5))
 
 struct image_bus {
 	struct receiver *r;
-	struct isp_island unit[2];
-	void __iomem *larb[2];
+	struct isp_island unit[3];
+	void __iomem *larb[3];
 	struct platform_device *output;
 	void __iomem *output_larb;
 	u32 output_port, output_count, output_ports;
 	bool output_on;
-	u32 stage, cycles, ports, active, last_clock[2], start[2];
+	u32 stage, cycles, ports, active, last_clock[3], start[3];
 	bool verified;
 	int last;
 };
+
+static inline u32 image_gate_mask(int index)
+{
+	return index == 2 ? IPE_GATES : IMAGE_GATES;
+}
+
+static inline u32 image_close_gate(int index)
+{
+	return index == 2 ? BIT(5) : BIT(2);
+}
+
+static inline u32 image_busy_reg(const struct isp_island *p, int index)
+{
+	return index == 2 ? (readl(p->core + 0x04) & 1U) : readl(p->core + 0x1000);
+}
 
 static int image_protect(struct image_bus *b, int index, u32 bit, bool isolate)
 {
 	struct receiver *r = b->r;
 	struct isp_island *p = &b->unit[index];
-	/* MM2 is distinct from MM. Each uses dedicated set/clear aliases. */
+	/* MM2 is distinct from MM. IMG2 and IPE share MM with DIS. */
 	void __iomem *base = r->infra + (index ? 0x2d0 : 0xdc8);
 	void __iomem *ack = r->infra + (index ? 0x2ec : 0xdd8);
 	u32 val;
 	int rc;
 
-	if (index && isolate && (r->image_isolation[0] != 0x300 ||
-				 (readl(r->spm + 0x330) & 0x111f) != 0x1112))
+	if (index >= 1 && isolate && (r->image_isolation[0] != 0x300 ||
+				      (readl(r->spm + 0x330) & 0x111f) != 0x1112))
+		return -EHOSTDOWN;
+	if (index == 2 && isolate && (r->image_isolation[1] != 0xc000 ||
+				      (readl(r->spm + 0x334) & 0x111f) != 0x1112))
+		return -EHOSTDOWN;
+	if (index == 1 && !isolate && r->image_isolation[2])
+		return -EHOSTDOWN;
+	if (index == 0 && !isolate && (r->image_isolation[1] || r->image_isolation[2]))
 		return -EHOSTDOWN;
 	writel(bit, base + (isolate ? 4 : 8));
 	if (isolate)
@@ -84,12 +107,12 @@ static int image_on(struct image_bus *b, int index)
 		return -EIO;
 	b->stage++;
 	b->last_clock[index] = readl(p->cg);
-	p->ungated = b->last_clock[index] & IMAGE_GATES;
+	p->ungated = b->last_clock[index] & image_gate_mask(index);
 	rc = raw_clk(p->cg, p->ungated, true);
 	if (rc)
 		return rc;
 	b->stage++;
-	b->start[index] = readl(p->core + 0x1000);
+	b->start[index] = image_busy_reg(p, index);
 	if (b->start[index])
 		return -EBUSY;
 	b->active |= BIT(index);
@@ -108,13 +131,13 @@ static int image_off(struct image_bus *b, int index)
 	b->stage = 60 + index * 10;
 	if (!domain_is(r, p->bit, p->bit))
 		return -EHOSTDOWN;
-	if ((b->active & BIT(index)) && readl(p->core + 0x1000))
+	if ((b->active & BIT(index)) && image_busy_reg(p, index))
 		return -EBUSY;
-	/* The board's LARB9/LARB11 gates have a no-op disable. Keep
-	 * the SMI clock through both protection acknowledgements. It
-	 * resets with the power domain. Restore only the DIP clock.
+	/* The board's LARB9/11/20 and IPE subcom gates have a no-op disable.
+	 * Keep the SMI clocks through both protection acknowledgements; they
+	 * reset with the power domain. Restore only the DIP or RSC clock.
 	 */
-	rc = raw_clk(p->cg, p->ungated & BIT(2), false);
+	rc = raw_clk(p->cg, p->ungated & image_close_gate(index), false);
 	if (rc)
 		return rc;
 	p->ungated = 0;
@@ -146,12 +169,21 @@ static int image_off(struct image_bus *b, int index)
 
 static int image_pair_down(struct image_bus *b)
 {
-	int rc;
+	int i, rc;
 
-	/* MM2 must be isolated before the two shared MM bits. */
+	for (i = 0; i < 3; i++) {
+		if ((b->active & BIT(i)) && image_busy_reg(b->unit + i, i)) {
+			b->stage = 60 + i * 10;
+			b->r->cam->fault = true;
+			return -EBUSY;
+		}
+	}
+	/* Isolate IMG1 (MM2), then IMG2 (MM 14/15), then IPE (MM 16/17). */
 	rc = image_off(b, 0);
 	if (!rc)
 		rc = image_off(b, 1);
+	if (!rc)
+		rc = image_off(b, 2);
 	if (rc)
 		b->r->cam->fault = true;
 	return rc;
@@ -160,25 +192,29 @@ static int image_pair_down(struct image_bus *b)
 static int image_pair_up(struct image_bus *b)
 {
 	struct receiver *r = b->r;
-	bool cold = !r->image_isolation[1];
-	u32 mux;
+	bool cold = !r->image_isolation[1] && !r->image_isolation[2];
+	u32 mux, ipe_mux;
 	int rc;
 
 	b->stage = 1;
 	if (r->owned_img || b->active || r->mdp->post_refs ||
 	    r->raw->endpoints != 15 || raw_display_check(r->raw, true) ||
 	    regmap_read(r->cam->top, 0x20, &mux) || (mux & 0x8f8f0000) != 0x01010000 ||
+	    regmap_read(r->cam->top, 0x30, &ipe_mux) || (ipe_mux & 0x80) || (ipe_mux & 0x0f) > 8 ||
 	    mclk_parent_khz(r->cam) != 2496000 ||
 	    !domain_is(r, IMAGE_DOMAINS, 0) ||
 	    (readl(r->spm + 0x330) & 0x111f) != 0x1112 ||
-	    (readl(r->spm + 0x334) & 0x111f) != 0x1112)
+	    (readl(r->spm + 0x334) & 0x111f) != 0x1112 ||
+	    (readl(r->spm + 0x338) & 0x111f) != 0x1112)
 		return -EHOSTDOWN;
-	/* On first use MM and MM2 are both clear. On warm entry the
-	 * second domain must release MM before IMG1 removes its marker.
+	/* On first use all MM/MM2 bits are clear. On warm entry release IPE
+	 * first, then IMG2, then IMG1 so overlapping DIS signatures hold.
 	 */
-	rc = image_on(b, cold ? 0 : 1);
+	rc = image_on(b, cold ? 0 : 2);
 	if (!rc)
-		rc = image_on(b, cold ? 1 : 0);
+		rc = image_on(b, 1);
+	if (!rc)
+		rc = image_on(b, cold ? 2 : 0);
 	if (rc && !r->cam->fault) {
 		u32 failed = b->stage;
 
@@ -190,16 +226,18 @@ static int image_pair_up(struct image_bus *b)
 
 static int image_attach(struct image_bus *b, int i, bool test)
 {
+	static const char *const children[] = { "dip-a-dma", "dip-b-dma", "ipe-rsc-dma" };
 	struct receiver *r = b->r;
 	struct cam_mdp *m = r->mdp;
 	struct device *parent = r->cam->dev;
 	struct platform_device *pdev = m->post[i];
 	struct device_node *node;
-	int port, rc;
+	int port, first_port = i == 2 ? 4 : 0, end_port = i == 2 ? 6 : 15;
+	int rc;
 
-	b->stage = 30 + i * 10;
+	b->stage = 35 + i * 3;
 	if (!pdev) {
-		node = of_get_child_by_name(parent->of_node, i ? "dip-b-dma" : "dip-a-dma");
+		node = of_get_child_by_name(parent->of_node, children[i]);
 		if (!node)
 			return -ENODEV;
 		pdev = of_platform_device_create(node, NULL, parent);
@@ -215,7 +253,6 @@ static int image_attach(struct image_bus *b, int i, bool test)
 	if (platform_get_drvdata(pdev) != m || !mdp_domain(&pdev->dev) ||
 	    mdp_domain(&pdev->dev) != mdp_domain(&m->endpoint->dev))
 		return -EXDEV;
-	b->stage++;
 	rc = pm_runtime_resume_and_get(&pdev->dev);
 	if (rc < 0)
 		return rc;
@@ -223,12 +260,11 @@ static int image_attach(struct image_bus *b, int i, bool test)
 	b->stage++;
 	if (!READ_ONCE(m->gates[IMG1_LARB + i * 2].voting))
 		return -EHOSTDOWN;
-	for (port = 0; port < 15; port++) {
+	for (port = first_port; port < end_port; port++) {
 		if ((readl(b->larb[i] + 0x380 + 4 * port) & 0xff01) != 0xaa01)
 			return -EIO;
 		b->ports++;
 	}
-	b->stage++;
 	return test ? mdp_test_for(m, &pdev->dev) : 0;
 }
 
@@ -244,7 +280,7 @@ static int image_output_get(struct image_bus *b, bool probe)
 	int rc;
 
 	b->stage = 45;
-	if (b->output_on || m->post_refs != 3 || raw_display_check(b->r->raw, true))
+	if (b->output_on || m->post_refs != 7 || raw_display_check(b->r->raw, true))
 		return -EBUSY;
 	if (!pdev) {
 		node = of_get_child_by_name(parent->of_node, "mdp-even-dma");
@@ -303,7 +339,7 @@ static int image_stop(struct image_bus *b)
 		b->output_on = false;
 		rc = 0;
 	}
-	for (i = 1; i >= 0; i--) {
+	for (i = 2; i >= 0; i--) {
 		if (m->post_refs & BIT(i)) {
 			int ret = pm_runtime_put_sync_suspend(&m->post[i]->dev);
 
@@ -347,6 +383,8 @@ static int image_start(struct image_bus *b, bool probe)
 	rc = image_attach(b, 0, probe);
 	if (!rc)
 		rc = image_attach(b, 1, probe);
+	if (!rc)
+		rc = image_attach(b, 2, probe);
 	if (!rc)
 		rc = image_output_get(b, probe);
 	if (!rc)
@@ -399,17 +437,20 @@ static int image_setup(struct receiver *r)
 	b->output_larb = devm_ioremap(dev, 0x1f003000, 0x1000);
 	if (!b->output_larb)
 		return -ENOMEM;
-	for (i = 0; i < 2; i++) {
+	for (i = 0; i < 3; i++) {
+		static const u32 bases[3] = { 0x15020000, 0x15820000, 0x1b000000 };
+		static const u32 firsts[3] = { BIT(8), BIT(14), BIT(16) };
 		struct isp_island *p = b->unit + i;
-		u32 base = i ? 0x15820000 : 0x15020000;
+		u32 base = bases[i];
 
 		p->pwr = r->spm + 0x330 + 4 * i;
 		p->bit = BIT(12 + i);
-		p->first = BIT(i ? 14 : 8);
+		p->first = firsts[i];
 		p->second = p->first << 1;
 		p->cg = r->mdp->image_cg[i];
-		p->core = devm_ioremap(dev, base + 0x1000, 0x2000);
-		b->larb[i] = devm_ioremap(dev, base + 0xe000, 0x1000);
+		p->core = devm_ioremap(dev, base + (i == 2 ? 0x3000 : 0x1000),
+				       i == 2 ? 0x1000 : 0x2000);
+		b->larb[i] = devm_ioremap(dev, base + (i == 2 ? 0xf000 : 0xe000), 0x1000);
 		if (!p->core || !b->larb[i])
 			return -ENOMEM;
 	}
@@ -422,12 +463,13 @@ static int image_stats(struct receiver *r, char *buf, int n)
 
 	if (!b)
 		return 0;
-	return sysfs_emit_at(buf, n, "dip_verified=%u stage=%u result=%d cycles=%u active=%u ports=%u refs=%u owned=%x isolate=%x,%x clock=%x,%x start=%x,%x\n"
+	return sysfs_emit_at(buf, n, "dip_verified=%u stage=%u result=%d cycles=%u active=%u ports=%u refs=%u owned=%x isolate=%x,%x,%x clock=%x,%x,%x start=%x,%x,%x\n"
 			     "wrot_path=%u on=%u port=%x tests=%u ports=%u\n",
 			     b->verified, b->stage, b->last, b->cycles, b->active, b->ports,
 			     r->mdp->post_refs, r->owned_img, r->image_isolation[0],
-			     r->image_isolation[1], b->last_clock[0], b->last_clock[1],
-			     b->start[0], b->start[1], !!b->output, b->output_on,
+			     r->image_isolation[1], r->image_isolation[2], b->last_clock[0],
+			     b->last_clock[1], b->last_clock[2], b->start[0], b->start[1],
+			     b->start[2], !!b->output, b->output_on,
 			     b->output_port, b->output_count, b->output_ports);
 }
 #endif

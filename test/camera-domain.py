@@ -33,7 +33,7 @@ struct receiver {
   u32 owned_raw, raw_isolation;
   struct image_bus *images;
   struct cam_raw *raw;
-  u32 image_isolation[2], owned_img;
+  u32 image_isolation[3], owned_img;
   u32 cycles, stage, cam_gates;
   int domain_err;
 };

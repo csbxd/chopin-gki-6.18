@@ -46,7 +46,7 @@ static void writel(u32 value,void *p){
 }
 ''' + source[source.index('static int preview_token('):source.index('static int preview_submit(')] + r'''
 int main(void) {
- struct mdp_op ops[PV_COUNT]={};
+ struct mdp_op ops[PV_COUNT+1]={};
  for(int i=0;i<PV_COUNT;i++){
   const struct preview_key *k=preview_key_at(i);
   ops[i].engine=k->unit;ops[i].offset=k->offset;
@@ -64,7 +64,7 @@ int main(void) {
   gce[0x60/4]=99;
   events[272]=!!(stale&1);events[33]=!!(stale&2);events[291]=!!(stale&4);
   events[7]=events[999]=1;memcpy(saved,events,sizeof(saved));
-  int rc=preview_run(&l,&m,ops,false);
+  int rc=preview_run(&l,&m,ops,PV_COUNT);
   assert(gce[0x60/4]==99&&events[7]==1&&events[999]==1);
   for(int i=0;i<1024;i++)if(i!=33&&i!=272&&i!=291)assert(events[i]==saved[i]);
   if(!fault){
@@ -77,6 +77,21 @@ int main(void) {
    else assert(m.phase==4&&rc==-ETIMEDOUT&&m.presented==0);
   }
   cases++;
+ }
+ for(int i=0;i<PV_COUNT+1;i++){
+  const struct preview_key *k=preview_job_key(i,PV_COUNT+1);
+  assert(k);
+  ops[i].engine=k->unit;ops[i].offset=k->offset;
+  ops[i].mask=k->action==PV_FULL?U32_MAX:1;ops[i].value=1;
+ }
+ {
+  struct preview_link l={.gce=gce};
+  struct mdp_discovery m={};
+  for(int i=0;i<38;i++)l.unit[i]=engines[i];
+  fault=0;nstart=nend=0;memset(events,0,sizeof(events));gce[0x60/4]=99;
+  assert(!preview_run(&l,&m,ops,PV_COUNT+1)&&!l.on&&nstart==3&&nend==3&&m.presented==3&&m.executed==422&&!m.aborted);
+  assert(preview_run(&l,&m,ops,100)==-EINVAL);
+  cases+=2;
  }
  for(int i=0;i<PV_COPY_COUNT;i++){
   const struct preview_key *k=transfer_key_at(i);
@@ -93,7 +108,7 @@ int main(void) {
   events[258]=!!(stale&1);events[274]=!!(stale&2);
   events[305]=!!(stale&4);events[289]=!!(stale&8);
   events[33]=events[291]=events[272]=1;
-  int rc=preview_run(&l,&m,ops,true);
+  int rc=preview_run(&l,&m,ops,PV_COPY_COUNT);
   assert(events[33]&&events[291]&&events[272]&&gce[0x60/4]==99);
   if(fault==11)assert(!rc&&!l.on&&m.presented==2&&m.executed==200);
   else assert(rc==-ETIMEDOUT&&l.on&&m.aborted==1&&!m.presented);

@@ -39,9 +39,10 @@ static bool dip_powered(struct receiver *r)
 	struct image_bus *b = r->images;
 	int i;
 
-	if (!b || !b->verified || b->active != 3 || r->mdp->post_refs != 3 ||
+	if (!b || !b->verified || b->active != 7 || r->mdp->post_refs != 7 ||
 	    r->owned_img != IMAGE_DOMAINS || !domain_is(r, IMAGE_DOMAINS, IMAGE_DOMAINS) ||
-	    r->image_isolation[0] || r->image_isolation[1] || raw_display_check(r->raw, true))
+	    r->image_isolation[0] || r->image_isolation[1] || r->image_isolation[2] ||
+	    raw_display_check(r->raw, true))
 		return false;
 	for (i = 0; i < 2; i++)
 		if ((readl(b->unit[i].pwr) & 0x111f) != 0xd ||

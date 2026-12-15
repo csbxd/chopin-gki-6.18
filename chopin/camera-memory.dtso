@@ -95,6 +95,14 @@
 	status = "okay";
 };
 
+&smi_larb20 {
+	compatible = "mediatek,mt6893-smi-larb";
+	mediatek,smi = <&smi_common>;
+	clocks = <&chopin_camera 22>, <&chopin_camera 23>;
+	clock-names = "apb", "smi";
+	status = "okay";
+};
+
 &{/} {
 	#address-cells = <2>;
 	#size-cells = <2>;
@@ -114,7 +122,7 @@
 		reg = <0 0x1411a000 0 0x1000>;
 		interrupt-parent = <&gic>;
 		interrupts = <0 300 4>;
-		mediatek,larbs = <&smi_larb14 &smi_larb17 &smi_larb11>;
+		mediatek,larbs = <&smi_larb14 &smi_larb17 &smi_larb11 &smi_larb20>;
 		clocks = <&chopin_camera 17>;
 		clock-names = "bclk";
 		#iommu-cells = <1>;
@@ -125,9 +133,9 @@
 	interrupt-parent = <&gic>;
 	interrupts = <0 318 4>, <0 319 4>, <0 320 4>,
 		     <0 323 4>, <0 324 4>, <0 325 4>, <0 326 4>,
-		     <0 327 4>, <0 328 4>, <0 332 4>, <0 333 4>, <0 329 4>;
+		     <0 327 4>, <0 328 4>, <0 332 4>, <0 333 4>, <0 329 4>, <0 358 4>;
 	interrupt-names = "cam1", "cam2", "cam3", "camsv1", "camsv2", "camsv3",
-			  "camsv4", "camsv5", "camsv6", "camsv7", "camsv8", "ccu";
+			  "camsv4", "camsv5", "camsv6", "camsv7", "camsv8", "ccu", "rsc";
 	#clock-cells = <1>;
 	xiaomi,k10a-camera-mdp;
 	/* These pairs have their own 64 MiB apertures. Do not fold them
@@ -158,6 +166,10 @@
 			 <&cam_m4u0 356>, <&cam_m4u0 357>, <&cam_m4u0 358>, <&cam_m4u0 359>,
 			 <&cam_m4u0 360>, <&cam_m4u0 361>, <&cam_m4u0 362>, <&cam_m4u0 363>,
 			 <&cam_m4u0 364>, <&cam_m4u0 365>, <&cam_m4u0 366>;
+	};
+	ipe-rsc-dma {
+		compatible = "xiaomi,k10a-camera-ipe-rsc";
+		iommus = <&cam_m4u0 644>, <&cam_m4u0 645>;
 	};
 	camera-dma {
 		compatible = "xiaomi,k10a-camera-port416";

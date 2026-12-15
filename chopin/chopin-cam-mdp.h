@@ -8,13 +8,15 @@
 #include <linux/iommu.h>
 #include <linux/of_platform.h>
 #include <linux/pm_runtime.h>
+#include <linux/chopin-disp-bus.h>
 
 enum k10a_clock_id {
 	MDP_APB, MDP_SMI1, MDP_SMI2, MDP_GALS, CAM_APB, CAM_LARB13, K10A_GATE_COUNT,
 	RAW_A_APB = K10A_GATE_COUNT, RAW_A_SMI, RAW_C_APB, RAW_C_SMI,
 	RAW_B_APB, RAW_B_SMI, CAM14_APB, CAM14_SMI,
 	DISP_INFRA, DISP_SMI, DISP_GALS, DISP_MMU, K10A_MDP_CLOCKS,
-	IMG1_APB = K10A_MDP_CLOCKS, IMG1_LARB, IMG2_APB, IMG2_LARB, K10A_CAMERA_CLOCKS
+	IMG1_APB = K10A_MDP_CLOCKS, IMG1_LARB, IMG2_APB, IMG2_LARB,
+	IPE_APB, IPE_LARB, K10A_CAMERA_CLOCKS
 };
 
 struct cam_gate {
@@ -30,8 +32,8 @@ struct cam_mdp {
 	struct receiver *r;
 	struct cam_gate gates[K10A_CAMERA_CLOCKS];
 	void __iomem *mdp, *common, *iommu, *larb, *display;
-	void __iomem *image_cg[2];
-	struct platform_device *post[2];
+	void __iomem *image_cg[3];
+	struct platform_device *post[3];
 	struct platform_device **raw_clients;
 	struct platform_device **controller_clients;
 	u32 post_refs;
@@ -78,14 +80,22 @@ static bool mdp_powered(struct receiver *r)
 static bool display_bus_ready(struct cam_mdp *m)
 {
 	struct receiver *r = m->r;
-	u32 mux;
+	u32 mux, req, ack, aux, img1, img2, iso;
 
-	return m->display && mdp_powered(r) && r->owned_raw == CAM_RAW &&
-	       (readl(r->spm + 0x350) & 0x111f) == 0xd &&
+	if (!m->display || !mdp_powered(r) || r->owned_raw != CAM_RAW)
+		return false;
+	req = readl(r->infra + 0x2d0);
+	ack = readl(r->infra + 0x2ec);
+	aux = readl(r->infra + 0xdc8);
+	img1 = readl(r->spm + 0x330);
+	img2 = readl(r->spm + 0x334);
+	iso = READ_ONCE(r->image_isolation[1]) | READ_ONCE(r->image_isolation[2]);
+	return (readl(r->spm + 0x350) & 0x111f) == 0xd &&
 	       !(readl(r->infra + 0x220) & BIT(6)) &&
-	       (readl(r->infra + 0x2d0) & 0x0f33d7c3) == READ_ONCE(r->image_isolation[1]) &&
+	       (req & CHOPIN_DISP_MM_MASK) == iso &&
+	       !chopin_disp_ipe_blocked(req, ack, aux, img1, img2) &&
 	       !(readl(r->infra + 0xbb4) & BIT(21)) &&
-	       (readl(r->infra + 0x2ec) & 0x0f33d7c3) != 0x0f33d7c3 &&
+	       (ack & CHOPIN_DISP_MM_MASK) != CHOPIN_DISP_MM_MASK &&
 	       !regmap_read(r->cam->top, 0x20, &mux) && (mux & 0x8f) == 8 &&
 	       !(readl(m->display + 0x110) & (BIT(19) | BIT(23) | BIT(27) | BIT(31)));
 }
@@ -100,12 +110,13 @@ static int cam_gate_prepare(struct clk_hw *hw)
 	if (!READ_ONCE(m->allowed) || !mdp_powered(m->r))
 		return -EHOSTDOWN;
 	if (g->index >= IMG1_APB) {
-		u32 i = g->index >= IMG2_APB;
+		u32 i = (g->index - IMG1_APB) / 2;
 		u32 bit = BIT(12 + i);
+		u32 cg_mask = i == 2 ? (BIT(1) | BIT(2)) : BIT(0);
 
 		if (!(READ_ONCE(m->r->owned_img) & bit) || !domain_is(m->r, bit, bit) ||
 		    !display_bus_ready(m) || READ_ONCE(m->r->image_isolation[i]) ||
-		    (readl(m->image_cg[i]) & BIT(0)))
+		    (readl(m->image_cg[i]) & cg_mask))
 			return -EHOSTDOWN;
 		WRITE_ONCE(g->voting, true);
 		return 0;
@@ -195,7 +206,8 @@ static int mdp_setup(struct receiver *r)
 		"chopin_cam_rawa_apb", "chopin_cam_rawa_smi", "chopin_cam_rawc_apb", "chopin_cam_rawc_smi",
 		"chopin_cam_rawb_apb", "chopin_cam_rawb_smi", "chopin_cam_14_apb", "chopin_cam_14_smi",
 		"chopin_cam_disp_infra", "chopin_cam_disp_smi", "chopin_cam_disp_gals", "chopin_cam_disp_mmu",
-		"chopin_cam_img1_apb", "chopin_cam_img1_smi", "chopin_cam_img2_apb", "chopin_cam_img2_smi" };
+		"chopin_cam_img1_apb", "chopin_cam_img1_smi", "chopin_cam_img2_apb", "chopin_cam_img2_smi",
+		"chopin_cam_ipe_apb", "chopin_cam_ipe_smi" };
 	struct device *dev = r->cam->dev;
 	struct clk_hw_onecell_data *provider;
 	struct cam_mdp *m;
@@ -219,7 +231,8 @@ static int mdp_setup(struct receiver *r)
 		return -ENOMEM;
 	m->image_cg[0] = devm_ioremap(dev, 0x15020000, 0x1000);
 	m->image_cg[1] = devm_ioremap(dev, 0x15820000, 0x1000);
-	if (!m->image_cg[0] || !m->image_cg[1])
+	m->image_cg[2] = devm_ioremap(dev, 0x1b000000, 0x1000);
+	if (!m->image_cg[0] || !m->image_cg[1] || !m->image_cg[2])
 		return -ENOMEM;
 	provider->num = K10A_CAMERA_CLOCKS;
 	for (i = 0; i < K10A_CAMERA_CLOCKS; i++) {

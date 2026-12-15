@@ -21,17 +21,17 @@ typedef uint32_t u32; typedef uint64_t u64;
 #define BIT(n) (1U<<(n))
 #define lower_32_bits(v) ((u32)(v))
 #define readl(p) (*(u32*)(p))
-#define IMAGE_DOMAINS 0x3000U
+#define IMAGE_DOMAINS 0x7000U
 #define IMAGE_GATES 5
 struct miscdevice {int id;};
 struct isp_island {void *cg,*core,*pwr;};
-struct image_bus {struct isp_island unit[2];void *larb[2];bool verified;u32 active;};
+struct image_bus {struct isp_island unit[3];void *larb[3];bool verified;u32 active;};
 struct cam_mdp {int post_refs;};
 struct dma_buf {u32 size;};
 struct cam_iova_item {struct dma_buf *buf;struct{u64 start;}map;u32 region;};
 struct cam_heap {int map_lock;u32 map_count;struct cam_iova_item map_list[2];};
 struct receiver {struct image_bus *images;struct cam_mdp *mdp;
- u32 owned_img,image_isolation[2];void *raw;struct cam_heap *heap;};
+ u32 owned_img,image_isolation[3];void *raw;struct cam_heap *heap;};
 static bool domain_is(struct receiver *r,u32 mask,u32 value){return (r->owned_img&mask)==value;}
 static int raw_display_check(void *r,bool b){return !b;}
 static u32 engine[2][2048],larb[2][1024],writes;
@@ -47,10 +47,10 @@ static void writel(u32 val,void *p){
 code += src[src.index('static int dip_set_region('):src.index('static long dip_ioctl(')]
 code += r'''
 int main(void){
- struct cam_mdp m={.post_refs=3};
- struct image_bus b={.verified=true,.active=3};
+ struct cam_mdp m={.post_refs=7};
+ struct image_bus b={.verified=true,.active=7};
  struct cam_heap h={};
- struct receiver r={.images=&b,.mdp=&m,.owned_img=0x3000,.heap=&h};
+ struct receiver r={.images=&b,.mdp=&m,.owned_img=0x7000,.heap=&h};
  struct dip_client c={.r=&r};
  u32 gates[2]={0,0},spm[2]={0xd,0xd};
  for(int i=0;i<2;i++){

@@ -51,7 +51,7 @@ struct file {void *private_data;};
 struct inode {int dummy;};
 struct dma_buf {size_t size;int refs;struct dma_buf *file;const char *exp_name;};
 struct platform_device {int dev;};
-struct cam_mdp {bool test_ok,pm_on;struct platform_device *post[2],**raw_clients,**controller_clients;u32 post_refs;};
+struct cam_mdp {bool test_ok,pm_on;struct platform_device *post[3],**raw_clients,**controller_clients;u32 post_refs;};
 struct camera_mapping {u64 start;};
 static int pinned;
 static int mdp_map_buf(struct cam_mdp *m,struct dma_buf *b,struct camera_mapping *item){
@@ -59,7 +59,7 @@ static int mdp_map_buf(struct cam_mdp *m,struct dma_buf *b,struct camera_mapping
  item->start=0x298000000ULL; pinned++;return 0;
 }
 static int mdp_map_for(struct cam_mdp *m,int *d,struct dma_buf *b,struct camera_mapping *item){
- assert(m->post_refs==3 && d==&m->post[0]->dev);
+ assert(m->post_refs==7 && (d==&m->post[0]->dev || d==&m->post[2]->dev));
  return mdp_map_buf(m,b,item);
 }
 static void mdp_unmap_buf(struct camera_mapping *item){assert(item->start&&pinned);item->start=0;pinned--;}
@@ -176,26 +176,32 @@ int main(void){
  io.port=425;assert(call(g,CI_CUSTOM,opt)==-EOPNOTSUPP && !pinned);
  int nports=0;
  for(int j=-10;j<1024;j++)nports+=cam_memory_endpoint(j)>=0;
- assert(nports==96&&cam_memory_endpoint(426)<0&&cam_memory_endpoint(452)<0);
- struct platform_device post={.dev=9};
+ assert(nports==98&&cam_memory_endpoint(426)<0&&cam_memory_endpoint(452)<0);
+ assert(cam_memory_endpoint(644)==9&&cam_memory_endpoint(645)==9&&cam_memory_endpoint(643)<0);
+ struct platform_device post={.dev=9}, ipe={.dev=20};
  io.port=288;
  assert(call(g,CI_CUSTOM,opt)==-EHOSTDOWN && !pinned && h.rejected_port==288);
- mdp.post[0]=&post;mdp.post_refs=1;
+ mdp.post[0]=&post;mdp.post[2]=&ipe;mdp.post_refs=3;
  assert(call(g,CI_CUSTOM,opt)==-EHOSTDOWN && !pinned);
- mdp.post_refs=3;
+ mdp.post_refs=7;
  h.map_bytes=CAM_IOVA_BYTES-65535;
  assert(call(g,CI_CUSTOM,opt)==-ENOMEM && h.map_denials==1 && !pinned && !h.peak_bytes);
  h.map_bytes=SZ_128M;
  assert(!call(g,CI_CUSTOM,opt)&&h.post_iovas==1&&pinned==1);
  assert(h.peak_bytes==SZ_128M+65536 && h.peak_count==1);
  h.map_bytes-=SZ_128M;
+ io.port=644;
+ assert(!call(g,CI_CUSTOM,opt)&&h.post_iovas==2&&pinned==1);
+ io.coherent=1;
+ assert(call(g,CI_CUSTOM,opt)==-EOPNOTSUPP);
+ io.coherent=0;
  io.port=416;
  assert(!call(g,CI_CUSTOM,opt) && io.address==0x298000000ULL && io.length==65536);
- assert(!call(g,CI_CUSTOM,opt) && pinned==1 && h.iovas==3 && h.map_bytes==65536);
+ assert(!call(g,CI_CUSTOM,opt) && pinned==1 && h.iovas==4 && h.map_bytes==65536);
  struct platform_device *raw[4]={&post,&post,&post,&post};
  mdp.raw_clients=raw;
  io.port=514;
- assert(!call(g,CI_CUSTOM,opt)&&pinned==1&&h.raw_iovas==1&&h.post_iovas==1);
+ assert(!call(g,CI_CUSTOM,opt)&&pinned==1&&h.raw_iovas==1&&h.post_iovas==2);
  mdp.raw_clients=NULL;
  assert(call(g,CI_CUSTOM,opt)==-EHOSTDOWN);
  io.port=704;io.coherent=1;

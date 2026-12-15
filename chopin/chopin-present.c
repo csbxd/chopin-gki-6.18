@@ -69,20 +69,22 @@ static bool isolated(struct display *d)
 {
 	u32 req = readl(d->infra + 0x2d0);
 	u32 ack = readl(d->infra + 0x2ec);
-	u32 aux, power;
+	u32 aux, power, second;
 
 	if (likely(!(req & 0xc000)))
 		return chopin_disp_mm_blocked(req, ack);
 	aux = readl(d->infra + 0xdc8);
 	power = readl(d->spm + 0x330);
+	second = readl(d->spm + 0x334);
 	/* The IRQ may have raced the last ISP2 release. If the pair is
 	 * gone, do not act on the primary register's previous sample.
 	 */
-	if ((aux & 0xbd7) != 0x300 || (power & 0x111f) != 0x1112) {
+	if ((aux & 0xbd7) != 0x300 || (power & 0x111f) != 0x1112 ||
+	    ((req & 0x30000) && (second & 0x111f) != 0x1112)) {
 		req = readl(d->infra + 0x2d0);
 		ack = readl(d->infra + 0x2ec);
 	}
-	return chopin_disp_img_blocked(req, ack, aux, power);
+	return chopin_disp_ipe_blocked(req, ack, aux, power, second);
 }
 
 static bool live(struct display *d)

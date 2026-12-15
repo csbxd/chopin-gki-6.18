@@ -38,4 +38,18 @@ static inline bool chopin_disp_img_blocked(u32 req, u32 ack, u32 aux, u32 power)
 		req &= ~0xc000U;
 	return chopin_disp_mm_blocked(req, ack);
 }
+
+/* IPE's two MM steps overlap DIS. This board isolates IPE last
+ * and releases it first. Require the full isolation signature and
+ * powered-off state of both image islands, including the MM2 side.
+ */
+static inline bool chopin_disp_ipe_blocked(u32 req, u32 ack, u32 aux, u32 img1, u32 img2)
+{
+	u32 path = req & 0x3c000;
+
+	if ((path == 0x1c000 || path == 0x3c000) && (aux & 0xbd7) == 0x300 &&
+	    (img1 & 0x111f) == 0x1112 && (img2 & 0x111f) == 0x1112)
+		req &= ~0x30000U;
+	return chopin_disp_img_blocked(req, ack, aux, img1);
+}
 #endif

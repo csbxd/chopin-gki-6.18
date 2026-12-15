@@ -147,7 +147,8 @@ def verify_memory(tree, live, get, require):
     smi0='/smi_common@1411f000'
     larb14='/smi_larb14@1a002000'
     raw_b='/smi_larb17@1a010000'
-    display_side=[larb14,raw_b,dip_b]
+    ipe_larb='/smi_larb20@1b00f000'
+    display_side=[larb14,raw_b,dip_b,ipe_larb]
     def ph(t,node):
         return get(t,node,'phandle','u')
     for t in (live,tree):
@@ -169,7 +170,8 @@ def verify_memory(tree, live, get, require):
         for route,num,base in [(raw_a,16,'1a00f000'),(raw_c,18,'1a011000'),
                                (even,2,'1f003000'),
                                (larb14,14,'1a002000'),(raw_b,17,'1a010000'),
-                               (dip_a,9,'1502e000'),(dip_b,11,'1582e000')]:
+                               (dip_a,9,'1502e000'),(dip_b,11,'1582e000'),
+                               (ipe_larb,20,'1b00f000')]:
             owner,other=(disp,old) if route in display_side else (old,disp)
             require(get(t,route,'reg','x')==f'0 {base} 0 1000' and
                     get(t,route,'mediatek,larb-id','u')==str(num) and
@@ -186,6 +188,11 @@ def verify_memory(tree, live, get, require):
                     get(t,dip,'reg','x')==f'0 {base+0x1000:x} 0 c000' and
                     get(t,dip,'compatible')==f'mediatek,dip{i+1}' and
                     get(t,dip,'interrupts','u')==f'0 {344+7*i} 4','DIP register resources')
+        require(get(t,'/ipesys_config@1b000000','reg','x')=='0 1b000000 0 1000' and
+                get(t,'/ipesys_config@1b000000','compatible')=='mediatek,ipesys_config syscon' and
+                get(t,'/rsc@1b003000','reg','x')=='0 1b003000 0 1000' and
+                get(t,'/rsc@1b003000','compatible')=='mediatek,rsc' and
+                get(t,'/rsc@1b003000','interrupts','u')=='0 358 4','IPE RSC register resources')
         for i in range(2):
             addr=f'1411{8+i}000'
             scan=f'/smi_larb{i}@{addr}'
@@ -221,6 +228,7 @@ def verify_memory(tree, live, get, require):
     require(get(live,common,'clock-names')=='scp-mdp mdp-smi1 mdp-smi2' and
             get(live,dip_a,'clock-names')=='scp-isp img1-larb9' and
             get(live,dip_b,'clock-names')=='scp-isp2 img2-larb11' and
+            get(live,ipe_larb,'clock-names')=='scp-ipe ipe-subcom ipe-larb20' and
             get(live,smi0,'clock-names')=='scp-dis mm-comm mm-gals mm-infra mm-iommu' and
             get(live,larb14,'clock-names')=='scp-cam cam-larb14' and
             get(live,raw_b,'clock-names')=='scp-cam-rawb cam-rawb-larb' and
@@ -253,19 +261,20 @@ def verify_memory(tree, live, get, require):
         require(get(tree,path,'compatible')=='xiaomi,k10a-ccu-'+name and
                 get(tree,path,'iommus','u')==' '.join(ph(tree,controller)+' '+str(p) for p in ports),
                 'CCU dedicated DMA region '+name)
-    irqs=[318,319,320,323,324,325,326,327,328,332,333,329]
-    names=['cam1','cam2','cam3']+[f'camsv{i}' for i in range(1,9)]+['ccu']
+    irqs=[318,319,320,323,324,325,326,327,328,332,333,329,358]
+    names=['cam1','cam2','cam3']+[f'camsv{i}' for i in range(1,9)]+['ccu','rsc']
     require(get(tree,camera,'interrupts','u')==' '.join(f'0 {i} 4' for i in irqs)
             and get(tree,camera,'interrupt-parent','u')==ph(tree,'/interrupt-controller')
             and get(tree,camera,'interrupt-names')==' '.join(names),'ISP interrupt topology')
     for child,suffix,ports in [
             ('mdp-even-dma','mdp-even',[65,66,67]),
             ('dip-a-dma','dip-a',range(288,303)),('dip-b-dma','dip-b',range(352,367)),
+            ('ipe-rsc-dma','ipe-rsc',[644,645]),
             ('camera-dma','port416',range(416,425)),
             ('camsv-dma','camsv',range(448,452)),('raw-b-dma','raw-b',range(544,561)),
             ('raw-a-dma','raw-a',range(512,529)),('raw-c-dma','raw-c',range(576,593))]:
         path=camera+'/'+child
-        controller=mmu0 if suffix in ('camsv','raw-b','dip-b') else m4u
+        controller=mmu0 if suffix in ('camsv','raw-b','dip-b','ipe-rsc') else m4u
         require(get(tree,path,'compatible')=='xiaomi,k10a-camera-'+suffix and
                 get(tree,path,'iommus','u')==' '.join(ph(tree,controller)+' '+str(p) for p in ports),
                 'camera IOMMU assignment '+suffix)
@@ -277,6 +286,7 @@ def verify_memory(tree, live, get, require):
             (raw_c,'smi-larb',[8,9],'apb smi'),(raw_b,'smi-larb',[10,11],'apb smi'),
             (larb14,'smi-larb',[12,13],'apb smi'),(mmu0,'iommu-mm',[17],'bclk'),
             (dip_a,'smi-larb',[18,19],'apb smi'),(dip_b,'smi-larb',[20,21],'apb smi'),
+            (ipe_larb,'smi-larb',[22,23],'apb smi'),
             (smi0,'smi-common',[14,15,16,17],'apb smi gals0 gals1')]:
         prefix='xiaomi,k10a-display-smi-common ' if node==smi0 else ''
         require(get(tree,node,'compatible')==prefix+'mediatek,mt6893-'+compat and
