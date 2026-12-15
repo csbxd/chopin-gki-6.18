@@ -2,6 +2,8 @@
 
 同一台 8 GiB chopin、Android 17 SDK 37、1080 × 2400、440 dpi 和同一个 MyGoolApk 0.2.5（121）APK。A 槽是第 142 轮的 Google 6.18.67 定制内核和 Mesa Panfrost，B 槽是保留的 4.14.357 和 ARM 厂商 GLES。两边应用均报告 Skia OpenGL。应用参考版本见 [MyGoolApk 源码](https://github.com/XiaoMengXinX/MyGoolApk/tree/1d8fdd33b2e3c29fee12ccb16b65236aa8634df0)。数据见[本机汇总](../results/142-mygool.json)。
 
+后续的逐项对照、调度与稳定性结果见[调频记录](cpufreq.md)。下表保留第 142 轮的原始基准。
+
 ## 哪个页面最能说明差异
 
 选择“我的 → 设置 → 偏好设置”后，在 MyGoolApk 内连续上下拖动四轮。两边截取的前台滚动容器均有 62 个节点，没有 ImageView。所有固定页试验的起点和终点均在本地比对过文字及布局摘要，完全相同。滑动期间应用报告的帧间隔中位数均约 8.23 毫秒。每次只复位应用的 gfxinfo 统计，没有清除应用数据或改动偏好。
