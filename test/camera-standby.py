@@ -6,6 +6,8 @@ path = Path(__file__).resolve()
 fixture = runpy.run_path(str(path.with_name('camera-id.py')))
 board = path.parents[1] / 'chopin'
 receiver = (board / 'chopin-receiver.h').read_text()
+receiver = receiver.replace('#include "chopin-cam-preview.h"',
+                            'static int ov_finish_output(struct receiver *r){return 0;}')
 code = fixture['code'].split('static int i2c_transfer(int bus')[0]
 code += (board / 'chopin-sensor-standby.h').read_text()
 code += r'''
@@ -25,7 +27,7 @@ struct receiver {
  struct cam *cam;
  struct file *owner;
  struct attempt *held;
- u32 init_calls,standby_ok,pdc_ok,power_downs,last_write,held_slot;
+ u32 init_calls,standby_ok,pdc_ok,power_downs,last_write,held_slot,scenario[2];
  int init_status,domain_owned,sen_users;
 };
 static struct i2c_client supply={.addr=0x28},sensor={.addr=0x10},module={.addr=0x51};

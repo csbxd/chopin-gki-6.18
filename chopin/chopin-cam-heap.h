@@ -49,6 +49,16 @@ struct cam_ion_label {
 struct cam_ion_handle {
 	struct dma_buf *buf;
 	struct cam_ion_label label;
+	unsigned int refs;
+	bool local;
+};
+struct cam_cache_range {
+	u32 code, pad;
+	s32 handle;
+	u32 unused;
+	u64 address;
+	u32 length, op;
+	u64 iova;
 };
 #define CI_ALLOC	_IOWR('I', 0, struct cam_ion_alloc)
 #define CI_FREE		_IOWR('I', 1, s32)
@@ -79,7 +89,7 @@ struct cam_heap_client {
 	struct cam_heap *heap;
 	struct mutex lock;
 	struct idr handles;
-	size_t bytes;
+	size_t bytes, local_bytes;
 	char name[48];
 };
 
@@ -134,10 +144,15 @@ static int cam_heap_free(struct cam_heap_client *c, int id)
 
 	if (id < 1)
 		return -EINVAL;
-	ref = idr_remove(&c->handles, id);
+	ref = idr_find(&c->handles, id);
 	if (!ref)
 		return -EINVAL;
+	if (--ref->refs)
+		return 0;
+	idr_remove(&c->handles, id);
 	c->bytes -= ref->buf->size;
+	if (ref->local)
+		c->local_bytes -= ref->buf->size;
 	dma_buf_put(ref->buf);
 	kfree_sensitive(ref);
 	atomic_dec(&c->heap->active);
@@ -147,10 +162,13 @@ static int cam_heap_free(struct cam_heap_client *c, int id)
 static int cam_heap_close(struct inode *inode, struct file *file)
 {
 	struct cam_heap_client *c = file->private_data;
+	struct cam_ion_handle *ref;
 	int id = 0;
 
-	while (idr_get_next(&c->handles, &id))
+	while ((ref = idr_get_next(&c->handles, &id))) {
+		ref->refs = 1;
 		cam_heap_free(c, id);
+	}
 	idr_destroy(&c->handles);
 	atomic_dec(&c->heap->clients);
 	kfree(c);
@@ -158,14 +176,28 @@ static int cam_heap_close(struct inode *inode, struct file *file)
 }
 
 /* Take ownership of a single dma_buf reference, including on failure. */
-static int cam_heap_take(struct cam_heap_client *c, struct dma_buf *buf)
+static int cam_heap_take(struct cam_heap_client *c, struct dma_buf *buf, bool local)
 {
 	struct cam_ion_handle *ref;
 	int id;
 
 	if (IS_ERR(buf))
 		return PTR_ERR(buf);
-	if (buf->size > SZ_128M - c->bytes) {
+	if (!local) {
+		id = 0;
+		while ((ref = idr_get_next(&c->handles, &id))) {
+			if (ref->buf == buf) {
+				dma_buf_put(buf);
+				if (ref->refs == U32_MAX)
+					return -EOVERFLOW;
+				ref->refs++;
+				return id;
+			}
+			id++;
+		}
+	}
+	if (buf->size > SZ_512M - c->bytes ||
+	    (local && buf->size > SZ_128M - c->local_bytes)) {
 		dma_buf_put(buf);
 		return -ENOMEM;
 	}
@@ -175,6 +207,8 @@ static int cam_heap_take(struct cam_heap_client *c, struct dma_buf *buf)
 		return -ENOMEM;
 	}
 	ref->buf = buf;
+	ref->local = local;
+	ref->refs = 1;
 	id = idr_alloc(&c->handles, ref, 1, 513, GFP_KERNEL);
 	if (id < 0) {
 		dma_buf_put(buf);
@@ -182,6 +216,8 @@ static int cam_heap_take(struct cam_heap_client *c, struct dma_buf *buf)
 		return id;
 	}
 	c->bytes += buf->size;
+	if (local)
+		c->local_bytes += buf->size;
 	atomic_inc(&c->heap->active);
 	return id;
 }
@@ -197,7 +233,7 @@ static int cam_heap_alloc(struct cam_heap_client *c, void __user *arg)
 		return -EFAULT;
 	atomic_set(&c->heap->mask, a.heaps);
 	atomic_set(&c->heap->flags, a.flags);
-	if (!a.length || a.length > SZ_64M || a.length > SZ_128M - c->bytes ||
+	if (!a.length || a.length > SZ_64M || a.length > SZ_128M - c->local_bytes ||
 	    a.align > PAGE_SIZE || (a.align && !is_power_of_2(a.align)))
 		return -EINVAL;
 	if (!a.heaps || a.heaps & ~(BIT(0) | BIT(10) | BIT(12)) || a.flags & ~7U)
@@ -207,7 +243,7 @@ static int cam_heap_alloc(struct cam_heap_client *c, void __user *arg)
 		return -ENODEV;
 	buf = dma_heap_buffer_alloc(heap, a.length, O_RDWR | O_CLOEXEC, 0);
 	dma_heap_put(heap);
-	id = cam_heap_take(c, buf);
+	id = cam_heap_take(c, buf, true);
 	if (id < 0)
 		return id;
 	a.handle = id;
@@ -244,7 +280,7 @@ static int cam_heap_fd(struct cam_heap_client *c, unsigned int op, void __user *
 				atomic_inc(&c->heap->syncs);
 			return rc;
 		}
-		rc = cam_heap_take(c, buf);
+		rc = cam_heap_take(c, buf, false);
 		if (rc < 0)
 			return rc;
 		req.handle = rc;
@@ -275,6 +311,31 @@ static int cam_heap_fd(struct cam_heap_client *c, unsigned int op, void __user *
 
 #include "chopin-cam-iova.h"
 
+/* The legacy library supplies a VA or IOVA range in its process.
+ * Resolve only its owned handle and synchronize the full backing
+ * DMA-BUF. Supplied addresses are never followed in the kernel.
+ */
+static int cam_cache_sync(struct cam_heap_client *c, void __user *data)
+{
+	struct cam_cache_range req;
+	struct cam_ion_handle *ref;
+	int rc;
+
+	if (copy_from_user(&req, data, sizeof(req)))
+		return -EFAULT;
+	if (req.code || req.op > 5 || req.handle <= 0)
+		return -EINVAL;
+	ref = idr_find(&c->handles, req.handle);
+	if (!ref || !req.length || req.length > ref->buf->size)
+		return -EINVAL;
+	rc = dma_buf_begin_cpu_access(ref->buf, DMA_BIDIRECTIONAL);
+	if (!rc)
+		rc = dma_buf_end_cpu_access(ref->buf, DMA_BIDIRECTIONAL);
+	if (!rc)
+		atomic_inc(&c->heap->syncs);
+	return rc;
+}
+
 /* Only handle-scoped debug attributes are retained. Values and names
  * are opaque to the driver and never included in logs or sysfs.
  */
@@ -283,6 +344,8 @@ static int cam_heap_info(struct cam_heap_client *c, u32 type, u32 sub, void __us
 	struct cam_ion_handle *ref;
 	struct cam_ion_label label;
 
+	if (!type && !sub)
+		return cam_cache_sync(c, data);
 	if (type == 0 && sub == 4) {
 		struct cam_ion_name client;
 

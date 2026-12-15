@@ -32,6 +32,10 @@ struct camera_metadata {
 	u32 slot, pad;
 	u64 info, resolution;
 };
+struct ov_request {
+	u32 slot, scenario;
+	u64 window, config;
+};
 struct isp_rates {
 	u8 count, pad[3];
 	u32 mhz[10];
@@ -42,6 +46,14 @@ struct isp_rates {
 #define SEN_ISP_RATES	_IOWR('s', 100, struct isp_rates)
 #define SEN_CURRENT_ISP	_IOWR('s', 105, u32)
 #define KD_FEATURE	_IOWR('i', 15, struct camera_feature)
+#define KD_CONTROL	_IOWR('i', 20, struct ov_request)
+#define KD_STREAM_OFF	3103
+#define KD_STREAM_ON	3104
+#define KD_CUR_PERIOD	3002
+#define KD_CUR_CLOCK	3003
+#define KD_SET_FPS	3079
+#define KD_BINNING	3131
+#define KD_AE_FRAMES	3125
 #define KD_GET_INFO	_IOWR('i', 65, struct camera_metadata)
 #define KD_CHECK_ID	3041
 #define KD_OPEN		3105
@@ -92,6 +104,10 @@ struct receiver {
 	u32 image_isolation[2], owned_img;
 	struct miscdevice isp;
 	bool isp_enabled;
+	bool chart, mode_set, streaming;
+	u32 controls, mode_writes, scenario[2], fps[2], width, height;
+	u32 stream_on, stream_off, view_on, view_off, view_fail;
+	int output_error;
 	u32 isp_opens, isp_users, isp_clocks, isp_unknown, isp_map_calls, isp_windows;
 	u64 isp_requests;
 	u32 owned_raw, raw_isolation;
@@ -425,6 +441,8 @@ static int ov_startup(struct receiver *r, unsigned int slot)
 	return rc;
 }
 
+#include "chopin-cam-preview.h"
+
 static int ov_end(struct receiver *r)
 {
 	struct attempt *a = r->held;
@@ -435,7 +453,8 @@ static int ov_end(struct receiver *r)
 	if (!a)
 		return 0;
 	if (r->cam->occupied) {
-		rc = sensor_release(a, &end);
+		rc = ov_finish_output(r);
+		rc = sensor_release(a, &end) ?: rc;
 		r->cam->occupied = false;
 		r->power_downs++;
 	}
@@ -473,6 +492,7 @@ static int ov_begin(struct receiver *r, struct file *file, u32 slot)
 	r->owner = file;
 	r->held = a;
 	r->held_slot = slot;
+	r->scenario[slot] = 0;
 	r->last_write = 0;
 	a->cam = cam;
 	a->sensor = &sensors[slot];
@@ -674,10 +694,39 @@ static int sensor_query(struct receiver *r, const struct camera_feature *q)
 	}
 	if (!s->tests || s->result || s->cleanup || s->id != sensors[q->slot].id)
 		return -ENODEV;
+	if (q->slot < 2 && (q->number == KD_CUR_PERIOD || q->number == KD_CUR_CLOCK ||
+			    q->number == KD_AE_FRAMES || q->number == KD_SET_FPS)) {
+		if (size < 4)
+			return -EMSGSIZE;
+		mode = &sensor_modes[q->slot][r->scenario[q->slot]];
+		if (q->number == KD_SET_FPS) {
+			if (get_user(value, (u32 __user *)args))
+				return -EFAULT;
+			if (value > 2400)
+				return -ERANGE;
+			r->fps[q->slot] = value;
+			return 0;
+		}
+		value = q->number == KD_CUR_PERIOD ? mode->period :
+			q->number == KD_CUR_CLOCK ? mode->pclk : 2;
+		if (put_user(value, (u32 __user *)args) || put_user(4, length))
+			return -EFAULT;
+		r->scalars++;
+		return 0;
+	}
 	if (size < sizeof(pair))
 		return -EMSGSIZE;
 	if (copy_from_user(pair, args, sizeof(pair)))
 		return -EFAULT;
+	if (q->number == KD_BINNING && !q->slot) {
+		if (pair[1] >= ARRAY_SIZE(sensor_modes[0]))
+			return -EINVAL;
+		value = pair[1] == 8 ? 1000 : pair[1] == 3 || pair[1] == 6 ? 2940 : 1470;
+		if (put_user(value, (u32 __user *)args) || put_user(4, length))
+			return -EFAULT;
+		r->scalars++;
+		return 0;
+	}
 	if (q->number == KD_GAIN_RANGE || q->number == KD_BASE_GAIN || q->number == KD_SHUTTER) {
 		const u32 *entry;
 		u64 result[3] = { pair[0] };
@@ -765,6 +814,8 @@ static long kd_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	r->last_kd = _IOC_NR(cmd);
 	if (cmd == KD_GET_INFO)
 		return get_info2(r, (void __user *)arg);
+	if (cmd == KD_CONTROL)
+		return ov_control(r, file, (void __user *)arg);
 	if (cmd != KD_FEATURE)
 		return -ENOTTY;
 	if (copy_from_user(&query, (void __user *)arg, sizeof(query)))
@@ -787,6 +838,14 @@ static long kd_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		break;
 	case KD_ALIVE:
 		return identify_slot(r->cam, query.slot);
+	case KD_STREAM_OFF:
+	case KD_STREAM_ON:
+		return ov_change_stream(r, file, query.slot, query.number == KD_STREAM_ON);
+	case KD_CUR_PERIOD:
+	case KD_CUR_CLOCK:
+	case KD_SET_FPS:
+	case KD_AE_FRAMES:
+	case KD_BINNING:
 	case KD_FPS:
 	case KD_MIPI_RATE:
 	case KD_PIXEL_CLOCK:
@@ -1081,6 +1140,10 @@ static ssize_t receiver_show(struct device *dev, struct device_attribute *attr, 
 	n += controller_stats(r, buf, n);
 	n += controller_boot_stats(r, buf, n);
 	n += control_stats(r, buf, n);
+	n += sysfs_emit_at(buf, n, "sensor_chart=%u set=%u controls=%u programs=%u modes=%u,%u size=%u,%u live=%u starts=%u stops=%u vf_on=%u vf_off=%u vf_errors=%u error=%d\n",
+			   r->chart, r->mode_set, r->controls, r->mode_writes, r->scenario[0],
+			   r->scenario[1], r->width, r->height, r->streaming, r->stream_on,
+			   r->stream_off, r->view_on, r->view_off, r->view_fail, r->output_error);
 	n += sysfs_emit_at(buf, n, "img1=%x img2=%x mux=%x,%x mm2=%x mm2ack=%x\n",
 			   readl(r->spm + 0x330), readl(r->spm + 0x334), (a >> 16) & 0x8f,
 			   (a >> 24) & 0x8f, readl(r->infra + 0xdc8), readl(r->infra + 0xdd8));
@@ -1136,6 +1199,7 @@ static ssize_t receiver_store(struct device *dev, struct device_attribute *attr,
 		}
 		cam_heap_drop(r->heap);
 		r->armed = false;
+		r->chart = false;
 		r->visible = 0;
 		if (r->ccu && r->ccu->refs) {
 			rc = ccu_detach(r->ccu);
@@ -1194,8 +1258,10 @@ static ssize_t receiver_store(struct device *dev, struct device_attribute *attr,
 
 			return rc ? rc : count;
 		} else if (sysfs_streq(buf, "isp") || sysfs_streq(buf, "post") ||
-			   sysfs_streq(buf, "pipeline") || sysfs_streq(buf, "ccupipe")) {
-			bool controller = sysfs_streq(buf, "ccupipe");
+			   sysfs_streq(buf, "pipeline") || sysfs_streq(buf, "ccupipe") ||
+			   sysfs_streq(buf, "chart")) {
+			bool chart = sysfs_streq(buf, "chart");
+			bool controller = chart || sysfs_streq(buf, "ccupipe");
 			bool pipeline = controller || sysfs_streq(buf, "pipeline");
 			bool post = pipeline || sysfs_streq(buf, "post");
 			int rc;
@@ -1236,6 +1302,7 @@ static ssize_t receiver_store(struct device *dev, struct device_attribute *attr,
 			r->isp_enabled = true;
 			r->dip->enabled = pipeline;
 			r->provider->active = controller;
+			r->chart = chart;
 		} else if (sysfs_streq(buf, "mapped")) {
 			struct cam_mdp *m = r->mdp;
 			int rc;
@@ -1286,6 +1353,7 @@ static int receiver_register(struct cam *cam)
 	int rc, i;
 
 	BUILD_BUG_ON(sizeof(struct camera_info) != 48);
+	BUILD_BUG_ON(sizeof(struct ov_request) != 24);
 	BUILD_BUG_ON(ARRAY_SIZE(names) != ARRAY_SIZE(sensors));
 	BUILD_BUG_ON(sizeof(struct camera_metadata) != 24);
 	BUILD_BUG_ON(ARRAY_SIZE(sensor_metadata) != ARRAY_SIZE(sensors));

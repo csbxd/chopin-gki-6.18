@@ -32,6 +32,8 @@ typedef int atomic_t;
 #define PAGE_SIZE 4096U
 #define SZ_64M (64U<<20)
 #define SZ_128M (128U<<20)
+#define SZ_512M (512U<<20)
+#define U32_MAX UINT32_MAX
 #define is_power_of_2(x) ((x)!=0 && !((x)&((x)-1)))
 #define container_of(p,t,f) ((t *)((char *)(p)-offsetof(t,f)))
 #define IS_ERR(x) ((uintptr_t)(x)>UINTPTR_MAX-4096)
@@ -108,6 +110,7 @@ static struct dma_buf *dma_buf_get(int fd){
 static int get_unused_fd_flags(int flags){assert(!held_fd && flags==O_CLOEXEC);held_fd=10;return 10;}
 static void put_unused_fd(int fd){assert(held_fd==fd);held_fd=0;}
 static void fd_install(int fd,struct dma_buf *f){assert(held_fd==fd&&!installed);installed=f;}
+static int dma_buf_begin_cpu_access(struct dma_buf *b,int dir){assert(b==installed);return 0;}
 static int dma_buf_end_cpu_access(struct dma_buf *b,int dir){assert(b==installed);return 0;}
 '''
 tests=r'''
@@ -152,6 +155,15 @@ int main(void){
  assert(!call(g,CI_SYNC,req) && installed->refs==1);
  fail_copy=true;assert(call(g,CI_IMPORT,req)==-EFAULT && installed->refs==1);
  fail_copy=false;assert(!call(g,CI_IMPORT,req)&&installed->refs==2);
+ struct cam_ion_fd again=req;
+ assert(!call(g,CI_IMPORT,again)&&again.handle==req.handle&&installed->refs==2);
+ assert(!call(g,CI_FREE,again.handle)&&installed->refs==2);
+ struct cam_cache_range cache={.handle=req.handle,.length=65536,.op=2};
+ struct cam_ion_custom sync={.type=0,.data=(uintptr_t)&cache};
+ assert(!call(g,CI_CUSTOM,sync)&&h.syncs==2);
+ cache.length++;assert(call(g,CI_CUSTOM,sync)==-EINVAL);
+ cache.length=4;cache.op=7;assert(call(g,CI_CUSTOM,sync)==-EINVAL);
+ assert(call(f,CI_CUSTOM,sync)==-EINVAL);
  struct cam_iova_request io={.code=8,.handle=req.handle,.port=416};
  opt.data=(uintptr_t)&io;
  assert(call(g,CI_CUSTOM,opt)==-EOPNOTSUPP && !pinned);

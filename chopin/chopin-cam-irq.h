@@ -19,6 +19,7 @@ struct isp_source {
 	int irq;
 	bool sv;
 	u32 events, empty, status[6];
+	u32 frames, completed, dma_errors;
 	struct isp_event_queue queue;
 };
 
@@ -31,6 +32,7 @@ struct isp_interrupts {
 	u32 target, phase, before, trigger, ack, after, final, dma_status;
 	u32 ccu, camtm, control;
 	u32 drained_vf, drained_tg, busy, masked;
+	u32 dma_clear, frame_done, sof_count, raw_faults, raw_irqs;
 	bool access;
 	unsigned int keys;
 	char names[ISP6S_KEYS][32];
@@ -58,6 +60,14 @@ static irqreturn_t isp_legacy_irq(int irq, void *data)
 	}
 	if (!status)
 		p->empty++;
+	if (!p->sv) {
+		if (p->status[0] & BIT(6))
+			p->frames++;
+		if (p->status[0] & BIT(16))
+			p->completed++;
+		if (p->status[0] & BIT(23))
+			p->dma_errors++;
+	}
 	p->events++;
 	isp_event_post(&p->queue, p->status[0], p->sv ? 0 : p->status[1], p->sv);
 	return IRQ_HANDLED;
@@ -197,6 +207,23 @@ static int isp_reset_source(struct isp_interrupts *hw, unsigned int id, bool sto
 			writel(val & ~BIT(0), tg);
 			hw->drained_tg |= BIT(id);
 		}
+		/* SW_CTL acknowledges that the DMA reset is complete. The
+		 * outer configuration can retain the previous enable mask.
+		 * Clear it only after the timing generator has stopped.
+		 */
+		if (!isp_tg_idle(p))
+			return -EBUSY;
+		if (p->sv) {
+			val = readl(p->base + 0x10);
+			if (val & BIT(4)) {
+				writel(val & ~BIT(4), p->base + 0x10);
+				hw->dma_clear |= BIT(id);
+			}
+		} else if (readl(p->base + 0x14) || readl(p->base + 0x18)) {
+			writel(0, p->base + 0x14);
+			writel(0, p->base + 0x18);
+			hw->dma_clear |= BIT(id);
+		}
 	}
 	if (rc || !isp_source_idle(p))
 		return rc ?: -EBUSY;
@@ -263,6 +290,12 @@ static int isp_irq_close(struct receiver *r)
 			continue;
 		disable_irq(p->irq);
 		hw->active &= ~BIT(i);
+		if (!p->sv) {
+			hw->raw_irqs += p->events;
+			hw->sof_count += p->frames;
+			hw->frame_done += p->completed;
+			hw->raw_faults += p->dma_errors;
+		}
 		if (p->events)
 			hw->observed |= BIT(i);
 		hw->unexpected += p->empty;
@@ -320,7 +353,7 @@ static int isp_irq_open(struct receiver *r, bool test)
 	hw->keys = 1;
 	memset(hw->names, 0, sizeof(hw->names));
 	hw->closed = hw->idle = hw->enabled = hw->observed = hw->reset_mask = 0;
-	hw->drained_tg = hw->drained_vf = hw->busy = hw->masked = 0;
+	hw->drained_tg = hw->drained_vf = hw->busy = hw->masked = hw->dma_clear = 0;
 	hw->sv_module = hw->sv_tg = hw->sv_vf = hw->sv_state = hw->sv_dma = hw->sv_irq = 0;
 	hw->cg = readl(r->cg) & K10A_ISP_GATES;
 	rc = raw_clk(r->cg, hw->cg, true);
@@ -339,6 +372,7 @@ static int isp_irq_open(struct receiver *r, bool test)
 
 		hw->stage = 10 + i;
 		p->events = p->empty = 0;
+		p->frames = p->completed = p->dma_errors = 0;
 		isp_event_init(&p->queue);
 		if (p->sv) {
 			u32 mod = readl(p->base + 0x10);
@@ -429,6 +463,8 @@ static int isp_irq_stats(struct receiver *r, char *buf, int n)
 				 hw->final, hw->dma_status, hw->control, hw->ccu, hw->camtm);
 	written += sysfs_emit_at(buf, n + written, "isp_drain=%x tg=%x busy=%x masked=%x\n",
 				 hw->drained_vf, hw->drained_tg, hw->busy, hw->masked);
+	written += sysfs_emit_at(buf, n + written, "isp_irqs=%u sof=%u done=%u dma_errors=%u cleared=%x\n",
+				 hw->raw_irqs, hw->sof_count, hw->frame_done, hw->raw_faults, hw->dma_clear);
 	return written + sysfs_emit_at(buf, n + written, "isp_run=%u reset_mask=%x resets=%u closed=%x cg=%x votes=%u changes=%u maps=%u\n",
 				       hw->access, hw->reset_mask, hw->resets, hw->closed, hw->cg,
 				       hw->votes, hw->calls, hw->maps);

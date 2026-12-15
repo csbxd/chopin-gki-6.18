@@ -27,6 +27,7 @@ struct cq_pin {
 struct isp_buffers {
 	struct cq_pin pin[256];
 	u32 active[11];
+	u32 virtual_count[3];
 	struct cq_note last;
 	u32 changes, clears, notes, imports, releases, held, errors;
 	int error;
@@ -95,6 +96,7 @@ static void isp_unpin(struct isp_buffers *b, int node)
 	}
 	if (node < 0) {
 		memset(b->active, 0, sizeof(b->active));
+		memset(b->virtual_count, 0, sizeof(b->virtual_count));
 		memset(&b->last, 0, sizeof(b->last));
 	}
 }

@@ -8,6 +8,8 @@ struct isp_level {
 };
 #define K10A_ISP_RESET	  _IOW('k', 0, unsigned long)
 #define K10A_ISP_WAKE	  _IOWR('k', 13, unsigned long)
+#define K10A_ISP_VF	  _IOW('k', 24, unsigned long)
+#define K10A_ISP_VIRTUAL  _IOWR('k', 49, unsigned long)
 #define K10A_ISP_RATES	  _IOWR('k', 21, struct isp_rates)
 #define K10A_ISP_CURRENT  _IOWR('k', 22, struct isp_level)
 #define K10A_SV_CURRENT	  _IOWR('k', 40, struct isp_level)
@@ -141,12 +143,43 @@ static int isp_wait(struct receiver *r, void __user *out)
 	return isp_event_consume(&r->irq->source[w.source].queue, &w);
 }
 
+static int isp_viewfinder(struct receiver *r, void __user *data)
+{
+	u32 args[2], val;
+	struct isp_source *p;
+	void __iomem *vf;
+	bool enable;
+
+	if (copy_from_user(args, data, sizeof(args)))
+		return -EFAULT;
+	if (args[1] < 7 || args[1] > 17)
+		return -EINVAL;
+	p = &r->irq->source[args[1] - 7];
+	if (p->sv ? (args[0] != 10 && args[0] != 11) : args[0] > 1)
+		return -EINVAL;
+	enable = args[0] & 1;
+	if (enable && !r->chart)
+		return -EACCES;
+	vf = p->base + (p->sv ? 0x134 : 0x1f04);
+	val = readl(vf);
+	writel(enable ? val | BIT(0) : val & ~BIT(0), vf);
+	if (!!(readl(vf) & BIT(0)) != enable) {
+		r->view_fail++;
+		return -EIO;
+	}
+	if (enable)
+		r->view_on++;
+	else
+		r->view_off++;
+	return 0;
+}
+
 static long isp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
 	struct receiver *r = file->private_data;
 	struct isp_level level;
 	void __user *out = (void __user *)arg;
-	u32 word;
+	u32 word, pair[2];
 	int rc;
 
 	if (!camera_uid())
@@ -161,6 +194,15 @@ static long isp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	if (_IOC_NR(cmd) < 64)
 		r->isp_requests |= BIT_ULL(_IOC_NR(cmd));
 	switch (cmd) {
+	case K10A_ISP_VF:
+		return isp_viewfinder(r, out);
+	case K10A_ISP_VIRTUAL:
+		if (copy_from_user(pair, out, sizeof(pair)))
+			return -EFAULT;
+		if (pair[0] >= 3)
+			return -EINVAL;
+		r->buffers->virtual_count[pair[0]] = pair[1];
+		return 0;
 	case K10A_ISP_BUFFER:
 	case K10A_ISP_IMPORT:
 	case K10A_ISP_FREE:

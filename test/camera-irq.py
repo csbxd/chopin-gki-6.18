@@ -48,6 +48,14 @@ static u32 readl(void *p){assert(m.live);return *(u32*)p;}
 static void writel(u32 value,void *p){
  assert(m.live && !(cg&0x1e08));
  for(int i=0;i<11;i++){
+  u32 *dma=registers[i]+(i<3?0x14:0x10)/4;
+  if(p==dma || (i<3 && p==dma+1)){
+   assert(!enabled);
+   if(i>=3)assert(value==(*(u32*)p&~16U));
+   else assert(!value);
+   *(u32*)p=value;
+   return;
+  }
   for(int j=0;j<(i<3?6:1);j++){
    if(p!=registers[i]+(i<3?0x100+j*0x10:0x18)/4)continue;
    assert(!enabled && value==0);*(u32*)p=0;return;
@@ -139,9 +147,11 @@ int main(void){
   registers[i][(i<3?0x1f04:0x134)/4]|=1;
   registers[i][(i<3?0x1f00:0x130)/4]|=3;
   registers[i][(i<3?0x110:0x18)/4]=0x10001;
+  registers[i][(i<3?0x14:0x10)/4]=0x50000010;
   assert(isp_idle_reset(&hw,i)==-EBUSY);
   assert(!isp_irq_close(&r)&&hw.drained_vf==BIT(i)&&hw.drained_tg==BIT(i)&&!hw.busy);
   assert(hw.masked==BIT(i)&&!isp_pending_enable(&hw.source[i]));
+  assert(hw.dma_clear==BIT(i)&&isp_source_idle(&hw.source[i]));
   assert(registers[i][(i<3?0x1f00:0x130)/4]==2);
   assert(!raw_session_stop(&s));released();
   init();assert(!isp_irq_trial(&r)&&!raw_session_start(&s,false)&&!isp_irq_open(&r,false));
