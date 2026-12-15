@@ -137,10 +137,14 @@ def verify_memory(tree, live, get, require):
     m4u='/camera-mmu@1f027000'
     common='/mdp_smi_common@1f002000'
     larb='/smi_larb13@1a001000'
+    raw_a='/smi_larb16@1a00f000'
+    raw_c='/smi_larb18@1a011000'
+    mdp_larbs=[larb,raw_a,raw_c]
     def ph(t,node):
         return get(t,node,'phandle','u')
     for t in (live,tree):
         for path,addr in [(old,'1f027000'),(disp,'1411a000'),(common,'1f002000'),
+                          ('/dispsys_config@14116000','14116000'),('/smi_common@1411f000','1411f000'),
                           (larb,'1a001000'),('/mdpsys_config@1f000000','1f000000')]:
             require(get(t,path,'reg','x')=='0 '+addr+' 0 1000','memory resource '+path)
         require(get(t,old,'compatible')=='mediatek,iommu_v0' and
@@ -154,6 +158,13 @@ def verify_memory(tree, live, get, require):
                 get(t,disp,'interrupts','u')=='0 300 4' and
                 ph(t,larb) not in get(t,disp,'mediatek,larbs','u').split(),
                 'display uses selected camera port')
+        for route,num,base in [(raw_a,16,'1a00f000'),(raw_c,18,'1a011000')]:
+            require(get(t,route,'reg','x')==f'0 {base} 0 1000' and
+                    get(t,route,'mediatek,larb-id','u')==str(num) and
+                    get(t,route,'mediatek,smi-id','u')==str(num) and
+                    get(t,old,'mediatek,larbs','u').split().count(ph(t,route))==1 and
+                    ph(t,route) not in get(t,disp,'mediatek,larbs','u').split(),
+                    'RAW camera memory route')
         for index,unit in enumerate('abc'):
             base=0x1a030000+index*0x20000
             n=index+1
@@ -184,15 +195,21 @@ def verify_memory(tree, live, get, require):
             get(tree,m4u,'interrupts','u')=='0 498 4' and
             get(tree,m4u,'interrupt-parent','u')==ph(tree,'/interrupt-controller') and
             get(tree,m4u,'#iommu-cells','u')=='1' and
-            get(tree,m4u,'mediatek,larbs','u')==ph(tree,larb) and
-            get(tree,larb,'mediatek,smi','u')==ph(tree,common),'M4U topology')
-    require(get(tree,camera,'#clock-cells','u')=='1' and
-            get(tree,camera+'/camera-dma','compatible')=='xiaomi,k10a-camera-port416' and
-            get(tree,camera+'/camera-dma','iommus','u')==ph(tree,m4u)+' 416','camera IOMMU assignment')
+            get(tree,m4u,'mediatek,larbs','u')==' '.join(ph(tree,k) for k in mdp_larbs) and
+            all(get(tree,k,'mediatek,smi','u')==ph(tree,common) for k in mdp_larbs),'M4U topology')
+    require(get(tree,camera,'#clock-cells','u')=='1','camera clock identifier width')
+    for child,suffix,ports in [
+            ('camera-dma','port416',[416,*range(419,425)]),
+            ('raw-a-dma','raw-a',range(512,529)),('raw-c-dma','raw-c',range(576,593))]:
+        path=camera+'/'+child
+        require(get(tree,path,'compatible')=='xiaomi,k10a-camera-'+suffix and
+                get(tree,path,'iommus','u')==' '.join(ph(tree,m4u)+' '+str(p) for p in ports),
+                'camera IOMMU assignment '+suffix)
     h=ph(tree,camera)
     for node,compat,ids,names in [
             (m4u,'iommu-mm',[2],'bclk'), (common,'smi-common',[0,1,3,2],'apb smi gals0 gals1'),
-            (larb,'smi-larb',[4,5],'apb smi')]:
+            (larb,'smi-larb',[4,5],'apb smi'),(raw_a,'smi-larb',[6,7],'apb smi'),
+            (raw_c,'smi-larb',[8,9],'apb smi')]:
         require(get(tree,node,'compatible')=='mediatek,mt6893-'+compat and
                 get(tree,node,'clock-names')==names and
                 get(tree,node,'clocks','u')==' '.join(f'{h} {idx}' for idx in ids),

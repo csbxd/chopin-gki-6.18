@@ -66,7 +66,10 @@ static int mdp_endpoint_probe(struct platform_device *pdev)
 }
 
 static const struct of_device_id endpoint_ids[] = {
-	{ .compatible = "xiaomi,k10a-camera-port416" }, {}
+	{ .compatible = "xiaomi,k10a-camera-port416" },
+	{ .compatible = "xiaomi,k10a-camera-raw-a" },
+	{ .compatible = "xiaomi,k10a-camera-raw-c" },
+	{}
 };
 MODULE_DEVICE_TABLE(of, endpoint_ids);
 
@@ -178,7 +181,8 @@ static bool mdp_iova_ok(u64 addr, size_t size)
 	return addr + size <= 0x240000000ULL || addr >= 0x248000000ULL;
 }
 
-static int mdp_map_buf(struct cam_mdp *m, struct dma_buf *buf, struct camera_mapping *win)
+static int mdp_map_for(struct cam_mdp *m, struct device *dev,
+		       struct dma_buf *buf, struct camera_mapping *win)
 {
 	struct dma_buf_attachment *a;
 	struct iommu_domain *domain;
@@ -189,10 +193,11 @@ static int mdp_map_buf(struct cam_mdp *m, struct dma_buf *buf, struct camera_map
 
 	if (!m->bound || !m->pm_on || !m->allowed || !mdp_powered(m->r))
 		return -EHOSTDOWN;
-	domain = mdp_domain(&m->endpoint->dev);
-	if (!domain || (readl(m->larb + 0x380) & 0xff01) != 0xaa01)
+	domain = mdp_domain(dev);
+	if (!domain || domain != mdp_domain(&m->endpoint->dev) ||
+	    (readl(m->larb + 0x380) & 0xff01) != 0xaa01)
 		return -EXDEV;
-	a = dma_buf_attach(buf, &m->endpoint->dev);
+	a = dma_buf_attach(buf, dev);
 	if (IS_ERR(a))
 		return PTR_ERR(a);
 	sgt = dma_buf_map_attachment_unlocked(a, DMA_BIDIRECTIONAL);
@@ -236,7 +241,12 @@ mismatch:
 	return -ERANGE;
 }
 
-static int mdp_selftest(struct cam_mdp *m)
+static int mdp_map_buf(struct cam_mdp *m, struct dma_buf *buf, struct camera_mapping *win)
+{
+	return mdp_map_for(m, &m->endpoint->dev, buf, win);
+}
+
+static int mdp_test_for(struct cam_mdp *m, struct device *dev)
 {
 	struct camera_mapping win = {};
 	struct dma_heap *heap;
@@ -253,14 +263,14 @@ static int mdp_selftest(struct cam_mdp *m)
 	if (IS_ERR(buf))
 		return PTR_ERR(buf);
 	m->stage = 16;
-	rc = mdp_map_buf(m, buf, &win);
+	rc = mdp_map_for(m, dev, buf, &win);
 	if (!rc) {
 		dma_addr_t start = win.start;
 		int i;
 
 		m->stage = 17;
 		mdp_unmap_buf(&win);
-		domain = mdp_domain(&m->endpoint->dev);
+		domain = mdp_domain(dev);
 		for (i = 0; i < SZ_16K; i += PAGE_SIZE)
 			if (!domain || iommu_iova_to_phys(domain, start + i))
 				rc = -EIO;
@@ -269,5 +279,10 @@ static int mdp_selftest(struct cam_mdp *m)
 	if (!rc)
 		m->tests++;
 	return rc;
+}
+
+static int mdp_selftest(struct cam_mdp *m)
+{
+	return mdp_test_for(m, &m->endpoint->dev);
 }
 #endif

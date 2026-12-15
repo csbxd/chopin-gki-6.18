@@ -115,6 +115,7 @@ static void reject(void){
  assert(mdp_selftest(&m)<0 && !m.tests&&!allocated&&!mapped&&!attached);
 }
 int main(void){
+ (void)mdp_map_buf;
  assert(!mdp_iova_ok(0x200000000ULL,0));
  assert(!mdp_iova_ok(0x200000001ULL,PAGE_SIZE));
  assert(!mdp_iova_ok(0x200000000ULL,PAGE_SIZE+1));

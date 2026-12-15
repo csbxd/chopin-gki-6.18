@@ -20,6 +20,14 @@ struct cam_raw {
 	u32 main_gate, stage, runs, mask;
 	int last;
 	bool qualified;
+	struct platform_device *route[2];
+	void __iomem *larb[2];
+	u32 endpoints, port_count, route_stage;
+	int route_error;
+	bool routes_ok;
+	void __iomem *disp, *smi0, *m4u0;
+	u32 display_gates, display_route, display_irq;
+	bool display_sampled, display_table;
 };
 
 static void raw_update(struct isp_island *p, u32 clear, u32 set)
@@ -240,6 +248,176 @@ static int raw_trial(struct cam_raw *s)
 	return rc;
 }
 
+/* The port-416 endpoint already owns a group in region 2. Attach A and
+ * C only after all the timing gates and the two power cycles are proven.
+ */
+static void raw_drop_endpoint(void *p)
+{
+	struct platform_device *pdev = p;
+
+	of_platform_device_destroy(&pdev->dev, NULL);
+}
+
+static int raw_attach_one(struct cam_raw *s, unsigned int i)
+{
+	struct cam_mdp *m = s->r->mdp;
+	struct device *parent = s->r->cam->dev;
+	struct platform_device *pdev = s->route[i];
+	struct device_node *node;
+	int rc;
+
+	s->route_stage = 10 + i * 10;
+	if (!pdev) {
+		node = of_get_child_by_name(parent->of_node, i ? "raw-c-dma" : "raw-a-dma");
+		if (!node)
+			return -ENODEV;
+		pdev = of_platform_device_create(node, NULL, parent);
+		of_node_put(node);
+		if (!pdev)
+			return -ENODEV;
+		rc = devm_add_action_or_reset(parent, raw_drop_endpoint, pdev);
+		if (rc)
+			return rc;
+		s->route[i] = pdev;
+	}
+	s->route_stage++;
+	if (platform_get_drvdata(pdev) != m || !mdp_domain(&pdev->dev) ||
+	    mdp_domain(&pdev->dev) != mdp_domain(&m->endpoint->dev))
+		return -EXDEV;
+	s->route_stage++;
+	rc = pm_runtime_resume_and_get(&pdev->dev);
+	if (rc < 0)
+		return rc;
+	s->endpoints |= BIT(i);
+	return 0;
+}
+
+static int raw_routes_put(struct cam_raw *s)
+{
+	struct cam_mdp *m = s->r->mdp;
+	int i, rc = 0;
+
+	for (i = 1; i >= 0; --i) {
+		if (s->endpoints & BIT(i)) {
+			int ret = pm_runtime_put_sync_suspend(&s->route[i]->dev);
+
+			s->endpoints &= ~BIT(i);
+			if (ret < 0)
+				rc = ret;
+		}
+	}
+	for (i = RAW_A_APB; i < K10A_MDP_CLOCKS; i++) {
+		int retry;
+
+		for (retry = 0; retry < 150 && READ_ONCE(m->gates[i].voting); ++retry)
+			usleep_range(1000, 1500);
+		if (READ_ONCE(m->gates[i].voting))
+			rc = -EBUSY;
+	}
+	if (rc)
+		s->r->cam->fault = true;
+	return rc;
+}
+
+static int raw_routes_get(struct cam_raw *s, bool test)
+{
+	struct cam_mdp *m = s->r->mdp;
+	int i, port, rc;
+
+	if (s->r->owned_raw != CAM_RAW || !s->qualified || !m->pm_on || s->endpoints)
+		return -EBUSY;
+	s->route_stage = 1;
+	s->port_count = 0;
+	for (port = 0; port <= 8; ++port) {
+		if (port == 1 || port == 2)
+			continue;
+		if ((readl(m->larb + 0x380 + port * 4) & 0xff01) != 0xaa01)
+			return -ENXIO;
+		s->port_count++;
+	}
+	for (i = 0; i < 2; i++) {
+		rc = raw_attach_one(s, i);
+		if (rc)
+			goto unwind;
+		s->route_stage++;
+		if (!READ_ONCE(m->gates[RAW_A_SMI + 2 * i].voting)) {
+			rc = -EHOSTDOWN;
+			goto unwind;
+		}
+		for (port = 0; port < 17; port++) {
+			u32 val = readl(s->larb[i] + 0x380 + port * 4);
+
+			if ((val & 0xff01) != 0xaa01) {
+				rc = -EIO;
+				goto unwind;
+			}
+			s->port_count++;
+		}
+		if (test) {
+			s->route_stage++;
+			rc = mdp_test_for(m, &s->route[i]->dev);
+			if (rc)
+				goto unwind;
+		}
+	}
+	s->route_stage = 30;
+	return 0;
+unwind:
+	return raw_routes_put(s) ?: rc;
+}
+
+/* RAW B is still disconnected. Only sample whether another client
+ * already owns the display-side M4U, and never expose its table base.
+ * The receiver has released all interconnect requests at this point.
+ */
+static void raw_display_state(struct cam_raw *s)
+{
+	struct receiver *r = s->r;
+
+	s->display_sampled = false;
+	if (!mdp_powered(r) || r->owned_raw != CAM_RAW ||
+	    (readl(r->spm + 0x350) & 0x111f) != 0xd ||
+	    (readl(r->infra + 0x220) & BIT(6)) ||
+	    (readl(r->infra + 0x2d0) & 0x0f33d7c3) ||
+	    (readl(r->infra + 0xbb4) & BIT(21)) ||
+	    (readl(r->infra + 0x2ec) & 0x0f33d7c3) == 0x0f33d7c3)
+		return;
+	s->display_gates = readl(s->disp + 0x110) & (BIT(19) | BIT(23) | BIT(27) | BIT(31));
+	if (s->display_gates)
+		return;
+	s->display_route = readl(s->smi0 + 0x220);
+	s->display_irq = readl(s->m4u0 + 0x124);
+	s->display_table = !!readl(s->m4u0);
+	s->display_sampled = true;
+}
+
+static int raw_route_trial(struct cam_raw *s)
+{
+	struct cam_mdp *m = s->r->mdp;
+	int rc = mdp_wake(m);
+
+	if (rc)
+		return rc;
+	rc = mdp_endpoint_start(m);
+	if (!rc)
+		rc = raw_up(s);
+	if (!rc) {
+		raw_display_state(s);
+		rc = raw_routes_get(s, true);
+		if (!rc)
+			rc = raw_routes_put(s);
+		if (!s->r->cam->fault)
+			rc = raw_down(s) ?: rc;
+	}
+	if (!s->r->cam->fault && !s->r->owned_raw) {
+		rc = mdp_endpoint_stop(m) ?: rc;
+		rc = mdp_quiesce(m) ?: rc;
+	}
+	if (!rc)
+		s->stage = 0;
+	return rc;
+}
+
 static int raw_setup(struct receiver *r)
 {
 	struct device *dev = r->cam->dev;
@@ -252,6 +430,13 @@ static int raw_setup(struct receiver *r)
 	if (!s)
 		return -ENOMEM;
 	s->r = r;
+	s->larb[0] = devm_ioremap(dev, 0x1a00f000, 0x1000);
+	s->larb[1] = devm_ioremap(dev, 0x1a011000, 0x1000);
+	s->disp = devm_ioremap(dev, 0x14116000, 0x1000);
+	s->smi0 = devm_ioremap(dev, 0x1411f000, 0x1000);
+	s->m4u0 = devm_ioremap(dev, 0x1411a000, 0x1000);
+	if (!s->larb[0] || !s->larb[1] || !s->disp || !s->smi0 || !s->m4u0)
+		return -ENOMEM;
 	for (i = 0; i < ARRAY_SIZE(s->pipe); i++) {
 		struct isp_island *p = &s->pipe[i];
 
@@ -281,6 +466,11 @@ static ssize_t raw_show(struct device *dev, struct device_attribute *attr, char 
 	n = sysfs_emit(buf, "progress=%u result=%d cycles=%u checked=%u mask=%u islands=%u blocked=%x\n",
 		       s->stage, s->last, s->runs, s->qualified, s->mask,
 		       r->owned_raw >> 24, (u32)(readl(r->infra + 0x2d0) & RAW_ISOLATE) >> 18);
+	n += sysfs_emit_at(buf, n, "routes=%u ports=%u refs=%u stage=%u error=%d\n",
+			   s->routes_ok, s->port_count, s->endpoints, s->route_stage, s->route_error);
+	n += sysfs_emit_at(buf, n, "display_checked=%u gates=%x bus=%x irq=%x table=%u\n",
+			   s->display_sampled, s->display_gates, s->display_route,
+			   s->display_irq, s->display_table);
 	for (i = 0; i < ARRAY_SIZE(s->pipe); i++) {
 		struct isp_island *p = &s->pipe[i];
 
@@ -301,12 +491,20 @@ static ssize_t raw_store(struct device *dev, struct device_attribute *attr,
 
 	if (!capable(CAP_SYS_ADMIN))
 		return -EPERM;
-	if (!s || !sysfs_streq(buf, "test"))
+	if (!s)
 		return -EINVAL;
 	guard(mutex)(&cam->lock);
 	if (!r->mdp->test_ok || r->armed || r->held || r->sen_users || r->kd_users ||
-	    r->cal_users || cam->fault || s->qualified)
+	    r->cal_users || cam->fault)
 		return -EBUSY;
+	if (sysfs_streq(buf, "routes") && s->qualified && !s->routes_ok) {
+		rc = raw_route_trial(s);
+		s->route_error = rc;
+		s->routes_ok = !rc;
+		return rc ? rc : count;
+	}
+	if (!sysfs_streq(buf, "test") || s->qualified)
+		return -EINVAL;
 	rc = raw_trial(s);
 	if (!rc)
 		rc = raw_trial(s);

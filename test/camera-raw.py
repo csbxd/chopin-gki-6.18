@@ -14,7 +14,7 @@ static int mdp_endpoint_start(struct cam_mdp *m){
 static int mdp_endpoint_stop(struct cam_mdp *m){m->pm_on=false;return 0;}
 static void raw_write(u32 v,void *p);
 #define writel raw_write
-''' + raw[raw.index('#define RAW_MAIN_GATE'):raw.index('static int raw_setup(')] + r'''
+''' + raw[raw.index('#define RAW_MAIN_GATE'):raw.index('static void raw_drop_endpoint(')] + r'''
 static struct cam_raw s;
 static u32 raw_core[3][8192],raw_gate[3][3];
 static int block;

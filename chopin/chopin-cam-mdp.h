@@ -10,7 +10,8 @@
 #include <linux/pm_runtime.h>
 
 enum k10a_clock_id {
-	MDP_APB, MDP_SMI1, MDP_SMI2, MDP_GALS, CAM_APB, CAM_LARB13, K10A_GATE_COUNT
+	MDP_APB, MDP_SMI1, MDP_SMI2, MDP_GALS, CAM_APB, CAM_LARB13, K10A_GATE_COUNT,
+	RAW_A_APB = K10A_GATE_COUNT, RAW_A_SMI, RAW_C_APB, RAW_C_SMI, K10A_MDP_CLOCKS
 };
 
 struct cam_gate {
@@ -19,12 +20,12 @@ struct cam_gate {
 	struct cam_mdp *mdp;
 	void __iomem *reg;
 	u32 index, mask;
-	bool owned;
+	bool owned, voting;
 };
 
 struct cam_mdp {
 	struct receiver *r;
-	struct cam_gate gates[K10A_GATE_COUNT];
+	struct cam_gate gates[K10A_MDP_CLOCKS];
 	void __iomem *mdp, *common, *iommu, *larb;
 	struct platform_device *endpoint;
 	bool allowed, inspected, bound, test_ok, pm_on;
@@ -72,6 +73,18 @@ static int cam_gate_prepare(struct clk_hw *hw)
 
 	if (!READ_ONCE(m->allowed) || !mdp_powered(m->r))
 		return -EHOSTDOWN;
+	if (g->index >= RAW_A_APB) {
+		/* The RAW island owns the three local clocks. Only accept
+		 * the SMI reference while the powered gate reads enabled.
+		 */
+		u32 bit = g->index >= RAW_C_APB ? BIT(26) : BIT(24);
+
+		if (!(READ_ONCE(m->r->owned_raw) & bit) || !domain_is(m->r, bit, bit) ||
+		    (readl(g->reg) & 7))
+			return -EHOSTDOWN;
+		WRITE_ONCE(g->voting, true);
+		return 0;
+	}
 	if (!g->mask || !(readl(g->reg) & g->mask))
 		return 0;
 	writel(g->mask, g->reg + 8);
@@ -89,6 +102,10 @@ static void cam_gate_unprepare(struct clk_hw *hw)
 	struct cam_gate *g = container_of(hw, struct cam_gate, hw);
 	u32 val;
 
+	if (g->index >= RAW_A_APB) {
+		WRITE_ONCE(g->voting, false);
+		return;
+	}
 	if (!g->owned || !mdp_powered(g->mdp->r))
 		return;
 	writel(g->mask, g->reg + 4);
@@ -113,9 +130,10 @@ static const struct clk_ops cam_gate_ops = {
 
 static int mdp_setup(struct receiver *r)
 {
-	static const u32 masks[] = { BIT(31), BIT(8), BIT(12), BIT(1), 0, BIT(0) };
+	static const u32 masks[] = { BIT(31), BIT(8), BIT(12), BIT(1), 0, BIT(0), 0, 0, 0, 0 };
 	static const char *const names[] = { "chopin_mdp_apb", "chopin_mdp_smi1",
-		"chopin_mdp_smi2", "chopin_mdp_gals", "chopin_cam_apb", "chopin_cam_larb13" };
+		"chopin_mdp_smi2", "chopin_mdp_gals", "chopin_cam_apb", "chopin_cam_larb13",
+		"chopin_cam_rawa_apb", "chopin_cam_rawa_smi", "chopin_cam_rawc_apb", "chopin_cam_rawc_smi" };
 	struct device *dev = r->cam->dev;
 	struct clk_hw_onecell_data *provider;
 	struct cam_mdp *m;
@@ -123,10 +141,10 @@ static int mdp_setup(struct receiver *r)
 
 	if (!of_property_read_bool(dev->of_node, "xiaomi,k10a-camera-mdp"))
 		return 0;
-	BUILD_BUG_ON(ARRAY_SIZE(names) != K10A_GATE_COUNT);
-	BUILD_BUG_ON(ARRAY_SIZE(masks) != K10A_GATE_COUNT);
+	BUILD_BUG_ON(ARRAY_SIZE(names) != K10A_MDP_CLOCKS);
+	BUILD_BUG_ON(ARRAY_SIZE(masks) != K10A_MDP_CLOCKS);
 	m = devm_kzalloc(dev, sizeof(*m), GFP_KERNEL);
-	provider = devm_kzalloc(dev, struct_size(provider, hws, K10A_GATE_COUNT), GFP_KERNEL);
+	provider = devm_kzalloc(dev, struct_size(provider, hws, K10A_MDP_CLOCKS), GFP_KERNEL);
 	if (!m || !provider)
 		return -ENOMEM;
 	m->r = r;
@@ -136,8 +154,8 @@ static int mdp_setup(struct receiver *r)
 	m->larb = devm_ioremap(dev, 0x1a001000, 0x1000);
 	if (!m->mdp || !m->common || !m->iommu || !m->larb)
 		return -ENOMEM;
-	provider->num = K10A_GATE_COUNT;
-	for (i = 0; i < K10A_GATE_COUNT; i++) {
+	provider->num = K10A_MDP_CLOCKS;
+	for (i = 0; i < K10A_MDP_CLOCKS; i++) {
 		struct cam_gate *g = &m->gates[i];
 		struct clk_init_data init = {
 			.name = names[i], .ops = &cam_gate_ops,
@@ -149,6 +167,11 @@ static int mdp_setup(struct receiver *r)
 		g->mask = masks[i];
 		g->hw.init = &init;
 		g->reg = i >= CAM_APB ? r->cg : m->mdp + (i == MDP_APB ? 0x100 : 0x110);
+		if (i >= RAW_A_APB) {
+			g->reg = devm_ioremap(dev, i >= RAW_C_APB ? 0x1a08f000 : 0x1a04f000, 0x1000);
+			if (!g->reg)
+				return -ENOMEM;
+		}
 		rc = devm_clk_hw_register(dev, &g->hw);
 		if (rc)
 			return rc;
