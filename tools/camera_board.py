@@ -122,7 +122,11 @@ def verify_camera(tree,live,get,require):
                 get(tree,cal,'reg','x')==f'{CALIBRATION[i]:x}','wrong calibration device')
         cal_links.append(ph(tree,cal))
         resets.append(f'{pio} {rst} 1')
+    af_node='/i2c2@11D01000/i2c-bus/vcm@c'
+    require(get(tree,af_node,'compatible')=='xiaomi,k10a-dw9800vaf' and
+            get(tree,af_node,'reg','x')=='c','wrong main AF VCM device')
     require(get(tree,key,'xiaomi,sensors','u')==' '.join(links) and
+            get(tree,key,'xiaomi,main-af','u')==ph(tree,af_node) and
             get(tree,key,'xiaomi,calibration','u')==' '.join(cal_links) and
             get(tree,key,'xiaomi,regulators','u')==' '.join(ldos) and
             get(tree,key,'reset-gpios','u')==' '.join(resets) and

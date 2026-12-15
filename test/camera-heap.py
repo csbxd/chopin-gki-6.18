@@ -213,11 +213,11 @@ int main(void){
  io.port=416;assert(call(g,CI_CUSTOM,opt)==-EOPNOTSUPP);
  io.coherent=0;
  io.port=416;
- assert(!cam_heap_reclaim(&h) && pinned==1 && h.map_count==1);
+ assert(!cam_heap_reclaim(&h,false) && pinned==1 && h.map_count==1);
  dma_buf_put(installed);installed=NULL;held_fd=0;
  assert(!call(g,CI_FREE,req.handle)&&in_use==1);
  assert(call(g,CI_CUSTOM,opt)==-EINVAL);
- assert(cam_heap_reclaim(&h)==1 && !pinned && !h.map_count && !h.map_bytes && !in_use);
+ assert(cam_heap_reclaim(&h,false)==1 && !pinned && !h.map_count && !h.map_bytes && !in_use);
  cam_heap_unmap(&h);assert(!pinned&&!h.map_count&&!h.map_bytes&&!in_use);
  for(int i=0;i<512;i++)assert(!call(g,CI_ALLOC,a));
  assert(call(g,CI_ALLOC,a)==-ENOSPC && in_use==512);

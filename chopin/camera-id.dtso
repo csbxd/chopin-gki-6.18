@@ -59,6 +59,7 @@
 		#address-cells = <1>;
 		#size-cells = <0>;
 		camera_main: sensor@10 { compatible = "xiaomi,k10a-ov64b40"; reg = <0x10>; };
+		camera_main_af: vcm@c { compatible = "xiaomi,k10a-dw9800vaf"; reg = <0x0c>; };
 		camera_cal0: eeprom@51 { compatible = "xiaomi,k10a-cal"; reg = <0x51>; };
 	};
 };
@@ -118,6 +119,7 @@
 		io-supply = <&camera_vio>;
 		xiaomi,top = <&topckgen>;
 		xiaomi,sensors = <&camera_main &camera_front &camera_macro &camera_wide>;
+		xiaomi,main-af = <&camera_main_af>;
 		xiaomi,calibration = <&camera_cal0 &camera_cal1 &camera_cal2 &camera_cal3>;
 		xiaomi,regulators = <&camera_ldo1 &camera_ldo2>;
 		reset-gpios = <&pio 145 1>, <&pio 131 1>, <&pio 130 1>, <&pio 144 1>;

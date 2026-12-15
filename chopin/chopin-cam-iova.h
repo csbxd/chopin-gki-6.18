@@ -49,18 +49,19 @@ static int cam_memory_endpoint(int port)
 	return -EOPNOTSUPP;
 }
 
-/* Release non-CCU mappings whose only remaining reference is h->map_list
+/* Release orphaned mappings whose only remaining reference is h->map_list
  * itself (all user fds, ION handles, ISP queues and gralloc clients have
- * already closed them). Keeps active buffers pinned for the full session.
+ * already closed them). CCU region mappings are reclaimed only when the
+ * caller guarantees CCU is stopped (include_ccu == true).
  */
-static u32 cam_heap_reclaim_locked(struct cam_heap *h)
+static u32 cam_heap_reclaim_locked(struct cam_heap *h, bool include_ccu)
 {
 	u32 i = 0, freed = 0;
 
 	while (i < h->map_count) {
 		struct cam_iova_item *item = &h->map_list[i];
 
-		if (!item->region && item->buf && item->buf->file &&
+		if ((include_ccu || !item->region) && item->buf && item->buf->file &&
 		    file_count(item->buf->file) == 1) {
 			mdp_unmap_buf(&item->map);
 			h->map_bytes -= item->buf->size;
@@ -77,10 +78,10 @@ static u32 cam_heap_reclaim_locked(struct cam_heap *h)
 	return freed;
 }
 
-static u32 cam_heap_reclaim(struct cam_heap *h)
+static u32 cam_heap_reclaim(struct cam_heap *h, bool include_ccu)
 {
 	guard(mutex)(&h->map_lock);
-	return cam_heap_reclaim_locked(h);
+	return cam_heap_reclaim_locked(h, include_ccu);
 }
 
 static int cam_heap_iova(struct cam_heap_client *c, void __user *data)
@@ -131,7 +132,7 @@ static int cam_heap_iova(struct cam_heap_client *c, void __user *data)
 	if (i == h->map_count) {
 		if (i >= CAM_IOVA_LIMIT || h->map_bytes >= CAM_IOVA_BYTES ||
 		    ref->buf->size > CAM_IOVA_BYTES - h->map_bytes) {
-			cam_heap_reclaim_locked(h);
+			cam_heap_reclaim_locked(h, false);
 			i = h->map_count;
 		}
 		if (i >= CAM_IOVA_LIMIT || h->map_bytes >= CAM_IOVA_BYTES ||
@@ -140,10 +141,16 @@ static int cam_heap_iova(struct cam_heap_client *c, void __user *data)
 			return -ENOMEM;
 		}
 		item = &h->map_list[i];
-		if (ccu)
+		if (ccu) {
 			rc = camera_map_for(h->mdp, &client->dev, ref->buf, &item->map,
 					    index == 7 ? CCU_CTRL_START : CCU_DDR_START);
-		else if (client)
+			if (rc == -ENOMEM && cam_heap_reclaim_locked(h, true)) {
+				i = h->map_count;
+				item = &h->map_list[i];
+				rc = camera_map_for(h->mdp, &client->dev, ref->buf, &item->map,
+						    index == 7 ? CCU_CTRL_START : CCU_DDR_START);
+			}
+		} else if (client)
 			rc = mdp_map_for(h->mdp, &client->dev, ref->buf, &item->map);
 		else
 			rc = mdp_map_buf(h->mdp, ref->buf, &item->map);

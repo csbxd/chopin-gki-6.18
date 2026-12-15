@@ -112,6 +112,7 @@ struct receiver {
 	struct image_bus *images;
 	struct dip_client *dip;
 	struct rsc_client *rsc;
+	struct main_af *af;
 	struct mdp_discovery *discovery;
 	struct preview_link *link;
 	u32 ge_users, ge_opens, ge_reads, ge_writes, ge_fail;
@@ -366,6 +367,7 @@ static int kd_open(struct inode *inode, struct file *file)
 }
 
 static void isp_stop_input(struct receiver *r);
+static int af_park_hw(struct main_af *af);
 
 static int ov_setting(struct attempt *a, u32 word)
 {
@@ -487,6 +489,8 @@ static int ov_end(struct receiver *r)
 	if (!a)
 		return 0;
 	if (r->cam->occupied) {
+		if (r->af && !r->held_slot)
+			af_park_hw(r->af);
 		rc = ov_finish_output(r);
 		rc = sensor_release(a, &end) ?: rc;
 		r->cam->occupied = false;
@@ -502,7 +506,7 @@ static int ov_end(struct receiver *r)
 	r->held = NULL;
 	r->owner = NULL;
 	if (r->heap && !r->streaming && !r->cam->fault)
-		cam_heap_reclaim(r->heap);
+		cam_heap_reclaim(r->heap, !r->provider);
 	return rc;
 }
 
@@ -1195,6 +1199,7 @@ static void receiver_drop(void *data);
 #include "chopin-cam-dip.h"
 #include "chopin-cam-cmdq.h"
 #include "chopin-cam-rsc.h"
+#include "chopin-cam-af.h"
 #include "chopin-cam-link.h"
 #include "chopin-cam-meta.h"
 #include "chopin-cam-ccu.h"
@@ -1254,6 +1259,7 @@ static ssize_t receiver_show(struct device *dev, struct device_attribute *attr, 
 	n += image_stats(r, buf, n);
 	n += dip_stats(r, buf, n);
 	n += rsc_stats(r, buf, n);
+	n += af_stats(r, buf, n);
 	n += mdp_info_stats(r, buf, n);
 	n += preview_stats(r, buf, n);
 	n += preview_result(r, buf, n);
@@ -1294,6 +1300,7 @@ static ssize_t receiver_store(struct device *dev, struct device_attribute *attr,
 	guard(mutex)(&cam->lock);
 	if (r->sen_users || r->kd_users || r->cal_users || r->isp_users || r->ge_users ||
 	    (r->dip && r->dip->users) || (r->rsc && r->rsc->users) ||
+	    (r->af && r->af->users) ||
 	    (r->provider && r->provider->users) || (r->discovery && r->discovery->users))
 		return -EBUSY;
 	if (sysfs_streq(buf, "power") && !r->armed && !r->proven && !cam->fault) {
@@ -1559,6 +1566,9 @@ static int receiver_register(struct cam *cam)
 		if (rc)
 			return rc;
 		rc = rsc_setup(r);
+		if (rc)
+			return rc;
+		rc = af_setup(r);
 		if (rc)
 			return rc;
 		rc = mdp_info_setup(r);

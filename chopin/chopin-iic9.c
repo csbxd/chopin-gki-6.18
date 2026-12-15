@@ -132,6 +132,17 @@ static bool camera_message(struct chopin_iic9 *iic, struct i2c_msg *m, int n)
 			return true;
 		return n == 2 && (p[0] == 0x04 || p[0] == 0x06);
 	}
+	if (iic->index == 2 && m->addr == 0x0c) {
+		/* DW9800VAF main camera VCM: init registers, 10-bit DAC and readback. */
+		if (n == 1 && m->len == 2)
+			return p[0] == 0x02 || p[0] == 0x06 || p[0] == 0x07 || p[0] == 0x10;
+		if (n == 1 && m->len == 3)
+			return p[0] == 0x03 && p[1] <= 3;
+		if (n == 2 && m->len == 1 && m[1].len == 1)
+			return p[0] == 0x02 || p[0] == 0x03 || p[0] == 0x04 ||
+			       p[0] == 0x06 || p[0] == 0x07 || p[0] == 0x10;
+		return false;
+	}
 	if (n != 2)
 		return false;
 	if (iic->index == 2 || iic->index == 4)
