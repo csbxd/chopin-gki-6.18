@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
-/* MT6893 MDP discovery and per-file readback storage. No raw commands,
- * register access, address lookup, execution or synthetic completions.
+/* MT6893 MDP discovery and per-file readback storage. The only
+ * execution path is the separately qualified sensor test preview.
  */
 #ifndef CHOPIN_CAM_CMDQ_H
 #define CHOPIN_CAM_CMDQ_H
@@ -47,6 +47,14 @@ struct mdp_op {
 #define MDP_SUBMIT	_IOW('x', 20, struct mdp_submit)
 #define MDP_RB_ALLOC	_IOW('x', 22, struct mdp_readback)
 #define MDP_RB_FREE	_IOW('x', 23, struct mdp_readback)
+struct mdp_wait {
+	u64 job;
+	u32 legacy, pad;
+	u64 result;
+	u32 count, pad2;
+	u64 ids, values;
+};
+#define MDP_WAIT	_IOR('x', 21, struct mdp_wait)
 
 struct preview_bounds {
 	u32 stride, c_stride, tiles, format, checked, layout, last, cq;
@@ -68,10 +76,15 @@ struct mdp_discovery {
 	u64 units, flags;
 	u32 plan[448], plan_count;
 	struct preview_bounds bounds;
+	u32 phase, bad_step, executed, presented, waits, event, started;
+	u32 aborted, attempts, read_count, extension;
+	int status;
+	u64 sequence;
 };
 
 struct mdp_file {
 	struct mdp_discovery *m;
+	u64 completed[16];
 	struct mdp_slot {
 		u32 count;
 		u32 *data;
@@ -235,46 +248,76 @@ static void preview_measure(struct cam_heap *h, struct preview_scan *s, const st
 	}
 }
 
-/* Classify the paired HAL's workload without saving its input, accepting
- * secure requests, or issuing any operations. No job ID is produced.
- */
-static int mdp_inspect(struct mdp_discovery *m, void __user *data)
+static int preview_submit(struct mdp_file *f, const struct mdp_submit *s,
+			  const struct mdp_op *ops, void __user *data);
+
+static int mdp_wait_done(struct mdp_file *f, void __user *data)
 {
+	struct mdp_wait w;
+	int i;
+
+	if (copy_from_user(&w, data, sizeof(w)))
+		return -EFAULT;
+	if (!w.job || w.legacy || w.count)
+		return -EOPNOTSUPP;
+	for (i = 0; i < ARRAY_SIZE(f->completed); ++i) {
+		if (f->completed[i] != w.job)
+			continue;
+		f->completed[i] = 0;
+		f->m->waits++;
+		return 0;
+	}
+	return -ENOENT;
+}
+
+/* Snapshot the job once. Validation and the fixed preview use the same
+ * immutable copy, and no caller pointers or register data survive it.
+ */
+static int mdp_inspect(struct mdp_file *f, void __user *data)
+{
+	struct mdp_discovery *m = f->m;
 	struct mdp_submit s;
 	struct preview_scan scan = {};
-	struct mdp_op ops[32];
-	struct mdp_op __user *src;
-	u32 pos, i, count;
+	struct mdp_op *ops;
+	u32 i;
+	int rc = -EOPNOTSUPP;
 
 	if (copy_from_user(&s, data, sizeof(s)))
 		return -EFAULT;
-	if (s.secure || !s.records || !s.count || s.count > 32768)
+	if (s.secure || !s.records || !s.count || s.count > 1024)
 		return -EINVAL;
-	src = u64_to_user_ptr(s.records);
+	ops = kcalloc(s.count, sizeof(*ops), GFP_KERNEL);
+	if (!ops)
+		return -ENOMEM;
+	if (copy_from_user(ops, u64_to_user_ptr(s.records), s.count * sizeof(*ops))) {
+		rc = -EFAULT;
+		goto done;
+	}
 	m->plan_count = 0;
-	for (pos = 0; pos < s.count; pos += count) {
-		count = min_t(u32, s.count - pos, ARRAY_SIZE(ops));
-		if (copy_from_user(ops, src + pos, count * sizeof(*ops)))
-			return -EFAULT;
-		for (i = 0; i < count; ++i) {
-			u32 op = ops[i].op, unit = ops[i].engine;
+	for (i = 0; i < s.count; ++i) {
+		u32 op = ops[i].op, unit = ops[i].engine;
 
-			if (op > 14 || op == 10)
-				return -EOPNOTSUPP;
-			preview_measure(m->r->heap, &scan, &ops[i]);
-			if (pos + i < ARRAY_SIZE(m->plan))
-				m->plan[pos + i] = mdp_describe(m, &ops[i]);
-			m->op_mask |= BIT(op);
-			if ((op < 3 || (op >= 8 && op < 14)) && unit < 64)
-				m->units |= BIT_ULL(unit);
-		}
+		if (op > 14 || op == 10)
+			goto done;
+		preview_measure(m->r->heap, &scan, &ops[i]);
+		if (i < ARRAY_SIZE(m->plan))
+			m->plan[i] = mdp_describe(m, &ops[i]);
+		m->op_mask |= BIT(op);
+		if ((op < 3 || (op >= 8 && op < 14)) && unit < 64)
+			m->units |= BIT_ULL(unit);
 	}
 	m->bounds = scan.b;
 	m->flags |= s.flags;
 	m->plan_count = min_t(u32, s.count, ARRAY_SIZE(m->plan));
 	m->meta_count = s.count;
 	m->submitted++;
-	return -EOPNOTSUPP;
+	m->read_count = s.reads;
+	m->extension = !!s.extension;
+	if (m->r->execute)
+		rc = preview_submit(f, &s, ops, data);
+done:
+	kfree_sensitive(ops);
+	return rc;
 }
 
 static int mdp_info_open(struct inode *inode, struct file *file)
@@ -342,8 +385,15 @@ static long mdp_info_ioctl(struct file *file, unsigned int cmd, unsigned long ar
 	case MDP_SUBMIT:
 		if (!camera_uid() || !m->r->armed || !m->r->chart)
 			return -EACCES;
-		m->rejected++;
-		return mdp_inspect(m, data);
+		rc = mdp_inspect(f, data);
+		if (rc)
+			m->rejected++;
+		m->status = rc;
+		return rc;
+	case MDP_WAIT:
+		if (!camera_uid() || !m->r->armed || !m->r->execute)
+			return -EACCES;
+		return mdp_wait_done(f, data);
 	case MDP_GET_CAPS:
 		/* This bit describes WFE support on the GCE hardware. */
 		if (put_user((u32)MDP_CAP_WFE, (u32 __user *)data))
@@ -395,6 +445,7 @@ static int mdp_info_setup(struct receiver *r)
 
 	BUILD_BUG_ON(sizeof(struct mdp_info) != 6032);
 	BUILD_BUG_ON(sizeof(struct mdp_submit) != 336);
+	BUILD_BUG_ON(sizeof(struct mdp_wait) != 48);
 	BUILD_BUG_ON(sizeof(struct mdp_op) != 16);
 	m = devm_kzalloc(dev, sizeof(*m), GFP_KERNEL);
 	if (!m)

@@ -115,7 +115,7 @@ struct receiver {
 	u32 image_isolation[2], owned_img;
 	struct miscdevice isp;
 	bool isp_enabled;
-	bool chart, mode_set, streaming;
+	bool chart, mode_set, streaming, execute;
 	u32 controls, mode_writes, scenario[2], fps[2], width, height;
 	u32 stream_on, stream_off, view_on, view_off, view_fail;
 	u32 exposures, gains, frame_lines, last_control;
@@ -1146,6 +1146,8 @@ static void receiver_drop(void *data);
 #include "chopin-ccu-loader.h"
 #include "chopin-ccu-boot.h"
 #include "chopin-ccu-hal.h"
+#include "chopin-cam-valid.h"
+#include "chopin-cam-run.h"
 
 static ssize_t receiver_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
@@ -1198,6 +1200,7 @@ static ssize_t receiver_show(struct device *dev, struct device_attribute *attr, 
 	n += dip_stats(r, buf, n);
 	n += mdp_info_stats(r, buf, n);
 	n += preview_stats(r, buf, n);
+	n += preview_result(r, buf, n);
 	n += sysfs_emit_at(buf, n, "ge_opens=%u users=%u reads=%u writes=%u errors=%u last=%d\n",
 			   r->ge_opens, r->ge_users, r->ge_reads, r->ge_writes, r->ge_fail, r->ge_last);
 	n += ccu_stats(r, buf, n);
@@ -1254,6 +1257,11 @@ static ssize_t receiver_store(struct device *dev, struct device_attribute *attr,
 				return rc;
 			r->provider->active = false;
 		}
+		if (r->link && r->link->on) {
+			/* An unfinished writer still owns the camera mappings. */
+			cam->fault = true;
+			return -EBUSY;
+		}
 		if (r->dip && r->dip->enabled) {
 			rc = dip_idle(r);
 			if (rc)
@@ -1269,6 +1277,7 @@ static ssize_t receiver_store(struct device *dev, struct device_attribute *attr,
 		cam_heap_drop(r->heap);
 		r->armed = false;
 		r->chart = false;
+		r->execute = false;
 		r->visible = 0;
 		if (r->ccu && r->ccu->refs) {
 			rc = ccu_detach(r->ccu);
@@ -1332,14 +1341,16 @@ static ssize_t receiver_store(struct device *dev, struct device_attribute *attr,
 			return rc ? rc : count;
 		} else if (sysfs_streq(buf, "isp") || sysfs_streq(buf, "post") ||
 			   sysfs_streq(buf, "pipeline") || sysfs_streq(buf, "ccupipe") ||
-			   sysfs_streq(buf, "chart")) {
-			bool chart = sysfs_streq(buf, "chart");
+			   sysfs_streq(buf, "chart") || sysfs_streq(buf, "tiles")) {
+			bool execute = sysfs_streq(buf, "tiles");
+			bool chart = execute || sysfs_streq(buf, "chart");
 			bool controller = chart || sysfs_streq(buf, "ccupipe");
 			bool pipeline = controller || sysfs_streq(buf, "pipeline");
 			bool post = pipeline || sysfs_streq(buf, "post");
 			int rc;
 
-			if ((controller && (!r->provider || !r->ccu->core->service->complete)) ||
+			if ((execute && (!r->link || !r->link->verified || r->link->on)) ||
+			    (controller && (!r->provider || !r->ccu->core->service->complete)) ||
 			    (pipeline && (!r->dip || !r->dip->verified)) ||
 			    !r->irq || !r->irq->checked || !r->raw->routes_ok ||
 			    atomic_read(&r->heap->clients))
@@ -1376,6 +1387,7 @@ static ssize_t receiver_store(struct device *dev, struct device_attribute *attr,
 			r->dip->enabled = pipeline;
 			r->provider->active = controller;
 			r->chart = chart;
+			r->execute = execute;
 		} else if (sysfs_streq(buf, "mapped")) {
 			struct cam_mdp *m = r->mdp;
 			int rc;

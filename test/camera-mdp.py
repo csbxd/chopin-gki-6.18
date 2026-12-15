@@ -42,12 +42,15 @@ struct dma_buf {u32 size;};
 struct cam_iova_item {struct dma_buf *buf;u32 region;struct {u64 start;} map;};
 struct cam_heap {int map_lock;u32 map_count;struct cam_iova_item map_list[2];};
 #define lower_32_bits(x) ((u32)(x))
-struct receiver {bool armed,chart;struct {int lock;} *cam;struct cam_heap *heap;};
+struct receiver {bool armed,chart,execute;struct {int lock;} *cam;struct cam_heap *heap;};
+#define kfree_sensitive(x) free(x)
 #define U32_MAX UINT32_MAX
 static bool cq_mapped(struct cam_heap *h,u32 value){return h && value==0x50000000;}
 static bool admin,camera;
 static bool camera_uid(void){return camera;}
 ''' + checksum + source + r'''
+static int preview_submit(struct mdp_file *f,const struct mdp_submit *s,
+                          const struct mdp_op *ops,void *data){return -EOPNOTSUPP;}
 int main(void) {
  struct cam_heap h={};struct receiver r={.heap=&h};struct mdp_discovery m={.r=&r};
  struct file f={&m.misc};
@@ -90,6 +93,14 @@ int main(void) {
  assert(m.plan_count==67&&m.plan[3]==8&&m.plan[4]==0x2a&&m.plan[66]==0x30000000u);
  job.secure=1;assert(mdp_info_ioctl(&f,MDP_SUBMIT,(uintptr_t)&job)==-EINVAL);
  assert(m.rejected==2&&m.submitted==1&&!job.job&&m.job_size==336);
+ struct mdp_wait wait={.job=1};
+ assert(mdp_info_ioctl(&f,MDP_WAIT,(uintptr_t)&wait)==-EACCES);
+ r.execute=true;assert(mdp_info_ioctl(&f,MDP_WAIT,(uintptr_t)&wait)==-ENOENT);
+ ((struct mdp_file *)f.private_data)->completed[0]=1;
+ assert(mdp_info_ioctl(&g,MDP_WAIT,(uintptr_t)&wait)==-ENOENT);
+ wait.count=3;assert(mdp_info_ioctl(&f,MDP_WAIT,(uintptr_t)&wait)==-EOPNOTSUPP);
+ wait.count=0;assert(!mdp_info_ioctl(&f,MDP_WAIT,(uintptr_t)&wait)&&m.waits==1);
+ assert(mdp_info_ioctl(&f,MDP_WAIT,(uintptr_t)&wait)==-ENOENT);
  struct dma_buf buf={.size=640*720};
  h.map_count=1;h.map_list[0].buf=&buf;h.map_list[0].map.start=0x250000000ULL;
  struct preview_scan scan={.base=0x50000000,.chroma=0x50000000+640*480,
