@@ -24,11 +24,11 @@ typedef uint32_t u32;
 #define lockdep_assert_held(m) ((void)(m))
 #define readl_poll_timeout(p,v,ok,gap,limit) ({ \
   assert((gap) > 0 && (limit) <= 20000); (v) = readl(p); (ok) ? 0 : -ETIMEDOUT; })
-struct cam { u32 *top; bool fault; int lock; };
+struct cam { u32 *top; bool fault; int lock; void *pll; };
 struct receiver {
   struct cam *cam;
   void *spm, *infra, *cg;
-  bool domain_owned, gate_owned;
+  bool domain_owned, gate_owned, proven;
   u32 cycles, stage, cam_gates;
   int domain_err;
 };
@@ -164,8 +164,14 @@ int main(void) {
   printf("CAM domain: %d cases, including 10 successful round trips\n",tests);
 }
 '''
-with tempfile.TemporaryDirectory() as temp:
-    exe = Path(temp) / "cam-domain"
-    subprocess.run(["cc", "-std=gnu11", "-Wall", "-Werror", "-O2", "-o", exe, "-xc", "-"],
-                   text=True, input=stub + driver + tests, check=True)
-    subprocess.run([exe], check=True)
+def run(text):
+    with tempfile.TemporaryDirectory() as temp:
+        exe = Path(temp) / "cam-domain"
+        subprocess.run(["cc", "-std=gnu11", "-Wall", "-Werror", "-O2", "-fsanitize=undefined",
+                        "-fno-sanitize-recover=all", "-o", exe, "-xc", "-"],
+                       text=True, input=text, check=True)
+        subprocess.run([exe], check=True)
+
+
+if __name__=='__main__':
+    run(stub + driver + tests)
