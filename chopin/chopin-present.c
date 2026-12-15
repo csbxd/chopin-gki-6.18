@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* K10A: one video-mode DSI link, two OVL-2L engines, one RDMA0 EOF. */
 #include <linux/device.h>
+#include <linux/delay.h>
 #include <linux/fs.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
@@ -30,6 +31,7 @@ static const u32 pages[] = { POOL, POOL + K10A_BYTES, PRIMARY + K10A_BYTES, PRIM
 struct display {
 	void __iomem *spm, *infra, *mm, *dsi, *mutex;
 	void __iomem *ovl[2], *rd[2], *larb[2];
+	void __iomem *area[K10A_COUNT];
 	struct class *class;
 	struct device *dev;
 	int major, irq;
@@ -46,6 +48,9 @@ struct display {
 	u32 target_hz, active_hz, measured_ns, commands, rollbacks;
 	int mode_result;
 	bool active, stopped, available, halt_at_eof, parked;
+	bool to_primary, qualified;
+	u32 check[3][2], work[3], readout, known, other, dark, base_ok, wrong;
+	int test_result;
 };
 
 static struct display k10a;
@@ -213,9 +218,9 @@ static irqreturn_t frame_end(int irq, void *data)
 		d->parked = true;
 		goto wake;
 	}
-	next = d->pending;
-	if (next != NO_SLOT) {
-		if (valid && next < NO_SLOT &&
+	next = d->to_primary ? NO_SLOT : d->pending;
+	if (d->to_primary || next != NO_SLOT) {
+		if (valid && next <= NO_SLOT &&
 		    next != d->front && ktime_get_ns() - now < 80000) {
 			/* The outputs have both finished. Write the two fixed bases
 			 * back to back before the next start-of-frame.
@@ -231,6 +236,7 @@ static irqreturn_t frame_end(int irq, void *data)
 			}
 			d->max_delay = max(d->max_delay, ktime_get_ns() - now);
 			d->pending = NO_SLOT;
+			d->to_primary = false;
 			d->front = next;
 			d->flipped++;
 			d->idle = 0;
@@ -249,7 +255,7 @@ static int present_open(struct inode *inode, struct file *file)
 {
 	struct display *d = &k10a;
 
-	if (!READ_ONCE(d->available) || READ_ONCE(d->stopped))
+	if (!READ_ONCE(d->available) || !READ_ONCE(d->qualified) || READ_ONCE(d->stopped))
 		return -ENODEV;
 	if ((file->f_mode & FMODE_WRITE) && atomic_cmpxchg(&d->writer, 0, 1))
 		return -EBUSY;
@@ -387,6 +393,144 @@ static const struct file_operations present_ops = {
 	.unlocked_ioctl = present_ioctl,
 	.compat_ioctl = compat_ptr_ioctl,
 };
+
+/* Check the actual OVL data path before exposing any page to Android.
+ * Each page has four horizontal stripes, split into left and right. Only
+ * count matches against the 24 fixed shades. Never export any pixel values
+ * or sample the OVL data bus outside this pre-compositor test.
+ */
+static u32 test_shade(u32 slot, u32 stripe, u32 pipe)
+{
+	return 0x010101 * (16 + 2 * (slot * 8 + stripe * 2 + pipe));
+}
+
+static int fill_test(struct display *d)
+{
+	u32 i, j, side, x, y;
+	u32 *row = kmalloc(K10A_STRIDE, GFP_KERNEL);
+
+	if (!row)
+		return -ENOMEM;
+	for (i = 0; i < K10A_COUNT; i++) {
+		for (j = 0; j < 4; j++) {
+			for (x = 0; x < K10A_STRIDE / 4; x++)
+				row[x] = 0xff000000 | test_shade(i, j, x >= K10A_WIDTH / 2);
+			for (y = j * 600; y < (j + 1) * 600; y++)
+				memcpy_toio(d->area[i] + y * K10A_STRIDE, row, K10A_STRIDE);
+		}
+	}
+	kfree(row);
+	wmb();
+	for (i = 0; i < K10A_COUNT; i++)
+		for (j = 0; j < 4; j++)
+			for (side = 0; side < 2; side++) {
+				u32 offset = (j * 600 + 300) * K10A_STRIDE + side * HALF;
+
+				if ((readl(d->area[i] + offset) & 0xffffff) !=
+				    test_shade(i, j, side))
+					return -EIO;
+				d->base_ok++;
+			}
+	return 0;
+}
+
+static int boot_page(struct display *d, u32 slot)
+{
+	u32 seq;
+
+	scoped_guard(spinlock_irqsave, &d->lock) {
+		if (!arm(d) || d->qualified || slot > NO_SLOT)
+			return -EIO;
+		if (d->front == slot) {
+			d->pending = NO_SLOT;
+			return 0;
+		}
+		d->to_primary = slot == NO_SLOT;
+		d->pending = slot;
+	}
+	if (!wait_event_timeout(d->wait, READ_ONCE(d->front) == slot || READ_ONCE(d->stopped),
+				msecs_to_jiffies(110)) || READ_ONCE(d->stopped))
+		return -ETIMEDOUT;
+	seq = READ_ONCE(d->pulse.sequence);
+	return wait_event_timeout(d->wait, READ_ONCE(d->pulse.sequence) - seq >= 2,
+				  msecs_to_jiffies(85)) ? 0 : -ETIMEDOUT;
+}
+
+static int check_output(struct display *d, u32 slot)
+{
+	u32 seq = READ_ONCE(d->pulse.sequence);
+	ktime_t deadline = ktime_add_ms(ktime_get(), 66);
+	int side;
+
+	if (!geometry(d) || d->front != slot)
+		return -EIO;
+	/* Bit 20 selects the working register read port, independently of
+	 * the programmed shadow values. Do not change shadow bypass.
+	 */
+	for (side = 0; side < 2; ++side) {
+		void __iomem *ovl = d->ovl[side];
+		u32 old = readl(ovl + 0xc);
+
+		if (old != 1)
+			return -ENODEV;
+		writel(old | BIT(20), ovl + 0xc);
+		if (readl(ovl + ADDRESS) == pages[slot] + side * HALF)
+			d->work[slot] |= BIT(side);
+		writel(old, ovl + 0xc);
+		readl(ovl + 0xc);
+	}
+	do {
+		if (!live(d) || READ_ONCE(d->stopped))
+			return -EIO;
+		for (side = 0; side < 2; ++side) {
+			u32 line = readl(d->rd[side] + LINE_IN);
+			u32 flags = readl(d->ovl[side] + 0x24c);
+			u32 shade = (flags >> 4) & 0xffffff;
+			u32 stripe = line / 600;
+
+			if (!(flags & BIT(29)) || stripe > 3 ||
+			    line % 600 < 150 || line % 600 > 450)
+				continue;
+			d->readout++;
+			if (shade == test_shade(slot, stripe, side)) {
+				d->known++;
+				d->check[slot][side] |= BIT(stripe);
+			} else if (!shade) {
+				d->dark++;
+			} else if (shade % 0x010101 == 0 && (shade & 255) >= 16 &&
+				   (shade & 255) <= 62 && !(shade & 1)) {
+				d->wrong++;
+			} else {
+				d->other++;
+			}
+		}
+		usleep_range(65, 120);
+	} while (READ_ONCE(d->pulse.sequence) - seq < 3 && ktime_before(ktime_get(), deadline));
+	return d->check[slot][0] == 15 && d->check[slot][1] == 15 &&
+		d->work[slot] == 3 ? 0 : -ENODATA;
+}
+
+static int validate_pages(struct display *d)
+{
+	int i, first = fill_test(d);
+
+	if (first)
+		return first;
+	for (i = 0; i < K10A_COUNT; ++i) {
+		int rc = boot_page(d, i);
+
+		if (rc) {
+			first = rc;
+			break;
+		}
+		rc = check_output(d, i);
+		if (rc && !first)
+			first = rc;
+	}
+	if (boot_page(d, NO_SLOT) || !matches(d, NO_SLOT))
+		return -EIO;
+	return first ?: (d->known && d->known == d->readout ? 0 : -EILSEQ);
+}
 
 /* The CSOT K10A panel uses the same D-PHY 834 Mb/s setting and the same
  * VSA, VBP, VFP, HSA and HBP for these three modes. Keep the handed-off
@@ -572,6 +716,11 @@ static ssize_t stats_show(struct device *dev, struct device_attribute *attr, cha
 	n += sysfs_emit_at(buf, n, "target_hz=%u active_hz=%u measured_ns=%u commands=%u rollbacks=%u mode_result=%d\n",
 			   d->target_hz, d->active_hz, d->measured_ns, d->commands, d->rollbacks,
 			   d->mode_result);
+	n += sysfs_emit_at(buf, n, "qualified=%u test=%d memory=%u work=%x,%x,%x bands=%x,%x/%x,%x/%x,%x readout=%u known=%u wrong=%u dark=%u other=%u\n",
+			   d->qualified, d->test_result, d->base_ok, d->work[0], d->work[1], d->work[2],
+			   d->check[0][0], d->check[0][1], d->check[1][0], d->check[1][1],
+			   d->check[2][0], d->check[2][1], d->readout, d->known, d->wrong,
+			   d->dark, d->other);
 	if (!live(d))
 		return n;
 	n += sysfs_emit_at(buf, n, "dsi_start=%x mode=%x ctrl=%x flags=%x v=%u,%u,%u,%u h=%u,%u,%u lk_hfp=%u original_inten=%x\n",
@@ -663,6 +812,7 @@ static int present_probe(struct platform_device *pdev)
 
 		if (!p)
 			return -ENOMEM;
+		d->area[i] = p;
 		memset_io(p, 0, K10A_BYTES);
 	}
 	wmb();
@@ -688,7 +838,13 @@ static int present_probe(struct platform_device *pdev)
 	quiesce(d);
 	enable_irq(d->irq);
 	d->available = true;
-	d->mode_result = select_timing(d, mode);
+	d->mode_result = measure_timing(d, &panel_modes[0]);
+	d->test_result = d->mode_result ?: validate_pages(d);
+	if (!d->test_result && mode != &panel_modes[0])
+		d->mode_result = select_timing(d, mode);
+	d->qualified = !d->test_result && d->active_hz && !d->stopped;
+	dev_info(dev, "K10A output qualified=%d rc=%d memory=%u match=%u/%u\n",
+		 d->qualified, d->test_result, d->base_ok, d->known, d->readout);
 	dev_info(dev, "K10A requested=%u measured_ns=%u active=%u commands=%u result=%d\n",
 		 d->target_hz, d->measured_ns, d->active_hz, d->commands, d->mode_result);
 	dev_info(dev, "K10A three buffers ready, primary retained\n");
