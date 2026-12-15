@@ -78,7 +78,21 @@ check=dict(stable_services=True, sf_period_ns=int(pre[4]), app=app, hardware_sam
            recent_120_frame_copy_windows_us=[dict(mean=int(a),peak=int(b)) for a,b in copy[-4:]],
            optical_confirmation=False)
 if key=='lower':
-    trace=re.findall(r'K10A primary ([a-z0-9_= -]+)',(root/'copy').read_text())
+    log=(root/'copy').read_text()
+    trace=re.findall(r'K10A primary ([a-z0-9_= -]+)',log)
     check['cumulative_primary']=[{k:int(v) for k,v in re.findall(r'(\w+)=(-?\d+)',line)}
                                  for line in trace if 'min_slack_us=' in line]
+    # Monotonic timestamps can be aligned here on the awake host only.
+    # Use whole batches within the sample. A log line can cover activity
+    # before this scroll, so ignore the batch ending at the first timestamp.
+    reports=[]
+    for ts,line in re.findall(r'^\s*(\d+\.\d+).*?K10A primary ([a-z0-9_= -]+)',log,re.M):
+        if time[0] <= float(ts) <= time[-1] and 'min_slack_us=' in line:
+            reports.append({k:int(v) for k,v in re.findall(r'(\w+)=(-?\d+)',line)})
+    if len(reports)>=2 and all(b['shown']-a['shown']==60 for a,b in zip(reports,reports[1:])):
+        subset={k:reports[-1][k]-reports[0][k] for k in
+                ('submitted','shown','replaced','late','waits_failed')}
+        subset['max_half_copy_us']=max(r['max_copy_us'] for r in reports[1:])
+        subset['min_slack_us']=min(r['min_slack_us'] for r in reports[1:])
+        check['inside_scroll']=subset
 print(json.dumps(check,indent=2))

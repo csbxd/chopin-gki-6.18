@@ -10,6 +10,48 @@ def require(ok, reason):
     if not ok:
         raise ValueError(reason)
 
+def stages(text):
+    """FrameStats is a rolling sample. Keep its population separate from gfxinfo totals."""
+    groups=[]
+    for block in text.split('---PROFILEDATA---'):
+        header=None
+        rows=[]
+        for line in block.splitlines():
+            values=line.strip().strip(',').split(',')
+            if values[0]=='Flags' and 'IntendedVsync' in values:
+                header=values
+                continue
+            if not header or len(values)!=len(header) or not values[0].isdigit():
+                continue
+            row=dict(zip(header,map(int,values)))
+            if (row['Flags']==0 and 0 < row['IntendedVsync'] <= row['Vsync'] and
+                    row['Vsync'] <= row['FrameCompleted'] < row['Vsync']+1_000_000_000):
+                rows.append(row)
+        if rows:
+            groups.append(rows)
+    if not groups:
+        return None
+    rows=max(groups,key=len)
+    out={'frames':len(rows)}
+    for field,end,start in (
+        ('schedule_delay','Vsync','IntendedVsync'),
+        ('ui_through_sync_queue','SyncQueued','HandleInputStart'),
+        ('sync_wait','SyncStart','SyncQueued'),
+        ('issue_through_swap','SwapBuffers','IssueDrawCommandsStart'),
+        ('swap_call','SwapBuffersCompleted','SwapBuffers'),
+        ('dequeue_buffer','DequeueBufferDuration',None),
+        ('queue_buffer','QueueBufferDuration',None),
+        ('gpu_after_swap','GpuCompleted','SwapBuffers'),
+        ('total','FrameCompleted','IntendedVsync'),
+    ):
+        times=[r[end]-(r[start] if start else 0) for r in rows
+               if end in r and (not start or start in r)]
+        valid=[dt/1e6 for dt in times if 0<=dt<1_000_000_000]
+        if valid:
+            out[field]={k:round(float(np.percentile(valid,p)),3) for k,p in
+                        (('median_ms',50),('p95_ms',95))}
+    return out
+
 def measure(directory):
     def read(name):
         return (directory/name).read_text()
@@ -49,6 +91,11 @@ if __name__=='__main__':
     parser.add_argument('--panel',action='store_true')
     opts=parser.parse_args()
     result={'settings':measure(opts.folder)}
+    raw=opts.folder/'framestats'
+    if raw.is_file():
+        sample=stages(raw.read_text())
+        if sample:
+            result['rolling_sample']=sample
     if opts.panel:
         result['framebuffer']=compare(opts.folder)
     print(json.dumps(result,indent=2))
