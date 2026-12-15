@@ -2,6 +2,16 @@
 
 面向国行 Redmi Note 10 Pro 5G（M2104K10AC，MT6891Z/CZA，8 GiB）的宿主内核实验。基于 Google [android17-6.18-lts](https://android.googlesource.com/kernel/common/+/3a182c7628ca5d85d08438b5772e0033a5a6b35a/) 6.18.67，KMI generation 6，4 KiB 页。仓库保存固定清单、补丁、驱动、构建及测试程序。原版源码按清单从 Google 获取。
 
+### lab27 真机状态
+
+**MyGoolApk 同页拖动从 27.34 提高到 77.54 帧/秒。** 关闭跟踪后，帧耗时中位数从 57 降至 23 毫秒，P95 从 65 降至 30 毫秒。B 槽原内核同页为 107.62 帧/秒、12 和 20 毫秒。新版首页一轮为 103.52 帧/秒，因内容不同不做横向比较。[对照方法与原因](chopin/cpufreq.md) · [固定页](results/149-mygool.json) · [实际首页](results/149-feed.json)
+
+第 149 轮在手机上读到 A78 最高 2.6 GHz、A55 最高 2 GHz、互连 1.7 GHz。CPU 容量与原内核相同。触控 SPI0 改为在提交线程中分块收发。[实机记录](results/149-cpu.json)包含 4,096 次额外触控芯片状态读取。前一版在 SPI 超时后发生过内核异常，详见[触控记录](chopin/touch.md)。
+
+开发版已撤下额外的 84°C 重启规则和测试限频，保留 ROM 温度等级、紧急保护和电池回退。启动时曾采到片上 100.1°C。缺少完整的原厂充电和自适应功耗管理，仍是实验版本。[手机端使用说明](chopin/onboard.md)
+
+第 149 轮 [10,049 个必需符号](results/149-kmi.json)和[检查的内核结构布局](results/149-layout.json)与基线匹配。44 个首阶段模块中，[26 个仅使用稳定接口](results/149-imports.json)。自编译版本未获 Google 认证。仅发布源码和脱敏数据。本轮跳过 Wi-Fi、通话和移动数据。
+
 ### lab26 真机状态
 
 **固定 fb0 的 120 Hz 显示已在本机启动。** 采用帧结束中断、四段写入和有序同步信号。移动斜线测试的硬件采样里 [576 个帧周期完成 576 帧](results/142-display.json)，有完整拷贝记录的 540 帧没有写入超期。[系统显示设置](results/142-settings.json)的 500 帧有 5 帧卡顿。这些数据不能证明所有应用都能跑满或没有肉眼可见的撕裂。之前改变叠加器地址的两版有实屏异常，已撤回。详见[显示适配记录](chopin/scanout.md)。
