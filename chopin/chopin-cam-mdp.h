@@ -77,7 +77,7 @@ static int cam_gate_prepare(struct clk_hw *hw)
 		writel(g->mask, g->reg + 4);
 		return rc;
 	}
-	g->owned = true;
+	WRITE_ONCE(g->owned, true);
 	return 0;
 }
 
@@ -90,7 +90,7 @@ static void cam_gate_unprepare(struct clk_hw *hw)
 		return;
 	writel(g->mask, g->reg + 4);
 	if (!readl_poll_timeout(g->reg, val, val & g->mask, 5, 5000))
-		g->owned = false;
+		WRITE_ONCE(g->owned, false);
 }
 
 static unsigned long cam_gate_rate(struct clk_hw *hw, unsigned long parent)
@@ -176,9 +176,15 @@ static int mdp_quiesce(struct cam_mdp *m)
 	while (m->enabled)
 		clk_disable_unprepare(m->gates[--m->enabled].clk);
 	WRITE_ONCE(m->allowed, false);
-	for (i = 0; i < K10A_GATE_COUNT; i++)
-		if (m->gates[i].owned)
+	for (i = 0; i < K10A_GATE_COUNT; i++) {
+		int retry;
+
+		/* Supplier runtime suspend can be queued by the DMA endpoint. */
+		for (retry = 0; retry < 120 && READ_ONCE(m->gates[i].owned); ++retry)
+			usleep_range(1000, 1400);
+		if (READ_ONCE(m->gates[i].owned))
 			goto fault;
+	}
 	if (!mdp_powered(r))
 		goto fault;
 	mdp_snapshot(m, state);
@@ -239,6 +245,8 @@ static int mdp_wake(struct cam_mdp *m)
 	return 0;
 }
 
+#include "chopin-cam-dma.h"
+
 static ssize_t memory_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
 	struct cam *cam = dev_get_drvdata(dev);
@@ -274,13 +282,26 @@ static ssize_t memory_store(struct device *dev, struct device_attribute *attr,
 	guard(mutex)(&cam->lock);
 	if (r->armed || r->held || r->sen_users || r->kd_users || r->cal_users || cam->fault)
 		return -EBUSY;
-	if (!sysfs_streq(buf, "inspect") || m->inspected)
+	if (sysfs_streq(buf, "inspect") && !m->inspected) {
+		rc = mdp_wake(m);
+		if (!rc) {
+			rc = mdp_quiesce(m);
+			if (!rc)
+				m->inspected = true;
+		}
+	} else if (sysfs_streq(buf, "test") && m->inspected && !m->test_ok) {
+		rc = mdp_wake(m);
+		if (!rc) {
+			rc = mdp_endpoint_start(m);
+			if (!rc)
+				rc = mdp_selftest(m);
+			rc = mdp_endpoint_stop(m) ?: rc;
+			rc = mdp_quiesce(m) ?: rc;
+			if (!rc)
+				m->test_ok = true;
+		}
+	} else {
 		return -EINVAL;
-	rc = mdp_wake(m);
-	if (!rc) {
-		rc = mdp_quiesce(m);
-		if (!rc)
-			m->inspected = true;
 	}
 	m->last = rc;
 	return rc ? rc : count;

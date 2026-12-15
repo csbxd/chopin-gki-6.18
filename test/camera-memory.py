@@ -10,6 +10,7 @@ code += r'''
 #include <stddef.h>
 #define READ_ONCE(x) (x)
 #define WRITE_ONCE(x,v) ((x)=(v))
+#define usleep_range(a,b) (void)0
 #define FIELD_GET(m,v) (((v)&(m))>>__builtin_ctz(m))
 #define container_of(p,t,m) ((t *)((char *)(p)-offsetof(t,m)))
 struct clk_hw {int idx;};
@@ -44,7 +45,7 @@ code += r'''
 static int clk_prepare_enable(struct clk *c){return cam_gate_ops.prepare(c->hw);}
 static void clk_disable_unprepare(struct clk *c){cam_gate_ops.unprepare(c->hw);}
 '''
-code += src[src.index('static void mdp_snapshot('):src.index('static ssize_t memory_show(')]
+code += src[src.index('static void mdp_snapshot('):src.index('#include "chopin-cam-dma.h"')]
 code += r'''
 static struct cam_mdp m;
 static struct clk clk[K10A_GATE_COUNT];

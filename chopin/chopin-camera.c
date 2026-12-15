@@ -563,6 +563,18 @@ static struct platform_driver cam_driver = {
 	.driver = { .name = "chopin-camera-id", .of_match_table = cam_ids,
 		    .dev_groups = cam_groups, .suppress_bind_attrs = true },
 };
-module_platform_driver(cam_driver);
+static struct platform_driver * const camera_drivers[] = { &endpoint_driver, &cam_driver };
+
+static int __init camera_init(void)
+{
+	return platform_register_drivers(camera_drivers, ARRAY_SIZE(camera_drivers));
+}
+module_init(camera_init);
+
+static void __exit camera_exit(void)
+{
+	platform_unregister_drivers(camera_drivers, ARRAY_SIZE(camera_drivers));
+}
+module_exit(camera_exit);
 MODULE_LICENSE("GPL");
 MODULE_DESCRIPTION("K10A bounded camera power and chip identification");
