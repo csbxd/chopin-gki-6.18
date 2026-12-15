@@ -40,6 +40,8 @@ def stage_board(common):
     if modular:
         # Android selects the real controller name in its private vendor overlay.
         patches = [patch for patch in patches if patch.name != "chopin-udc-name.patch"]
+        if os.getenv('CHOPIN_CAM_MM') == '1':
+            patches.append(source.parents[1] / 'patches/chopin-m4u.patch')
     if os.getenv("VARIANT") == "trial":
         patches.append(source.parents[1] / "patches/tee-progress.patch")
     bridge = common / "drivers/ufs/core/ufs-mitee-readonly.h"
