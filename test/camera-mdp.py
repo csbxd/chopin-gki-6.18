@@ -16,6 +16,15 @@ code = r'''
 #include <stdio.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <stdlib.h>
+typedef uint16_t u16;typedef uint8_t u8;
+#define u64_to_user_ptr(x) ((void *)(uintptr_t)(x))
+#define ARRAY_SIZE(x) (sizeof(x)/sizeof((x)[0]))
+#define min_t(t,x,y) ((t)(x)<(t)(y)?(t)(x):(t)(y))
+#define GFP_KERNEL 0
+#define kcalloc(n,s,f) calloc(n,s)
+#define kzalloc(n,f) calloc(1,n)
+#define kfree(x) free(x)
 typedef uint32_t u32; typedef uint64_t u64; typedef int32_t s32;
 #define __user
 #define BIT(n) (1U<<(n))
@@ -23,6 +32,7 @@ typedef uint32_t u32; typedef uint64_t u64; typedef int32_t s32;
 #define guard(x) (void)
 #define put_user(v,p) ((p)?(*(p)=(v),0):1)
 #define copy_to_user(p,v,n) ((p)?(memcpy((p),(v),(n)),0):1)
+#define copy_from_user(p,v,n) ((v)?(memcpy((p),(v),(n)),0):1)
 #define container_of(p,t,f) ((t*)(p))
 #define capable(x) admin
 struct inode {int dummy;};
@@ -52,12 +62,34 @@ int main(void) {
  assert(checksum(copy.subsys,sizeof(copy.subsys))==0xb31170f3);
  for(int i=0;i<256;i++)assert(mdp_info_ioctl(&f,_IO('x',i),0)==-ENOTTY);
  assert(m.denied==256&&m.reads==1&&m.caps==1);
+ struct mdp_readback rb={0};
+ struct file g={&m.misc};
+ assert(!mdp_info_open(NULL,&g));
+ assert(mdp_info_ioctl(&f,MDP_RB_ALLOC,(uintptr_t)&rb)==-EINVAL);
+ rb.count=4097;assert(mdp_info_ioctl(&f,MDP_RB_ALLOC,(uintptr_t)&rb)==-EINVAL);
+ rb.count=40;
+ for(int i=0;i<128;i++){
+  assert(!mdp_info_ioctl(&f,MDP_RB_ALLOC,(uintptr_t)&rb)&&rb.start==(i<<16));
+  assert(mdp_info_ioctl(&g,MDP_RB_FREE,(uintptr_t)&rb)==-EINVAL);
+ }
+ assert(mdp_info_ioctl(&f,MDP_RB_ALLOC,(uintptr_t)&rb)==-ENOSPC);
+ assert(m.live==128&&m.allocated==128&&!m.freed);
+ assert(!mdp_info_ioctl(&f,MDP_RB_FREE,(uintptr_t)&rb)&&m.live==127);
+ assert(mdp_info_ioctl(&f,MDP_RB_FREE,(uintptr_t)&rb)==-EINVAL);
+ struct mdp_op items[67]={{.op=8,.engine=18},[66]={.op=3}};
+ struct mdp_submit job={.count=67,.records=(uintptr_t)items,.flags=12};
+ assert(mdp_info_ioctl(&f,MDP_SUBMIT,(uintptr_t)&job)==-EOPNOTSUPP);
+ assert(m.op_mask==265&&m.meta_count==67&&m.flags==12&&m.units==0x40001&&!job.job);
+ job.secure=1;assert(mdp_info_ioctl(&f,MDP_SUBMIT,(uintptr_t)&job)==-EINVAL);
+ assert(m.rejected==2&&m.submitted==1&&!job.job&&m.job_size==336);
+ assert(!mdp_info_release(NULL,&g)&&m.users==1);
  camera=false;
  assert(mdp_info_ioctl(&f,MDP_GET_CAPS,(uintptr_t)&caps)==-EACCES);
  assert(!mdp_info_release(NULL,&f)&&!m.users);
+ assert(m.freed==128&&!m.live);f.private_data=&m.misc;
  r.armed=r.chart=false;admin=true;
  assert(!mdp_info_open(NULL,&f)&&!mdp_info_release(NULL,&f)&&!m.users);
- puts("All 6032 MDP query bytes matched the paired CRC. Scope and 256 unknown commands checked.");
+ puts("MDP layout, 256 unknown commands, 128 private slot allocations and secure and ordinary job refusal passed.");
 }
 '''
 runpy.run_path(str(root / 'test/camera-domain.py'))['run'](code)

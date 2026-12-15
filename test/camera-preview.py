@@ -49,6 +49,8 @@ struct receiver {
 static int copy_from_user(void *dst,const void *src,size_t len){if(!src)return -1;memcpy(dst,src,len);return 0;}
 static bool sen_live(struct receiver *r){return r->domain_owned;}
 static u8 bank[65536];static int error,chart_reg,chart_value;
+static int drains;
+static void isp_stop_input(struct receiver *r){assert(r->streaming&&bank[0x100]);drains++;}
 static int ov_setting(struct attempt *a,u32 v){
  assert((v>>8)!=0x100);
  if((v>>8)==error)return -EREMOTEIO;
@@ -112,7 +114,7 @@ int main(void){
    assert(!ov_finish_output(&r)&&!bank[0x100]&&!r.streaming&&!r.mode_set);
   }
  }
- assert(r.stream_on==18&&r.stream_off==18&&r.mode_writes==18);
+ assert(r.stream_on==18&&r.stream_off==18&&r.mode_writes==18&&drains==18);
  assert(r.exposures==2&&r.gains==4);
  puts("18 front and rear chart scenarios, start/stop balance and lost-pattern checks passed");
 }

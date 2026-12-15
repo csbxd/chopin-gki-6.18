@@ -43,7 +43,7 @@ static struct cam_mdp m;
 static struct cam_heap heap;
 static struct wakeup_source wake;
 static u32 registers[11][8192],cg,enabled;
-static int timeout,drop_clock,inject,tests,sticky;
+static int timeout,drop_clock,inject,tests,sticky,send_vs;
 static u32 readl(void *p){assert(m.live);return *(u32*)p;}
 static void writel(u32 value,void *p){
  assert(m.live && !(cg&0x1e08));
@@ -61,6 +61,11 @@ static void writel(u32 value,void *p){
    assert(!enabled && value==0);*(u32*)p=0;return;
   }
   u32 *tg=registers[i]+(i<3?0x1f00:0x130)/4;
+  if(enabled&&i<3&&p==tg+1){
+   assert(enabled==0x7ff&&value==(*(u32*)p&~1U));
+   if(send_vs)tg[15]=0x100;
+   *(u32*)p=value;return;
+  }
   if(p==tg||p==tg+1){
    assert(!enabled&&value==(*(u32*)p&~1U));
    *(u32*)p=value;return;
@@ -158,6 +163,21 @@ int main(void){
   registers[i][(i<3?0x1f3c:0x16c)/4]=0x200;
   assert(isp_irq_close(&r)==-EIO&&c.fault&&m.live&&s.endpoints==15&&!enabled);
   assert(hw.busy==BIT(i));
+ }
+ for(int i=0;i<3;i++){
+  for(send_vs=0;send_vs<=1;++send_vs){
+   init();assert(!isp_irq_trial(&r)&&!raw_session_start(&s,false)&&!isp_irq_open(&r,false));
+   registers[i][0x1f04/4]=0x401;registers[i][0x1f3c/4]=0x300;
+   isp_stop_input(&r);
+   assert(hw.pre_vf==BIT(i)&&hw.pre_state==3&&registers[i][0x1f04/4]==0x400);
+   if(send_vs){
+    assert(hw.pre_idle==BIT(i)&&!hw.pre_busy&&hw.pre_after==1);
+    assert(!isp_irq_close(&r)&&!raw_session_stop(&s));released();
+   }else{
+    assert(hw.pre_busy==BIT(i)&&!hw.pre_idle&&hw.pre_after==3);
+    assert(isp_irq_close(&r)==-EIO&&c.fault&&m.live);
+   }
+  }
  }
  init();drop_clock=1;assert(isp_irq_trial(&r)==-ETIMEDOUT);released();
  init();drop_clock=2;assert(isp_irq_trial(&r)==-EIO&&c.fault&&m.live);

@@ -160,6 +160,8 @@ static int ov_stream_bit(struct receiver *r, bool on)
 		if (rc)
 			return rc;
 		usleep_range(5000, 5500);
+	} else if (r->streaming) {
+		isp_stop_input(r);
 	}
 	transfer = (struct i2c_msg){ .addr = a->chip->addr, .len = 3, .buf = bytes };
 	rc = i2c_transfer(a->chip->adapter, &transfer, 1);

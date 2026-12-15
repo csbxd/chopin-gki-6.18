@@ -358,6 +358,8 @@ static int kd_open(struct inode *inode, struct file *file)
 	return 0;
 }
 
+static void isp_stop_input(struct receiver *r);
+
 static int ov_setting(struct attempt *a, u32 word)
 {
 	u8 data[] = { word >> 16, word >> 8, word };

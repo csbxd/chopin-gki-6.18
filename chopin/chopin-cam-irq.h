@@ -32,6 +32,7 @@ struct isp_interrupts {
 	u32 target, phase, before, trigger, ack, after, final, dma_status;
 	u32 ccu, camtm, control;
 	u32 drained_vf, drained_tg, busy, masked;
+	u32 pre_vf, pre_idle, pre_busy, pre_state, pre_after;
 	u32 dma_clear, frame_done, sof_count, raw_faults, raw_irqs;
 	bool access;
 	unsigned int keys;
@@ -142,6 +143,42 @@ static bool isp_source_idle(struct isp_source *p)
 		 */
 		return !(readl(p->base + 0x10) & BIT(4));
 	return !readl(p->base + 0x14) && !readl(p->base + 0x18);
+}
+
+/* The TG needs a final frame boundary to latch viewfinder-off. Do this
+ * while the sensor still provides VS, even when the HAL has died. No
+ * reset, clock change or mapping release until the last file is gone.
+ */
+static void isp_stop_input(struct receiver *r)
+{
+	struct isp_interrupts *hw = r->irq;
+	int i;
+
+	if (!hw || !hw->access || hw->active != K10A_ISP_MASK || r->cam->fault ||
+	    !r->mdp || !display_bus_ready(r->mdp) || (readl(r->cg) & K10A_ISP_GATES))
+		return;
+	for (i = 0; i < 3; i++) {
+		void __iomem *tg = hw->source[i].base + 0x1f00;
+		u32 vf = readl(tg + 4);
+		u32 state = (readl(tg + 0x3c) >> 8) & 0x3f;
+		u32 value;
+		int rc;
+
+		if (!(vf & BIT(0)) && state <= 1)
+			continue;
+		hw->pre_state = state;
+		if (vf & BIT(0)) {
+			writel(vf & ~BIT(0), tg + 4);
+			hw->pre_vf |= BIT(i);
+		}
+		rc = readl_poll_timeout(tg + 0x3c, value, ((value >> 8) & 0x3f) <= 1,
+					30, 256000);
+		hw->pre_after = (value >> 8) & 0x3f;
+		if (rc || (readl(tg + 4) & BIT(0)))
+			hw->pre_busy |= BIT(i);
+		else
+			hw->pre_idle |= BIT(i);
+	}
 }
 
 /* Both legacy drivers wait for SW_CTL bit 1, then pulse bit 2. Only
@@ -354,6 +391,7 @@ static int isp_irq_open(struct receiver *r, bool test)
 	memset(hw->names, 0, sizeof(hw->names));
 	hw->closed = hw->idle = hw->enabled = hw->observed = hw->reset_mask = 0;
 	hw->drained_tg = hw->drained_vf = hw->busy = hw->masked = hw->dma_clear = 0;
+	hw->pre_vf = hw->pre_idle = hw->pre_busy = hw->pre_state = hw->pre_after = 0;
 	hw->sv_module = hw->sv_tg = hw->sv_vf = hw->sv_state = hw->sv_dma = hw->sv_irq = 0;
 	hw->cg = readl(r->cg) & K10A_ISP_GATES;
 	rc = raw_clk(r->cg, hw->cg, true);
@@ -463,6 +501,8 @@ static int isp_irq_stats(struct receiver *r, char *buf, int n)
 				 hw->final, hw->dma_status, hw->control, hw->ccu, hw->camtm);
 	written += sysfs_emit_at(buf, n + written, "isp_drain=%x tg=%x busy=%x masked=%x\n",
 				 hw->drained_vf, hw->drained_tg, hw->busy, hw->masked);
+	written += sysfs_emit_at(buf, n + written, "isp_pre=%u idle=%u busy=%u before=%u after=%u\n",
+				 hw->pre_vf, hw->pre_idle, hw->pre_busy, hw->pre_state, hw->pre_after);
 	written += sysfs_emit_at(buf, n + written, "isp_irqs=%u sof=%u done=%u dma_errors=%u cleared=%x\n",
 				 hw->raw_irqs, hw->sof_count, hw->frame_done, hw->raw_faults, hw->dma_clear);
 	return written + sysfs_emit_at(buf, n + written, "isp_run=%u reset_mask=%x resets=%u closed=%x cg=%x votes=%u changes=%u maps=%u\n",
