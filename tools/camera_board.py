@@ -18,6 +18,18 @@ def verify_camera(tree,live,get,require):
         return get(t,node,'phandle','u')
     reg='/pwrap@10026000/mt6359-pmic'
     for t in (live,tree):
+        for node,expected in [
+            ('/scpsys@10001000','0 10001000 0 1000 0 10006000 0 1000 0 10000000 0 1000'),
+            ('/infracfg_ao@10001000','0 10001000 0 1000'),
+            ('/camsys@1a000000','0 1a000000 0 10000'),
+            ('/apmixed@1000c000','0 1000c000 0 e00')]:
+            require(get(t,node,'reg','x')==expected,'unexpected camera resource '+node)
+        for idx in range(1,9):
+            addr=0x1a003000+idx*4096
+            node=f'/seninf{idx}@{addr:x}'
+            require(get(t,node,'reg','x')==f'0 {addr:x} 0 1000' and
+                    get(t,node,'compatible')==f'mediatek,seninf{idx}',
+                    'sensor interface bank mismatch')
         display=ph(t,rail(2,1))
         for panel in ('panel1@0','panel2@1'):
             require(get(t,'/dsi@1400e000/'+panel,'dvdd-supply','u')==display,

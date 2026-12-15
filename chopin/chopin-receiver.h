@@ -3,6 +3,8 @@
 #ifndef CHOPIN_RECEIVER_H
 #define CHOPIN_RECEIVER_H
 
+#include "chopin-sensor-info.h"
+
 struct sensor_range {
 	u32 start, bytes;
 };
@@ -24,10 +26,15 @@ struct camera_info {
 	u32 pad;
 	u64 reserved;
 };
+struct camera_metadata {
+	u32 slot, pad;
+	u64 info, resolution;
+};
 
 #define SEN_GET_RANGES	_IOWR('s', 40, struct sensor_regions)
 #define SEN_SET_MCLK	_IOWR('s', 60, struct camera_mclk)
 #define KD_FEATURE	_IOWR('i', 15, struct camera_feature)
+#define KD_GET_INFO	_IOWR('i', 65, struct camera_metadata)
 #define KD_CHECK_ID	3041
 #define KD_SELECT	3107
 #define KD_ALIVE	3108
@@ -50,7 +57,7 @@ struct receiver {
 	u8 mclk_before[ARRAY_SIZE(sensors)];
 	unsigned long enabled;
 	u32 sen_opens, kd_opens, sen_users, kd_users;
-	u32 range_queries, clock_calls, maps, selections;
+	u32 range_queries, clock_calls, maps, selections, metadata;
 	u32 last_sen, last_kd, last_feature, map_kind, map_kb;
 	int last_result;
 };
@@ -175,6 +182,30 @@ static long sen_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	}
 }
 
+/* The paired 64-bit ROM asks for two flat structures without pointers.
+ * Only report the compiled sensor's capabilities after physical ID match.
+ */
+static int get_info2(struct receiver *r, void __user *arg)
+{
+	struct camera_metadata req;
+	struct id_result *s;
+	const u8 *data;
+
+	if (copy_from_user(&req, arg, sizeof(req)))
+		return -EFAULT;
+	if (req.slot >= ARRAY_SIZE(sensors))
+		return -ENODEV;
+	s = &r->cam->sample[req.slot];
+	if (!s->tests || s->result || s->cleanup || s->id != sensors[req.slot].id)
+		return -ENODEV;
+	data = sensor_metadata[req.slot];
+	if (copy_to_user(u64_to_user_ptr(req.info), data, 296) ||
+	    copy_to_user(u64_to_user_ptr(req.resolution), data + 296, 148))
+		return -EFAULT;
+	r->metadata++;
+	return 0;
+}
+
 static long kd_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
 	struct receiver *r = file->private_data;
@@ -188,6 +219,8 @@ static long kd_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		return -EACCES;
 	guard(mutex)(&r->cam->lock);
 	r->last_kd = _IOC_NR(cmd);
+	if (cmd == KD_GET_INFO)
+		return get_info2(r, (void __user *)arg);
 	if (cmd != KD_FEATURE)
 		return -ENOTTY;
 	if (copy_from_user(&query, (void __user *)arg, sizeof(query)))
@@ -307,8 +340,8 @@ static ssize_t receiver_show(struct device *dev, struct device_attribute *attr, 
 			   r->armed, r->sen_opens, r->kd_opens, r->sen_users, r->kd_users,
 			   r->range_queries, r->clock_calls, r->maps, r->map_kind, r->map_kb,
 			   r->last_result);
-	return n + sysfs_emit_at(buf, n, "sen_cmd=%u kd_cmd=%u feature=%u selections=%u\n",
-				 r->last_sen, r->last_kd, r->last_feature, r->selections);
+	return n + sysfs_emit_at(buf, n, "sen_cmd=%u kd_cmd=%u feature=%u selections=%u metadata=%u\n",
+				 r->last_sen, r->last_kd, r->last_feature, r->selections, r->metadata);
 }
 
 static ssize_t receiver_store(struct device *dev, struct device_attribute *attr,
@@ -345,6 +378,9 @@ static int receiver_register(struct cam *cam)
 	int rc;
 
 	BUILD_BUG_ON(sizeof(struct camera_info) != 48);
+	BUILD_BUG_ON(sizeof(struct camera_metadata) != 24);
+	BUILD_BUG_ON(ARRAY_SIZE(sensor_metadata) != ARRAY_SIZE(sensors));
+	BUILD_BUG_ON(sizeof(sensor_metadata[0]) != 296 + 148);
 	BUILD_BUG_ON(sizeof(struct camera_feature) != 24);
 	BUILD_BUG_ON(sizeof(struct sensor_regions) != 24);
 	BUILD_BUG_ON(sizeof(struct camera_mclk) != 12);
