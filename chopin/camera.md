@@ -31,7 +31,7 @@
 
 测试用临时应用绘制横跨两条显示路径和四个复制区域的移动竖条。用[设备侧检查](../test/camera-display.sh)在 CAM 供电往返和原厂服务启动、停止前后采集七次计数。[主机分析](../tools/camera-display-proof.py)逐段要求硬件中断和提交完成数都有增加，并要求最终重新出现曾触发卡屏的 `0x3f`。计数不能替代肉眼验证。
 
-## 复核
+### 修复后复测
 
 [第 159 轮](../results/159-display.json)在同样的关电标志下，七个采样点之间都有新中断和新帧。总共完成 893 帧，其中最后一段完成 141 帧。测试开始时已有 7 次分段等待超时，所有采样中均为 7。分析器原先用从开机起累计为零判断测试期间是否超时，已改成分别报告累计和本次增量。启动阶段的超时原因仍待查。
 
@@ -47,7 +47,18 @@
 
 初始化序列从两颗 OV 驱动的固定版本提取。I²C 控制器只允许配套总线、地址和初始化表内的三字节写入，以及主摄的易失性 PDC 区域。校准 EEPROM 仅接受固定地址宽度的组合读取。驱动不会发送启动图像传输的命令。开关由相机服务的文件引用持有，正常关闭及服务退出都要释放时钟和各级电源。相机服务在新版本中仍默认关闭。
 
-以下测试在开发机上运行。传感器描述表的生成器校验[原厂输入文件摘要](../tools/camera-table-sources.json)，只取指定四个驱动的静态属性。运行前应以实际路径设置变量，并使用尚不存在的输出文件。
+- [第 161 轮](../results/161-camera.json)的 I²C 模块构建路径缺少初始化表，两颗传感器都在首笔写入时返回 `-EOPNOTSUPP`。24 次尝试后都释放了电源。现已移除可选包含逻辑，打包时逐字节检查两份表是否同时存在于两个最终模块。
+- [第 162 轮](../results/162-camera.json)读回两颗芯片的停止传输状态、尺寸和时序。先后完成两次标定读取，总计 32,768 字节，零读错误。主摄还将 720 字节 PDC 数据加载至传感器的易失性寄存器，断电后丢失。没有写入 EEPROM。该轮拒绝了两次 8 mA 的时钟引脚请求。
+
+### 相机缓冲区
+
+仅在管理员明确选择带内存支持的相机探测时注册旧版 ION 节点。驱动限定原厂相机服务的 UID，使用系统的 DMA-BUF 堆支持普通分配与文件描述符共享。保留平台的 SELinux 规则，按打开的设备文件区分句柄，不提供受保护内存分配或任意地址访问。
+
+[第 163 轮](../results/163-camera.json)原厂服务分配并共享了 38 个 DMA-BUF。原先的 IMEM 报错不再出现。驱动未实现客户名称和缓冲区标签，原厂库拒绝了这 38 个缓冲区。关闭主摄时，进程在 `releaseAlphaMap` 中退出，重启后 PID 改变。服务停止后该接口的客户端和句柄均为零。
+
+## 在开发机上复核
+
+传感器描述表的生成器校验[原厂输入文件摘要](../tools/camera-table-sources.json)，只取指定四个驱动的静态属性。运行前应以实际路径设置变量，并使用尚不存在的输出文件。
 
 ```sh
 python3 test/camera-wiring.py "$STOCK_LIVE_DTB" "$MERGED_DTB"
@@ -56,6 +67,7 @@ python3 test/camera-domain.py
 python3 test/camera-abi.py
 python3 test/camera-bus.py
 python3 test/camera-standby.py
+python3 test/camera-heap.py
 python3 tools/camera-metadata.py "$VENDOR_IMGSENSOR" "$NEW_HEADER"
 cmp "$NEW_HEADER" chopin/chopin-sensor-info.h
 python3 tools/camera-standby.py "$VENDOR_IMGSENSOR" "$NEW_STANDBY"
