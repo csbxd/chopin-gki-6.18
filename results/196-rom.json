@@ -1,0 +1,23 @@
+{
+  "boot_sha256": "5d7c6d37d22ffa708c7875e30d9eb539191844d97c72e12a371858844be055cf",
+  "kernel_sha256": "10348277157b4212ad01bbe5b8d0f080589fce658571d5b0087e560dfe9525f4",
+  "kernel": "6.18.67-android17-6-maybe-dirty-4k",
+  "boot_slot": "A",
+  "next_boot": "B",
+  "uptime_s": 37.06,
+  "kmi_matched": 10049,
+  "first_stage_modules": 48,
+  "selinux": "Enforcing",
+  "kernel_taint": 0,
+  "vendor_services": {
+    "cameraserver": "running",
+    "camerahalserver": "not started",
+    "vpud": "not started",
+    "miteelog": "stopped"
+  },
+  "volume_keys_registered": true,
+  "physical_press_verified": false,
+  "surfaceflinger": "GLES: Mesa, Mali-G77 MC9 (Panfrost), OpenGL ES 3.1 Mesa 26.1.0-devel",
+  "render_driver": "panfrost",
+  "job_interrupts": 1309
+}
