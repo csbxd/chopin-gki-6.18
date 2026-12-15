@@ -107,6 +107,8 @@ struct receiver {
 	struct image_bus *images;
 	struct dip_client *dip;
 	struct mdp_discovery *discovery;
+	u32 ge_users, ge_opens, ge_reads, ge_writes, ge_fail;
+	int ge_last;
 	struct cam_control *ccu;
 	struct control_provider *provider;
 	u32 image_isolation[2], owned_img;
@@ -1133,6 +1135,7 @@ static const struct file_operations cal_ops = {
 static void receiver_drop(void *data);
 #include "chopin-cam-dip.h"
 #include "chopin-cam-cmdq.h"
+#include "chopin-cam-meta.h"
 #include "chopin-cam-ccu.h"
 #include "chopin-ccu-loader.h"
 #include "chopin-ccu-boot.h"
@@ -1185,6 +1188,8 @@ static ssize_t receiver_show(struct device *dev, struct device_attribute *attr, 
 	n += image_stats(r, buf, n);
 	n += dip_stats(r, buf, n);
 	n += mdp_info_stats(r, buf, n);
+	n += sysfs_emit_at(buf, n, "ge_opens=%u users=%u reads=%u writes=%u errors=%u last=%d\n",
+			   r->ge_opens, r->ge_users, r->ge_reads, r->ge_writes, r->ge_fail, r->ge_last);
 	n += ccu_stats(r, buf, n);
 	n += controller_stats(r, buf, n);
 	n += controller_boot_stats(r, buf, n);
@@ -1216,7 +1221,7 @@ static ssize_t receiver_store(struct device *dev, struct device_attribute *attr,
 	if (!capable(CAP_SYS_ADMIN))
 		return -EPERM;
 	guard(mutex)(&cam->lock);
-	if (r->sen_users || r->kd_users || r->cal_users || r->isp_users ||
+	if (r->sen_users || r->kd_users || r->cal_users || r->isp_users || r->ge_users ||
 	    (r->dip && r->dip->users) || (r->provider && r->provider->users) ||
 	    (r->discovery && r->discovery->users))
 		return -EBUSY;
@@ -1454,6 +1459,9 @@ static int receiver_register(struct cam *cam)
 		if (rc)
 			return rc;
 		rc = mdp_info_setup(r);
+		if (rc)
+			return rc;
+		rc = cam_ge_setup(r);
 		if (rc)
 			return rc;
 		rc = ccu_setup(r);

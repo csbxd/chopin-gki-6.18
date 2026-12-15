@@ -154,7 +154,9 @@ static int ov_stream_bit(struct receiver *r, bool on)
 		   !r->raw || r->raw->endpoints != 15 || !r->mdp->pm_on || !sen_live(r)))
 		return -EHOSTDOWN;
 	if (on) {
-		rc = ov_check(r, 6, 0x5081, 0x09);
+		u32 chart = ov_chart_words[r->held_slot];
+
+		rc = ov_check(r, 6, chart >> 8, (u8)chart);
 		if (rc)
 			return rc;
 		usleep_range(5000, 5500);
@@ -233,13 +235,13 @@ static int ov_set_mode(struct receiver *r, u32 slot, u32 mode)
 		if (rc)
 			return rc;
 	}
-	rc = ov_setting(a, 0x508109);
+	rc = ov_setting(a, ov_chart_words[slot]);
 	if (rc) {
 		r->output_step = 4;
 		return rc;
 	}
 	usleep_range(1000, 1500);
-	rc = ov_check(r, 5, 0x5081, 9);
+	rc = ov_check(r, 5, ov_chart_words[slot] >> 8, (u8)ov_chart_words[slot]);
 	if (rc)
 		return rc;
 	r->scenario[slot] = mode;

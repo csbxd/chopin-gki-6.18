@@ -3,6 +3,12 @@
 #define CHOPIN_OV_MODES_H
 #include "chopin-sensor-modes.h"
 
+/* The paired init tables clear different test generators. The OV64B40
+ * generator is at 0x50c1. Its old 0x5081 helper always read back zero
+ * on the rear module. OV16A1Q uses the 0x5081 register.
+ */
+static const u32 ov_chart_words[2] = { 0x50c101, 0x508109 };
+
 struct ov_table {
 	const u32 *regs;
 	u32 count;

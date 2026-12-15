@@ -56,8 +56,8 @@ static bool sensor_control(struct chopin_iic9 *iic, u32 word)
 		return false;
 	if (reg == 0x0100)
 		return !value || (value == 1 && iic->pattern);
-	if (reg == 0x5081)
-		return value == 9;
+	if (reg == (ov_chart_words[sensor] >> 8))
+		return word == ov_chart_words[sensor];
 	if (reg == 0x3208)
 		return value == 0 || value == 0x10 || value == 0xa0 ||
 		       (!sensor && (value == 1 || value == 0x11 || value == 0xa1));
@@ -138,7 +138,7 @@ static bool camera_message(struct chopin_iic9 *iic, struct i2c_msg *m, int n)
 		return m->addr == 0x10 && m->len == 2 &&
 		       ((p[0] == 0x30 && (p[1] == 0x0b || p[1] == 0x0c)) ||
 			(p[0] == 0x01 && p[1] == 0) ||
-			(p[0] == 0x50 && p[1] == 0x81) ||
+			(p[0] == 0x50 && p[1] == (u8)(ov_chart_words[iic->index == 4] >> 8)) ||
 			(p[0] == 0x38 && p[1] >= 8 && p[1] <= 15));
 	if (iic->index == 8 && m->addr == 0x37)
 		return m->len == 1 && (p[0] == 0xf0 || p[0] == 0xf1);
@@ -202,8 +202,10 @@ static int iic9_xfer(struct i2c_adapter *bus, struct i2c_msg *m, int n)
 		if (n == 2)
 			for (i = 0; i < m[1].len; ++i)
 				m[1].buf[i] = readb(ap + DATA);
-		if (n == 2 && m->addr == 0x10 && m->len == 2 && m[1].len == 1 &&
-		    m->buf[0] == 0x50 && m->buf[1] == 0x81 && m[1].buf[0] == 9)
+		if (n == 2 && (iic->index == 2 || iic->index == 4) &&
+		    m->addr == 0x10 && m->len == 2 && m[1].len == 1 &&
+		    ((m->buf[0] << 16) | (m->buf[1] << 8) | m[1].buf[0]) ==
+			    ov_chart_words[iic->index == 4])
 			iic->pattern = true;
 		ret = n;
 	}

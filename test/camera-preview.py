@@ -48,7 +48,7 @@ struct receiver {
 };
 static int copy_from_user(void *dst,const void *src,size_t len){if(!src)return -1;memcpy(dst,src,len);return 0;}
 static bool sen_live(struct receiver *r){return r->domain_owned;}
-static u8 bank[65536];static int error;
+static u8 bank[65536];static int error,chart_reg,chart_value;
 static int ov_setting(struct attempt *a,u32 v){
  assert((v>>8)!=0x100);
  if((v>>8)==error)return -EREMOTEIO;
@@ -58,7 +58,7 @@ static int ov_read(struct attempt *a,u16 reg,u8 *value){*value=bank[reg];return 
 static int i2c_transfer(int bus,struct i2c_msg *msg,int n){
  assert(bus==8&&msg->addr==0x10&&msg->len==3&&n==1);
  assert(msg->buf[0]==1&&msg->buf[1]==0);
- if(msg->buf[2])assert(bank[0x5081]==9);
+ if(msg->buf[2])assert(bank[chart_reg]==chart_value);
  bank[0x100]=msg->buf[2];return 1;
 }
 '''
@@ -77,8 +77,10 @@ int main(void){
  assert(ov_change_stream(&r,&owner,0,true)==-EOPNOTSUPP);
  r.chart=true;
  assert(ov_control(&r,&other,&q)==-EACCES);
- error=0x5081;assert(ov_control(&r,&owner,&q)==-EREMOTEIO&&!bank[0x100]);error=0;
+ error=0x50c1;assert(ov_control(&r,&owner,&q)==-EREMOTEIO&&!bank[0x100]);error=0;
  for(q.slot=0;q.slot<2;q.slot++){
+  chart_reg=q.slot?0x5081:0x50c1;
+  chart_value=q.slot?9:1;
   r.held_slot=q.slot;
   u32 bytes=8,amount=101;
   struct camera_feature f={q.slot,3004,(uintptr_t)&amount,(uintptr_t)&bytes};
@@ -99,11 +101,11 @@ int main(void){
   for(q.scenario=0;q.scenario<11;q.scenario++){
    if(!ov_modes[q.slot][q.scenario].regs){assert(ov_control(&r,&owner,&q)==-EINVAL);continue;}
    assert(!ov_control(&r,&owner,&q)&&r.mode_set&&r.width>0&&r.height>0);
-   assert(!bank[0x100]&&bank[0x5081]==9);
+   assert(!bank[0x100]&&bank[chart_reg]==chart_value);
    if(!q.scenario)assert(r.width==(q.slot?2304:4624)&&r.height==(q.slot?1728:3472));
-   bank[0x5081]=0;assert(ov_change_stream(&r,&owner,q.slot,true)==-EIO&&!r.streaming);
-   assert(r.output_step==6&&r.output_reg==0x5081&&r.expected==9&&r.observed==0);
-   bank[0x5081]=9;m.pm_on=false;
+   bank[chart_reg]=0;assert(ov_change_stream(&r,&owner,q.slot,true)==-EIO&&!r.streaming);
+   assert(r.output_step==6&&r.output_reg==chart_reg&&r.expected==chart_value&&r.observed==0);
+   bank[chart_reg]=chart_value;m.pm_on=false;
    assert(ov_change_stream(&r,&owner,q.slot,true)==-EHOSTDOWN&&!bank[0x100]);m.pm_on=true;
    assert(!ov_change_stream(&r,&owner,q.slot,true)&&bank[0x100]&&r.streaming);
    assert(ov_control(&r,&owner,&q)==-EBUSY);
