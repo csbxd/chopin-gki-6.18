@@ -66,7 +66,12 @@ def read_state():
     return shell('cat /proc/uptime;pidof surfaceflinger;pidof system_server;pidof '+pkg+
                  ';dumpsys SurfaceFlinger --latency|head -1;cat /sys/class/power_supply/battery/temp;'
                  'if [ -r /sys/bus/platform/devices/chopin-present/stats ];then '
-                 'cat /sys/bus/platform/devices/chopin-present/stats;fi')
+                 'cat /sys/bus/platform/devices/chopin-present/stats;fi;'
+                 'p=/sys/bus/platform/devices/10027000.chopin-cpu/policy;'
+                 'if [ -r "$p" ] && grep -q ^registered=1 "$p";then '
+                 'echo cpu_policy;cat "$p";'
+                 'for d in /sys/devices/system/cpu/cpufreq/policy*;do '
+                 'echo "$d" "$(cat "$d/scaling_governor")";cat "$d/stats/time_in_state";done;fi')
 
 report=assess('scroll',shell)
 require(report['allowed'],'hot or rising too quickly')

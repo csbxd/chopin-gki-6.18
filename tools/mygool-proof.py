@@ -12,6 +12,34 @@ def check(ok,why):
     if not ok:
         raise ValueError(why)
 
+def cpu_residency(before,after):
+    """Use CPUFreq statistics over the whole capture, including gaps between drags."""
+    def snapshot(lines):
+        pos=lines.index('cpu_policy')
+        status={k:int(v) for k,v in re.findall(r'(\w+)=(\d+)',lines[pos+1])}
+        check(status['registered']==1 and status['fault']==status['errors']==0,'CPU policy error')
+        groups={}
+        for line in lines[pos+2:]:
+            col,value=line.split()
+            if col.startswith('/sys/devices/system/cpu/cpufreq/'):
+                check(value=='schedutil','changed governor')
+                group=groups.setdefault(Path(col).name,{})
+            else:
+                group[int(col)]=int(value)
+        return status['changes'],groups
+    n,a=snapshot(before)
+    m,b=snapshot(after)
+    check(m>=n and a.keys()==b.keys() and 'policy4' in b,'changed CPU topology')
+    result={}
+    for name,states in b.items():
+        check(a[name].keys()==states.keys(),'frequency table changed')
+        counts={freq:t-a[name][freq] for freq,t in states.items()}
+        total=sum(counts.values())
+        check(min(counts.values())>=0 and total>0,'invalid residency')
+        result[name]=dict(mean_MHz=round(sum(f*t for f,t in counts.items())/total/1000,1),
+                          percent_by_kHz={str(f):round(t*100/total,2) for f,t in counts.items()})
+    return dict(governor='schedutil',changes=m-n,policies=result)
+
 def perf(directory,tool,pid,sf,window):
     trace=directory/'trace.pb'
     t0=int(window['start']*1e9)
@@ -110,6 +138,9 @@ def reduce(directory,tool):
             out[stage+'_image_views']=state['images']
     if (directory/'trace.pb').is_file():
         out['trace']=perf(directory,tool,int(a[3]),int(a[1]),window)
+    if 'cpu_policy' in a or 'cpu_policy' in b:
+        check('cpu_policy' in a and 'cpu_policy' in b,'partial CPU policy data')
+        out['frequency']=cpu_residency(a,b)
     if out['slot']=='_a':
         def counts(lines):
             return {k:int(v) for k,v in re.findall(r'\b(irq|completed|cancelled|missed|band_timeouts|full)=(\d+)',' '.join(lines[6:]))}
