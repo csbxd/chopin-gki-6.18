@@ -1,6 +1,7 @@
 """Native 64-bit tests for the board sensor discovery ioctls. No device required."""
 from pathlib import Path
 import subprocess
+import runpy
 import tempfile
 
 folder = Path(__file__).resolve().parents[1] / "chopin"
@@ -58,6 +59,7 @@ static int sen_clk(struct receiver *r, int i, bool on){return 0;}
 '''
 code += header[header.index("static int isp_level_mhz("):header.index("/* Mappings are intentionally")]
 isp=(folder/"chopin-cam-isp.h").read_text()
+code+=runpy.run_path(str(Path(__file__).with_name('camera-event.py')))['fixture']
 code += r'''
 #include <stddef.h>
 #define BIT_ULL(n) (1ULL<<(n))
@@ -80,7 +82,9 @@ struct inode;
 struct cam_mdp {bool test_ok,pm_on;};
 struct cam_raw {bool routes_ok;u32 endpoints;int error;};
 struct vm_area_struct {unsigned long vm_flags,vm_pgoff,vm_start,vm_end,vm_page_prot;};
-struct isp_interrupts {bool access;u32 active,maps,wake,reset;};
+#define K10A_ISP_LINES 11
+struct isp_interrupts {bool access;u32 active,maps,wake,reset;
+ unsigned keys;char names[32][32];struct {struct isp_event_queue queue;} source[11];};
 static void isp_wake_end(struct isp_interrupts *i){i->wake=0;}
 static int isp_wake_change(struct isp_interrupts *i,u32 value){i->wake=value;return 0;}
 static int isp_idle_reset(struct isp_interrupts *i,u32 n){assert(n<11);i->reset=BIT(n);return 0;}
@@ -105,7 +109,7 @@ static void check_isp(void){
   struct cam c={.top=3<<16};
   struct cam_raw s={.routes_ok=true,.endpoints=15};
   struct cam_mdp m={true,true};
-  struct isp_interrupts hw={.access=1,.active=K10A_ISP_MASK};
+  struct isp_interrupts hw={.access=1,.active=K10A_ISP_MASK,.keys=1};
   struct receiver r={.cam=&c,.domain_owned=1,.raw=&s,.mdp=&m,.cg=&gate,.irq=&hw};
   struct file f={.private_data=&r.isp};
   struct isp_rates rates;
@@ -123,6 +127,22 @@ static void check_isp(void){
   assert(isp_ioctl(&f,SEN_ISP_RATES,0)==-ENOTTY);
   assert(isp_ioctl(&f,_IO('k',21),0)==-ENOTTY);
   assert(r.isp_clocks==4&&r.isp_unknown==1);
+  struct cam_event_key key={.name="camera-test"};
+  assert(!isp_ioctl(&f,ISP6S_NAME,(uintptr_t)&key)&&key.id==1);
+  assert(!isp_ioctl(&f,ISP6S_NAME,(uintptr_t)&key)&&key.id==1&&hw.keys==2);
+  struct isp_event_queue *q=&hw.source[0].queue;
+  isp_event_init(q);
+  struct cam_event_wait ev={.key=1,.mask=BIT(6),.timeout_ms=10};
+  assert(isp_ioctl(&f,ISP6S_WAIT,(uintptr_t)&ev)==-EFAULT);
+  assert(!isp_ioctl(&f,ISP6S_FLUSH,(uintptr_t)&ev));
+  assert(!isp_ioctl(&f,ISP6S_WAIT,(uintptr_t)&ev)&&!q->sof&&q->flushes==1);
+  isp_event_post(q,BIT(0)|BIT(6),0,false);
+  assert(!isp_ioctl(&f,ISP6S_WAIT,(uintptr_t)&ev)&&q->sof==1);
+  u32 idx=0;
+  assert(!isp_ioctl(&f,ISP6S_SOF,(uintptr_t)&idx)&&idx==1);
+  idx=0;assert(!isp_ioctl(&f,ISP6S_VSYNC,(uintptr_t)&idx)&&idx==1);
+  assert(!isp_ioctl(&f,ISP6S_VRESET,0)&&!q->vsync);
+  ev.key=2;assert(isp_ioctl(&f,ISP6S_WAIT,(uintptr_t)&ev)==-EINVAL);
   gate=BIT(7);assert(isp_ioctl(&f,K10A_ISP_CURRENT,0)==-EHOSTDOWN);gate=0;
   s.error=-EIO;assert(!isp_ready(&r));s.error=0;
   s.endpoints=7;assert(!isp_ready(&r));s.endpoints=15;

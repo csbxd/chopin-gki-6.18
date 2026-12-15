@@ -5,6 +5,7 @@ import runpy
 here = Path(__file__).resolve()
 api = runpy.run_path(str(here.with_name("camera-domain.py")))
 src = (here.parents[1]/"chopin/chopin-cam-irq.h").read_text()
+events=runpy.run_path(str(here.with_name('camera-event.py')))['fixture']
 code = r'''
 #include <assert.h>
 #include <errno.h>
@@ -75,7 +76,8 @@ static int raw_session_start(struct cam_raw *raw,bool t){
 static int raw_session_stop(struct cam_raw *raw){
  assert(m.live&&!enabled&&!c.fault);m.live=false;raw->endpoints=0;return 0;
 }
-''' + src[src.index('#define K10A_CAMSV_GATES'):src.index('static void isp_drop_wake(')] + r'''
+#undef BIT
+''' + events + src[src.index('#define K10A_CAMSV_GATES'):src.index('static void isp_drop_wake(')] + r'''
 static struct isp_interrupts hw;
 static void usleep_range(int a,int b){
  assert(m.live&&enabled==0x7ff&&a<b);
@@ -98,6 +100,7 @@ static void released(void){
  assert(!enabled&&!m.live&&!s.endpoints&&!hw.active&&!hw.access&&!c.fault&&cg==0x1e08&&!hw.cg);
 }
 int main(void){
+ (void)isp_event_consume;
  init();
  assert(isp_irq_open(&r,false)==-EHOSTDOWN);
  assert(!isp_irq_trial(&r)&&hw.checked&&hw.resets==11&&hw.reset_mask==0x7ff);released();

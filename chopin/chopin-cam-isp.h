@@ -50,6 +50,97 @@ static int isp_close(struct inode *inode, struct file *file)
 	return 0;
 }
 
+static int isp_event_register(struct isp_interrupts *hw, void __user *arg)
+{
+	struct cam_event_key key;
+	unsigned int i;
+
+	if (copy_from_user(&key, arg, sizeof(key)))
+		return -EFAULT;
+	key.name[sizeof(key.name) - 1] = '\0';
+	for (i = 1; i < hw->keys; ++i)
+		if (!strcmp(key.name, hw->names[i]))
+			break;
+	if (i >= ISP6S_KEYS)
+		return -ENOSPC;
+	key.id = i;
+	if (copy_to_user(arg, &key, sizeof(key)))
+		return -EFAULT;
+	if (i == hw->keys) {
+		strscpy(hw->names[i], key.name, sizeof(hw->names[i]));
+		hw->keys++;
+	}
+	return 0;
+}
+
+static int isp_event_control(struct isp_interrupts *hw, unsigned int cmd, void __user *arg)
+{
+	struct cam_event_wait req;
+	struct cam_event_clear clear;
+	struct isp_event_queue *q;
+	u32 id, count;
+
+	switch (cmd) {
+	case ISP6S_NAME:
+		return isp_event_register(hw, arg);
+	case ISP6S_CLEAR:
+		if (copy_from_user(&clear, arg, sizeof(clear)))
+			return -EFAULT;
+		if (clear.source >= K10A_ISP_LINES || clear.key >= hw->keys || clear.kind >= 2)
+			return -EINVAL;
+		q = &hw->source[clear.source].queue;
+		atomic_andnot(clear.mask, &q->status[clear.kind][clear.key]);
+		return 0;
+	case ISP6S_FLUSH:
+		if (copy_from_user(&req, arg, sizeof(req)))
+			return -EFAULT;
+		if (req.source >= K10A_ISP_LINES || req.key >= hw->keys || req.kind >= 2 || !req.mask)
+			return -EINVAL;
+		/* A flush explicitly wakes this client only. It must never
+		 * increment the hardware, SOF or frame completion counters.
+		 */
+		q = &hw->source[req.source].queue;
+		atomic_inc(&q->flushes);
+		atomic_or(req.mask, &q->status[req.kind][req.key]);
+		wake_up_interruptible_all(&q->wait);
+		return 0;
+	case ISP6S_VRESET:
+		for (id = 0; id < K10A_ISP_LINES; ++id)
+			atomic_set(&hw->source[id].queue.vsync, 0);
+		return 0;
+	case ISP6S_SOF:
+	case ISP6S_VSYNC:
+		if (get_user(id, (u32 __user *)arg))
+			return -EFAULT;
+		if (id >= K10A_ISP_LINES)
+			return -EINVAL;
+		q = &hw->source[id].queue;
+		count = cmd == ISP6S_SOF ? atomic_read(&q->sof) : atomic_read(&q->vsync);
+		return put_user(count, (u32 __user *)arg);
+	}
+	return -ENOTTY;
+}
+
+static int isp_wait(struct receiver *r, void __user *out)
+{
+	struct cam_event_wait w;
+
+	if (copy_from_user(&w, out, sizeof(w)))
+		return -EFAULT;
+	{
+		guard(mutex)(&r->cam->lock);
+		if (!isp_ready(r))
+			return -EHOSTDOWN;
+		r->isp_requests |= BIT_ULL(_IOC_NR(ISP6S_WAIT));
+		if (w.source >= K10A_ISP_LINES || w.key >= r->irq->keys)
+			return -EINVAL;
+	}
+	/* Do not hold the provider lock while a separate client is
+	 * waiting to issue a flush or to program the next frame.
+	 */
+	return isp_event_consume(&r->irq->source[w.source].queue, &w);
+}
+
 static long isp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
 	struct receiver *r = file->private_data;
@@ -60,6 +151,8 @@ static long isp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 
 	if (!camera_uid())
 		return -EACCES;
+	if (cmd == ISP6S_WAIT)
+		return isp_wait(r, out);
 	guard(mutex)(&r->cam->lock);
 	if (!isp_ready(r))
 		return -EHOSTDOWN;
@@ -68,6 +161,13 @@ static long isp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	if (_IOC_NR(cmd) < 64)
 		r->isp_requests |= BIT_ULL(_IOC_NR(cmd));
 	switch (cmd) {
+	case ISP6S_NAME:
+	case ISP6S_CLEAR:
+	case ISP6S_FLUSH:
+	case ISP6S_SOF:
+	case ISP6S_VSYNC:
+	case ISP6S_VRESET:
+		return isp_event_control(r->irq, cmd, out);
 	case K10A_ISP_WAKE:
 	case K10A_ISP_RESET:
 		/* The native ioctl encodes unsigned long, but passes one u32. */

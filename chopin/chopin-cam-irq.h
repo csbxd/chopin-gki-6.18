@@ -7,6 +7,7 @@
 #define CHOPIN_CAM_IRQ_H
 #include <linux/interrupt.h>
 #include <linux/pm_wakeup.h>
+#include "chopin-cam-event.h"
 
 #define K10A_CAMSV_GATES GENMASK(12, 9)
 #define K10A_ISP_GATES (K10A_CAMSV_GATES | BIT(3)) /* shared camera LARB15 */
@@ -18,6 +19,7 @@ struct isp_source {
 	int irq;
 	bool sv;
 	u32 events, empty, status[6];
+	struct isp_event_queue queue;
 };
 
 struct isp_interrupts {
@@ -29,6 +31,8 @@ struct isp_interrupts {
 	u32 target, phase, before, trigger, ack, after, final, dma_status;
 	u32 ccu, camtm, control;
 	bool access;
+	unsigned int keys;
+	char names[ISP6S_KEYS][32];
 	bool checked;
 	int last;
 };
@@ -54,6 +58,7 @@ static irqreturn_t isp_legacy_irq(int irq, void *data)
 	if (!status)
 		p->empty++;
 	p->events++;
+	isp_event_post(&p->queue, p->status[0], p->sv ? 0 : p->status[1], p->sv);
 	return IRQ_HANDLED;
 }
 
@@ -264,6 +269,8 @@ static int isp_irq_open(struct receiver *r, bool test)
 	    (!hw->checked && !test) || r->raw->endpoints != 15 || raw_display_check(r->raw, true))
 		return -EHOSTDOWN;
 	hw->stage = 1;
+	hw->keys = 1;
+	memset(hw->names, 0, sizeof(hw->names));
 	hw->closed = hw->idle = hw->enabled = hw->observed = hw->reset_mask = 0;
 	hw->sv_module = hw->sv_tg = hw->sv_vf = hw->sv_state = hw->sv_dma = hw->sv_irq = 0;
 	hw->cg = readl(r->cg) & K10A_ISP_GATES;
@@ -283,6 +290,7 @@ static int isp_irq_open(struct receiver *r, bool test)
 
 		hw->stage = 10 + i;
 		p->events = p->empty = 0;
+		isp_event_init(&p->queue);
 		if (p->sv) {
 			u32 mod = readl(p->base + 0x10);
 			u32 state = readl(p->base + 0x16c) >> 8 & 0x3f;
