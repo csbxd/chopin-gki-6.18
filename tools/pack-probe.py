@@ -652,6 +652,13 @@ def main():
         if a.cpu_observe:
             cpu_bus="/spmi@10027000"
             driver="/chopin-cpu@10027000"
+            for cpu,weight in zip(("000","001","002","003","100","101","102","200"),
+                                  (314,314,314,314,917,917,917,1024)):
+                node="/cpus/cpu@"+cpu
+                model="arm,cortex-a55" if weight==314 else "arm,cortex-a78"
+                require(get(live,node,"compatible")==get(merged,node,"compatible")==model and
+                        get(merged,node,"capacity-dmips-mhz","u")==str(weight),
+                        "unexpected scheduler capacity "+node)
             for tree in (live,merged):
                 for path,reg in [
                     (cpu_bus,"0 10027000 0 e00 0 10027f00 0 8c 0 10029000 0 100"),

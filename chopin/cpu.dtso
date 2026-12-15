@@ -2,6 +2,18 @@
 /dts-v1/;
 /plugin/;
 
+/* arch_topology multiplies these values by the policy maximum in kHz.
+ * Match the observed 241:917:1024 B-slot capacities at 2.0:2.6:2.6 GHz.
+ */
+&{/cpus/cpu@000} { capacity-dmips-mhz = <314>; };
+&{/cpus/cpu@001} { capacity-dmips-mhz = <314>; };
+&{/cpus/cpu@002} { capacity-dmips-mhz = <314>; };
+&{/cpus/cpu@003} { capacity-dmips-mhz = <314>; };
+&{/cpus/cpu@100} { capacity-dmips-mhz = <917>; };
+&{/cpus/cpu@101} { capacity-dmips-mhz = <917>; };
+&{/cpus/cpu@102} { capacity-dmips-mhz = <917>; };
+&{/cpus/cpu@200} { capacity-dmips-mhz = <1024>; };
+
 /* Only one AP user of the PMIF software channel. */
 &spmi_bus {
 	status = "reserved";

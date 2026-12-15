@@ -82,19 +82,19 @@ int main(void){
  no_battery=1;expect(-ENODEV);no_battery=0;
  for(int i=0;i<17;i++){
    missing=i;expect(-ENODATA);missing=-1;
-   temp[i]=84000;expect(-ERANGE);temp[i]=0;expect(-ENODATA);
+   temp[i]=84664;expect(0);temp[i]=0;expect(-ENODATA);
    temp[i]=64000;expect(0);
    int retryable[]={-ETIMEDOUT,-ENODATA,-EAGAIN};
    for(int n=0;n<3;n++){
      sample_errno=retryable[n];waits=0;transient[i]=1;
      expect(0);assert(waits==1);
      transient[i]=2;waits=0;expect(-ENODATA);assert(waits==1);
-     transient[i]=1;waits=0;temp[i]=84000;expect(-ERANGE);
+     transient[i]=1;waits=0;temp[i]=84664;expect(0);
      assert(waits==1);temp[i]=64000;
    }
    sample_errno=-EIO;waits=0;transient[i]=1;
    expect(-ENODATA);assert(waits==0);
-   temp[i]=84000;expect(-ERANGE);assert(waits==0);temp[i]=64000;
+   temp[i]=84664;expect(0);assert(waits==0);temp[i]=64000;
  }
  sample_errno=-EAGAIN;transient[0]=transient[16]=1;waits=0;
  expect(-ENODATA);assert(waits==1);

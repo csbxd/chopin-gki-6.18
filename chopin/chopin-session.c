@@ -101,9 +101,10 @@ static int host_read(struct host_sample *s)
 					   host_zones[i], rc, rc ? 0 : val);
 			return -ENODATA;
 		}
+		/* The thermal core owns the device-tree critical trips. A valid
+		 * hot sample is telemetry, not a request to reboot this slot.
+		 */
 		s->peak = max(s->peak, val);
-		if (s->peak >= 84000)
-			return -ERANGE;
 	}
 	return 0;
 }
@@ -160,7 +161,7 @@ static ssize_t host_store(struct kobject *k, struct kobj_attribute *attr,
 		return -EPERM;
 	guard(mutex)(&host_lock);
 	if (activated || stopping || sample_count < 10 || now >= SESSION_BOOT_LIMIT ||
-	    now > last_sample_s + 2 || last_sample.cell >= 440 || last_sample.peak >= 80000)
+	    now > last_sample_s + 2)
 		return -EAGAIN;
 	/* Host mode deliberately keeps the CPUs available for virtual machines.
 	 * Screen power management is independent of this wakeup source.
