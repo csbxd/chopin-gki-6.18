@@ -782,13 +782,6 @@ static int sensor_query(struct receiver *r, const struct camera_feature *q)
 		r->scalars++;
 		return 0;
 	}
-	if (q->number == KD_EXP_OFFSET && q->slot < 2) {
-		value = q->slot ? 6160000U : 6150000U;
-		if (put_user(value, (u32 __user *)u64_to_user_ptr(pair[1])))
-			return -EFAULT;
-		r->scalars++;
-		return 0;
-	}
 	if (q->number == KD_FRAME_CTRL && q->slot < 2) {
 		u64 result[3] = { pair[0], 1, q->slot ? 8 : 24 };
 
@@ -850,6 +843,11 @@ static int sensor_query(struct receiver *r, const struct camera_feature *q)
 		if (q->slot > 1)
 			return -EOPNOTSUPP;
 		value = !q->slot && !!(BIT(pair[0]) & 0x4b7);
+		break;
+	case KD_EXP_OFFSET:
+		if (q->slot > 1)
+			return -EOPNOTSUPP;
+		value = q->slot ? 6160000U : 6150000U;
 		break;
 	case KD_FPS:
 		value = mode->fps10;

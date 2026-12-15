@@ -49,7 +49,7 @@ struct Buffer {
         return Error::NONE;
     }
     Error begin(uint64_t use, const IMapper::Rect& region, const native_handle_t* fence) {
-        if (!use || (use & ~0xffULL) || region.left < 0 || region.top < 0 ||
+        if (!(use & 0xffULL) || (use & ~0x600ffULL) || region.left < 0 || region.top < 0 ||
             region.width < 0 || region.height < 0 ||
             uint64_t(region.left) + region.width > wire.desc.width ||
             uint64_t(region.top) + region.height > wire.desc.height)

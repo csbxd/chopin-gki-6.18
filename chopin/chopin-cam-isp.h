@@ -24,6 +24,7 @@ struct isp_sv_pm_qos_info {
 #define K10A_ISP_RESET	     _IOW('k', 0, unsigned long)
 #define K10A_ISP_DROP_FRAME  _IOWR('k', 12, unsigned long)
 #define K10A_ISP_WAKE	     _IOWR('k', 13, unsigned long)
+#define K10A_ISP_DFS_CTRL    _IOWR('k', 19, u32)
 #define K10A_ISP_UPDATE	     _IOWR('k', 20, u32)
 #define K10A_ISP_RATES	     _IOWR('k', 21, struct isp_rates)
 #define K10A_ISP_CURRENT     _IOWR('k', 22, struct isp_level)
@@ -33,6 +34,7 @@ struct isp_sv_pm_qos_info {
 #define K10A_SV_PM_QOS	     _IOWR('k', 36, u32)
 #define K10A_ISP_PM_QOS_INFO _IOWR('k', 37, struct isp_pm_qos_info)
 #define K10A_SV_PM_QOS_INFO  _IOWR('k', 38, struct isp_sv_pm_qos_info)
+#define K10A_SV_UPDATE	     _IOWR('k', 39, u32)
 #define K10A_SV_CURRENT	     _IOWR('k', 40, struct isp_level)
 #define K10A_SV_RATES	     _IOWR('k', 41, struct isp_rates)
 #define K10A_ISP_HWP1DONE    _IOWR('k', 43, unsigned char *)
@@ -333,7 +335,13 @@ static long isp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 			r->reset_errno = rc;
 		}
 		return rc;
+	case K10A_ISP_DFS_CTRL:
+		if (get_user(word, (u32 __user *)out))
+			return -EFAULT;
+		r->isp_qos++;
+		return 0;
 	case K10A_ISP_UPDATE:
+	case K10A_SV_UPDATE:
 		if (get_user(word, (u32 __user *)out))
 			return -EFAULT;
 		/* This board advertises exactly one clock. Accept a request
