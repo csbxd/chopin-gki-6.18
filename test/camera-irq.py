@@ -50,7 +50,8 @@ static void writel(u32 value,void *p){
  for(int i=0;i<11;i++){
   u32 *dma=registers[i]+(i<3?0x14:0x10)/4;
   if(p==dma || (i<3 && p==dma+1)){
-   assert(!enabled);
+   assert(!enabled || (i<3&&registers[i][0x4000/4]==0x2fffffff&&
+                       !(registers[i][0x1f00/4]&1)&&!(registers[i][0x1f04/4]&1)));
    if(i>=3)assert(value==(*(u32*)p&~16U));
    else assert(!value);
    *(u32*)p=value;
@@ -187,6 +188,8 @@ int main(void){
   assert(!isp_idle_reset(&hw,i)&&hw.prepared==1);
   registers[i][0x14/4]=1;
   assert(isp_idle_reset(&hw,i)==-EBUSY&&hw.prepared==1);
+  registers[i][0x1f00/4]=0;registers[i][0x4000/4]=0x2fffffff;
+  assert(!isp_idle_reset(&hw,i)&&hw.dma_clear==BIT(i));
   assert(!isp_irq_close(&r)&&!raw_session_stop(&s));released();
   for(send_vs=0;send_vs<=1;++send_vs){
    init();assert(!isp_irq_trial(&r)&&!raw_session_start(&s,false)&&!isp_irq_open(&r,false));

@@ -11,7 +11,8 @@ static int preview_token(struct preview_link *l, u32 id, bool wait)
 	int event, rc;
 	u32 value;
 
-	if (id != 14 && id != 43 && id != 33)
+	if (id != 14 && id != 43 && id != 33 &&
+	    id != 2 && id != 16 && id != 21 && id != 35)
 		return -EINVAL;
 	event = chopin_gce_data.event[id];
 	if (event < 0 || event >= 512)
@@ -34,24 +35,30 @@ static int preview_tile_step(struct preview_link *l, struct mdp_discovery *m,
 	int rc;
 
 	if (key->action == PV_CLEAR) {
+		bool copy = key->offset == 2;
+
+		if (key->offset == 16) {
+			m->event = 16;
+			return preview_token(l, 16, false);
+		}
 		/* Before the single-shot mutex trigger, discard any stale
 		 * frame status. The initial event probe can see both EOFs set.
 		 */
-		m->event = 43;
-		rc = preview_token(l, 43, false);
+		m->event = copy ? 21 : 43;
+		rc = preview_token(l, m->event, false);
 		if (rc)
 			return rc;
-		m->event = 33;
-		rc = preview_token(l, 33, false);
+		m->event = copy ? 35 : 33;
+		rc = preview_token(l, m->event, false);
 		if (rc)
 			return rc;
-		m->event = 14;
-		return preview_token(l, 14, false);
+		m->event = key->offset;
+		return preview_token(l, m->event, false);
 	}
 	if (key->action == PV_WAIT) {
 		m->event = key->offset;
 		rc = preview_token(l, key->offset, true);
-		if (!rc && key->offset == 33)
+		if (!rc && (key->offset == 33 || key->offset == 35))
 			m->presented++;
 		return rc;
 	}
@@ -66,9 +73,11 @@ static int preview_tile_step(struct preview_link *l, struct mdp_discovery *m,
 }
 
 static int preview_run(struct preview_link *l, struct mdp_discovery *m,
-		       const struct mdp_op *ops)
+		       const struct mdp_op *ops, bool copy)
 {
 	u32 prev, start = m->presented;
+	u32 count = copy ? PV_COPY_COUNT : PV_COUNT;
+	u32 tiles = copy ? PV_COPY_TILES : PV_TILES;
 	int rc, i;
 
 	m->phase = 2;
@@ -83,8 +92,8 @@ static int preview_run(struct preview_link *l, struct mdp_discovery *m,
 	m->started++;
 	m->event = 0;
 	m->executed = 0;
-	for (i = 0; i < PV_COUNT; ++i) {
-		const struct preview_key *key = preview_key_at(i);
+	for (i = 0; i < count; ++i) {
+		const struct preview_key *key = copy ? transfer_key_at(i) : preview_key_at(i);
 
 		m->bad_step = i + 1;
 		rc = preview_tile_step(l, m, key, ops + i);
@@ -96,7 +105,7 @@ static int preview_run(struct preview_link *l, struct mdp_discovery *m,
 	readl(l->gce + 0x64);
 	if (!rc) {
 		m->phase = 5;
-		if (m->presented - start != PV_TILES)
+		if (m->presented - start != tiles)
 			rc = -EIO;
 		else
 			rc = preview_state(l);
@@ -120,6 +129,7 @@ static int preview_submit(struct mdp_file *f, const struct mdp_submit *s,
 	struct receiver *r = m->r;
 	struct preview_link *l = r->link;
 	struct mdp_submit __user *u = data;
+	bool copy = s->count == PV_COPY_COUNT;
 	u64 id;
 	int i, rc;
 
@@ -130,7 +140,10 @@ static int preview_submit(struct mdp_file *f, const struct mdp_submit *s,
 		return -EHOSTDOWN;
 	m->attempts++;
 	m->phase = 1;
-	rc = preview_validate(r->heap, s, ops, &m->bounds, &m->bad_step);
+	if (copy)
+		rc = transfer_validate(f, s, ops, &m->bad_step);
+	else
+		rc = preview_validate(r->heap, s, ops, &m->bounds, &m->bad_step);
 	if (rc)
 		return rc;
 	for (i = 0; i < ARRAY_SIZE(f->completed); i++)
@@ -138,9 +151,16 @@ static int preview_submit(struct mdp_file *f, const struct mdp_submit *s,
 			break;
 	if (i == ARRAY_SIZE(f->completed))
 		return -EAGAIN;
-	rc = preview_run(l, m, ops);
+	rc = preview_run(l, m, ops, copy);
 	if (rc)
 		return rc;
+	if (copy) {
+		int j;
+
+		for (j = 0; j < ARRAY_SIZE(f->produced); j++)
+			if (f->produced[j] == ops[47].value)
+				f->produced[j] = 0;
+	}
 	id = ++m->sequence;
 	if (!id)
 		id = ++m->sequence;

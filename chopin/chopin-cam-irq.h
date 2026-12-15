@@ -300,7 +300,8 @@ static int isp_reset_source(struct isp_interrupts *hw, unsigned int id, bool sto
 		return rc;
 	rc = readl_poll_timeout(ctl, val, !(val & 5), 5, 5000);
 	hw->final = val;
-	if (!rc && stop) {
+	if (!rc && (stop || (!p->sv && (hw->vf_stop & BIT(id)) && isp_tg_idle(p) &&
+			     hw->dma_status == 0x2fffffff))) {
 		val = readl(tg);
 		if (val & BIT(0)) {
 			writel(val & ~BIT(0), tg);

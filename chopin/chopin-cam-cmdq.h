@@ -91,7 +91,7 @@ struct mdp_discovery {
 struct mdp_file {
 	struct mdp_discovery *m;
 	u64 completed[16];
-	u32 last_output;
+	u32 last_output, produced[32], next;
 	struct mdp_slot {
 		u32 count;
 		u32 *data;
@@ -379,7 +379,7 @@ static int mdp_inspect(struct mdp_file *f, void __user *data)
 			m->units |= BIT_ULL(unit);
 	}
 	m->bounds = scan.b;
-	m->flags |= s.flags;
+	m->flags = s.flags;
 	m->plan_count = min_t(u32, s.count, ARRAY_SIZE(m->plan));
 	m->meta_count = s.count;
 	m->submitted++;
@@ -389,11 +389,12 @@ static int mdp_inspect(struct mdp_file *f, void __user *data)
 		preview_source(f, &m->input, ops, s.count);
 	if (m->r->execute) {
 		rc = preview_submit(f, &s, ops, data);
-		if (!rc && s.count == 421) {
+		if (!rc && (s.count == 421 || s.count == 422)) {
 			struct cam_heap *h = m->r->heap;
 
 			guard(mutex)(&h->map_lock);
 			f->last_output = preview_span(h, scan.base, 0, 640 * 720);
+			f->produced[f->next++ % ARRAY_SIZE(f->produced)] = scan.base;
 		}
 	}
 done:

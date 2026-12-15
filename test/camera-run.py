@@ -21,11 +21,18 @@ static u32 readl(void *p){
 }
 static void writel(u32 value,void *p){
  if(p==gce+0x68/4){
-  assert(value==272||value==33||value==291);
+  assert(value==272||value==33||value==291||value==258||value==274||value==305||value==289);
   if(fault!=4)events[value]=0;
   return;
  }
- if(p==engines[31]+0x20/4){
+ if(p==engines[31]+0xe0/4){
+  assert(!events[258]&&!events[274]&&!events[305]&&!events[289]);
+  if(fault!=7)events[258]=1;
+  if(fault!=8)events[274]=1;
+  if(fault!=9)events[305]=1;
+  if(fault!=10)events[289]=1;
+  nstart++;nend++;
+ }else if(p==engines[31]+0x20/4){
   assert(!events[272]&&!events[33]&&!events[291]);
   if(fault!=1)events[272]=1;
   nstart++;
@@ -57,7 +64,7 @@ int main(void) {
   gce[0x60/4]=99;
   events[272]=!!(stale&1);events[33]=!!(stale&2);events[291]=!!(stale&4);
   events[7]=events[999]=1;memcpy(saved,events,sizeof(saved));
-  int rc=preview_run(&l,&m,ops);
+  int rc=preview_run(&l,&m,ops,false);
   assert(gce[0x60/4]==99&&events[7]==1&&events[999]==1);
   for(int i=0;i<1024;i++)if(i!=33&&i!=272&&i!=291)assert(events[i]==saved[i]);
   if(!fault){
@@ -71,8 +78,29 @@ int main(void) {
   }
   cases++;
  }
+ for(int i=0;i<PV_COPY_COUNT;i++){
+  const struct preview_key *k=transfer_key_at(i);
+  ops[i].engine=k->unit;ops[i].offset=k->offset;ops[i].value=1;
+  ops[i].mask=k->action==PV_FULL?U32_MAX:1;
+ }
+ for(int stale=0;stale<16;stale++)for(fault=7;fault<12;fault++){
+  struct preview_link l={.gce=gce};
+  struct mdp_discovery m={};
+  for(int i=0;i<38;i++)l.unit[i]=engines[i];
+  nstart=nend=0;
+  memset(events,0,sizeof(events));
+  gce[0x60/4]=99;
+  events[258]=!!(stale&1);events[274]=!!(stale&2);
+  events[305]=!!(stale&4);events[289]=!!(stale&8);
+  events[33]=events[291]=events[272]=1;
+  int rc=preview_run(&l,&m,ops,true);
+  assert(events[33]&&events[291]&&events[272]&&gce[0x60/4]==99);
+  if(fault==11)assert(!rc&&!l.on&&m.presented==2&&m.executed==200);
+  else assert(rc==-ETIMEDOUT&&l.on&&m.aborted==1&&!m.presented);
+  cases++;
+ }
  (void)mdp_info_open;(void)mdp_info_ioctl;(void)mdp_info_release;
- (void)preview_validate;(void)checksum;
+ (void)preview_validate;(void)transfer_validate;(void)checksum;
  printf("%d clock, stale event, dropped start/end and ownership scenarios passed\n",cases);
 }
 '''

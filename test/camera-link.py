@@ -15,6 +15,7 @@ code = r'''
 typedef uint32_t u32;
 #define __iomem
 #define BIT(i) (1U<<(i))
+#define GENMASK(h,l) ((UINT32_MAX>>(31-(h))) & (UINT32_MAX<<(l)))
 #define ARRAY_SIZE(x) (sizeof(x)/sizeof((x)[0]))
 #define readl_poll_timeout(p,v,good,gap,limit) ({(v)=readl(p);(good)?0:-ETIMEDOUT;})
 struct cam {bool fault;};
@@ -22,10 +23,12 @@ struct image_bus {bool output_on;int output_count;u32 output_port;void *output_l
 struct receiver {struct cam *cam;struct image_bus *images;void *raw,*infra;};
 static struct cam c;
 static u32 mdp[1024],larb[1024],gce[4096],img[1024],tx[1024],rot[1024],infra[1024];
+static u32 rot2[1024],rdma[1024];
 static struct image_bus images={true,2,0xaa01,larb};
 static struct receiver r={&c,&images,NULL,infra};
 static int fail;
-static struct {int event[1023];} chopin_gce_data={.event={[14]=272,[33]=291,[43]=33}};
+static struct {int event[1023];} chopin_gce_data={.event={
+ [14]=272,[33]=291,[43]=33,[2]=258,[16]=274,[21]=305,[35]=289}};
 static bool dip_powered(struct receiver *x){return x==&r;}
 static int dip_idle(struct receiver *x){return fail==9?-EBUSY:0;}
 static int raw_display_check(void *x,bool check){return fail==10?-EBUSY:0;}
@@ -36,7 +39,8 @@ static u32 readl(void *p){
 static void writel(u32 v,void *p){
  if(p==infra+0x80/4){if(fail!=8)infra[0x90/4]|=v;return;}
  if(p==infra+0x84/4){if(fail!=1)infra[0x90/4]&=~v;return;}
- assert(p==gce+0x60/4 && (v==272||v==291||v==33||v==9));*(u32*)p=v;
+ assert(p==gce+0x60/4 && (v==272||v==291||v==33||v==9||v==258||v==274||v==305||v==289));
+ *(u32*)p=v;
 }
 static int raw_clk(void *p,u32 mask,bool on){
  int i=p==img?3:((u32*)p-mdp-0x100/4)/4;
@@ -55,6 +59,7 @@ int main(void){
   c.fault=false;
   l=(struct preview_link){.r=&r,.gce=gce};
   l.unit[0]=mdp;l.unit[17]=rot;l.unit[31]=tx;l.unit[34]=img;
+  l.unit[19]=rot2;l.unit[3]=rdma;
   u32 start[4];
   for(int n=0;n<4;n++){
    start[n]=(initial&BIT(n)?link_masks[n]:0)|BIT(28);
@@ -70,7 +75,7 @@ int main(void){
   if(!rc){
    assert(l.on&&!preview_state(&l));
    assert(preview_observe(&l)==(fail==11?-EIO:0));
-   if(fail!=11)assert(l.pending==4&&l.paths==3);
+   if(fail!=11)assert(l.pending==4&&l.paths==7);
    rc=preview_close(&l);
   }
   if(fail==6|| (fail==8 && (old&LINK_INFRA))){

@@ -15,11 +15,11 @@ struct preview_link {
 };
 
 #define LINK_INFRA	(BIT(9) | BIT(27))
-/* RSZ0, TDSHP0, TCC0, WROT0, COLOR0, MUTEX0, CAMIN, IMG0 async
- * and the IMG1 MSFDL port in the MFB clock group.
+/* Even preview and transfer lanes, COLOR0 and hardware mutexes,
+ * CAMIN, IMG0 async and the IMG1 MSFDL port in the MFB clock group.
  */
 static const u32 link_masks[] = {
-	BIT(4) | BIT(5) | BIT(6) | BIT(7) | BIT(11) | BIT(15),
+	GENMASK(15, 4),
 	BIT(5), BIT(0), BIT(6)
 };
 
@@ -48,8 +48,9 @@ static int preview_state(struct preview_link *l)
 	for (i = 0; i < ARRAY_SIZE(link_masks); i++)
 		if (readl(link_gate(l, i)) & link_masks[i])
 			return -EHOSTDOWN;
-	l->rot = readl(l->unit[17] + 0x7c) & 1;
-	l->mutex = readl(l->unit[31] + 0x20) & 1;
+	l->rot = (readl(l->unit[17] + 0x7c) & 1) |
+		 ((readl(l->unit[19] + 0x7c) & 1) << 1) | ((readl(l->unit[3]) & 1) << 2);
+	l->mutex = (readl(l->unit[31] + 0x20) & 1) | ((readl(l->unit[31] + 0xe0) & 1) << 1);
 	l->threads = 0;
 	for (i = 0; i < 24; ++i)
 		if (readl(l->gce + 0x104 + i * 0x80) & 1)
@@ -132,12 +133,12 @@ undo:
 	return preview_close(l) ?: rc;
 }
 
-/* Observe only the three hardware events used by this path. No thread
+/* Observe only the hardware events used by these paths. No thread
  * submission or token modification. Restore the selector before return.
  */
 static int preview_observe(struct preview_link *l)
 {
-	const u32 ids[] = { 14, 43, 33 };
+	const u32 ids[] = { 14, 43, 33, 2, 16, 21, 35 };
 	u32 prev = readl(l->gce + 0x60) & 0x3ff;
 	int rc = 0, i;
 
@@ -200,6 +201,8 @@ static int preview_trial(struct receiver *r)
 static int preview_setup(struct receiver *r)
 {
 	static const u32 bases[38] = {
+		[3] = 0x1f008000, [9] = 0x1f00e000, [15] = 0x1f014000,
+		[19] = 0x1f018000, [23] = 0x1f01c000, [27] = 0x1f020000,
 		[13] = 0x1f012000, [17] = 0x1f016000, [21] = 0x1f01a000,
 		[25] = 0x1f01e000, [29] = 0x1f02c000, [31] = 0x1f001000,
 		[32] = 0x15010000, [37] = 0x15028000,
