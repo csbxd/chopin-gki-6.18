@@ -44,6 +44,12 @@ static const struct mtk_clk_desc wrap_n_desc = {
 static const struct mtk_gate wrap_s_gates[] = {
 	GATE_MTK(0, "chopin_i2c7_wrap", "chopin_iic_src", &wrap_c, 3,
 		 &mtk_clk_gate_ops_setclr),
+	GATE_MTK(1, "chopin_i2c2_wrap", "chopin_iic_src", &wrap_c, 1,
+		 &mtk_clk_gate_ops_setclr),
+	GATE_MTK(2, "chopin_i2c4_wrap", "chopin_iic_src", &wrap_c, 2,
+		 &mtk_clk_gate_ops_setclr),
+	GATE_MTK(3, "chopin_i2c8_wrap", "chopin_iic_src", &wrap_c, 4,
+		 &mtk_clk_gate_ops_setclr),
 };
 static const struct mtk_clk_desc wrap_s_desc = {
 	.clks = wrap_s_gates,

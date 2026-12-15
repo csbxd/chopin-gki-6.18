@@ -105,6 +105,10 @@ if [[ ${CHOPIN_PMU:-0} == 1 && ${CHOPIN_ST21:-0} != 1 ]]; then
   echo "PMU observer needs the MT8192-class IIC module and clock" >&2
   exit 1
 fi
+if [[ ${CHOPIN_CAMERA_ID:-0} == 1 && ( ${CHOPIN_HAPTIC:-0} != 1 || ${CHOPIN_ST21:-0} != 1 ) ]]; then
+  echo "Camera identification requires the paired IIC7 and IIC9 paths" >&2
+  exit 1
+fi
 if [[ ${CHOPIN_GOODIX:-0} == 1 && ( ${CHOPIN_PMU:-0} != 1 || ${CHOPIN_AUDIO_TAR:-} == "" ) ]]; then
   echo "Goodix needs the MT6360 and K10A extended clock table" >&2
   exit 1

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// K10A I2C9 is shared with a camera microcontroller. Use the AP channel
+// K10A I2C2, 4, 8 and 9 are shared with a camera microcontroller. Use the AP channel
 // only. Never reset the shared block, claim the CCU channel or touch DMA.
 #include <linux/clk.h>
 #include <linux/i2c.h>
@@ -34,7 +34,37 @@ struct chopin_iic9 {
 	struct i2c_adapter bus;
 	struct clk *clk;
 	void __iomem *ap;
+	u32 index;
+	bool camera;
 };
+
+/* No generic command interface. The existing AW8697 retains its normal
+ * byte operations. Sensor transfers are combined reads of chip IDs only.
+ */
+static bool camera_message(struct chopin_iic9 *iic, struct i2c_msg *m, int n)
+{
+	u8 *p = m->buf;
+
+	if (!iic->camera)
+		return false;
+	if (iic->index == 9 && m->addr == 0x28) {
+		if (m->len != (n == 2 ? 1 : 2))
+			return false;
+		if (p[0] == 0x03 || p[0] == 0x05 || p[0] == 0x0e)
+			return true;
+		return n == 2 && (p[0] == 0x04 || p[0] == 0x06);
+	}
+	if (n != 2)
+		return false;
+	if (iic->index == 2 || iic->index == 4)
+		return m->addr == 0x10 && m->len == 2 && p[0] == 0x30 &&
+		       (p[1] == 0x0b || p[1] == 0x0c);
+	if (iic->index == 8 && m->addr == 0x37)
+		return m->len == 1 && (p[0] == 0xf0 || p[0] == 0xf1);
+	if (iic->index == 8 && m->addr == 0x1a)
+		return m->len == 2 && !p[0] && (p[1] == 0x16 || p[1] == 0x17);
+	return false;
+}
 
 static int iic9_xfer(struct i2c_adapter *bus, struct i2c_msg *m, int n)
 {
@@ -43,11 +73,14 @@ static int iic9_xfer(struct i2c_adapter *bus, struct i2c_msg *m, int n)
 	u16 status;
 	int ret;
 
-	if (n < 1 || n > 2 || m[0].addr != 0x5a || m[0].flags & ~I2C_M_DMA_SAFE ||
-	    !m[0].buf || m[0].len != (n == 2 ? 1 : 2))
+	if (n < 1 || n > 2 || m[0].flags & ~I2C_M_DMA_SAFE || !m[0].buf ||
+	    !m[0].len || m[0].len > 2)
 		return -EOPNOTSUPP;
-	if (n == 2 && (m[1].addr != 0x5a || !m[1].buf || m[1].len != 1 ||
+	if (n == 2 && (m[1].addr != m[0].addr || !m[1].buf || m[1].len != 1 ||
 		       (m[1].flags & ~I2C_M_DMA_SAFE) != I2C_M_RD))
+		return -EOPNOTSUPP;
+	if (!(iic->index == 9 && m[0].addr == 0x5a && m[0].len == (n == 2 ? 1 : 2)) &&
+	    !camera_message(iic, m, n))
 		return -EOPNOTSUPP;
 	ret = clk_enable(iic->clk);
 	if (ret)
@@ -73,7 +106,7 @@ static int iic9_xfer(struct i2c_adapter *bus, struct i2c_msg *m, int n)
 	writew(n == 2, ap + RX_LEN);
 	writew(n, ap + COUNT);
 	writeb(m[0].buf[0], ap + DATA);
-	if (n == 1)
+	if (m[0].len == 2)
 		writeb(m[0].buf[1], ap + DATA);
 	writew(1, ap + START);
 	ret = readw_poll_timeout(ap + STATUS, status, status & (XFER_ERR | COMPLETE),
@@ -105,7 +138,7 @@ static const struct i2c_algorithm iic9_algo = {
 static const struct i2c_adapter_quirks iic9_quirks = {
 	.flags = I2C_AQ_COMB_WRITE_THEN_READ,
 	.max_num_msgs = 2, .max_write_len = 2, .max_read_len = 1,
-	.max_comb_1st_msg_len = 1, .max_comb_2nd_msg_len = 1,
+	.max_comb_1st_msg_len = 2, .max_comb_2nd_msg_len = 1,
 };
 
 static void iic9_unprepare(void *clock)
@@ -125,11 +158,30 @@ static int iic9_probe(struct platform_device *pdev)
 	if (of_property_read_u32(dev->of_node, "ch_offset_default", &offset) || offset != 0x100)
 		return -EINVAL;
 	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
-	if (!res || res->start != 0x11cb1000 || resource_size(res) != 0x1000)
+	if (!res || resource_size(res) != 0x1000)
 		return -EINVAL;
 	iic = devm_kzalloc(dev, sizeof(*iic), GFP_KERNEL);
 	if (!iic)
 		return -ENOMEM;
+	iic->camera = of_property_read_bool(dev->of_node, "xiaomi,chopin-camera-id");
+	switch (res->start) {
+	case 0x11cb1000:
+		iic->index = 9;
+		break;
+	case 0x11d01000:
+		iic->index = 2;
+		break;
+	case 0x11d02000:
+		iic->index = 4;
+		break;
+	case 0x11d04000:
+		iic->index = 8;
+		break;
+	default:
+		return -ENODEV;
+	}
+	if (iic->index != 9 && !iic->camera)
+		return -EINVAL;
 	base = devm_ioremap_resource(dev, res);
 	if (IS_ERR(base))
 		return PTR_ERR(base);
@@ -148,13 +200,17 @@ static int iic9_probe(struct platform_device *pdev)
 	iic->bus.quirks = &iic9_quirks;
 	iic->bus.dev.parent = dev;
 	iic->bus.dev.of_node = dev->of_node;
-	strscpy(iic->bus.name, "chopin-iic9-haptics", sizeof(iic->bus.name));
+	if (iic->index == 9)
+		strscpy(iic->bus.name, "chopin-iic9-haptics", sizeof(iic->bus.name));
+	else
+		snprintf(iic->bus.name, sizeof(iic->bus.name), "chopin-camera-iic%u-ap", iic->index);
 	i2c_set_adapdata(&iic->bus, iic);
 	return devm_i2c_add_adapter(dev, &iic->bus);
 }
 
 static const struct of_device_id iic9_of[] = {
 	{ .compatible = "xiaomi,chopin-iic9-ap" },
+	{ .compatible = "xiaomi,chopin-camera-iic-ap" },
 	{}
 };
 MODULE_DEVICE_TABLE(of, iic9_of);
@@ -168,4 +224,4 @@ static struct platform_driver iic9_driver = {
 };
 module_platform_driver(iic9_driver);
 MODULE_LICENSE("GPL");
-MODULE_DESCRIPTION("Chopin MT6893 IIC9 AP channel haptics transport");
+MODULE_DESCRIPTION("Chopin MT6893 AP-channel haptics and camera identification");

@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+/plugin/;
+
+&main_pmic {
+	xiaomi,chopin-camera-io;
+	regulators {
+		camera_vio: ldo_vcamio {
+			regulator-name = "vcamio";
+			regulator-min-microvolt = <1700000>;
+			regulator-max-microvolt = <1900000>;
+			regulator-enable-ramp-delay = <1920>;
+		};
+	};
+};
+
+&pio {
+	camera_i2c2: chopin-iic2 {
+		pins { pinmux = <0x8d01 0x8e01>; input-enable; };
+	};
+	camera_i2c4: chopin-iic4 {
+		pins { pinmux = <0x8b01 0x8c01>; input-enable; };
+	};
+	camera_i2c8: chopin-iic8 {
+		pins { pinmux = <0x7a01 0x7b01>; input-enable; };
+	};
+	camera_standby: chopin-cam-standby {
+		pins { pinmux = <0x9500 0x8900 0x8800 0x9700>; output-low; };
+	};
+	camera_main_mck: chopin-cam0-mck {
+		pins { pinmux = <0x9501>; drive-strength = <4>; };
+	};
+	camera_front_mck: chopin-cam1-mck {
+		pins { pinmux = <0x8901>; drive-strength = <4>; };
+	};
+	camera_macro_mck: chopin-cam2-mck {
+		pins { pinmux = <0x8801>; drive-strength = <4>; };
+	};
+	camera_wide_mck: chopin-cam3-mck {
+		pins { pinmux = <0x9701>; drive-strength = <4>; };
+	};
+};
+
+&i2c2 {
+	compatible = "xiaomi,chopin-camera-iic-ap";
+	xiaomi,chopin-camera-id;
+	clocks = <&imp_iic_wrap_s 1>;
+	clock-names = "main";
+	pinctrl-names = "default";
+	pinctrl-0 = <&camera_i2c2>;
+	status = "okay";
+	i2c-bus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+		camera_main: sensor@10 { compatible = "xiaomi,k10a-ov64b40"; reg = <0x10>; };
+	};
+};
+
+&i2c4 {
+	compatible = "xiaomi,chopin-camera-iic-ap";
+	xiaomi,chopin-camera-id;
+	clocks = <&imp_iic_wrap_s 2>;
+	clock-names = "main";
+	pinctrl-names = "default";
+	pinctrl-0 = <&camera_i2c4>;
+	status = "okay";
+	i2c-bus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+		camera_front: sensor@10 { compatible = "xiaomi,k10a-ov16a1q"; reg = <0x10>; };
+	};
+};
+
+&i2c8 {
+	compatible = "xiaomi,chopin-camera-iic-ap";
+	xiaomi,chopin-camera-id;
+	clocks = <&imp_iic_wrap_s 3>;
+	clock-names = "main";
+	pinctrl-names = "default";
+	pinctrl-0 = <&camera_i2c8>;
+	status = "okay";
+	i2c-bus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+		camera_macro: sensor@37 { compatible = "xiaomi,k10a-gc02m1"; reg = <0x37>; };
+		camera_wide: sensor@1a { compatible = "xiaomi,k10a-imx355"; reg = <0x1a>; };
+	};
+};
+
+&i2c7 {
+	i2c-bus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+		camera_ldo1: regulator@28 { compatible = "xiaomi,k10a-wl2866d1"; reg = <0x28>; };
+	};
+};
+&i2c9 {
+	xiaomi,chopin-camera-id;
+	i2c-bus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+		camera_ldo2: regulator@28 { compatible = "xiaomi,k10a-wl2866d2"; reg = <0x28>; };
+	};
+};
+&{/} {
+	chopin-camera-id {
+		compatible = "xiaomi,chopin-camera-id-v1";
+		io-supply = <&camera_vio>;
+		xiaomi,top = <&topckgen>;
+		xiaomi,sensors = <&camera_main &camera_front &camera_macro &camera_wide>;
+		xiaomi,regulators = <&camera_ldo1 &camera_ldo2>;
+		reset-gpios = <&pio 145 1>, <&pio 131 1>, <&pio 130 1>, <&pio 144 1>;
+		macro-enable-gpios = <&pio 147 0>;
+		pinctrl-names = "standby", "main", "front", "macro", "wide";
+		pinctrl-0 = <&camera_standby>;
+		pinctrl-1 = <&camera_main_mck>;
+		pinctrl-2 = <&camera_front_mck>;
+		pinctrl-3 = <&camera_macro_mck>;
+		pinctrl-4 = <&camera_wide_mck>;
+	};
+};

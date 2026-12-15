@@ -9,6 +9,7 @@ import subprocess as sp
 from guest_modules import BOARD_MODULES, CONNECTION_MODULES, BT_MODULES, ST21_MODULES, MOTOR_MODULES
 from audio_board import AUDIO_MODULES
 from guest_modules import SCP_MODULES, PMU_MODULES, PRESENT_MODULES, CPU_MODULES, GOODIX_MODULES
+from guest_modules import CAMERA_MODULES
 
 WAVE_NAME = 'lib/firmware/aw8697_haptic.bin'
 WAVE_SHA256 = '7e31b22b591d5f45dcf262529b71fd2b5b3277f98553414b54d3b69d7255d4c4'
@@ -99,6 +100,10 @@ def modules(dist,gpu=False,audio=False):
     if (dist/'chopin-goodix.ko').is_file():
         check('chopin-pmu.ko' in load,'Goodix requires the shared PMU adapter')
         load.extend(Path(path).name for path in GOODIX_MODULES)
+    if (dist/'chopin-camera.ko').is_file():
+        check('chopin-iic9.ko' in load and 'chopin-st21nfc.ko' in load,
+              'camera identification requires both AP buses')
+        load.extend(Path(path).name for path in CAMERA_MODULES)
     inventory={}
     deps={}
     release=None

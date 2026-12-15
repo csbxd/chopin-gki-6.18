@@ -133,21 +133,24 @@ diff --git a/drivers/regulator/mt6359-regulator.c b/drivers/regulator/mt6359-reg
 index e99129d..42dd413 100644
 --- a/drivers/regulator/mt6359-regulator.c
 +++ b/drivers/regulator/mt6359-regulator.c
-@@ -953,4 +953,8 @@ static int mt6359_regulator_probe(struct platform_device *pdev)
+@@ -953,4 +953,10 @@ static int mt6359_regulator_probe(struct platform_device *pdev)
  	struct mt6359_regulator_info *mt6359_info;
  	int i, hw_ver, ret;
 +	bool mfg = of_property_read_bool(mt6397->dev->of_node,
 +					 "xiaomi,chopin-mfg-supplies");
 +	bool a78 = of_property_read_bool(mt6397->dev->of_node,
 +					 "xiaomi,chopin-a78-sram");
++	bool camera = of_property_read_bool(mt6397->dev->of_node,
++					    "xiaomi,chopin-camera-io");
  	bool wlan = of_property_read_bool(mt6397->dev->of_node,
  					  "xiaomi,chopin-wlan-rails-only");
-@@ -971,5 +975,7 @@ static int mt6359_regulator_probe(struct platform_device *pdev)
+@@ -971,5 +977,8 @@ static int mt6359_regulator_probe(struct platform_device *pdev)
  		if (wlan && i != MT6359_ID_VCN13 && i != MT6359_ID_VCN18 &&
  		    i != MT6359_ID_VCN33_1_BT && i != MT6359_ID_VCN33_1_WIFI &&
 -		    i != MT6359_ID_VCN33_2_WIFI)
 +		    i != MT6359_ID_VCN33_2_WIFI &&
 +		    !(a78 && hw_ver >= MT6359P_CHIP_VER && i == MT6359_ID_VSRAM_PROC1) &&
++		    !(camera && hw_ver >= MT6359P_CHIP_VER && i == MT6359_ID_VCAMIO) &&
 +		    !(mfg && (i == MT6359_ID_VGPU11 || i == MT6359_ID_VSRAM_OTHERS)))
  			continue;
  		config.driver_data = mt6359_info;
