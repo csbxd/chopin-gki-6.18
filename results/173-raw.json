@@ -1,0 +1,79 @@
+{
+  "samples": {
+    "started": {
+      "uptime_s": 72.11,
+      "completed": 2866,
+      "irq": 6977,
+      "band_timeouts": 9,
+      "cycles": 0,
+      "remaining": 0,
+      "result": 0,
+      "blocked_hex": "0"
+    },
+    "before": {
+      "uptime_s": 72.94,
+      "completed": 2966,
+      "irq": 7077,
+      "band_timeouts": 9,
+      "cycles": 0,
+      "remaining": 0,
+      "result": 0,
+      "blocked_hex": "0"
+    },
+    "ready": {
+      "uptime_s": 73.1,
+      "completed": 2988,
+      "irq": 7099,
+      "band_timeouts": 9,
+      "cycles": 2,
+      "remaining": 0,
+      "result": 0,
+      "blocked_hex": "3f"
+    },
+    "complete": {
+      "uptime_s": 73.28,
+      "completed": 3007,
+      "irq": 7118,
+      "band_timeouts": 9,
+      "cycles": 2,
+      "remaining": 0,
+      "result": 0,
+      "blocked_hex": "3f"
+    },
+    "after": {
+      "uptime_s": 74.11,
+      "completed": 3109,
+      "irq": 7220,
+      "band_timeouts": 9,
+      "cycles": 2,
+      "remaining": 0,
+      "result": 0,
+      "blocked_hex": "3f"
+    },
+    "end": {
+      "uptime_s": 75.21,
+      "completed": 3243,
+      "irq": 7355,
+      "band_timeouts": 9,
+      "cycles": 2,
+      "remaining": 0,
+      "result": 0,
+      "blocked_hex": "3f"
+    }
+  },
+  "clocks_released": true,
+  "raw_engines": 3,
+  "frames_captured": 0,
+  "panel_hz": 120,
+  "completed_after": 236,
+  "verified_ports": 41,
+  "route_probes": 3,
+  "mapped_pages": 12,
+  "display_observation": {
+    "display_checked": "1",
+    "gates": "0",
+    "bus": "0",
+    "irq": "0",
+    "table": "0"
+  }
+}
