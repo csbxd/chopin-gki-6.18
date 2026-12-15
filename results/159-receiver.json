@@ -1,0 +1,46 @@
+{
+  "physical_slots": "pair",
+  "visible_mask": 3,
+  "vendor_telemetry": {
+    "sen_cmd": 40,
+    "kd_cmd": 15,
+    "feature": 3081,
+    "selections": 2,
+    "metadata": 2,
+    "armed": 1,
+    "sen_open": 1,
+    "kd_open": 6,
+    "active": "0,2",
+    "ranges": 2,
+    "clock": 8,
+    "maps": 2,
+    "region": 2,
+    "kb": 64,
+    "result": 0,
+    "slots": 3,
+    "rate_queries": 1,
+    "unknown": 0
+  },
+  "unsupported_features": {
+    "3059": 40,
+    "3081": 44,
+    "3111": 40,
+    "3123": 2,
+    "3124": 40,
+    "3129": 40,
+    "3130": 40
+  },
+  "verified_ids": {
+    "main": "6442",
+    "front": "1641"
+  },
+  "android_devices": 2,
+  "ordinary_devices": 2,
+  "vendor_process_stable": true,
+  "power_cycles": 2,
+  "released": true,
+  "disarmed": true,
+  "images_saved": false,
+  "streaming_tested": false,
+  "notes": "Discovery limited to the real main and front sensors. The stereo calibration dependency is not loaded. EEPROM and scenario queries remain incomplete."
+}
