@@ -4,7 +4,7 @@ umask 077
 kind=${1:?select a test application}
 shift
 case "$kind" in
-    mic|motion|audio|ethernet|media|scroll) ;;
+    mic|motion|audio|ethernet|media|scroll|side) ;;
     *) echo "unknown test application" >&2; exit 2 ;;
 esac
 src=$(cd "$(dirname "$0")/../test/$kind" && pwd)

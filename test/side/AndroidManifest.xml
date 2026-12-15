@@ -1,0 +1,9 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.chopinlab.side">
+    <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="36" />
+    <uses-permission android:name="android.permission.USE_FINGERPRINT" />
+    <uses-feature android:name="android.hardware.fingerprint" android:required="false" />
+    <application android:allowBackup="false" android:label="Chopin hardware check">
+        <receiver android:name=".Hardware" android:exported="true"
+            android:permission="android.permission.DUMP" />
+    </application>
+</manifest>
