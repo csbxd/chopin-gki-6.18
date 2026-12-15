@@ -9,6 +9,7 @@
 #include <linux/pm_wakeup.h>
 
 #define K10A_CAMSV_GATES GENMASK(12, 9)
+#define K10A_ISP_GATES (K10A_CAMSV_GATES | BIT(3)) /* shared camera LARB15 */
 #define K10A_ISP_LINES 11
 #define K10A_ISP_MASK GENMASK(10, 0)
 
@@ -25,6 +26,8 @@ struct isp_interrupts {
 	u32 installed, idle, active, enabled, observed, closed, cg, unexpected;
 	u32 resets, reset_mask, stage, votes, calls, maps;
 	u32 sv_module, sv_tg, sv_vf, sv_state, sv_dma, sv_irq;
+	u32 target, phase, before, trigger, ack, after, final, dma_status;
+	u32 ccu, camtm, control;
 	bool access;
 	bool checked;
 	int last;
@@ -125,8 +128,8 @@ static bool isp_source_idle(struct isp_source *p)
 	return !readl(p->base + 0x14) && !readl(p->base + 0x18);
 }
 
-/* Reset only a stationary engine. The idle test and the release path
- * run with no HAL file or memory mapping. No sensor clock is started.
+/* Both legacy drivers wait for SW_CTL bit 1, then pulse bit 2. Only
+ * bits 0 and 2 are commands. Bit 1 may still report ready on release.
  */
 static int isp_idle_reset(struct isp_interrupts *hw, unsigned int id)
 {
@@ -142,17 +145,31 @@ static int isp_idle_reset(struct isp_interrupts *hw, unsigned int id)
 		return -EBUSY;
 	ctl = p->base + (p->sv ? 0x20 : 0x7c);
 	done = p->sv ? 3 : 2;
+	hw->target = id;
+	hw->phase = 1;
+	hw->before = readl(ctl);
+	hw->after = hw->final = 0;
 	writel(0, ctl);
+	readl(ctl);
 	writel(1, ctl);
+	hw->trigger = readl(ctl);
 	rc = readl_poll_timeout(ctl, val, (val & done) == done, 5, 5000);
-	if (!rc)
+	hw->ack = val;
+	hw->dma_status = readl(p->base + (p->sv ? 0x400 : 0x4000));
+	if (!rc) {
+		hw->phase = 2;
 		writel(4, ctl);
+		hw->after = readl(ctl);
+	}
 	writel(0, ctl);
+	hw->final = readl(ctl);
 	if (rc)
 		return rc;
-	rc = readl_poll_timeout(ctl, val, !(val & 7), 5, 5000);
+	rc = readl_poll_timeout(ctl, val, !(val & 5), 5, 5000);
+	hw->final = val;
 	if (rc || !isp_source_idle(p))
 		return rc ?: -EBUSY;
+	hw->phase = 0;
 	hw->resets++;
 	hw->reset_mask |= BIT(id);
 	return 0;
@@ -216,7 +233,7 @@ static int isp_irq_close(struct receiver *r)
 	}
 	if (hw->access) {
 		/* Do not release the DMA buffers beneath a running writer. */
-		if (!display_bus_ready(r->mdp) || (readl(r->cg) & K10A_CAMSV_GATES))
+		if (!display_bus_ready(r->mdp) || (readl(r->cg) & K10A_ISP_GATES))
 			goto fault;
 		for (i = K10A_ISP_LINES - 1; i >= 0; --i) {
 			hw->stage = 120 + i;
@@ -249,10 +266,18 @@ static int isp_irq_open(struct receiver *r, bool test)
 	hw->stage = 1;
 	hw->closed = hw->idle = hw->enabled = hw->observed = hw->reset_mask = 0;
 	hw->sv_module = hw->sv_tg = hw->sv_vf = hw->sv_state = hw->sv_dma = hw->sv_irq = 0;
-	hw->cg = readl(r->cg) & K10A_CAMSV_GATES;
+	hw->cg = readl(r->cg) & K10A_ISP_GATES;
 	rc = raw_clk(r->cg, hw->cg, true);
 	if (rc)
 		goto unwind;
+	hw->control = readl(r->cg);
+	if (regmap_read(r->cam->top, 0x30, &hw->ccu) ||
+	    regmap_read(r->cam->top, 0xf0, &hw->camtm)) {
+		rc = -EIO;
+		goto unwind;
+	}
+	hw->ccu = (hw->ccu >> 24) & 0x8f;
+	hw->camtm = (hw->camtm >> 16) & 0x83;
 	for (i = 0; i < K10A_ISP_LINES; ++i) {
 		struct isp_source *p = hw->source + i;
 
@@ -279,9 +304,12 @@ static int isp_irq_open(struct receiver *r, bool test)
 		goto unwind;
 	}
 	if (test) {
+		/* Match the board shutdown order, video before full RAW. */
 		for (i = 0; i < K10A_ISP_LINES; ++i) {
-			hw->stage = 30 + i;
-			rc = isp_idle_reset(hw, i);
+			int id = (i + 3) % K10A_ISP_LINES;
+
+			hw->stage = 30 + id;
+			rc = isp_idle_reset(hw, id);
 			if (rc)
 				goto unwind;
 		}
@@ -339,6 +367,9 @@ static int isp_irq_stats(struct receiver *r, char *buf, int n)
 				hw->active, hw->observed, hw->unexpected);
 	written += sysfs_emit_at(buf, n + written, "isp_sv=%x tg=%x vf=%x state=%x dma=%x irq=%x\n",
 				 hw->sv_module, hw->sv_tg, hw->sv_vf, hw->sv_state, hw->sv_dma, hw->sv_irq);
+	written += sysfs_emit_at(buf, n + written, "isp_reset=%u phase=%u before=%x trigger=%x ack=%x after=%x final=%x status=%x control=%x ccu=%x camtm=%x\n",
+				 hw->target, hw->phase, hw->before, hw->trigger, hw->ack, hw->after,
+				 hw->final, hw->dma_status, hw->control, hw->ccu, hw->camtm);
 	return written + sysfs_emit_at(buf, n + written, "isp_run=%u reset_mask=%x resets=%u closed=%x cg=%x votes=%u changes=%u maps=%u\n",
 				       hw->access, hw->reset_mask, hw->resets, hw->closed, hw->cg,
 				       hw->votes, hw->calls, hw->maps);

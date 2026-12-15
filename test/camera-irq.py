@@ -20,7 +20,8 @@ typedef int irqreturn_t;
 #define BIT(i) (1U<<(i))
 #define GENMASK(h,l) ((UINT32_MAX>>(31-(h))) & (UINT32_MAX<<(l)))
 struct wakeup_source {int refs;};
-struct cam {bool fault;};
+struct cam {bool fault;int top;};
+static int regmap_read(int t,u32 off,u32 *v){assert(off==0x30||off==0xf0);*v=0;return 0;}
 struct cam_raw {bool routes_ok;u32 endpoints;};
 struct cam_mdp {bool live;};
 struct cam_heap {u32 clients;};
@@ -41,16 +42,16 @@ static struct cam_mdp m;
 static struct cam_heap heap;
 static struct wakeup_source wake;
 static u32 registers[11][8192],cg,enabled;
-static int timeout,drop_clock,inject,tests;
+static int timeout,drop_clock,inject,tests,sticky;
 static u32 readl(void *p){assert(m.live);return *(u32*)p;}
 static void writel(u32 value,void *p){
- assert(m.live && !(cg&0x1e00));
+ assert(m.live && !(cg&0x1e08));
  for(int i=0;i<11;i++){
   u32 *reg=registers[i]+(i<3?0x7c:0x20)/4;
   if(reg!=p)continue;
   assert(value==0||value==1||value==4);
   if(value==4)assert(*reg==3);
-  *reg=(value==1&&timeout!=i)?3:value;
+  *reg=(value==1&&timeout!=i)?3:(!value&&sticky?2:value);
   return;
  }
  assert(!"unrecognized reset");
@@ -60,7 +61,7 @@ static void writel(u32 value,void *p){
 static void __pm_stay_awake(struct wakeup_source *w){assert(!w->refs++);}
 static void __pm_relax(struct wakeup_source *w){assert(!--w->refs);}
 static int raw_clk(void *p,u32 mask,bool on){
- assert(m.live && !(mask&~0x1e00U) && p==&cg && !enabled);
+ assert(m.live && !(mask&~0x1e08U) && p==&cg && !enabled);
  if(on)cg&=~mask;else cg|=mask;
  return drop_clock==(on?1:2)?-ETIMEDOUT:0;
 }
@@ -82,7 +83,7 @@ static void usleep_range(int a,int b){
 }
 ''' + src[src.index('static bool isp_tg_idle('):src.index('static int isp_irq_stats(')] + r'''
 static void init(void){
- tests++;timeout=inject=-1;drop_clock=0;enabled=0;cg=0x1e00;
+ tests++;timeout=inject=-1;sticky=drop_clock=0;enabled=0;cg=0x1e08;
  c.fault=false;m.live=false;wake.refs=0;
  memset(&hw,0,sizeof(hw));memset(registers,0,sizeof(registers));
  r=(struct receiver){.irq=&hw,.cg=&cg,.cam=&c,.heap=&heap,.raw=&s,.mdp=&m};
@@ -94,7 +95,7 @@ static void init(void){
  }
 }
 static void released(void){
- assert(!enabled&&!m.live&&!s.endpoints&&!hw.active&&!hw.access&&!c.fault&&cg==0x1e00&&!hw.cg);
+ assert(!enabled&&!m.live&&!s.endpoints&&!hw.active&&!hw.access&&!c.fault&&cg==0x1e08&&!hw.cg);
 }
 int main(void){
  init();
@@ -128,6 +129,7 @@ int main(void){
  }
  init();drop_clock=1;assert(isp_irq_trial(&r)==-ETIMEDOUT);released();
  init();drop_clock=2;assert(isp_irq_trial(&r)==-EIO&&c.fault&&m.live);
+ init();sticky=1;assert(!isp_irq_trial(&r)&&hw.final==2&&hw.ack==3&&!hw.phase);released();
  for(int i=3;i<11;++i){
   init();registers[i][0x10/4]=BIT(4);
   assert(isp_irq_trial(&r)==-EBUSY && hw.sv_dma==BIT(i-3));released();
