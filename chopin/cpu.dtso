@@ -6,6 +6,17 @@
 &spmi_bus {
 	status = "reserved";
 };
+&main_pmic {
+	xiaomi,chopin-a78-sram;
+	regulators {
+		chopin_cpu_sram: ldo_vsram_proc1 {
+			regulator-name = "vsram_proc1";
+			regulator-min-microvolt = <750000>;
+			regulator-max-microvolt = <987500>;
+			regulator-always-on;
+		};
+	};
+};
 &{/} {
 	#address-cells = <2>;
 	#size-cells = <2>;
@@ -13,5 +24,6 @@
 		compatible = "xiaomi,chopin-cpu-observe";
 		reg = <0 0x10027000 0 0xe00>;
 		xiaomi,wrapper = <&pwrap>;
+		sram-supply = <&chopin_cpu_sram>;
 	};
 };

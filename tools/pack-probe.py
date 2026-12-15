@@ -669,6 +669,15 @@ def main():
                     get(merged,driver,"reg","x")=="0 10027000 0 e00" and
                     get(merged,driver,"xiaomi,wrapper","x")==
                     get(merged,"/pwrap@10026000","phandle","x"),"CPU power observation handoff")
+            cpu_pmic="/pwrap@10026000/mt6359-pmic"
+            cpu_sram=cpu_pmic+"/regulators/ldo_vsram_proc1"
+            require("xiaomi,chopin-a78-sram" in run("fdtget","-p",merged,cpu_pmic).split() and
+                    "regulator-always-on" in run("fdtget","-p",merged,cpu_sram).split() and
+                    get(merged,driver,"sram-supply","x")==get(merged,cpu_sram,"phandle","x") and
+                    get(merged,cpu_sram,"regulator-name")=="vsram_proc1" and
+                    get(merged,cpu_sram,"regulator-min-microvolt","u")=="750000" and
+                    get(merged,cpu_sram,"regulator-max-microvolt","u")=="987500",
+                    "unexpected A78 SRAM supply")
         if a.scanout_check:
             require("xiaomi,chopin-scanout-check" in run("fdtget", "-p", merged, "/").split(),
                     "scanout flag missing")

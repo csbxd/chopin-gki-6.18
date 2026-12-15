@@ -136,6 +136,10 @@ def stage_rom(common,enabled):
         local=ROM_MODULES[:2]
         if os.getenv('CHOPIN_CPU_OBSERVE')=='1':
             local+=CPU_MODULES
+            header=common/'drivers/misc/chopin-cpu-rails.h'
+            with header.open('xb') as dest:
+                created.append(header)
+                dest.write((root/'chopin'/header.name).read_bytes())
         if os.getenv('CHOPIN_ST21')=='1':
             local+=ST21_MODULES[1:]
         if os.getenv('CHOPIN_HAPTIC')=='1':
