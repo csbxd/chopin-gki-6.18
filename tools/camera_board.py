@@ -78,6 +78,8 @@ def verify_camera(tree,live,get,require):
     pio=ph(tree,'/pinctrl')
     links=[]
     resets=[]
+    require(get(tree,key,'pinctrl-names').split()==['standby']+[s[1] for s in SENSORS],
+            'camera pin state names')
     for i,(_,state,bus,_,addr,rst,mck,*_) in enumerate(SENSORS):
         path=f'/i2c{bus}@{BUSES[bus][0]}/i2c-bus/sensor@{addr:x}'
         pins=f'/pinctrl/chopin-cam{i}-mck'
