@@ -36,7 +36,9 @@ if [[ -e "$dist/chopin-session.ko" ]]; then
     if [[ -e "$dist/chopin-scp.ko" ]]; then args+=(--scp); fi
     if [[ ${LOAD_SENSORS:-0} == 1 ]]; then args+=(--hf); fi
     if [[ -e "$dist/chopin-pmu.ko" ]]; then args+=(--pmu); fi
-    if [[ -e "$dist/chopin-present.ko" ]]; then args+=(--present); fi
+    if [[ -e "$dist/chopin-present.ko" ]]; then
+        args+=(--present --display-hz "${CHOPIN_DISPLAY_HZ:-60}")
+    fi
     if [[ ${LOAD_TORCH:-0} == 1 ]]; then args+=(--torch); fi
     if [[ -e "$dist/chopin-aw8697.ko" ]]; then
         args+=(--haptic)

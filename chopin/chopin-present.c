@@ -4,6 +4,7 @@
 #include <linux/fs.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
+#include <linux/iopoll.h>
 #include <linux/mm.h>
 #include <linux/module.h>
 #include <linux/of.h>
@@ -42,7 +43,9 @@ struct display {
 	u32 line[2], input[2], safe, state[8], unmapped, min_line[2];
 	u64 first_ns, dt_min, dt_max, dt_sum, max_delay;
 	u32 intervals, gaps, starts;
-	bool active, stopped, available;
+	u32 target_hz, active_hz, measured_ns, commands, rollbacks;
+	int mode_result;
+	bool active, stopped, available, halt_at_eof, parked;
 };
 
 static struct display k10a;
@@ -175,11 +178,16 @@ static irqreturn_t frame_end(int irq, void *data)
 	else
 		d->unmapped++;
 	for (i = 0; i < 2; i++) {
-		d->line[i] = readl(d->rd[i] + LINE_OUT);
+		u32 line;
+
+		/* The right path can be one line behind the left EOF. */
+		if (readl_poll_timeout_atomic(d->rd[i] + LINE_OUT, line,
+					      line == K10A_HEIGHT, 0, 9))
+			valid = false;
+		d->line[i] = line;
 		d->input[i] = readl(d->rd[i] + LINE_IN);
 		d->min_line[i] = min(d->min_line[i], d->line[i]);
-		if (d->line[i] < K10A_HEIGHT - 2 || d->line[i] > K10A_HEIGHT ||
-		    d->input[i] != K10A_HEIGHT)
+		if (d->input[i] != K10A_HEIGHT)
 			valid = false;
 	}
 	if (!matches(d, d->front) || d->fast > 8) {
@@ -190,9 +198,21 @@ static irqreturn_t frame_end(int irq, void *data)
 	}
 	if (d->front < NO_SLOT)
 		d->verified++;
-	valid = valid && (v == BIT(5) || v == BIT(6));
+	/* 0x164 is the horizontal packet generator state. HSA, HBP, active
+	 * data and HFP can all occur during vertical blanking. RDMA EOF and
+	 * the two complete input/output line counts locate the frame edge.
+	 */
+	valid = valid && is_power_of_2(v) && v != BIT(0);
 	if (valid)
 		d->safe++;
+	if (valid && d->halt_at_eof && ktime_get_ns() - now < 60000) {
+		quiesce(d);
+		d->halt_at_eof = false;
+		writel(0, d->dsi + 0x14);
+		writel(0, d->dsi);
+		d->parked = true;
+		goto wake;
+	}
 	next = d->pending;
 	if (next != NO_SLOT) {
 		if (valid && next < NO_SLOT &&
@@ -221,7 +241,7 @@ static irqreturn_t frame_end(int irq, void *data)
 	if (++d->idle >= 12)
 		quiesce(d);
 wake:
-	wake_up_interruptible(&d->wait);
+	wake_up_all(&d->wait);
 	return IRQ_HANDLED;
 }
 
@@ -368,6 +388,163 @@ static const struct file_operations present_ops = {
 	.compat_ioctl = compat_ptr_ioctl,
 };
 
+/* The CSOT K10A panel uses the same D-PHY 834 Mb/s setting and the same
+ * VSA, VBP, VFP, HSA and HBP for these three modes. Keep the handed-off
+ * DSC, PHY, clocks, bias, brightness and frame addresses untouched.
+ */
+struct k10a_mode {
+	u32 hz, hfp, code, ns;
+};
+
+static const struct k10a_mode panel_modes[] = {
+	{ 60, 1440, 0x22, 16666667 },
+	{ 90,  512, 0x21, 11111111 },
+	{ 120,  48, 0x20,  8333333 },
+};
+
+static bool locked_timing(struct display *d, u32 hfp)
+{
+	void __iomem *p = d->dsi;
+	u32 start;
+
+	if (!geometry(d))
+		return false;
+	start = readl(p);
+	return (start == 1 || start == 0x10001) && readl(p + 0x10) == 0x1000000 &&
+	       readl(p + 0x14) == 1 && readl(p + 0x20) == 2 &&
+	       readl(p + 0x24) == 18 && readl(p + 0x28) == 54 &&
+	       readl(p + 0x50) == 20 && readl(p + 0x54) == 16 &&
+	       readl(p + 0x58) == hfp && (readl(p + 0x104) & 1) &&
+	       (readl(p + 0xc) & 0x80005000) == BIT(31);
+}
+
+static int measure_timing(struct display *d, const struct k10a_mode *mode)
+{
+	u64 sum;
+	u32 seq, intervals, valid, period;
+	long ret;
+
+	scoped_guard(spinlock_irqsave, &d->lock) {
+		if (!arm(d))
+			return -EIO;
+		seq = d->pulse.sequence;
+		intervals = d->intervals;
+		valid = d->safe;
+		sum = d->dt_sum;
+	}
+	ret = wait_event_timeout(d->wait, READ_ONCE(d->pulse.sequence) - seq >= 9 ||
+				 READ_ONCE(d->stopped), msecs_to_jiffies(235));
+	guard(spinlock_irqsave)(&d->lock);
+	if (!ret || d->stopped || d->intervals - intervals < 7 || d->safe - valid < 6)
+		return -ETIMEDOUT;
+	period = div_u64(d->dt_sum - sum, d->intervals - intervals);
+	d->measured_ns = period;
+	if (period < mode->ns * 95 / 100 || period > mode->ns * 105 / 100 ||
+	    !locked_timing(d, mode->hfp))
+		return -ERANGE;
+	d->pulse.period_ns = mode->ns;
+	d->active_hz = mode->hz;
+	return 0;
+}
+
+static int pause_link(struct display *d)
+{
+	scoped_guard(spinlock_irqsave, &d->lock) {
+		if (!arm(d))
+			return -EIO;
+		d->halt_at_eof = true;
+	}
+	wait_event_timeout(d->wait, READ_ONCE(d->parked) || READ_ONCE(d->stopped),
+			   msecs_to_jiffies(100));
+	guard(spinlock_irqsave)(&d->lock);
+	d->halt_at_eof = false;
+	return d->parked ? 0 : -ETIMEDOUT;
+}
+
+static int dcs_rate(struct display *d, const struct k10a_mode *mode)
+{
+	/* Exact three DCS short writes from panel-k10a-42-02-0b-dsc-vdo.
+	 * MT6885 DSI CMDQ0 is at 0x200. The low bytes select a one-parameter
+	 * short packet (0x15), followed by command and parameter.
+	 */
+	const u32 seq[] = { 0x25ff1500, 0x01fb1500, (mode->code << 24) | 0x00181500 };
+	void __iomem *p = d->dsi;
+	u32 val, size;
+	int i;
+
+	if (!d->parked || !live(d) || readl(p + 0x14) || readl(p) ||
+	    readl_poll_timeout(p + 0xc, val, !(val & BIT(31)), 10, 30000))
+		return -ETIMEDOUT;
+	size = readl(p + 0x60);
+	writel(mode->hfp, p + 0x58);
+	if (readl(p + 0x58) != mode->hfp)
+		return -EIO;
+	for (i = 0; i < ARRAY_SIZE(seq); i++) {
+		if (!live(d) || (readl(p + 0xc) & BIT(31)))
+			return -EBUSY;
+		writel(~(u32)BIT(1), p + 0xc);
+		writel(seq[i], p + 0x200);
+		writel((size & ~0x3fU) | 1, p + 0x60);
+		writel(0, p);
+		writel(1, p);
+		if (readl_poll_timeout(p + 0xc, val, (val & (BIT(31) | BIT(1))) == BIT(1),
+				       2, 2500)) {
+			writel(0, p);
+			return -ETIMEDOUT;
+		}
+		writel(0, p);
+		d->commands++;
+	}
+	return 0;
+}
+
+static void resume_link(struct display *d)
+{
+	guard(spinlock_irqsave)(&d->lock);
+	if (!d->parked || !live(d))
+		return;
+	writel(0, d->dsi);
+	writel(1, d->dsi + 0x14);
+	writel(1, d->mutex + 0x20);
+	writel(1, d->dsi);
+	d->parked = false;
+}
+
+/* During probe no userspace fd, display producer or VSync reader exists.
+ * Start in the LK mode. Advertise a higher mode only after measuring it.
+ */
+static int select_timing(struct display *d, const struct k10a_mode *to)
+{
+	const struct k10a_mode *base = &panel_modes[0];
+	int ret;
+
+	ret = measure_timing(d, base);
+	if (ret || to == base)
+		return ret;
+	if (d->old_hfp != base->hfp || d->dsi_status ||
+	    !locked_timing(d, base->hfp))
+		return -ENODEV;
+	ret = pause_link(d);
+	if (ret)
+		return ret;
+	ret = dcs_rate(d, to);
+	if (!ret) {
+		resume_link(d);
+		ret = measure_timing(d, to);
+		if (!ret)
+			return 0;
+		if (pause_link(d))
+			return -EIO;
+	}
+	d->rollbacks++;
+	if (dcs_rate(d, base) && live(d))
+		writel(base->hfp, d->dsi + 0x58);
+	resume_link(d);
+	if (measure_timing(d, base))
+		return -EIO;
+	return ret;
+}
+
 /* Diagnostics never expose framebuffer content, DMA addresses or an MMIO
  * interface. Sampling is passive and does not keep the panel IRQ running.
  */
@@ -392,6 +569,9 @@ static ssize_t stats_show(struct device *dev, struct device_attribute *attr, cha
 			   d->min_line[0], d->min_line[1], d->state[0], d->state[1],
 			   d->state[2], d->state[3], d->state[4], d->state[5],
 			   d->state[6], d->state[7], d->unmapped, d->dsi_status);
+	n += sysfs_emit_at(buf, n, "target_hz=%u active_hz=%u measured_ns=%u commands=%u rollbacks=%u mode_result=%d\n",
+			   d->target_hz, d->active_hz, d->measured_ns, d->commands, d->rollbacks,
+			   d->mode_result);
 	if (!live(d))
 		return n;
 	n += sysfs_emit_at(buf, n, "dsi_start=%x mode=%x ctrl=%x flags=%x v=%u,%u,%u,%u h=%u,%u,%u lk_hfp=%u original_inten=%x\n",
@@ -426,6 +606,7 @@ static int present_probe(struct platform_device *pdev)
 {
 	struct display *d = &k10a;
 	struct device *dev = &pdev->dev;
+	const struct k10a_mode *mode = NULL;
 	int ret, i;
 
 	BUILD_BUG_ON(POOL + 2 * K10A_BYTES != PRIMARY);
@@ -437,6 +618,13 @@ static int present_probe(struct platform_device *pdev)
 	    !of_property_read_bool(of_root, "xiaomi,chopin-corner-right"))
 		return -ENODEV;
 	d->front = d->pending = d->acquired = NO_SLOT;
+	d->target_hz = 60;
+	of_property_read_u32(dev->of_node, "xiaomi,k10a-hz", &d->target_hz);
+	for (i = 0; i < ARRAY_SIZE(panel_modes); ++i)
+		if (d->target_hz == panel_modes[i].hz)
+			mode = &panel_modes[i];
+	if (!mode)
+		return -EINVAL;
 	d->min_line[0] = d->min_line[1] = K10A_HEIGHT;
 	d->pulse.period_ns = 16666667;
 	spin_lock_init(&d->lock);
@@ -499,10 +687,10 @@ static int present_probe(struct platform_device *pdev)
 	}
 	quiesce(d);
 	enable_irq(d->irq);
-	scoped_guard(spinlock_irqsave, &d->lock) {
-		d->available = true;
-		arm(d);
-	}
+	d->available = true;
+	d->mode_result = select_timing(d, mode);
+	dev_info(dev, "K10A requested=%u measured_ns=%u active=%u commands=%u result=%d\n",
+		 d->target_hz, d->measured_ns, d->active_hz, d->commands, d->mode_result);
 	dev_info(dev, "K10A three buffers ready, primary retained\n");
 	return 0;
 fail_chrdev:

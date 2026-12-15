@@ -71,6 +71,7 @@ def main():
     p.add_argument("--idle-wfi", action="store_true", help="arm64 WFI and per-CPU tick freeze")
     p.add_argument("--scanout-check", action="store_true", help="sample the LK dual display path")
     p.add_argument("--present", action="store_true", help="use K10A scan-synchronous buffers")
+    p.add_argument("--display-hz", type=int, choices=(60,90,120), default=60)
     p.add_argument("--light-check", action="store_true", help="read K10A backlight status over I2C6")
     p.add_argument("--light-control", action="store_true",
                    help="offer bounded LM36273 LED control in a monitored Android trial")
@@ -209,6 +210,10 @@ def main():
         require(a.idle_wfi and a.touch and a.bootfb and
                 b"xiaomi,chopin-scanout-check" in drivers, "need a supervised K10A scanout build")
     require(a.present == (b"xiaomi,chopin-k10a-present\0" in drivers), "display DT/module mismatch")
+    if a.display_hz != 60:
+        require(a.present and b"xiaomi,k10a-hz\0" in drivers and
+                a.slot == "a" and a.vm_session and not a.video_once and not a.rdma_qos,
+                "refresh switch requires the K10A video-mode driver")
     if a.present:
         require(a.scanout_check and a.first_stage_modules and a.links and
                 a.display_bus == "observe" and a.corner_patterns and
@@ -471,6 +476,8 @@ def main():
                 # as the small, unrelated gate numbers in the lab driver.
                 for prop_name in ("clocks", "clock-names"):
                     run("fdtput", "-d", merged_io, wrapper, prop_name)
+            if a.present:
+                run("fdtput","-t","u",merged_io,"/chopin-present","xiaomi,k10a-hz",str(a.display_hz))
             args[args.index("--dtb")+1] = str(merged_io)
             dtb = merged_io
         # Test the actual overlay from the same slot, keeping LK's fixups intact.
@@ -640,6 +647,7 @@ def main():
             if a.present:
                 require("xiaomi,chopin-swapchain" in run("fdtget","-p",merged,"/").split() and
                         get(merged,"/chopin-present","compatible") == "xiaomi,chopin-k10a-present" and
+                        get(merged,"/chopin-present","xiaomi,k10a-hz","u") == str(a.display_hz) and
                         get(merged,"/chopin-present","interrupts","x") == "0 ff 4" and
                         get(merged,"/chopin-present","interrupt-parent","x") ==
                         get(merged,"/interrupt-controller","phandle","x") and
