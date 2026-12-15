@@ -32,6 +32,7 @@
 #define SIDE_POWER_ON	_IO('g', 7)
 #define SIDE_POWER_OFF	_IO('g', 8)
 #define SIDE_SLEEP	_IO('g', 10)
+#define SIDE_FW_INFO	_IOR('g', 11, u8)
 #define SIDE_CHIP_INFO	_IOW('g', 13, u8[8])
 #define SIDE_ROUTE	29
 #define SIDE_VFP_ADDR	0x64
@@ -52,6 +53,7 @@ static pid_t side_tgid;
 static u32 side_port;
 static bool side_initialized, side_clocked, side_enabled;
 static u32 opens, starts, resets, clocks, registered, reports, unsupported;
+static u32 fw_queries, last_unsupported;
 DECLARE_CRC8_TABLE(side_crc);
 
 /* Same wire format as the MT6360 MFD. One data byte plus CRC, and a
@@ -270,11 +272,19 @@ static long side_ioctl(struct file *file, unsigned int op, unsigned long arg)
 	case SIDE_SLEEP:
 		side_interrupt(false);
 		return 0;
+	case SIDE_FW_INFO:
+		/* gf_spi_tee returns the driver's pending update flag, not the
+		 * firmware version or a verification result. Only OSWEGO-type
+		 * devices support an AP update queue. This K10A has none.
+		 */
+		fw_queries++;
+		return put_user((u8)0, (u8 __user *)arg);
 	case SIDE_CHIP_INFO:
 		/* An informational report from the HAL. No payload retained. */
 		return 0;
 	default:
 		unsupported++;
+		last_unsupported = _IOC_TYPE(op) == 'g' ? _IOC_NR(op) : 255;
 		return -ENOTTY;
 	}
 }
@@ -308,8 +318,9 @@ static struct miscdevice side_node = {
 static ssize_t side_stats_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
 	guard(mutex)(&side_lock);
-	return sysfs_emit(buf, "vfp=3300000 open=%u init=%u reset=%u clock=%u listener=%u reports=%u unsupported=%u\n",
-			  opens, starts, resets, clocks, registered, READ_ONCE(reports), unsupported);
+	return sysfs_emit(buf, "vfp=3300000 open=%u init=%u reset=%u clock=%u listener=%u reports=%u unsupported=%u fw_queries=%u unsupported_op=%u\n",
+			  opens, starts, resets, clocks, registered, READ_ONCE(reports),
+			  unsupported, fw_queries, last_unsupported);
 }
 static DEVICE_ATTR_ADMIN_RO(side_stats);
 
