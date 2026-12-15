@@ -1,0 +1,169 @@
+{
+  "settled_before": {
+    "n": 96,
+    "peak_milliC": 78114,
+    "hottest": "lvts-little3",
+    "rail_steps": 0,
+    "errors": 0,
+    "fault": 0,
+    "highest_selector": 0
+  },
+  "settled_after": {
+    "n": 167,
+    "peak_milliC": 74508,
+    "hottest": "lvts-little3",
+    "rail_steps": 68132,
+    "errors": 0,
+    "fault": 0,
+    "highest_selector": 142
+  },
+  "r8_binary_sha256": "75d7670130636c9e12fa412c653ef5c37a727b4c7c78c689bb2115ee64801aa5",
+  "stock_r8": [
+    {
+      "upload": "66x66",
+      "storage": "66x66",
+      "count": 96,
+      "cpu_us": 2.67,
+      "wall_us": 5.24,
+      "checked": 4356
+    },
+    {
+      "upload": "66x66",
+      "storage": "128x128",
+      "count": 96,
+      "cpu_us": 5.77,
+      "wall_us": 8.29,
+      "checked": 16384
+    },
+    {
+      "upload": "992x655",
+      "storage": "992x655",
+      "count": 96,
+      "cpu_us": 254.52,
+      "wall_us": 370.48,
+      "checked": 649760
+    },
+    {
+      "upload": "992x655",
+      "storage": "1024x768",
+      "count": 96,
+      "cpu_us": 211.73,
+      "wall_us": 271.72,
+      "checked": 786432
+    }
+  ],
+  "gki_r8": [
+    {
+      "upload": "66x66",
+      "storage": "66x66",
+      "count": 96,
+      "cpu_us": 1.84,
+      "wall_us": 3.81,
+      "checked": 4356
+    },
+    {
+      "upload": "66x66",
+      "storage": "128x128",
+      "count": 96,
+      "cpu_us": 1.87,
+      "wall_us": 4.01,
+      "checked": 16384
+    },
+    {
+      "upload": "992x655",
+      "storage": "992x655",
+      "count": 96,
+      "cpu_us": 85.77,
+      "wall_us": 90.34,
+      "checked": 649760
+    },
+    {
+      "upload": "992x655",
+      "storage": "1024x768",
+      "count": 96,
+      "cpu_us": 85.94,
+      "wall_us": 90.36,
+      "checked": 786432
+    }
+  ],
+  "opps": [
+    {
+      "kHz": 730000,
+      "processor_uV": 650000,
+      "sram_uV": 750000,
+      "highest_required_uV": 587500
+    },
+    {
+      "kHz": 902000,
+      "processor_uV": 650000,
+      "sram_uV": 750000,
+      "highest_required_uV": 587500
+    },
+    {
+      "kHz": 1046000,
+      "processor_uV": 650000,
+      "sram_uV": 750000,
+      "highest_required_uV": 606250
+    },
+    {
+      "kHz": 1162000,
+      "processor_uV": 650000,
+      "sram_uV": 750000,
+      "highest_required_uV": 625000
+    },
+    {
+      "kHz": 1451000,
+      "processor_uV": 675000,
+      "sram_uV": 775000,
+      "highest_required_uV": 650000
+    },
+    {
+      "kHz": 1624000,
+      "processor_uV": 693750,
+      "sram_uV": 793750,
+      "highest_required_uV": 668750
+    },
+    {
+      "kHz": 1740000,
+      "processor_uV": 706250,
+      "sram_uV": 806250,
+      "highest_required_uV": 681250
+    },
+    {
+      "kHz": 1855000,
+      "processor_uV": 737500,
+      "sram_uV": 837500,
+      "highest_required_uV": 712500
+    },
+    {
+      "kHz": 1985000,
+      "processor_uV": 775000,
+      "sram_uV": 875000,
+      "highest_required_uV": 743750
+    },
+    {
+      "kHz": 2200000,
+      "processor_uV": 837500,
+      "sram_uV": 937500,
+      "highest_required_uV": 812500
+    },
+    {
+      "kHz": 2354000,
+      "processor_uV": 868750,
+      "sram_uV": 968750,
+      "highest_required_uV": 843750
+    },
+    {
+      "kHz": 2507000,
+      "processor_uV": 887500,
+      "sram_uV": 987500,
+      "highest_required_uV": 875000
+    },
+    {
+      "kHz": 2600000,
+      "processor_uV": 887500,
+      "sram_uV": 987500,
+      "highest_required_uV": 887500
+    }
+  ]
+}

@@ -90,6 +90,10 @@ def perf(directory,tool,pid,sf,window):
     UNION ALL SELECT 'render_cpu',count(*),sum(min(s.ts+s.dur,{t1})-max(s.ts,{t0}))
         FROM sched s JOIN thread t USING(utid) JOIN process p USING(upid)
         WHERE s.dur>0 AND s.ts+s.dur>{t0} AND s.ts<{t1} AND p.pid={pid} AND t.name='RenderThread'
+    UNION ALL SELECT 'cpu_'||s.cpu,count(*),sum(min(s.ts+s.dur,{t1})-max(s.ts,{t0}))
+        FROM sched s JOIN thread t USING(utid) JOIN process p USING(upid)
+        WHERE s.dur>0 AND s.ts+s.dur>{t0} AND s.ts<{t1} AND p.pid={pid} AND t.name='RenderThread'
+        GROUP BY s.cpu
     UNION ALL SELECT 'ui_cpu',count(*),sum(min(s.ts+s.dur,{t1})-max(s.ts,{t0}))
         FROM sched s JOIN thread t USING(utid)
         WHERE s.dur>0 AND s.ts+s.dur>{t0} AND s.ts<{t1} AND t.tid={pid};
@@ -107,6 +111,10 @@ def perf(directory,tool,pid,sf,window):
                  completed_during_drag=rows['drag'][0],drag_seconds=.64*len(spans),
                  drag_fps=round(rows['drag'][0]/(.64*len(spans)),2))
     summary['render_draws']=n
+    cores=[rows.get('cpu_'+str(i),(0,0))[1] for i in range(8)]
+    check(sum(cores)==rows['render_cpu'][1] and sum(cores)>0,'missing RenderThread CPU records')
+    summary['render_cpu_percent']=[round(100*x/sum(cores),2) for x in cores]
+    summary['render_a55_percent']=round(100*sum(cores[:4])/sum(cores),2)
     for name in ('render','flush','layers','uploads','tree','glyphs','paths','render_cpu','ui_cpu'):
         if name in rows:
             count,ns=rows[name]

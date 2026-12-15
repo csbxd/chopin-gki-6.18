@@ -1,0 +1,122 @@
+{
+  "control_414": {
+    "render_cpu_percent": [
+      0.02,
+      0.0,
+      0.0,
+      0.0,
+      3.99,
+      6.99,
+      2.1,
+      86.89
+    ],
+    "render_a55_percent": 0.02,
+    "drag_fps": 107.62,
+    "uploads": 43171,
+    "distinct_uploaded_surface_ids": 43171,
+    "upload_66x66": {
+      "calls": 12810,
+      "mean_us": 27.37
+    },
+    "upload_992x655": {
+      "calls": 920,
+      "mean_us": 189.11
+    }
+  },
+  "round_142": {
+    "render_cpu_percent": [
+      6.51,
+      0.0,
+      0.76,
+      0.0,
+      0.08,
+      0.0,
+      0.17,
+      92.48
+    ],
+    "render_a55_percent": 7.28,
+    "drag_fps": 27.34,
+    "uploads": 12680,
+    "distinct_uploaded_surface_ids": 48,
+    "upload_66x66": {
+      "calls": 3734,
+      "mean_us": 256.62
+    },
+    "upload_992x655": {
+      "calls": 271,
+      "mean_us": 912.42
+    }
+  },
+  "round_145": {
+    "render_cpu_percent": [
+      1.36,
+      1.21,
+      1.07,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      96.36
+    ],
+    "render_a55_percent": 3.64,
+    "drag_fps": 40.04,
+    "uploads": 17331,
+    "distinct_uploaded_surface_ids": 48,
+    "upload_66x66": {
+      "calls": 5118,
+      "mean_us": 178.76
+    },
+    "upload_992x655": {
+      "calls": 370,
+      "mean_us": 652.29
+    }
+  },
+  "round_146": {
+    "render_cpu_percent": [
+      5.22,
+      8.26,
+      5.33,
+      0.0,
+      11.51,
+      0.0,
+      0.02,
+      69.66
+    ],
+    "render_a55_percent": 18.81,
+    "drag_fps": 31.25,
+    "uploads": 13915,
+    "distinct_uploaded_surface_ids": 13913,
+    "upload_66x66": {
+      "calls": 4100,
+      "mean_us": 189.9
+    },
+    "upload_992x655": {
+      "calls": 298,
+      "mean_us": 697.97
+    }
+  },
+  "round_147": {
+    "render_cpu_percent": [
+      42.62,
+      13.16,
+      0.69,
+      3.47,
+      5.89,
+      2.36,
+      2.38,
+      29.44
+    ],
+    "render_a55_percent": 59.94,
+    "drag_fps": 32.42,
+    "uploads": 17276,
+    "distinct_uploaded_surface_ids": 48,
+    "upload_66x66": {
+      "calls": 5096,
+      "mean_us": 20.21
+    },
+    "upload_992x655": {
+      "calls": 369,
+      "mean_us": 234.91
+    }
+  }
+}
