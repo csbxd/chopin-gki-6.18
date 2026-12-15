@@ -2,6 +2,16 @@
 
 面向国行 Redmi Note 10 Pro 5G（M2104K10AC，MT6891Z/CZA，8 GiB）的宿主内核实验。基于 Google [android17-6.18-lts](https://android.googlesource.com/kernel/common/+/3a182c7628ca5d85d08438b5772e0033a5a6b35a/) 6.18.67，KMI generation 6，4 KiB 页。仓库保存固定清单、补丁、驱动、构建及测试程序。原版源码按清单从 Google 获取。
 
+### lab26 真机状态
+
+**固定 fb0 的 120 Hz 显示已在本机启动。** 采用帧结束中断、四段写入和有序同步信号。移动斜线测试的硬件采样里 [576 个帧周期完成 576 帧](results/142-display.json)，有完整拷贝记录的 540 帧没有写入超期。[系统显示设置](results/142-settings.json)的 500 帧有 5 帧卡顿。这些数据不能证明所有应用都能跑满或没有肉眼可见的撕裂。之前改变叠加器地址的两版有实屏异常，已撤回。详见[显示适配记录](chopin/scanout.md)。
+
+**MyGoolApk 的复杂列表仍慢。** 同一偏好设置页关掉跟踪后，原内核的帧耗时中位数是 12 毫秒，第 142 轮是 57 毫秒。渲染线程的纹理上传明显变慢，大核也未随负载升频。详见[应用对照](chopin/mygool.md)。
+
+Android 已能接收原厂固件的六路融合传感器数据，普通应用可播放 [1080p H.264 与 720p VP9](results/132-media.json)。当前使用软件解码。另见[传感器、灯光和本地视频](chopin/android-media.md)。相机、指纹和完整休眠仍待适配。没有测试 Wi-Fi、通话和移动数据。
+
+第 142 轮 [10,049 个必需符号](results/142-kmi.json)和[已检查的结构布局](results/142-layout.json)与基线匹配。43 个首阶段模块里，[25 个只用稳定接口](results/142-imports.json)，仍有同构建模块依赖清单之外的接口。这是自编译内核，未获 Google 认证。原始设备备份和签名镜像留在本机。
+
 ### lab25 真机状态
 
 **原厂传感器固件已在 6.18 上返回加速度样本。** [第 127 轮](results/127-nanohub.json)连续读到 123 条，三轴均值的模约为 9.79 m/s²。这一版是单次诊断，尚未把事件送给 Android 应用。详见[协处理器交接和模块依赖](chopin/nanohub.md)。
