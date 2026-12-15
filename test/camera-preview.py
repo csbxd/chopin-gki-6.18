@@ -21,6 +21,7 @@ typedef uint8_t u8;typedef uint16_t u16;typedef uint32_t u32;
 #define get_user(v,p) ((p)?((v)=*(p),0):-EFAULT)
 #define u64_to_user_ptr(x) ((void *)(uintptr_t)(x))
 #define KD_SET_HDR 3080
+#define KD_SET_PDAF 3093
 #define KD_EXPOSURE 3004
 struct camera_feature {u32 slot,number;uintptr_t result,size;};
 struct sensor_timing {u32 period;};
@@ -43,6 +44,7 @@ struct receiver {
  int held_slot,scenario[2],stream_on,stream_off,width,height,controls,mode_writes,output_error;
  u32 visible;
  u32 exposures,gains,last_control,frame_lines;
+ u32 pdaf_mode,pdaf_calls,output_step,output_reg,expected,observed;
 };
 static int copy_from_user(void *dst,const void *src,size_t len){if(!src)return -1;memcpy(dst,src,len);return 0;}
 static bool sen_live(struct receiver *r){return r->domain_owned;}
@@ -52,7 +54,7 @@ static int ov_setting(struct attempt *a,u32 v){
  if((v>>8)==error)return -EREMOTEIO;
  bank[v>>8]=v;return 0;
 }
-static int ov_verify(struct attempt *a,u16 reg,u8 val){return bank[reg]==val?0:-EIO;}
+static int ov_read(struct attempt *a,u16 reg,u8 *value){*value=bank[reg];return 0;}
 static int i2c_transfer(int bus,struct i2c_msg *msg,int n){
  assert(bus==8&&msg->addr==0x10&&msg->len==3&&n==1);
  assert(msg->buf[0]==1&&msg->buf[1]==0);
@@ -91,12 +93,16 @@ int main(void){
   amount=64;assert(!ov_set_control(&r,&owner,&f)&&bank[0x3508]==1&&!bank[0x3509]);
   amount=0;f.number=3080;assert(!ov_set_control(&r,&owner,&f));
   amount=1;assert(ov_set_control(&r,&owner,&f)==-EOPNOTSUPP);
+  f.number=3093;bytes=1;assert(ov_set_control(&r,&owner,&f)==-EFAULT);
+  bytes=2;assert(ov_set_control(&r,&owner,&f)==(q.slot?-EOPNOTSUPP:0));
+  amount=0;assert(!ov_set_control(&r,&owner,&f)&&!r.pdaf_mode);
   for(q.scenario=0;q.scenario<11;q.scenario++){
    if(!ov_modes[q.slot][q.scenario].regs){assert(ov_control(&r,&owner,&q)==-EINVAL);continue;}
    assert(!ov_control(&r,&owner,&q)&&r.mode_set&&r.width>0&&r.height>0);
    assert(!bank[0x100]&&bank[0x5081]==9);
    if(!q.scenario)assert(r.width==(q.slot?2304:4624)&&r.height==(q.slot?1728:3472));
    bank[0x5081]=0;assert(ov_change_stream(&r,&owner,q.slot,true)==-EIO&&!r.streaming);
+   assert(r.output_step==6&&r.output_reg==0x5081&&r.expected==9&&r.observed==0);
    bank[0x5081]=9;m.pm_on=false;
    assert(ov_change_stream(&r,&owner,q.slot,true)==-EHOSTDOWN&&!bank[0x100]);m.pm_on=true;
    assert(!ov_change_stream(&r,&owner,q.slot,true)&&bank[0x100]&&r.streaming);

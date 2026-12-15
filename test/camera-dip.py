@@ -37,7 +37,9 @@ static int raw_display_check(void *r,bool b){return !b;}
 static u32 engine[2][2048],larb[2][1024],writes;
 static bool mismatch;
 static void writel(u32 val,void *p){
- uintptr_t offset=(uintptr_t)p-(uintptr_t)engine[(writes++)%2];
+ unsigned int id=(uintptr_t)p>=(uintptr_t)engine[1];
+ uintptr_t offset=(uintptr_t)p-(uintptr_t)engine[id];
+ ++writes;
  assert(offset>=0x218&&offset<=0x12f0&&offset!=0x1000&&!(offset%4));
  *(u32*)p=(mismatch&&!(writes&1))?~val:val;
 }
@@ -62,7 +64,16 @@ int main(void){
   gates[i]=1;assert(dip_load(&c)==-EHOSTDOWN);gates[i]=0;
   engine[i][0x1000/4]=1;assert(dip_load(&c)==-EBUSY);engine[i][0x1000/4]=0;
  }
- c.users=1;assert(dip_load(&c)==-EBUSY&&writes==284);c.users=0;
+ c.users=1;assert(dip_load(&c)==-EBUSY&&writes==284);
+ assert(dip_restore(&c,1)==-EBUSY);c.verified=1;c.passed=c.matches;
+ assert(dip_restore(&c,0)==-EINVAL&&dip_restore(&c,2)==-EINVAL);
+ c.votes=1;assert(dip_restore(&c,5)==-EBUSY);c.votes=0;
+ engine[0][0x1000/4]=1;assert(dip_restore(&c,5)==-EBUSY);engine[0][0x1000/4]=0;
+ assert(!dip_restore(&c,1)&&c.resets==1&&c.restored==1&&writes==426);
+ c.exposed=1;assert(dip_restore(&c,1)==-EBUSY&&writes==426);
+ assert(!dip_restore(&c,5)&&c.resets==2&&c.restored==3&&writes==568);
+ mismatch=1;assert(dip_restore(&c,5)==-EIO&&c.resets==2);
+ c.users=0;assert(dip_restore(&c,5)==-EBUSY);
  mismatch=1;assert(dip_load(&c)==-EIO);
  struct dma_buf buffer={.size=65536};
  struct dip_region v={.kind=2,.low=0x14001000,.user=1};
@@ -71,7 +82,7 @@ int main(void){
  assert(!dip_set_region(&c,&v)&&c.regions==2&&c.sizes[1]==61440&&c.offsets[1]==4096);
  v.low=0x14010000;assert(dip_set_region(&c,&v)==-ENOENT);
  v.kind=0;assert(dip_set_region(&c,&v)==-EINVAL);
- puts("Two ISP6s blocks, 284 writes, power, clock, ownership and DMA bounds passed");
+ puts("Two ISP6s blocks, paired load, isolated restores, ownership and DMA bounds passed");
 }
 '''
 api['run'](code)

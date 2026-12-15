@@ -178,11 +178,14 @@ static void check_isp(void){
   assert(!isp_ioctl(&f,K10A_ISP_IMPORT,(uintptr_t)&id)&&a_buf.refs==2);
   assert(!isp_ioctl(&f,K10A_ISP_FREE,(uintptr_t)&id)&&a_buf.refs==2);
   test_buffer=&b_buf;
-  assert(isp_ioctl(&f,K10A_ISP_IMPORT,(uintptr_t)&id)==-ESTALE && b_buf.refs==1);
+  assert(!isp_ioctl(&f,K10A_ISP_IMPORT,(uintptr_t)&id)&&b_buf.refs==2);
+  assert(b.replacements==1 && b.held==2 && a_buf.refs==2);
+  assert(!isp_ioctl(&f,K10A_ISP_FREE,(uintptr_t)&id)&&b_buf.refs==1&&a_buf.refs==2);
+  assert(isp_ioctl(&f,K10A_ISP_FREE,(uintptr_t)&id)==-ENOENT);
   assert(!isp_ioctl(&f,K10A_ISP_FREE_NODE,(uintptr_t)&id)&&a_buf.refs==1);
   assert(!isp_ioctl(&f,K10A_ISP_IMPORT,(uintptr_t)&id)&&b_buf.refs==2);
   isp_unpin(&b,-1);
-  assert(!b.held&&b_buf.refs==1&&b.imports==b.releases&&b.imports==3);
+  assert(!b.held&&b_buf.refs==1&&b.imports==b.releases&&b.imports==4);
   struct cam_event_key key={.name="camera-test"};
   assert(!isp_ioctl(&f,ISP6S_NAME,(uintptr_t)&key)&&key.id==1);
   assert(!isp_ioctl(&f,ISP6S_NAME,(uintptr_t)&key)&&key.id==1&&hw.keys==2);

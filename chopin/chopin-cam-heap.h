@@ -68,7 +68,11 @@ struct cam_cache_range {
 #define CI_CUSTOM	_IOWR('I', 6, struct cam_ion_custom)
 #define CI_SYNC		_IOWR('I', 7, struct cam_ion_fd)
 #define CI_QUERY	_IOWR('I', 8, struct cam_ion_query)
-#define CAM_IOVA_LIMIT	256
+#define CAM_IOVA_LIMIT	512
+/* The ISP and app streams share the session, but have separate ion
+ * clients. The mapping budget covers their union, including imports.
+ */
+#define CAM_IOVA_BYTES	(3UL * SZ_128M)
 
 struct cam_heap {
 	struct miscdevice dev;
@@ -81,6 +85,8 @@ struct cam_heap {
 	struct cam_iova_item *map_list;
 	u32 map_count;
 	size_t map_bytes;
+	u32 peak_count, map_denials;
+	size_t peak_bytes;
 	atomic_t iovas;
 	atomic_t post_iovas, ccu_iovas;
 	atomic_t raw_iovas, rejected_flags, first_rejection;
@@ -520,6 +526,9 @@ static int cam_heap_stats(struct cam_heap *h, char *buf, int n)
 			atomic_read(&h->probes), atomic_read(&h->named),
 			atomic_read(&h->labeled), atomic_read(&h->last_port),
 			atomic_read(&h->iovas), READ_ONCE(h->map_count));
+	written += sysfs_emit_at(buf, n + written, "iova_peak=%u peak_kib=%zu denied=%u\n",
+				 READ_ONCE(h->peak_count), READ_ONCE(h->peak_bytes) >> 10,
+				 READ_ONCE(h->map_denials));
 	return written + sysfs_emit_at(buf, n + written, "rejected_port=%d rejected_sub=%d post_iovas=%d raw_iovas=%d ccu_iovas=%d first_rejection=%d bad_flags=%d\n",
 				       atomic_read(&h->rejected_port), atomic_read(&h->rejected_sub),
 				       atomic_read(&h->post_iovas), atomic_read(&h->raw_iovas),

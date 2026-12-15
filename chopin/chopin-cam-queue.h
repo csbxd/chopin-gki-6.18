@@ -30,6 +30,7 @@ struct isp_buffers {
 	u32 virtual_count[3];
 	struct cq_note last;
 	u32 changes, clears, notes, imports, releases, held, errors;
+	u32 replacements;
 	int error;
 };
 #define K10A_ISP_BUFFER	    _IOWR('k', 5, struct cq_buffer_ctrl)
@@ -104,8 +105,8 @@ static void isp_unpin(struct isp_buffers *b, int node)
 static int isp_pin_id(struct isp_buffers *b, void __user *data, bool add)
 {
 	struct cq_buffer_id req;
-	struct cq_pin *free = NULL;
-	struct dma_buf *buf;
+	struct cq_pin *free = NULL, *old = NULL;
+	struct dma_buf *buf = NULL;
 	int i;
 
 	if (copy_from_user(&req, data, sizeof(req)))
@@ -135,8 +136,11 @@ static int isp_pin_id(struct isp_buffers *b, void __user *data, bool add)
 		if (IS_ERR(buf))
 			return PTR_ERR(buf);
 		if (buf != p->buf) {
-			dma_buf_put(buf);
-			return -ESTALE;
+			/* The HAL closed an fd and reused its number. Retain the
+			 * old object until node teardown in case DMA is pending.
+			 */
+			old = p;
+			continue;
 		}
 		dma_buf_put(buf);
 		if (p->refs == U32_MAX)
@@ -145,15 +149,23 @@ static int isp_pin_id(struct isp_buffers *b, void __user *data, bool add)
 		b->imports++;
 		return 0;
 	}
-	if (!add || !free)
+	if (!add || !free) {
+		if (buf)
+			dma_buf_put(buf);
 		return add ? -ENOSPC : -ENOENT;
-	buf = dma_buf_get(req.fd);
+	}
+	if (!buf)
+		buf = dma_buf_get(req.fd);
 	if (IS_ERR(buf))
 		return PTR_ERR(buf);
 	if (!buf->size || buf->size > SZ_64M || !buf->exp_name ||
 	    (strcmp(buf->exp_name, "system") && strcmp(buf->exp_name, "system-uncached"))) {
 		dma_buf_put(buf);
 		return -EOPNOTSUPP;
+	}
+	if (old) {
+		old->fd = -1;
+		b->replacements++;
 	}
 	*free = (struct cq_pin){ .buf = buf, .node = req.node, .channel = req.channel,
 				 .fd = req.fd, .refs = 1 };
@@ -242,7 +254,8 @@ static int isp_buffer_stats(struct receiver *r, char *buf, int n)
 	if (!b)
 		return 0;
 	return sysfs_emit_at(buf, n,
-		"isp_owned=%u imports=%u releases=%u changes=%u clears=%u notes=%u errors=%u last=%d\n",
-		b->held, b->imports, b->releases, b->changes, b->clears, b->notes, b->errors, b->error);
+		"isp_owned=%u imports=%u releases=%u changes=%u clears=%u notes=%u errors=%u last=%d replaced=%u\n",
+		b->held, b->imports, b->releases, b->changes, b->clears, b->notes, b->errors,
+		b->error, b->replacements);
 }
 #endif

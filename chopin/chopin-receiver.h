@@ -56,6 +56,7 @@ struct isp_rates {
 #define KD_SET_FPS	3079
 #define KD_SET_HDR	3080
 #define KD_PDAF_CAP	3089
+#define KD_SET_PDAF	3093
 #define KD_HDR_CAP	3098
 #define KD_AWB_REQ	3138
 #define KD_BINNING	3131
@@ -114,6 +115,7 @@ struct receiver {
 	u32 controls, mode_writes, scenario[2], fps[2], width, height;
 	u32 stream_on, stream_off, view_on, view_off, view_fail;
 	u32 exposures, gains, frame_lines, last_control;
+	u32 pdaf_calls, pdaf_mode, output_step, output_reg, expected, observed;
 	int output_error;
 	u32 isp_opens, isp_users, isp_clocks, isp_unknown, isp_map_calls, isp_windows;
 	u64 isp_requests;
@@ -363,7 +365,7 @@ static int ov_setting(struct attempt *a, u32 word)
 	return rc == 1 ? 0 : rc < 0 ? rc : -EIO;
 }
 
-static int ov_verify(struct attempt *a, u16 reg, u8 val)
+static int ov_read(struct attempt *a, u16 reg, u8 *result)
 {
 	u8 addr[] = { reg >> 8, reg }, read = 0;
 	struct i2c_msg req[] = {
@@ -374,7 +376,18 @@ static int ov_verify(struct attempt *a, u16 reg, u8 val)
 
 	if (rc != ARRAY_SIZE(req))
 		return rc < 0 ? rc : -EIO;
-	return read == val ? 0 : -EIO;
+	*result = read;
+	return 0;
+}
+
+static int ov_verify(struct attempt *a, u16 reg, u8 val)
+{
+	u8 actual;
+	int rc = ov_read(a, reg, &actual);
+
+	if (rc)
+		return rc;
+	return actual == val ? 0 : -EIO;
 }
 
 /* On the two qualified OV64B40 module layouts, load the private PDC
@@ -500,6 +513,7 @@ static int ov_begin(struct receiver *r, struct file *file, u32 slot)
 	r->held = a;
 	r->held_slot = slot;
 	r->scenario[slot] = 0;
+	r->pdaf_mode = 0;
 	r->frame_lines = 0;
 	r->last_write = 0;
 	a->cam = cam;
@@ -868,6 +882,7 @@ static long kd_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	case KD_EXPOSURE:
 	case KD_GAIN:
 	case KD_SET_HDR:
+	case KD_SET_PDAF:
 		return ov_set_control(r, file, &query);
 	case KD_PDAF_CAP:
 	case KD_HDR_CAP:
@@ -1173,6 +1188,8 @@ static ssize_t receiver_show(struct device *dev, struct device_attribute *attr, 
 	n += control_stats(r, buf, n);
 	n += sysfs_emit_at(buf, n, "sensor_ctrl=%u exposures=%u gains=%u frame_lines=%u\n",
 			   r->last_control, r->exposures, r->gains, r->frame_lines);
+	n += sysfs_emit_at(buf, n, "sensor_step=%u register=%u expected=%u observed=%u pdaf_calls=%u pdaf_mode=%u\n",
+			   r->output_step, r->output_reg, r->expected, r->observed, r->pdaf_calls, r->pdaf_mode);
 	n += sysfs_emit_at(buf, n, "sensor_chart=%u set=%u controls=%u programs=%u modes=%u,%u size=%u,%u live=%u starts=%u stops=%u vf_on=%u vf_off=%u vf_errors=%u error=%d\n",
 			   r->chart, r->mode_set, r->controls, r->mode_writes, r->scenario[0],
 			   r->scenario[1], r->width, r->height, r->streaming, r->stream_on,

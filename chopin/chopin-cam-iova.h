@@ -89,8 +89,11 @@ static int cam_heap_iova(struct cam_heap_client *c, void __user *data)
 	if (i < h->map_count && h->map_list[i].region != (index >= 7 ? index : 0))
 		return -EXDEV;
 	if (i == h->map_count) {
-		if (i >= CAM_IOVA_LIMIT || ref->buf->size > SZ_128M - h->map_bytes)
+		if (i >= CAM_IOVA_LIMIT || h->map_bytes >= CAM_IOVA_BYTES ||
+		    ref->buf->size > CAM_IOVA_BYTES - h->map_bytes) {
+			h->map_denials++;
 			return -ENOMEM;
+		}
 		item = &h->map_list[i];
 		if (index >= 7)
 			rc = camera_map_for(h->mdp, &client->dev, ref->buf, &item->map,
@@ -106,6 +109,10 @@ static int cam_heap_iova(struct cam_heap_client *c, void __user *data)
 		item->region = index >= 7 ? index : 0;
 		h->map_bytes += ref->buf->size;
 		h->map_count++;
+		if (h->map_bytes > h->peak_bytes)
+			h->peak_bytes = h->map_bytes;
+		if (h->map_count > h->peak_count)
+			h->peak_count = h->map_count;
 	}
 	req.address = h->map_list[i].map.start;
 	req.length = ref->buf->size;

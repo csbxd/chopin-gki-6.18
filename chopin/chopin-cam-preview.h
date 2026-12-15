@@ -99,6 +99,21 @@ static int ov_set_control(struct receiver *r, struct file *file, const struct ca
 	if (!r->held || !r->chart || r->owner != file || q->slot != r->held_slot ||
 	    q->slot > 1 || r->cam->fault || !sen_live(r))
 		return r->output_error = -EACCES;
+	if (q->number == KD_SET_PDAF) {
+		u16 mode;
+
+		/* OV64B records this selector in its session state. The active
+		 * scenario table already describes the associated VC layout.
+		 */
+		if (get_user(size, (u32 __user *)u64_to_user_ptr(q->size)) ||
+		    size < sizeof(mode) || get_user(mode, (u16 __user *)u64_to_user_ptr(q->result)))
+			return -EFAULT;
+		if (mode && q->slot)
+			return -EOPNOTSUPP;
+		r->pdaf_mode = mode;
+		r->pdaf_calls++;
+		return 0;
+	}
 	if (get_user(size, (u32 __user *)u64_to_user_ptr(q->size)) || size < 4 ||
 	    get_user(value, (u32 __user *)u64_to_user_ptr(q->result)))
 		return r->output_error = -EFAULT;
@@ -108,6 +123,22 @@ static int ov_set_control(struct receiver *r, struct file *file, const struct ca
 	if (rc)
 		r->output_error = rc;
 	return rc;
+}
+
+/* Only used for public timing and test mode registers. */
+static int ov_check(struct receiver *r, u32 step, u16 reg, u8 value)
+{
+	u8 actual = 0;
+	int rc = ov_read(r->held, reg, &actual);
+
+	if (rc || actual != value) {
+		r->output_step = step;
+		r->output_reg = reg;
+		r->expected = value;
+		r->observed = actual;
+		return rc ?: -EIO;
+	}
+	return 0;
 }
 
 static int ov_stream_bit(struct receiver *r, bool on)
@@ -123,18 +154,20 @@ static int ov_stream_bit(struct receiver *r, bool on)
 		   !r->raw || r->raw->endpoints != 15 || !r->mdp->pm_on || !sen_live(r)))
 		return -EHOSTDOWN;
 	if (on) {
-		rc = ov_verify(a, 0x5081, 0x09);
+		rc = ov_check(r, 6, 0x5081, 0x09);
 		if (rc)
 			return rc;
 		usleep_range(5000, 5500);
 	}
 	transfer = (struct i2c_msg){ .addr = a->chip->addr, .len = 3, .buf = bytes };
 	rc = i2c_transfer(a->chip->adapter, &transfer, 1);
-	if (rc != 1)
+	if (rc != 1) {
+		r->output_step = 7;
 		return rc < 0 ? rc : -EIO;
+	}
 	r->streaming = on;
 	usleep_range(5000, 5500);
-	rc = ov_verify(a, 0x0100, on);
+	rc = ov_check(r, 8, 0x0100, on);
 	if (!rc) {
 		if (on)
 			r->stream_on++;
@@ -174,7 +207,7 @@ static int ov_set_mode(struct receiver *r, u32 slot, u32 mode)
 		return 0;
 	r->mode_set = false;
 	table = &ov_modes[slot][mode];
-	rc = ov_verify(a, 0x0100, 0);
+	rc = ov_check(r, 1, 0x0100, 0);
 	if (rc)
 		return rc;
 	for (i = 0; i < table->count; ++i) {
@@ -182,8 +215,11 @@ static int ov_set_mode(struct receiver *r, u32 slot, u32 mode)
 		u16 reg = item >> 8;
 
 		rc = ov_setting(a, item);
-		if (rc)
+		if (rc) {
+			r->output_step = 2;
+			r->output_reg = reg;
 			return rc;
+		}
 		if (reg >= 0x3808 && reg <= 0x380f) {
 			expect[reg - 0x3808] = item;
 			seen |= BIT(reg - 0x3808);
@@ -191,14 +227,19 @@ static int ov_set_mode(struct receiver *r, u32 slot, u32 mode)
 	}
 	if (seen != 255)
 		return -EINVAL;
+	usleep_range(5000, 5500);
 	for (i = 0; i < ARRAY_SIZE(expect); ++i) {
-		rc = ov_verify(a, 0x3808 + i, expect[i]);
+		rc = ov_check(r, 3, 0x3808 + i, expect[i]);
 		if (rc)
 			return rc;
 	}
 	rc = ov_setting(a, 0x508109);
-	if (!rc)
-		rc = ov_verify(a, 0x5081, 9);
+	if (rc) {
+		r->output_step = 4;
+		return rc;
+	}
+	usleep_range(1000, 1500);
+	rc = ov_check(r, 5, 0x5081, 9);
 	if (rc)
 		return rc;
 	r->scenario[slot] = mode;

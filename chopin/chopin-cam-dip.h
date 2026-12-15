@@ -16,6 +16,7 @@ struct dip_region {
 	u64 user;
 	u32 diff, reserved;
 };
+#define DIP6S_RESET	_IOW('D', 0, unsigned long)
 #define DIP6S_WAKE	_IOWR('D', 7, unsigned long)
 #define DIP6S_MEM	_IOWR('D', 14, struct dip_region)
 #define DIP6S_BYTES	0xc000UL
@@ -26,6 +27,7 @@ struct dip_client {
 	struct wakeup_source *wake;
 	u32 calls, votes, opens, users, maps, windows, regions, dropped;
 	u32 matches, equal, loads, passed;
+	u32 exposed, resets, restored;
 	u32 offsets[2], sizes[2];
 	u64 requests;
 	int last;
@@ -97,6 +99,39 @@ static int dip_load(struct dip_client *c)
 	return dip_idle(r);
 }
 
+/* The paired DIP_RESET_BY_HWMODULE identifies the two cores as 1
+ * and 5. Restore only the requested idle, as-yet-unmapped core using
+ * the same defaults and readback criteria as the isolated cold load.
+ */
+static int dip_restore(struct dip_client *c, u32 module)
+{
+	void __iomem *base;
+	u32 match = 0;
+	int i, rc, id;
+
+	if (module != 1 && module != 5)
+		return -EINVAL;
+	id = module == 5;
+	if (!c->verified || !c->users || c->votes || (c->exposed & BIT(id)))
+		return -EBUSY;
+	rc = dip_idle(c->r);
+	if (rc)
+		return rc;
+	base = c->r->images->unit[id].core;
+	for (i = 0; i < ARRAY_SIZE(k10a_dip_init); i++)
+		writel(k10a_dip_init[i].value, base + k10a_dip_init[i].offset);
+	for (i = 0; i < ARRAY_SIZE(k10a_dip_init); i++)
+		match += readl(base + k10a_dip_init[i].offset) == k10a_dip_init[i].value;
+	if (match * 2 != c->passed)
+		return -EIO;
+	rc = dip_idle(c->r);
+	if (rc)
+		return rc;
+	c->resets++;
+	c->restored |= BIT(id);
+	return 0;
+}
+
 static int dip_trial(struct receiver *r)
 {
 	struct dip_client *c = r->dip;
@@ -160,6 +195,7 @@ static int dip_release(struct inode *inode, struct file *file)
 		if (c->votes)
 			__pm_relax(c->wake);
 		c->votes = 0;
+		c->exposed = 0;
 		memset(c->offsets, 0, sizeof(c->offsets));
 		memset(c->sizes, 0, sizeof(c->sizes));
 	}
@@ -211,6 +247,11 @@ static long dip_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	if (_IOC_NR(cmd) < 64)
 		c->requests |= BIT_ULL(_IOC_NR(cmd));
 	switch (cmd) {
+	case DIP6S_RESET:
+		if (get_user(on, (u32 __user *)data))
+			return -EFAULT;
+		rc = dip_restore(c, on);
+		break;
 	case DIP6S_WAKE:
 		if (get_user(on, (u32 __user *)data))
 			return -EFAULT;
@@ -264,6 +305,7 @@ static int dip_mmap(struct file *file, struct vm_area_struct *area)
 	rc = io_remap_pfn_range(area, area->vm_start, idx, DIP6S_BYTES, area->vm_page_prot);
 	if (!rc) {
 		c->windows |= BIT(id);
+		c->exposed |= BIT(id);
 		c->maps++;
 	}
 	return rc;
@@ -305,9 +347,9 @@ static int dip_stats(struct receiver *r, char *buf, int n)
 
 	if (!c)
 		return 0;
-	return sysfs_emit_at(buf, n, "dip_ready=%u enabled=%u loads=%u matches=%u equal=%u users=%u opens=%u requests=%llx votes=%u wake_calls=%u mappings=%u windows=%x regions=%x errors=%u last=%d\n",
+	return sysfs_emit_at(buf, n, "dip_ready=%u enabled=%u loads=%u matches=%u equal=%u users=%u opens=%u requests=%llx votes=%u wake_calls=%u mappings=%u windows=%x regions=%x errors=%u last=%d resets=%u restored=%x\n",
 			     c->verified, c->enabled, c->loads, c->matches, c->equal, c->users, c->opens,
 			     c->requests, c->votes, c->calls, c->maps, c->windows, c->regions,
-			     c->dropped, c->last);
+			     c->dropped, c->last, c->resets, c->restored);
 }
 #endif

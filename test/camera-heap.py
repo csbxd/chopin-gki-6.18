@@ -183,7 +183,12 @@ int main(void){
  mdp.post[0]=&post;mdp.post_refs=1;
  assert(call(g,CI_CUSTOM,opt)==-EHOSTDOWN && !pinned);
  mdp.post_refs=3;
+ h.map_bytes=CAM_IOVA_BYTES-65535;
+ assert(call(g,CI_CUSTOM,opt)==-ENOMEM && h.map_denials==1 && !pinned && !h.peak_bytes);
+ h.map_bytes=SZ_128M;
  assert(!call(g,CI_CUSTOM,opt)&&h.post_iovas==1&&pinned==1);
+ assert(h.peak_bytes==SZ_128M+65536 && h.peak_count==1);
+ h.map_bytes-=SZ_128M;
  io.port=416;
  assert(!call(g,CI_CUSTOM,opt) && io.address==0x298000000ULL && io.length==65536);
  assert(!call(g,CI_CUSTOM,opt) && pinned==1 && h.iovas==3 && h.map_bytes==65536);
