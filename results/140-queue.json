@@ -1,0 +1,16 @@
+{
+  "boot_sha256": "8dba856e3ad3572d13f61f9705ac3dc931b7bdeb4819b855c207d42a421deaa3",
+  "android_completed": false,
+  "activated": false,
+  "returned_to_b": true,
+  "issued": 7,
+  "completed": 3,
+  "queued": 4,
+  "compositor_errno": -110,
+  "worker_wait": [
+    "dma_buf_ioctl",
+    "dma_resv_wait_timeout",
+    "dma_fence_default_wait"
+  ],
+  "remedy_to_test": "Acquire CPU read access before publishing the fence"
+}
