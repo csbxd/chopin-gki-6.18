@@ -15,6 +15,9 @@ public final class ListMotion extends Activity {
     private long origin;
     private Stripes stripes;
     boolean measuring;
+    void startMotion() {
+        Choreographer.getInstance().postFrameCallback(stripes);
+    }
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -31,10 +34,6 @@ public final class ListMotion extends Activity {
         private long callback;
         Stripes() { super(ListMotion.this); }
 
-        @Override protected void onAttachedToWindow() {
-            super.onAttachedToWindow();
-            Choreographer.getInstance().postFrameCallback(this);
-        }
         @Override protected void onDetachedFromWindow() {
             Choreographer.getInstance().removeFrameCallback(this);
             super.onDetachedFromWindow();
@@ -46,7 +45,10 @@ public final class ListMotion extends Activity {
         }
         @Override protected void onDraw(Canvas c) {
             long ns = callback;
-            if (ns == 0) return;
+            if (ns == 0) {
+                c.drawColor(0xff111922);
+                return;
+            }
             if (origin == 0) origin = ns;
             if (measuring && count < stamps.length && (count == 0 || ns > stamps[count-1]))
                 stamps[count++] = ns;

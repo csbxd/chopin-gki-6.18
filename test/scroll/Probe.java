@@ -21,7 +21,9 @@ public final class Probe extends Instrumentation {
         try {
             host = (ListMotion)startActivitySync(new Intent(getTargetContext(), ListMotion.class)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-            waitForIdleSync();
+            // startActivitySync uses an IdleHandler. At high refresh rates
+            // a continuous traversal can otherwise starve the initial handoff.
+            runOnMainSync(host::startMotion);
             SystemClock.sleep(1000);
             runOnMainSync(() -> {
                 hz = host.getDisplay().getRefreshRate();

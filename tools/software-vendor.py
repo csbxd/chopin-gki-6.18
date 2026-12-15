@@ -97,6 +97,35 @@ edit("build.prop", [
     ("ro.surface_flinger.supports_background_blur=1\n","ro.surface_flinger.supports_background_blur=0\n"),
     ("ro.hwui.use_vulkan=\n","ro.hwui.use_vulkan=false\n"),
 ])
+if "--frame-durations" in opts:
+    # VsyncConfiguration::WorkDuration is mutually exclusive with both
+    # platform and vendor phase offsets. Keep early, GL and late in step.
+    if not present:
+        raise SystemExit("hardware scan timing is required")
+    timing=root/"build.prop"
+    data=timing.read_text()
+    for key,value in {
+        "debug.sf.high_fps_early_gl_phase_offset_ns":-12666667,
+        "debug.sf.high_fps_early_phase_offset_ns":-12666667,
+        "debug.sf.high_fps_late_app_phase_offset_ns":-8000000,
+        "debug.sf.high_fps_late_sf_phase_offset_ns":-12666667,
+        "ro.surface_flinger.vsync_event_phase_offset_ns":8400000,
+        "ro.surface_flinger.vsync_sf_event_phase_offset_ns":-10933333,
+    }.items():
+        line=f"{key}={value}\n"
+        if data.count(line)!=1:
+            raise SystemExit("unexpected high refresh configuration "+key)
+        data=data.replace(line,"")
+    for f in [timing,*[out/part/"build.prop" for part in ("system","system_ext","product","odm")]]:
+        if not f.is_file():
+            continue
+        content=data if f==timing else f.read_text()
+        if any(line.startswith(("debug.sf.","ro.surface_flinger.")) and
+               ("phase_offset" in line or ".duration=" in line) for line in content.splitlines()):
+            raise SystemExit("conflicting display properties in "+str(f))
+    timing.write_text(data+"\ndebug.sf.use_phase_offsets_as_durations=true\n"
+                           "debug.sf.late.sf.duration=10900000\n"
+                           "debug.sf.late.app.duration=11400000\n")
 edit("etc/vintf/manifest.xml", [] if mapper4 else [
     ("@4.0::IMapper/default","@2.0::IMapper/default"),
     ("@4.0::IAllocator/default","@2.0::IAllocator/default"),
