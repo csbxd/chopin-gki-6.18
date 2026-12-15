@@ -52,6 +52,8 @@ struct isp_rates {
 #define KD_VC2		3124
 #define KD_PIXEL_CLOCK	3129
 #define KD_PERIOD	3130
+#define CAL_SET_ID	_IOW('i', 10, u32)
+#define CAL_LENGTH	16384
 
 static const struct sensor_regions sen_ranges = {
 	.core = { 0x1a004000, 0xa000 },
@@ -61,6 +63,12 @@ static const struct sensor_regions sen_ranges = {
 static const char * const sensor_names[] = {
 	"ov64b40sunny_mipi_raw", "ov16a1qofilm_mipi_raw",
 	"gc02m1sunny_mipi_raw", "imx355sunny_mipi_raw",
+};
+
+struct calibration_port {
+	struct miscdevice misc;
+	struct receiver *rx;
+	u32 index;
 };
 
 struct receiver {
@@ -79,6 +87,9 @@ struct receiver {
 	int domain_err;
 	u32 visible, rate_queries, unknown_cmd;
 	u32 scalars, crops, vc2_absent, drives, failed_queries;
+	struct calibration_port cal[ARRAY_SIZE(sensors)];
+	u32 cal_users, cal_opens, cal_reads, cal_bytes, cal_errors;
+	int cal_last;
 	u32 unsupported[192];
 };
 
@@ -619,6 +630,126 @@ static const struct file_operations kd_ops = {
 	.unlocked_ioctl = kd_ioctl,
 };
 
+static bool cal_ready(struct calibration_port *port)
+{
+	struct receiver *r = port->rx;
+	const struct id_result *s = &r->cam->sample[port->index];
+
+	return r->armed && !r->cam->fault && (r->visible & BIT(port->index)) &&
+	       s->tests && !s->result && !s->cleanup && s->id == sensors[port->index].id;
+}
+
+static int cal_open(struct inode *inode, struct file *file)
+{
+	struct calibration_port *port = container_of(file->private_data, struct calibration_port, misc);
+	struct receiver *r = port->rx;
+
+	if (!camera_uid())
+		return -EACCES;
+	guard(mutex)(&r->cam->lock);
+	if (!cal_ready(port))
+		return -ENODEV;
+	r->cal_users++;
+	r->cal_opens++;
+	file->private_data = port;
+	return 0;
+}
+
+static int cal_close(struct inode *inode, struct file *file)
+{
+	struct calibration_port *port = file->private_data;
+
+	guard(mutex)(&port->rx->cam->lock);
+	port->rx->cal_users--;
+	return 0;
+}
+
+static loff_t cal_seek(struct file *file, loff_t off, int whence)
+{
+	return fixed_size_llseek(file, off, whence, CAL_LENGTH);
+}
+
+static long cal_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+{
+	struct calibration_port *port = file->private_data;
+	u32 id;
+
+	if (!camera_uid())
+		return -EACCES;
+	if (cmd != CAL_SET_ID)
+		return -ENOTTY;
+	if (get_user(id, (u32 __user *)arg))
+		return -EFAULT;
+	return id == sensors[port->index].id ? 0 : -ENODEV;
+}
+
+static int cal_fetch(struct calibration_port *port, u8 *dst, u16 len, u16 off)
+{
+	static const u8 addresses[] = { 0x51, 0x51, 0x52, 0x50 };
+	struct cam *cam = port->rx->cam;
+	unsigned int i = port->index;
+	struct attempt a = {
+		.cam = cam, .sensor = &sensors[i], .mck = cam->mck[i],
+		.reset = cam->reset[i], .cal_data = dst, .cal_size = len, .cal_offset = off,
+	};
+	struct id_result check = {};
+	int rc = -ENXIO;
+
+	lockdep_assert_held(&cam->lock);
+	a.rail = find_client(cam, "xiaomi,regulators", a.sensor->wl);
+	a.chip = find_client(cam, "xiaomi,sensors", i);
+	a.cal = find_client(cam, "xiaomi,calibration", i);
+	if (a.rail && a.chip && a.cal && a.cal->addr == addresses[i])
+		rc = sensor_cycle(&a, &check);
+	if (a.cal)
+		put_device(&a.cal->dev);
+	if (a.chip)
+		put_device(&a.chip->dev);
+	if (a.rail)
+		put_device(&a.rail->dev);
+	return rc;
+}
+
+static ssize_t cal_read(struct file *file, char __user *out, size_t len, loff_t *pos)
+{
+	struct calibration_port *port = file->private_data;
+	struct receiver *r = port->rx;
+	u8 *buf;
+	int rc;
+
+	if (!camera_uid())
+		return -EACCES;
+	if (*pos < 0 || *pos > CAL_LENGTH || len > CAL_LENGTH - *pos)
+		return -EINVAL;
+	if (!len)
+		return 0;
+	buf = kzalloc(len, GFP_KERNEL);
+	if (!buf)
+		return -ENOMEM;
+	scoped_guard(mutex, &r->cam->lock) {
+		rc = cal_ready(port) ? cal_fetch(port, buf, len, *pos) : -ENODEV;
+		r->cal_last = rc;
+		if (rc)
+			r->cal_errors++;
+		else {
+			r->cal_reads++;
+			r->cal_bytes += len;
+		}
+	}
+	if (!rc && copy_to_user(out, buf, len))
+		rc = -EFAULT;
+	kfree_sensitive(buf);
+	if (rc)
+		return rc;
+	*pos += len;
+	return len;
+}
+
+static const struct file_operations cal_ops = {
+	.owner = THIS_MODULE, .open = cal_open, .release = cal_close,
+	.read = cal_read, .llseek = cal_seek, .unlocked_ioctl = cal_ioctl,
+};
+
 static ssize_t receiver_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
 	struct cam *cam = dev_get_drvdata(dev);
@@ -649,6 +780,8 @@ static ssize_t receiver_show(struct device *dev, struct device_attribute *attr, 
 			   r->visible, r->rate_queries, r->unknown_cmd);
 	n += sysfs_emit_at(buf, n, "scalars=%u crops=%u vc2_absent=%u drives=%u failed_queries=%u\n",
 			   r->scalars, r->crops, r->vc2_absent, r->drives, r->failed_queries);
+	n += sysfs_emit_at(buf, n, "cal_users=%u cal_opens=%u cal_reads=%u cal_bytes=%u cal_errors=%u cal_last=%d\n",
+			   r->cal_users, r->cal_opens, r->cal_reads, r->cal_bytes, r->cal_errors, r->cal_last);
 	n += sysfs_emit_at(buf, n, "unsupported");
 	for (i = 0; i < ARRAY_SIZE(r->unsupported); i++)
 		if (r->unsupported[i])
@@ -665,7 +798,7 @@ static ssize_t receiver_store(struct device *dev, struct device_attribute *attr,
 	if (!capable(CAP_SYS_ADMIN))
 		return -EPERM;
 	guard(mutex)(&cam->lock);
-	if (r->sen_users || r->kd_users)
+	if (r->sen_users || r->kd_users || r->cal_users)
 		return -EBUSY;
 	if (sysfs_streq(buf, "power") && !r->armed && !r->proven && !cam->fault) {
 		int rc = receiver_vote(r, true);
@@ -704,11 +837,15 @@ static void receiver_drop(void *data)
 
 static int receiver_register(struct cam *cam)
 {
+	static const char *const names[] = {
+		"camera_eeprom0", "camera_eeprom1", "camera_eeprom2", "camera_eeprom3"
+	};
 	struct device *dev = cam->dev;
 	struct receiver *r;
-	int rc;
+	int rc, i;
 
 	BUILD_BUG_ON(sizeof(struct camera_info) != 48);
+	BUILD_BUG_ON(ARRAY_SIZE(names) != ARRAY_SIZE(sensors));
 	BUILD_BUG_ON(sizeof(struct camera_metadata) != 24);
 	BUILD_BUG_ON(ARRAY_SIZE(sensor_metadata) != ARRAY_SIZE(sensors));
 	BUILD_BUG_ON(ARRAY_SIZE(sensor_modes) != ARRAY_SIZE(sensors));
@@ -741,6 +878,23 @@ static int receiver_register(struct cam *cam)
 	rc = misc_register(&r->kd);
 	if (rc)
 		return rc;
-	return devm_add_action_or_reset(dev, receiver_drop, &r->kd);
+	rc = devm_add_action_or_reset(dev, receiver_drop, &r->kd);
+	if (rc)
+		return rc;
+	for (i = 0; i < ARRAY_SIZE(sensors); i++) {
+		struct calibration_port *port = &r->cal[i];
+
+		port->rx = r;
+		port->index = i;
+		port->misc = (struct miscdevice){ .minor = MISC_DYNAMIC_MINOR,
+			.name = names[i], .fops = &cal_ops, .parent = dev, .mode = 0400 };
+		rc = misc_register(&port->misc);
+		if (rc)
+			return rc;
+		rc = devm_add_action_or_reset(dev, receiver_drop, &port->misc);
+		if (rc)
+			return rc;
+	}
+	return 0;
 }
 #endif

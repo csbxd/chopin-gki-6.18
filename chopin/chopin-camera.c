@@ -2,7 +2,7 @@
 /*
  * K10A sensor identification. The four chip IDs, rails and order are
  * taken from the paired MT6893 v1_1 sensor sources. There is no streaming,
- * arbitrary chip command, user address, EEPROM or ISP interface here.
+ * arbitrary chip command, calibration write or ISP DMA interface here.
  */
 #include <linux/bitfield.h>
 #include <linux/capability.h>
@@ -85,6 +85,9 @@ struct attempt {
 	u8 original_en, original_sel[4], original_clk;
 	u8 touched;
 	bool clock_owned, io_owned, pdn_high, released;
+	struct i2c_client *cal;
+	u16 cal_offset, cal_size;
+	u8 *cal_data;
 };
 
 static struct i2c_client *find_client(struct cam *cam, const char *prop, int i)
@@ -294,6 +297,35 @@ static int read_identity(struct attempt *a, u16 *id)
 	return *id == a->sensor->id ? 0 : -ENODEV;
 }
 
+/* The native sensor driver reads its calibration while powered. Read
+ * only the slice the paired HAL requested. An AP FIFO transfer never
+ * includes a payload in its address phase.
+ */
+static int read_calibration(struct attempt *a)
+{
+	u16 done = 0;
+
+	if (a->cal->adapter != a->chip->adapter || a->cal->dev.driver ||
+	    !a->cal_data || !a->cal_size || a->cal_offset + a->cal_size > 16384)
+		return -EINVAL;
+	while (done < a->cal_size) {
+		u16 reg = a->cal_offset + done;
+		u16 left = a->cal_size - done;
+		u8 addr[] = { reg >> 8, reg };
+		struct i2c_msg req[] = {
+			{ .addr = a->cal->addr, .len = 2, .buf = addr },
+			{ .addr = a->cal->addr, .len = left < 4 ? left : 4,
+			  .flags = I2C_M_RD, .buf = a->cal_data + done },
+		};
+		int rc = i2c_transfer(a->cal->adapter, req, ARRAY_SIZE(req));
+
+		if (rc != ARRAY_SIZE(req))
+			return rc < 0 ? rc : -EIO;
+		done += req[1].len;
+	}
+	return 0;
+}
+
 static int sensor_cycle(struct attempt *a, struct id_result *r)
 {
 	struct cam *cam = a->cam;
@@ -352,6 +384,8 @@ static int sensor_cycle(struct attempt *a, struct id_result *r)
 	if (!rc) {
 		r->step = 9;
 		rc = read_identity(a, &r->id);
+		if (!rc && a->cal)
+			rc = read_calibration(a);
 	}
 	for (i = ARRAY_SIZE(s->sequence) - 1; i >= 0; --i) {
 		undone = stop_step(a, s->sequence[i].action);

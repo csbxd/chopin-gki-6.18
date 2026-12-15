@@ -38,6 +38,19 @@ struct chopin_iic9 {
 	bool camera;
 };
 
+/* Only a 16-bit address followed by a short read is allowed for a
+ * calibration EEPROM. Never send a data byte after the address.
+ */
+static bool cal_message(struct chopin_iic9 *iic, struct i2c_msg *m, int n)
+{
+	if (!iic->camera || n != 2 || m->len != 2 || !m[1].len || m[1].len > 4 ||
+	    (m->buf[0] * 256U + m->buf[1]) + m[1].len > 16384)
+		return false;
+	if (iic->index == 2 || iic->index == 4)
+		return m->addr == 0x51;
+	return iic->index == 8 && (m->addr == 0x52 || m->addr == 0x50);
+}
+
 /* No generic command interface. The existing AW8697 retains its normal
  * byte operations. Sensor transfers are combined reads of chip IDs only.
  */
@@ -71,16 +84,18 @@ static int iic9_xfer(struct i2c_adapter *bus, struct i2c_msg *m, int n)
 	struct chopin_iic9 *iic = i2c_get_adapdata(bus);
 	void __iomem *ap = iic->ap;
 	u16 status;
-	int ret;
+	int ret, i;
 
 	if (n < 1 || n > 2 || m[0].flags & ~I2C_M_DMA_SAFE || !m[0].buf ||
 	    !m[0].len || m[0].len > 2)
 		return -EOPNOTSUPP;
-	if (n == 2 && (m[1].addr != m[0].addr || !m[1].buf || m[1].len != 1 ||
+	if (n == 2 && (m[1].addr != m[0].addr || !m[1].buf ||
 		       (m[1].flags & ~I2C_M_DMA_SAFE) != I2C_M_RD))
 		return -EOPNOTSUPP;
-	if (!(iic->index == 9 && m[0].addr == 0x5a && m[0].len == (n == 2 ? 1 : 2)) &&
-	    !camera_message(iic, m, n))
+	if (!cal_message(iic, m, n) &&
+	    ((n == 2 && m[1].len != 1) ||
+	     (!(iic->index == 9 && m[0].addr == 0x5a && m[0].len == (n == 2 ? 1 : 2)) &&
+	      !camera_message(iic, m, n))))
 		return -EOPNOTSUPP;
 	ret = clk_enable(iic->clk);
 	if (ret)
@@ -103,7 +118,7 @@ static int iic9_xfer(struct i2c_adapter *bus, struct i2c_msg *m, int n)
 	writew(0x1ff, ap + STATUS);
 	writew(BIT(2) | BIT(0), ap + FIFO_CLR);
 	writew(m[0].len, ap + TX_LEN);
-	writew(n == 2, ap + RX_LEN);
+	writew(n == 2 ? m[1].len : 0, ap + RX_LEN);
 	writew(n, ap + COUNT);
 	writeb(m[0].buf[0], ap + DATA);
 	if (m[0].len == 2)
@@ -117,7 +132,8 @@ static int iic9_xfer(struct i2c_adapter *bus, struct i2c_msg *m, int n)
 		ret = ret ?: -EREMOTEIO;
 	} else {
 		if (n == 2)
-			m[1].buf[0] = readb(ap + DATA);
+			for (i = 0; i < m[1].len; ++i)
+				m[1].buf[i] = readb(ap + DATA);
 		ret = n;
 	}
 	writew(status, ap + STATUS);
@@ -137,8 +153,8 @@ static const struct i2c_algorithm iic9_algo = {
 };
 static const struct i2c_adapter_quirks iic9_quirks = {
 	.flags = I2C_AQ_COMB_WRITE_THEN_READ,
-	.max_num_msgs = 2, .max_write_len = 2, .max_read_len = 1,
-	.max_comb_1st_msg_len = 2, .max_comb_2nd_msg_len = 1,
+	.max_num_msgs = 2, .max_write_len = 2, .max_read_len = 4,
+	.max_comb_1st_msg_len = 2, .max_comb_2nd_msg_len = 4,
 };
 
 static void iic9_unprepare(void *clock)

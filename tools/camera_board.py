@@ -8,6 +8,7 @@ SENSORS=(
 )
 BUSES={2:('11D01000',141,1),4:('11D02000',139,2),8:('11D04000',122,3)}
 RAILS={1:'/i2c7@11D03000',2:'/i2c9@11CB1000'}
+CALIBRATION=(0x51,0x51,0x52,0x50)
 
 
 def verify_camera(tree,live,get,require):
@@ -49,6 +50,11 @@ def verify_camera(tree,live,get,require):
                     get(t,ldo,'index','u')==str(bank-1),'unexpected camera power device')
         for i,(sensor,_,bus,client,addr,rst,mck,bank,dig,ana) in enumerate(SENSORS):
             p=f'/i2c{bus}@{BUSES[bus][0]}/{client}@{addr:x}'
+            addr_cal=CALIBRATION[i]
+            cal=f'/i2c{bus}@{BUSES[bus][0]}/camera_eeprom{i}@{addr_cal:x}'
+            require(get(t,cal,'reg','x')==f'{addr_cal:x}' and
+                    get(t,cal,'compatible')=='mediatek,camera_eeprom' and
+                    get(t,cal,'status')=='okay','wrong stock calibration route')
             require(get(t,p,'reg','x')==f'{addr:x}' and
                     get(t,p,'compatible')=='mediatek,'+client and
                     get(t,stock,f'cam{i}_enable_sensor')==sensor+'_mipi_raw',
@@ -89,6 +95,7 @@ def verify_camera(tree,live,get,require):
         ldos.append(ph(tree,node))
     pio=ph(tree,'/pinctrl')
     links=[]
+    cal_links=[]
     resets=[]
     require(get(tree,key,'pinctrl-names').split()==['standby']+[s[1] for s in SENSORS],
             'camera pin state names')
@@ -100,8 +107,13 @@ def verify_camera(tree,live,get,require):
                 get(tree,key,f'pinctrl-{i+1}','u')==ph(tree,pins) and
                 get(tree,key,'pinctrl-names').split()[i+1]==state,'camera mux order')
         links.append(ph(tree,path))
+        cal=path.rsplit('/',1)[0]+f'/eeprom@{CALIBRATION[i]:x}'
+        require(get(tree,cal,'compatible')=='xiaomi,k10a-cal' and
+                get(tree,cal,'reg','x')==f'{CALIBRATION[i]:x}','wrong calibration device')
+        cal_links.append(ph(tree,cal))
         resets.append(f'{pio} {rst} 1')
     require(get(tree,key,'xiaomi,sensors','u')==' '.join(links) and
+            get(tree,key,'xiaomi,calibration','u')==' '.join(cal_links) and
             get(tree,key,'xiaomi,regulators','u')==' '.join(ldos) and
             get(tree,key,'reset-gpios','u')==' '.join(resets) and
             get(tree,key,'macro-enable-gpios','u')==f'{pio} 147 0','camera device order')
