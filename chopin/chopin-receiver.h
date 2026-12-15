@@ -51,7 +51,13 @@ struct isp_rates {
 #define KD_STREAM_ON	3104
 #define KD_CUR_PERIOD	3002
 #define KD_CUR_CLOCK	3003
+#define KD_EXPOSURE	3004
+#define KD_GAIN		3006
 #define KD_SET_FPS	3079
+#define KD_SET_HDR	3080
+#define KD_PDAF_CAP	3089
+#define KD_HDR_CAP	3098
+#define KD_AWB_REQ	3138
 #define KD_BINNING	3131
 #define KD_AE_FRAMES	3125
 #define KD_GET_INFO	_IOWR('i', 65, struct camera_metadata)
@@ -107,6 +113,7 @@ struct receiver {
 	bool chart, mode_set, streaming;
 	u32 controls, mode_writes, scenario[2], fps[2], width, height;
 	u32 stream_on, stream_off, view_on, view_off, view_fail;
+	u32 exposures, gains, frame_lines, last_control;
 	int output_error;
 	u32 isp_opens, isp_users, isp_clocks, isp_unknown, isp_map_calls, isp_windows;
 	u64 isp_requests;
@@ -493,6 +500,7 @@ static int ov_begin(struct receiver *r, struct file *file, u32 slot)
 	r->held = a;
 	r->held_slot = slot;
 	r->scenario[slot] = 0;
+	r->frame_lines = 0;
 	r->last_write = 0;
 	a->cam = cam;
 	a->sensor = &sensors[slot];
@@ -709,6 +717,8 @@ static int sensor_query(struct receiver *r, const struct camera_feature *q)
 		}
 		value = q->number == KD_CUR_PERIOD ? mode->period :
 			q->number == KD_CUR_CLOCK ? mode->pclk : 2;
+		if (q->number == KD_CUR_PERIOD && r->held && r->held_slot == q->slot && r->frame_lines)
+			value = (value & 0xffff) | (r->frame_lines << 16);
 		if (put_user(value, (u32 __user *)args) || put_user(4, length))
 			return -EFAULT;
 		r->scalars++;
@@ -756,6 +766,20 @@ static int sensor_query(struct receiver *r, const struct camera_feature *q)
 		return -EINVAL;
 	mode = &sensor_modes[q->slot][pair[0]];
 	switch (q->number) {
+	case KD_HDR_CAP:
+	case KD_AWB_REQ:
+		/* Neither of the two qualified OV modes enables sensor HDR
+		 * or asks the AP to write AWB gains.
+		 */
+		if (q->slot > 1)
+			return -EOPNOTSUPP;
+		value = 0;
+		break;
+	case KD_PDAF_CAP:
+		if (q->slot > 1)
+			return -EOPNOTSUPP;
+		value = !q->slot && !!(BIT(pair[0]) & 0x4b7);
+		break;
 	case KD_FPS:
 		value = mode->fps10;
 		break;
@@ -841,6 +865,13 @@ static long kd_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	case KD_STREAM_OFF:
 	case KD_STREAM_ON:
 		return ov_change_stream(r, file, query.slot, query.number == KD_STREAM_ON);
+	case KD_EXPOSURE:
+	case KD_GAIN:
+	case KD_SET_HDR:
+		return ov_set_control(r, file, &query);
+	case KD_PDAF_CAP:
+	case KD_HDR_CAP:
+	case KD_AWB_REQ:
 	case KD_CUR_PERIOD:
 	case KD_CUR_CLOCK:
 	case KD_SET_FPS:
@@ -1140,6 +1171,8 @@ static ssize_t receiver_show(struct device *dev, struct device_attribute *attr, 
 	n += controller_stats(r, buf, n);
 	n += controller_boot_stats(r, buf, n);
 	n += control_stats(r, buf, n);
+	n += sysfs_emit_at(buf, n, "sensor_ctrl=%u exposures=%u gains=%u frame_lines=%u\n",
+			   r->last_control, r->exposures, r->gains, r->frame_lines);
 	n += sysfs_emit_at(buf, n, "sensor_chart=%u set=%u controls=%u programs=%u modes=%u,%u size=%u,%u live=%u starts=%u stops=%u vf_on=%u vf_off=%u vf_errors=%u error=%d\n",
 			   r->chart, r->mode_set, r->controls, r->mode_writes, r->scenario[0],
 			   r->scenario[1], r->width, r->height, r->streaming, r->stream_on,

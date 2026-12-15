@@ -16,6 +16,7 @@
 #define KCC_SEND	_IOW('c', 32, int)
 #define KCC_ALLOC	_IOW('c', 33, int)
 #define KCC_DEALLOC	_IOW('c', 34, int)
+#define KCC_SIZES	_IOWR('c', 36, int)
 
 struct control_work {
 	u64 pool;
@@ -305,6 +306,29 @@ static int control_request(struct control_provider *v, unsigned int cmd, void __
 	int rc;
 
 	switch (cmd) {
+	case KCC_SIZES: {
+		const struct ccu_segment *section = ccu_sections + 2;
+		const u32 offset = 0x102061b4; /* _struct_size_map in paired ELF */
+		u32 sizes[6], i;
+
+		if (get_user(value, (u32 __user *)arg))
+			return -EFAULT;
+		if (!value || value > ARRAY_SIZE(sizes))
+			return -EINVAL;
+		if (!v->running || !controller_powered(p) ||
+		    readl(p->regs + CCU_INFO(10)) != offset)
+			return -EHOSTDOWN;
+		/* Only the immutable table in the verified data segment.
+		 * Never use an arbitrary firmware address as a read target.
+		 */
+		if (offset < section->address ||
+		    offset - section->address > section->bytes - sizeof(sizes))
+			return -ERANGE;
+		for (i = 0; i < value; i++)
+			sizes[i] = get_unaligned_le32(p->c->fw->data + section->offset +
+						    (offset - section->address) + i * 4);
+		return copy_to_user(arg, sizes, value * sizeof(u32)) ? -EFAULT : 0;
+	}
 	case KCC_NAMES: {
 		unsigned int i;
 

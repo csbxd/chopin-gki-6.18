@@ -14,6 +14,17 @@ code=r'''
 #include <string.h>
 typedef uint8_t u8;typedef uint16_t u16;typedef uint32_t u32;
 #define BIT(x) (1U<<(x))
+#define __user
+#define max_t(t,x,y) ((t)(x)>(t)(y)?(t)(x):(t)(y))
+#define min_t(t,x,y) ((t)(x)<(t)(y)?(t)(x):(t)(y))
+#define clamp_t(t,x,a,b) min_t(t,b,max_t(t,a,x))
+#define get_user(v,p) ((p)?((v)=*(p),0):-EFAULT)
+#define u64_to_user_ptr(x) ((void *)(uintptr_t)(x))
+#define KD_SET_HDR 3080
+#define KD_EXPOSURE 3004
+struct camera_feature {u32 slot,number;uintptr_t result,size;};
+struct sensor_timing {u32 period;};
+static struct sensor_timing sensor_modes[2][20];
 #define ARRAY_SIZE(a) (sizeof(a)/sizeof((a)[0]))
 #define __user
 #define usleep_range(lo,hi) assert((lo)<(hi))
@@ -31,6 +42,7 @@ struct receiver {
  bool chart,streaming,domain_owned,isp_enabled,mode_set,armed;
  int held_slot,scenario[2],stream_on,stream_off,width,height,controls,mode_writes,output_error;
  u32 visible;
+ u32 exposures,gains,last_control,frame_lines;
 };
 static int copy_from_user(void *dst,const void *src,size_t len){if(!src)return -1;memcpy(dst,src,len);return 0;}
 static bool sen_live(struct receiver *r){return r->domain_owned;}
@@ -65,6 +77,19 @@ int main(void){
  error=0x5081;assert(ov_control(&r,&owner,&q)==-EREMOTEIO&&!bank[0x100]);error=0;
  for(q.slot=0;q.slot<2;q.slot++){
   r.held_slot=q.slot;
+  u32 bytes=8,amount=101;
+  struct camera_feature f={q.slot,3004,(uintptr_t)&amount,(uintptr_t)&bytes};
+  sensor_modes[q.slot][0].period=(q.slot?3704U:3636U)<<16;
+  r.scenario[q.slot]=0;
+  assert(ov_set_control(&r,&other,&f)==-EACCES);
+  assert(!ov_set_control(&r,&owner,&f));
+  assert(bank[0x3502]==(q.slot?101:100)&&bank[0x3208]==(q.slot?0xa0:0xa1));
+  f.number=3006;amount=1024;
+  assert(!ov_set_control(&r,&owner,&f));
+  assert(bank[0x3508]==0xf&&bank[0x3509]==0x80&&bank[0x350a]==1);
+  amount=64;assert(!ov_set_control(&r,&owner,&f)&&bank[0x3508]==1&&!bank[0x3509]);
+  amount=0;f.number=3080;assert(!ov_set_control(&r,&owner,&f));
+  amount=1;assert(ov_set_control(&r,&owner,&f)==-EOPNOTSUPP);
   for(q.scenario=0;q.scenario<11;q.scenario++){
    if(!ov_modes[q.slot][q.scenario].regs){assert(ov_control(&r,&owner,&q)==-EINVAL);continue;}
    assert(!ov_control(&r,&owner,&q)&&r.mode_set&&r.width>0&&r.height>0);
@@ -79,6 +104,7 @@ int main(void){
   }
  }
  assert(r.stream_on==18&&r.stream_off==18&&r.mode_writes==18);
+ assert(r.exposures==2&&r.gains==4);
  puts("18 front and rear chart scenarios, start/stop balance and lost-pattern checks passed");
 }
 '''

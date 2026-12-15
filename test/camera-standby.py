@@ -27,7 +27,7 @@ struct receiver {
  struct cam *cam;
  struct file *owner;
  struct attempt *held;
- u32 init_calls,standby_ok,pdc_ok,power_downs,last_write,held_slot,scenario[2];
+ u32 init_calls,standby_ok,pdc_ok,power_downs,last_write,held_slot,scenario[2],frame_lines;
  int init_status,domain_owned,sen_users;
 };
 static struct i2c_client supply={.addr=0x28},sensor={.addr=0x10},module={.addr=0x51};

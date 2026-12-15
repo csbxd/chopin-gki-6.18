@@ -56,6 +56,7 @@ static bool sen_live(struct receiver *r){return r->domain_owned;}
 static int ov_begin(struct receiver *r, struct file *f, u32 s){return -EHOSTDOWN;}
 static int ov_end(struct receiver *r){return 0;}
 static int ov_control(struct receiver *r,struct file *f,void *d){return -ENODEV;}
+static int ov_set_control(struct receiver *r,struct file *f,const struct camera_feature *q){return -ENODEV;}
 static int ov_change_stream(struct receiver *r,struct file *f,u32 i,bool on){return -ENODEV;}
 static int sen_clk(struct receiver *r, int i, bool on){return 0;}
 '''

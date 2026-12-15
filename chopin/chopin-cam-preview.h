@@ -37,6 +37,109 @@ static const struct ov_table ov_modes[2][11] = {
 };
 #undef MODE_TABLE
 
+static int ov_field(struct receiver *r, u16 reg, u8 value)
+{
+	return ov_setting(r->held, ((u32)reg << 8) | value);
+}
+
+/* The paired OV drivers use group 0 for frame length and a second
+ * group for the shutter. OV16 reuses group 0 for that second write.
+ */
+static int ov_group(struct receiver *r, u32 lines, u32 shutter)
+{
+	bool rear = r->held_slot == 0;
+	u8 group = rear && shutter ? 1 : 0;
+	int rc;
+
+	rc = ov_field(r, 0x3208, group);
+	if (!rc && rear)
+		rc = ov_field(r, 0x3840, lines >> 16);
+	if (!rc)
+		rc = ov_field(r, 0x380e, lines >> 8);
+	if (!rc)
+		rc = ov_field(r, 0x380f, lines);
+	if (!rc && shutter)
+		rc = ov_field(r, 0x3500, shutter >> 16);
+	if (!rc && shutter)
+		rc = ov_field(r, 0x3501, shutter >> 8);
+	if (!rc && shutter)
+		rc = ov_field(r, 0x3502, shutter);
+	if (!rc)
+		rc = ov_field(r, 0x3208, 0x10 | group);
+	if (!rc)
+		rc = ov_field(r, 0x3208, 0xa0 | group);
+	return rc;
+}
+
+static int ov_exposure(struct receiver *r, u32 value)
+{
+	u32 slot = r->held_slot;
+	u32 minimum = sensor_modes[slot][r->scenario[slot]].period >> 16;
+	u32 lines, exposure;
+	int rc;
+
+	if (!minimum)
+		return -EINVAL;
+	if (slot) {
+		exposure = clamp_t(u32, value, 8, 0x7fe1);
+		lines = (max_t(u32, exposure + 8, minimum) + 1) & ~1U;
+		if (exposure > 0x2000)
+			lines = lines - exposure + 0x2000;
+	} else {
+		exposure = clamp_t(u32, value, 8, 0xffffe9 - 24) & ~1U;
+		lines = max_t(u32, exposure + 24, minimum) & ~1U;
+	}
+	rc = ov_group(r, lines, 0);
+	if (!rc)
+		rc = ov_group(r, lines, exposure);
+	if (!rc) {
+		r->frame_lines = lines;
+		r->exposures++;
+	}
+	return rc;
+}
+
+static int ov_gain(struct receiver *r, u32 value)
+{
+	u32 gain = clamp_t(u32, value, 64, r->held_slot ? 1024 : 992);
+	u32 analog = min_t(u32, gain, 992) * 4;
+	u32 digital = gain > 992 ? ((gain * 1024 / 992) << 6) : 0x10000;
+	int rc;
+
+	rc = ov_field(r, 0x3508, analog >> 8);
+	if (!rc)
+		rc = ov_field(r, 0x3509, analog);
+	if (!rc)
+		rc = ov_field(r, 0x350a, digital >> 16);
+	if (!rc)
+		rc = ov_field(r, 0x350b, digital >> 8);
+	if (!rc)
+		rc = ov_field(r, 0x350c, digital);
+	if (!rc)
+		r->gains++;
+	return rc;
+}
+
+static int ov_set_control(struct receiver *r, struct file *file, const struct camera_feature *q)
+{
+	u32 size, value;
+	int rc;
+
+	r->last_control = q->number;
+	if (!r->held || !r->chart || r->owner != file || q->slot != r->held_slot ||
+	    q->slot > 1 || r->cam->fault || !sen_live(r))
+		return r->output_error = -EACCES;
+	if (get_user(size, (u32 __user *)u64_to_user_ptr(q->size)) || size < 4 ||
+	    get_user(value, (u32 __user *)u64_to_user_ptr(q->result)))
+		return r->output_error = -EFAULT;
+	if (q->number == KD_SET_HDR)
+		return value ? -EOPNOTSUPP : 0;
+	rc = q->number == KD_EXPOSURE ? ov_exposure(r, value) : ov_gain(r, value);
+	if (rc)
+		r->output_error = rc;
+	return rc;
+}
+
 static int ov_stream_bit(struct receiver *r, bool on)
 {
 	struct attempt *a = r->held;
@@ -129,6 +232,7 @@ static int ov_set_mode(struct receiver *r, u32 slot, u32 mode)
 	if (rc)
 		return rc;
 	r->scenario[slot] = mode;
+	r->frame_lines = (expect[6] << 8) | expect[7];
 	r->width = (expect[0] << 8) | expect[1];
 	r->height = (expect[2] << 8) | expect[3];
 	r->mode_set = true;
