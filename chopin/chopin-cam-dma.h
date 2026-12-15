@@ -8,13 +8,19 @@
 #include <linux/dma-heap.h>
 #include <linux/scatterlist.h>
 
+/* mt8192_multi_dom[2] in the paired ACK uses MTK_IOMMU_IOVA_SZ_4G.
+ * Every nominal 4 GiB region ends with an unmapped 8 MiB gap.
+ */
+#define CAM_DMA_START	0x200000000ULL
+#define CAM_DMA_LIMIT	(0x300000000ULL - SZ_8M)
+
 static struct iommu_domain *mdp_domain(struct device *dev)
 {
 	struct iommu_domain *dom = iommu_get_domain_for_dev(dev);
 
 	if (!dom || !iommu_is_dma_domain(dom) ||
-	    dom->geometry.aperture_start != 0x200000000ULL ||
-	    dom->geometry.aperture_end != 0x2ffffffffULL ||
+	    dom->geometry.aperture_start != CAM_DMA_START ||
+	    dom->geometry.aperture_end != CAM_DMA_LIMIT - 1 ||
 	    !dom->geometry.force_aperture)
 		return NULL;
 	return dom;
@@ -157,7 +163,7 @@ static bool mdp_iova_ok(u64 addr, size_t size)
 {
 	if (!size || size > SZ_64M || !IS_ALIGNED(addr | size, PAGE_SIZE))
 		return false;
-	if (addr < 0x200000000ULL || addr > 0x300000000ULL - size)
+	if (addr < CAM_DMA_START || addr > CAM_DMA_LIMIT - size)
 		return false;
 	return addr + size <= 0x240000000ULL || addr >= 0x248000000ULL;
 }

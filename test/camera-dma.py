@@ -18,6 +18,7 @@ typedef uint32_t u32;
 #define PAGE_SHIFT 12
 #define PAGE_SIZE (1U<<PAGE_SHIFT)
 #define SZ_16K 16384
+#define SZ_8M (8U<<20)
 #define SZ_64M (1U<<26)
 #define DMA_BIDIRECTIONAL 0
 #define IS_ALIGNED(x,s) (!((x)&((s)-1)))
@@ -95,14 +96,14 @@ static u64 iommu_iova_to_phys(struct iommu_domain *d,u64 address){
  return sglist[i].pa+(fault==6&&i==3?PAGE_SIZE:0);
 }
 '''
-logic = src[src.index('static struct iommu_domain *mdp_domain('):src.index('static int mdp_endpoint_probe(')]
+logic = src[src.index('#define CAM_DMA_START'):src.index('static int mdp_endpoint_probe(')]
 logic += src[src.index('struct camera_mapping {'):src.index('#endif')]
 checks=r'''
 static void prep(void){
  fault=0;checks++;
  assert(!mapped&&!allocated&&!attached);
  base=0x2ff000000ULL;
- dom=(struct iommu_domain){{0x200000000ULL,0x2ffffffffULL,true},true};
+ dom=(struct iommu_domain){{0x200000000ULL,0x2ff7fffffULL,true},true};
  bus.state=1;
  larb[0x380/4]=0xaa01;
  m=(struct cam_mdp){.endpoint=&endpoint,.r=&bus,.larb=larb,.bound=1,.allowed=1,.pm_on=1};
@@ -123,7 +124,10 @@ int main(void){
  assert(!mdp_iova_ok(0x23ffff000ULL,8192));
  assert(!mdp_iova_ok(0x247fff000ULL,8192));
  assert(mdp_iova_ok(0x248000000ULL,PAGE_SIZE));
- assert(mdp_iova_ok(0x2fffff000ULL,PAGE_SIZE));
+ assert(mdp_iova_ok(0x2ff7ff000ULL,PAGE_SIZE));
+ assert(!mdp_iova_ok(0x2ff7ff000ULL,PAGE_SIZE*2));
+ assert(!mdp_iova_ok(0x2ff800000ULL,PAGE_SIZE));
+ assert(!mdp_iova_ok(0x2fffff000ULL,PAGE_SIZE));
  assert(!mdp_iova_ok(0x2fffff000ULL,8192));
  prep();assert(!mdp_selftest(&m)&&m.tests==1&&m.maps==1&&m.pages==4);
  prep();table.nents=1;sglist[0].dma_len=SZ_16K;assert(!mdp_selftest(&m));
@@ -136,6 +140,7 @@ int main(void){
  prep();dom.translated=0;reject();
  prep();dom.geometry.aperture_start=0;reject();
  prep();dom.geometry.aperture_end--;reject();
+ prep();dom.geometry.aperture_end=0x2ffffffffULL;reject();
  prep();dom.geometry.force_aperture=false;reject();
  prep();table.nents=0;reject();
  prep();table.orig_nents=2;reject();
@@ -144,7 +149,7 @@ int main(void){
  prep();sglist[1].length--;reject();
  prep();sglist[3].dma_len++;reject();
  prep();sglist[2].offset=4;reject();
- printf("Camera DMA: %d mapping and rollback checks plus 11 aperture checks passed\n",checks);
+ printf("Camera DMA: %d mapping and rollback checks plus 14 aperture checks passed\n",checks);
 }
 '''
 with tempfile.TemporaryDirectory() as temp:
