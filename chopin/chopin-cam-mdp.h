@@ -28,7 +28,8 @@ struct cam_mdp {
 	void __iomem *mdp, *common, *iommu, *larb;
 	struct platform_device *endpoint;
 	bool allowed, inspected, bound, test_ok, pm_on;
-	int last;
+	int last, probe_result;
+	u32 geometry, probes;
 	u32 stage, enabled, before[3], after[3], protection[4], bus, ctl, irq, port;
 	u32 tvd_khz, preexisting, tests, maps, pages;
 };
@@ -262,9 +263,11 @@ static ssize_t memory_show(struct device *dev, struct device_attribute *attr, ch
 			   m->tvd_khz, m->protection[0], m->protection[1], m->protection[2],
 			   m->protection[3], m->before[0], m->before[1], m->before[2],
 			   m->after[0], m->after[1], m->after[2]);
-	return n + sysfs_emit_at(buf, n, "bus=%x table_present=%u control=%x irq=%x larb=%x tests=%u maps=%u pages=%u\n",
+	n += sysfs_emit_at(buf, n, "bus=%x table_present=%u control=%x irq=%x larb=%x tests=%u maps=%u pages=%u\n",
 				 m->bus, m->preexisting, m->ctl, m->irq, m->port,
 				 m->tests, m->maps, m->pages);
+	return n + sysfs_emit_at(buf, n, "probes=%u probe_result=%d geometry=%u pm=%u\n",
+				 m->probes, m->probe_result, m->geometry, m->pm_on);
 }
 
 static ssize_t memory_store(struct device *dev, struct device_attribute *attr,

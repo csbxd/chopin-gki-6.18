@@ -31,6 +31,7 @@ static int mdp_endpoint_probe(struct platform_device *pdev)
 	struct device *dev = &pdev->dev;
 	struct cam *cam;
 	struct cam_mdp *m;
+	struct iommu_domain *domain;
 	int rc;
 
 	if (!dev->parent || !of_device_is_compatible(dev->parent->of_node,
@@ -42,15 +43,24 @@ static int mdp_endpoint_probe(struct platform_device *pdev)
 	m = cam->receiver->mdp;
 	if (!m || !READ_ONCE(m->allowed) || !m->inspected)
 		return -EHOSTDOWN;
+	m->probes++;
+	domain = iommu_get_domain_for_dev(dev);
+	if (!domain)
+		return m->probe_result = -ENXIO;
+	m->geometry = iommu_is_dma_domain(domain) |
+		      ((domain->geometry.aperture_start == CAM_DMA_START) << 1) |
+		      ((domain->geometry.aperture_end == CAM_DMA_LIMIT - 1) << 2) |
+		      (!!domain->geometry.force_aperture << 3);
 	if (!mdp_domain(dev))
-		return -ENXIO;
+		return m->probe_result = -ERANGE;
 	rc = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(34));
 	if (rc)
-		return rc;
+		return m->probe_result = rc;
 	dma_set_max_seg_size(dev, SZ_64M);
 	rc = devm_pm_runtime_enable(dev);
 	if (rc)
-		return rc;
+		return m->probe_result = rc;
+	m->probe_result = 0;
 	platform_set_drvdata(pdev, m);
 	return 0;
 }
