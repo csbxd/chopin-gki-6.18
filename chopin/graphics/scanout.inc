@@ -20,10 +20,10 @@ struct Scanout {
         const volatile uint32_t* p = ptr;
         for (unsigned j = 0; j < 4; j++) {
             for (unsigned half = 0; half < 2; half++) {
-                unsigned level = 16 + 2 * (((slot + 1) % 3) * 8 + j * 2 + half);
+                unsigned id = ((slot + 1) % 3) * 8 + j * 2 + half;
                 unsigned y = 600 * j + 300;
                 unsigned x = 540 * half + 270;
-                if (p[y * (K10A_STRIDE / 4) + x] != (0xff000000u | 0x010101u * level))
+                if (p[y * (K10A_STRIDE / 4) + x] != k10a_test_color(id))
                     return false;
             }
         }

@@ -13,6 +13,7 @@
 #include <linux/sizes.h>
 #include <linux/spinlock.h>
 #include <linux/uaccess.h>
+#include <linux/vmalloc.h>
 #include <linux/wait.h>
 #include "chopin-present.h"
 
@@ -31,7 +32,7 @@ static const u32 pages[] = { POOL, POOL + K10A_BYTES, PRIMARY + K10A_BYTES, PRIM
 struct display {
 	void __iomem *spm, *infra, *mm, *dsi, *mutex;
 	void __iomem *ovl[2], *rd[2], *larb[2];
-	void __iomem *area[K10A_COUNT];
+	void __iomem *area[K10A_COUNT + 1];
 	struct class *class;
 	struct device *dev;
 	int major, irq;
@@ -49,7 +50,8 @@ struct display {
 	int mode_result;
 	bool active, stopped, available, halt_at_eof, parked;
 	bool to_primary, qualified;
-	u32 check[3][2], work[3], readout, known, other, dark, base_ok, wrong;
+	u32 check[3][2], work[4], readout, known, other, dark, base_ok, wrong;
+	u32 reference, calibration, calib_variation, reference_points, primary_restored;
 	u32 sample[24], seen[2], variance, shifts, levels, common, phase;
 	u32 windows[2], window_timeouts;
 	bool ready;
@@ -467,39 +469,44 @@ static const struct file_operations present_ops = {
  * count matches against the 24 fixed shades. Never export any pixel values
  * or sample the OVL data bus outside this pre-compositor test.
  */
-static u32 test_shade(u32 slot, u32 stripe, u32 pipe)
+static u32 test_index(u32 slot, u32 phase, u32 stripe, u32 pipe)
 {
-	return 0x010101 * (16 + 2 * (slot * 8 + stripe * 2 + pipe));
+	u32 first = slot == NO_SLOT ? 0 : (slot + phase) % 3 * 8;
+
+	return first + stripe * 2 + pipe;
 }
 
-static int fill_test(struct display *d)
+static int paint(struct display *d, u32 slot)
 {
-	u32 i, j, side, x, y;
-	u32 *row = kmalloc(K10A_STRIDE, GFP_KERNEL);
+	u32 j, side, x, y;
+	u32 span = slot == NO_SLOT ? 200 : 600;
+	u32 *row;
 
+	if (d->front == slot || d->qualified)
+		return -EBUSY;
+	row = kmalloc(K10A_STRIDE, GFP_KERNEL);
 	if (!row)
 		return -ENOMEM;
-	for (i = 0; i < K10A_COUNT; i++) {
-		for (j = 0; j < 4; j++) {
-			for (x = 0; x < K10A_STRIDE / 4; x++)
-				row[x] = 0xff000000 | test_shade((i + d->phase) % 3, j,
-								   x >= K10A_WIDTH / 2);
-			for (y = j * 600; y < (j + 1) * 600; y++)
-				memcpy_toio(d->area[i] + y * K10A_STRIDE, row, K10A_STRIDE);
-		}
+	for (j = 0; j < K10A_HEIGHT / span; j++) {
+		for (x = 0; x < K10A_STRIDE / 4; x++)
+			row[x] = k10a_test_color(test_index(slot, d->phase, j, x >= K10A_WIDTH / 2));
+		for (y = j * span; y < (j + 1) * span; y++)
+			memcpy_toio(d->area[slot] + y * K10A_STRIDE, row, K10A_STRIDE);
 	}
 	kfree(row);
 	wmb();
-	for (i = 0; i < K10A_COUNT; i++)
-		for (j = 0; j < 4; j++)
-			for (side = 0; side < 2; side++) {
-				u32 offset = (j * 600 + 300) * K10A_STRIDE + side * HALF;
+	for (j = 0; j < K10A_HEIGHT / span; j++)
+		for (side = 0; side < 2; side++) {
+			u32 offset = (j * span + span / 2) * K10A_STRIDE + side * HALF;
 
-				if ((readl(d->area[i] + offset) & 0xffffff) !=
-				    test_shade((i + d->phase) % 3, j, side))
-					return -EIO;
+			if (readl(d->area[slot] + offset) !=
+			    k10a_test_color(test_index(slot, d->phase, j, side)))
+				return -EIO;
+			if (slot == NO_SLOT)
+				d->reference_points++;
+			else
 				d->base_ok++;
-			}
+		}
 	return 0;
 }
 
@@ -525,32 +532,33 @@ static int boot_page(struct display *d, u32 slot)
 				  msecs_to_jiffies(85)) ? 0 : -ETIMEDOUT;
 }
 
-/* The OVL debug bus is not necessarily RGB888. Find bit positions which
- * carry a full 8-bit test component throughout both passes. Also require
- * that all 24 input shades have distinct, repeatable output signatures
- * after relocating them to a different page. Only aggregate counters are
- * exposed, and the transient reference values are erased before userspace.
+/* First measure the handed-off LK page. Compare the entire 24-bit OVL bus
+ * against that reference on both passes. A single 8-bit component is not
+ * evidence for the channel order of the remaining bits.
  */
-static void observe_test(struct display *d, u32 pixel, u32 index)
+static void observe_primary(struct display *d, u32 pixel, u32 index)
 {
-	u32 level = 16 + 2 * index;
+	u32 color = k10a_test_color(index);
 	u32 offsets = 0;
-	int bit;
+	int bit, c;
 
-	if (!((d->seen[0] | d->seen[1]) & BIT(index)))
+	if (!(d->reference & BIT(index)))
 		d->sample[index] = pixel;
-	d->variance |= d->sample[index] ^ pixel;
-	d->seen[d->phase] |= BIT(index);
+	d->reference |= BIT(index);
+	d->calib_variation |= d->sample[index] ^ pixel;
+	d->calibration++;
 	for (bit = 0; bit <= 16; ++bit)
-		if (((pixel >> bit) & 0xff) == level)
-			offsets |= BIT(bit);
+		for (c = 0; c < 24; c += 8)
+			if (((pixel >> bit) & 0xff) == ((color >> c) & 0xff))
+				offsets |= BIT(bit);
 	d->shifts &= offsets;
 }
 
 static int check_output(struct display *d, u32 slot)
 {
 	u32 seq = READ_ONCE(d->pulse.sequence);
-	ktime_t deadline = ktime_add_ms(ktime_get(), 66);
+	ktime_t deadline = ktime_add_ms(ktime_get(), 95);
+	u32 span = slot == NO_SLOT ? 200 : 600;
 	int side;
 
 	if (!geometry(d) || d->front != slot)
@@ -577,37 +585,46 @@ static int check_output(struct display *d, u32 slot)
 			u32 line = readl(d->rd[side] + LINE_IN);
 			u32 flags = readl(d->ovl[side] + 0x24c);
 			u32 shade = (flags >> 4) & 0xffffff;
-			u32 stripe = line / 600;
-			u32 code = (slot + d->phase) % 3;
+			u32 stripe = line / span;
+			u32 index;
 
-			if (!(flags & BIT(29)) || stripe > 3 ||
-			    line % 600 < 150 || line % 600 > 450)
+			if (!(flags & BIT(29)) || line >= K10A_HEIGHT ||
+			    line % span < span / 3 || line % span > 2 * span / 3)
 				continue;
+			index = test_index(slot, d->phase, stripe, side);
+			if (slot == NO_SLOT) {
+				observe_primary(d, shade, index);
+				continue;
+			}
 			d->readout++;
-			observe_test(d, shade, code * 8 + stripe * 2 + side);
-			if (shade == test_shade(code, stripe, side)) {
+			d->seen[d->phase] |= BIT(index);
+			d->variance |= d->sample[index] ^ shade;
+			if (shade == d->sample[index]) {
 				d->known++;
 				d->check[slot][side] |= BIT(stripe);
 			} else if (!shade) {
 				d->dark++;
-			} else if (shade % 0x010101 == 0 && (shade & 255) >= 16 &&
-				   (shade & 255) <= 62 && !(shade & 1)) {
+			} else if (shade == d->sample[index ^ 1]) {
 				d->wrong++;
 			} else {
 				d->other++;
 			}
 		}
 		usleep_range(65, 120);
-	} while (READ_ONCE(d->pulse.sequence) - seq < 3 && ktime_before(ktime_get(), deadline));
+	} while (READ_ONCE(d->pulse.sequence) - seq < 4 && ktime_before(ktime_get(), deadline));
 	return d->work[slot] == 3 ? 0 : -ENODATA;
 }
 
 static int exercise_pages(struct display *d)
 {
-	int i, first = fill_test(d);
+	int i, first = 0;
 
-	if (first)
-		return first;
+	for (i = 0; i < K10A_COUNT; ++i) {
+		int rc = paint(d, i);
+
+		if (rc)
+			return rc;
+	}
 	for (i = 0; i < K10A_COUNT; ++i) {
 		int rc = boot_page(d, i);
 
@@ -624,12 +641,47 @@ static int exercise_pages(struct display *d)
 	return first;
 }
 
+static int calibrate(struct display *d)
+{
+	void *saved;
+	int rc;
+
+	/* Keep the boot logo intact. Change the reference page only when
+	 * another buffer is being read. No Android client can open the device.
+	 */
+	saved = vzalloc(K10A_BYTES);
+	if (!saved)
+		return -ENOMEM;
+	memcpy_fromio(saved, d->area[NO_SLOT], K10A_BYTES);
+	rc = paint(d, 0);
+	if (!rc)
+		rc = boot_page(d, 0);
+	if (!rc)
+		rc = paint(d, NO_SLOT);
+	if (!rc)
+		rc = boot_page(d, NO_SLOT);
+	if (!rc)
+		rc = check_output(d, NO_SLOT);
+	if (d->front == NO_SLOT && boot_page(d, 0))
+		rc = -ETIMEDOUT;
+	memcpy_toio(d->area[NO_SLOT], saved, K10A_BYTES);
+	wmb();
+	memzero_explicit(saved, K10A_BYTES);
+	vfree(saved);
+	if (boot_page(d, NO_SLOT) || !matches(d, NO_SLOT))
+		return -EIO;
+	d->primary_restored = 1;
+	return rc ?: (d->reference == GENMASK(23, 0) && !d->calib_variation ? 0 : -ENODATA);
+}
+
 static int validate_pages(struct display *d)
 {
 	int i, j, rc;
-	bool separate = false;
 
 	d->shifts = GENMASK(16, 0);
+	rc = calibrate(d);
+	if (rc)
+		goto done;
 	for (d->phase = 0; d->phase < 2; ++d->phase) {
 		rc = exercise_pages(d);
 		if (rc)
@@ -646,10 +698,8 @@ static int validate_pages(struct display *d)
 		if (j == i)
 			d->levels++;
 	}
-	for (i = 0; i <= 8; ++i)
-		if ((d->shifts & BIT(i)) && (d->shifts >> (i + 8)))
-			separate = true;
-	rc = d->levels == 24 && separate && d->base_ok == 48 ? 0 : -EILSEQ;
+	rc = d->levels == 24 && d->known == d->readout && !d->variance &&
+	     d->base_ok == 56 && d->reference_points == 24 ? 0 : -EILSEQ;
 done:
 	memzero_explicit(d->sample, sizeof(d->sample));
 	return rc;
@@ -846,6 +896,9 @@ static ssize_t stats_show(struct device *dev, struct device_attribute *attr, cha
 			   d->dark, d->other);
 	n += sysfs_emit_at(buf, n, "passes=%u both=%x distinct=%u varied_bits=%x component_offsets=%x\n",
 			   d->phase, d->common, d->levels, d->variance, d->shifts);
+	n += sysfs_emit_at(buf, n, "reference=%x samples=%u reference_points=%u variance=%x restored=%u\n",
+			   d->reference, d->calibration, d->reference_points,
+			   d->calib_variation, d->primary_restored);
 	n += sysfs_emit_at(buf, n, "timing_ready=%u upper=%u lower=%u timeouts=%u\n",
 			   d->ready, d->windows[0], d->windows[1], d->window_timeouts);
 	if (!live(d))
@@ -934,6 +987,9 @@ static int present_probe(struct platform_device *pdev)
 	d->original_inten = readl(d->rd[0]);
 	if (d->original_inten & ~0x3f)
 		return -ENODEV;
+	d->area[NO_SLOT] = devm_ioremap_wc(dev, PRIMARY, K10A_BYTES);
+	if (!d->area[NO_SLOT])
+		return -ENOMEM;
 	for (i = 0; i < K10A_COUNT; i++) {
 		void __iomem *p = devm_ioremap_wc(dev, pages[i], K10A_BYTES);
 

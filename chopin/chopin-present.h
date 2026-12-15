@@ -12,6 +12,16 @@
 #define K10A_COUNT 3u
 #define K10A_VERSION 1u
 
+/* Dim startup pattern. Each of the three channels has 24 distinct values. */
+static inline __u32 k10a_test_color(__u32 id)
+{
+	__u32 red = 20 + id * 2;
+	__u32 green = 24 + 2 * ((id * 13) % 24);
+	__u32 blue = 28 + 2 * ((id * 17 + 7) % 24);
+
+	return 0xff000000u | (red << 16) | (green << 8) | blue;
+}
+
 struct k10a_buffer {
 	__u32 slot;
 	__u32 ticket;
