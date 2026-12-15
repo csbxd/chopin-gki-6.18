@@ -121,6 +121,8 @@ struct receiver {
 	u32 pdaf_calls, pdaf_mode, output_step, output_reg, expected, observed;
 	int output_error;
 	u32 isp_opens, isp_users, isp_clocks, isp_unknown, isp_map_calls, isp_windows;
+	u32 isp_votes, isp_rate_mhz, reset_calls, reset_failed, reset_node, reset_blocked;
+	int reset_errno;
 	u64 isp_requests;
 	u32 owned_raw, raw_isolation;
 	struct miscdevice sen, kd;
@@ -1184,6 +1186,9 @@ static ssize_t receiver_show(struct device *dev, struct device_attribute *attr, 
 			   r->isp_enabled, r->isp_opens, r->isp_users, r->isp_clocks, r->isp_unknown,
 			   r->isp_requests, r->isp_map_calls, r->isp_windows);
 	n += isp_irq_stats(r, buf, n);
+	n += sysfs_emit_at(buf, n, "isp_client=%u failed=%u node=%u last=%d blocked=%u votes=%u mhz=%u\n",
+			   r->reset_calls, r->reset_failed, r->reset_node, r->reset_errno,
+			   r->reset_blocked, r->isp_votes, r->isp_rate_mhz);
 	n += isp_buffer_stats(r, buf, n);
 	n += image_stats(r, buf, n);
 	n += dip_stats(r, buf, n);

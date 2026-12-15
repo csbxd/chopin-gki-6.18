@@ -10,6 +10,7 @@ struct isp_level {
 #define K10A_ISP_WAKE	  _IOWR('k', 13, unsigned long)
 #define K10A_ISP_VF	  _IOW('k', 24, unsigned long)
 #define K10A_ISP_VIRTUAL  _IOWR('k', 49, unsigned long)
+#define K10A_ISP_UPDATE	  _IOWR('k', 20, u32)
 #define K10A_ISP_RATES	  _IOWR('k', 21, struct isp_rates)
 #define K10A_ISP_CURRENT  _IOWR('k', 22, struct isp_level)
 #define K10A_SV_CURRENT	  _IOWR('k', 40, struct isp_level)
@@ -187,8 +188,11 @@ static long isp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	if (cmd == ISP6S_WAIT)
 		return isp_wait(r, out);
 	guard(mutex)(&r->cam->lock);
-	if (!isp_ready(r))
+	if (!isp_ready(r)) {
+		if (cmd == K10A_ISP_RESET)
+			r->reset_blocked++;
 		return -EHOSTDOWN;
+	}
 	if (_IOC_TYPE(cmd) != 'k')
 		return -ENOTTY;
 	if (_IOC_NR(cmd) < 64)
@@ -223,9 +227,28 @@ static long isp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 			return -EFAULT;
 		if (cmd == K10A_ISP_WAKE)
 			return isp_wake_change(r->irq, word);
-		if (word < 7 || word > 17)
-			return -EINVAL;
-		return isp_idle_reset(r->irq, word - 7);
+		r->reset_calls++;
+		rc = word < 7 || word > 17 ? -EINVAL : isp_idle_reset(r->irq, word - 7);
+		if (rc) {
+			r->reset_failed++;
+			r->reset_node = word < 18 ? word : 18;
+			r->reset_errno = rc;
+		}
+		return rc;
+	case K10A_ISP_UPDATE:
+		if (get_user(word, (u32 __user *)out))
+			return -EFAULT;
+		/* This board advertises exactly one clock. Accept a request
+		 * only when the live PLL and divisor deliver it already.
+		 */
+		rc = isp_level_mhz(r);
+		if (rc < 0)
+			return rc;
+		if (word != rc)
+			return -ERANGE;
+		r->isp_rate_mhz = word;
+		r->isp_votes++;
+		return 0;
 	case K10A_ISP_RATES:
 	case K10A_SV_RATES:
 		rc = isp_rate(r, out, true);

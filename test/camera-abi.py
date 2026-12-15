@@ -148,6 +148,11 @@ static void check_isp(void){
   assert(isp_ioctl(&f,SEN_ISP_RATES,0)==-ENOTTY);
   assert(isp_ioctl(&f,_IO('k',21),0)==-ENOTTY);
   assert(r.isp_clocks==4&&r.isp_unknown==1);
+  u32 vote=624;
+  assert(!isp_ioctl(&f,_IOWR('k',20,u32),(uintptr_t)&vote)&&r.isp_rate_mhz==624);
+  vote=312;assert(isp_ioctl(&f,K10A_ISP_UPDATE,(uintptr_t)&vote)==-ERANGE);
+  khz=0;vote=624;assert(isp_ioctl(&f,K10A_ISP_UPDATE,(uintptr_t)&vote)==-ERANGE);
+  khz=2496000;assert(isp_ioctl(&f,K10A_ISP_UPDATE,0)==-EFAULT&&r.isp_votes==1);
   _Static_assert(sizeof(struct cq_buffer_ctrl)==40 && sizeof(struct cq_buffer_id)==104 &&
                  sizeof(struct cq_note)==44,"ISP buffer ABI");
   struct isp_buffers b={};
@@ -208,6 +213,7 @@ static void check_isp(void){
   u32 word=1;
   assert(!isp_ioctl(&f,K10A_ISP_WAKE,(uintptr_t)&word)&&hw.wake==1);
   assert(isp_ioctl(&f,K10A_ISP_RESET,(uintptr_t)&word)==-EINVAL);
+  assert(r.reset_calls==1&&r.reset_failed==1&&r.reset_errno==-EINVAL);
   for(word=7;word<=17;word++)
     assert(!isp_ioctl(&f,K10A_ISP_RESET,(uintptr_t)&word)&&hw.reset==BIT(word-7));
   assert(isp_ioctl(&f,K10A_ISP_RESET,(uintptr_t)&word)==-EINVAL);
