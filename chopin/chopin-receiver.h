@@ -1027,6 +1027,7 @@ static void receiver_drop(void *data);
 #include "chopin-cam-dip.h"
 #include "chopin-cam-ccu.h"
 #include "chopin-ccu-loader.h"
+#include "chopin-ccu-boot.h"
 
 static ssize_t receiver_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
@@ -1076,6 +1077,7 @@ static ssize_t receiver_show(struct device *dev, struct device_attribute *attr, 
 	n += dip_stats(r, buf, n);
 	n += ccu_stats(r, buf, n);
 	n += controller_stats(r, buf, n);
+	n += controller_boot_stats(r, buf, n);
 	n += sysfs_emit_at(buf, n, "img1=%x img2=%x mux=%x,%x mm2=%x mm2ack=%x\n",
 			   readl(r->spm + 0x330), readl(r->spm + 0x334), (a >> 16) & 0x8f,
 			   (a >> 24) & 0x8f, readl(r->infra + 0xdc8), readl(r->infra + 0xdd8));
@@ -1153,6 +1155,10 @@ static ssize_t receiver_store(struct device *dev, struct device_attribute *attr,
 			if (rc)
 				return rc;
 			r->visible = BIT(0) | BIT(1);
+		} else if (sysfs_streq(buf, "ccuboot")) {
+			int rc = controller_boot_trial(r);
+
+			return rc ? rc : count;
 		} else if (sysfs_streq(buf, "ccuload")) {
 			int rc = controller_load_trial(r);
 
@@ -1307,6 +1313,9 @@ static int receiver_register(struct cam *cam)
 		if (rc)
 			return rc;
 		rc = controller_setup(r);
+		if (rc)
+			return rc;
+		rc = controller_irq_setup(r);
 		if (rc)
 			return rc;
 		r->isp = (struct miscdevice){ .minor = MISC_DYNAMIC_MINOR, .name = "camera-isp",

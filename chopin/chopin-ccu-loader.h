@@ -21,6 +21,7 @@ struct controller_buffer {
 };
 struct control_core {
 	struct cam_control *c;
+	struct ccu_service *service;
 	void __iomem *regs, *program, *data;
 	struct controller_buffer code;
 	u32 stage, gates, reset, before, after, ready, word_count, payload;
@@ -59,7 +60,7 @@ static int controller_alloc_buf(struct cam_control *c, struct controller_buffer 
 	if (i > 1 || !c->verified || c->refs != 3 || d->buf ||
 	    !length || length > SZ_32M || !IS_ALIGNED(length, PAGE_SIZE))
 		return -EINVAL;
-	heap = dma_heap_find(i ? "system" : "system-uncached");
+	heap = dma_heap_find(i && length == SZ_8M ? "system" : "system-uncached");
 	if (!heap)
 		return -ENODEV;
 	buf = dma_heap_buffer_alloc(heap, length, O_CLOEXEC | O_RDWR, 0);
