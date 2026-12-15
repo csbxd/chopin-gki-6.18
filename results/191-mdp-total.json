@@ -1,0 +1,43 @@
+{
+  "early_drivers": {
+    "1f002000": "mtk-smi-common",
+    "1f027000": "mtk-iommu",
+    "1a001000": "mtk-smi-larb",
+    "1a00f000": "mtk-smi-larb",
+    "1a011000": "mtk-smi-larb",
+    "1411a000": "mtk-iommu",
+    "1411f000": "mtk-smi-common",
+    "1a002000": "mtk-smi-larb",
+    "1a010000": "mtk-smi-larb",
+    "1502e000": "mtk-smi-larb",
+    "1582e000": "mtk-smi-larb"
+  },
+  "status": {
+    "inspected": 1,
+    "bound": 1,
+    "verified": 1,
+    "live": 0,
+    "refs": 0,
+    "stage": 14,
+    "result": 0
+  },
+  "tvd_khz": 594000,
+  "clocks_hex": {
+    "protection": "0,fcc000,300,0",
+    "before": "0,ffff0000,3feff",
+    "after": "0,ffff0000,3fefe"
+  },
+  "bus_hex": {
+    "bus": "4514",
+    "control": "1020",
+    "irq": "3fff",
+    "larb": "aa01"
+  },
+  "table_present_at_session_start": true,
+  "maps": 191,
+  "pages": 44042,
+  "tests": 11,
+  "cam_powered_after": false,
+  "display_errors": 0,
+  "notes": "Raw A reached idle at a live frame boundary before sensor stop. The controller saw 39 SOF and 13 SW pass one completions. The client made twelve reset requests and three returned EBUSY while preparing RAW A. The 624 MHz clock was accepted. The HAL filled 128 readback slots and submitted a 421 record MDP request which was not executed. Disabling AIGA for this run exposed another AISA abort during model startup. No app YUV. All 175 mappings, 529 ISP imports and 128 slots released with all 11 IRQ paths closed. Display advanced 279 frames after power off."
+}

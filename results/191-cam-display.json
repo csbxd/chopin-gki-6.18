@@ -1,0 +1,127 @@
+{
+  "before_open": {
+    "completed": 266,
+    "cancelled": 0,
+    "available": 1,
+    "stopped": 0,
+    "failures": 0,
+    "bad": 0,
+    "active_hz": 120,
+    "matched_paths": 2
+  },
+  "after_open": {
+    "completed": 611,
+    "cancelled": 0,
+    "available": 1,
+    "stopped": 0,
+    "failures": 0,
+    "bad": 0,
+    "active_hz": 120,
+    "matched_paths": 2
+  },
+  "after": {
+    "completed": 611,
+    "cancelled": 0,
+    "available": 1,
+    "stopped": 0,
+    "failures": 0,
+    "bad": 0,
+    "active_hz": 120,
+    "matched_paths": 2
+  },
+  "transition": "Settings Display and back after camera power off",
+  "samples": [
+    {
+      "completed": 925,
+      "cancelled": 0,
+      "available": 1,
+      "stopped": 0,
+      "failures": 0,
+      "bad": 0,
+      "active_hz": 120,
+      "matched_paths": 2
+    },
+    {
+      "completed": 1074,
+      "cancelled": 0,
+      "available": 1,
+      "stopped": 0,
+      "failures": 0,
+      "bad": 0,
+      "active_hz": 120,
+      "matched_paths": 2
+    },
+    {
+      "completed": 1081,
+      "cancelled": 0,
+      "available": 1,
+      "stopped": 0,
+      "failures": 0,
+      "bad": 0,
+      "active_hz": 120,
+      "matched_paths": 2
+    },
+    {
+      "completed": 1101,
+      "cancelled": 0,
+      "available": 1,
+      "stopped": 0,
+      "failures": 0,
+      "bad": 0,
+      "active_hz": 120,
+      "matched_paths": 2
+    },
+    {
+      "completed": 1134,
+      "cancelled": 0,
+      "available": 1,
+      "stopped": 0,
+      "failures": 0,
+      "bad": 0,
+      "active_hz": 120,
+      "matched_paths": 2
+    },
+    {
+      "completed": 1180,
+      "cancelled": 0,
+      "available": 1,
+      "stopped": 0,
+      "failures": 0,
+      "bad": 0,
+      "active_hz": 120,
+      "matched_paths": 2
+    },
+    {
+      "completed": 1203,
+      "cancelled": 0,
+      "available": 1,
+      "stopped": 0,
+      "failures": 0,
+      "bad": 0,
+      "active_hz": 120,
+      "matched_paths": 2
+    },
+    {
+      "completed": 1203,
+      "cancelled": 0,
+      "available": 1,
+      "stopped": 0,
+      "failures": 0,
+      "bad": 0,
+      "active_hz": 120,
+      "matched_paths": 2
+    },
+    {
+      "completed": 1204,
+      "cancelled": 0,
+      "available": 1,
+      "stopped": 0,
+      "failures": 0,
+      "bad": 0,
+      "active_hz": 120,
+      "matched_paths": 2
+    }
+  ],
+  "completed_after": 279,
+  "no_guard_errors": true
+}
