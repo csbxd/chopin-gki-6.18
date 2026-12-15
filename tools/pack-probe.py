@@ -95,6 +95,7 @@ def main():
     p.add_argument("--scp", action="store_true", help="inspect the K10A SCP handoff")
     p.add_argument("--pmu", action="store_true", help="MT6360 status over IIC5")
     p.add_argument("--goodix", action="store_true", help="K10A side fingerprint controls for the original vendor HAL")
+    p.add_argument("--camera-id", action="store_true", help="K10A camera sensor identity and power test")
     p.add_argument("--torch", action="store_true", help="enable the guarded low-current FLED1 torch")
     p.add_argument("--hf", action="store_true", help="activate the Android sensor interface")
     a = p.parse_args()
@@ -134,6 +135,11 @@ def main():
                 "missing HF transport")
     require(a.pmu == (b"xiaomi,chopin-mt6360-observe" in drivers), "PMU DT/module mismatch")
     require(a.goodix == (b"xiaomi,chopin-goodix-controls" in drivers), "Goodix module profile")
+    require(a.camera_id == (b"xiaomi,chopin-camera-id-v1" in drivers), "camera identification module")
+    if a.camera_id:
+        require(a.st21 and a.haptic and a.rom and a.vm_session and
+                b"xiaomi,chopin-camera-io" in drivers and b"chopin_i2c8_wrap" in drivers,
+                "sensor power and IIC module set")
     if a.goodix:
         require(a.pmu and a.audio and b'chopin_spi1' in drivers,'Goodix needs the matched SPI1 clock')
     if a.pmu:
@@ -458,6 +464,10 @@ def main():
                 fp = Path(td) / "goodix.dtbo"
                 run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", fp, board / "goodix.dtso")
                 overlays.append(fp)
+            if a.camera_id:
+                camera = Path(td) / "camera.dtbo"
+                run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", camera, board / "camera-id.dtso")
+                overlays.append(camera)
             if a.torch:
                 led = Path(td) / "torch.dtbo"
                 run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", led, board / "torch.dtso")
@@ -562,6 +572,9 @@ def main():
                         and get(merged,hub,'interrupt-names')=='mbox2 mbox4'
                         and get(merged,hub,'interrupt-parent','u')==get(merged,'/interrupt-controller','phandle','u'),
                         'SCP received mailbox IRQ mismatch')
+        if a.camera_id:
+            from camera_board import verify_camera
+            verify_camera(merged,live,get,require)
         if a.pmu:
             from periph_board import verify_pmu
             verify_pmu(merged,live,get,require)
