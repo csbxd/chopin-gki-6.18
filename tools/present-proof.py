@@ -15,12 +15,17 @@ def parse_sample(lines):
         m=re.search(r'\b'+key+r'=(\d+)\b',lines)
         require(m is not None, 'missing '+key)
         out[key]=int(m[1])
-    require('available=1 stopped=0' in lines and 'writer=1' in lines, 'display producer missing')
+    timed = 'writer=0' in lines and 'timing_ready=1' in lines
+    require('available=1 stopped=0' in lines and (timed or 'writer=1' in lines),
+            'display producer missing')
+    if timed:
+        for key in ('upper', 'lower', 'timeouts'):
+            out[key]=int(re.search(r'\b'+key+r'=(\d+)',lines)[1])
     require('dsi_errors=0\n' in lines and lines.count('err=0 ovlerr=0 matched=1')==2,
             'scanout status')
     require(not any(out[k] for k in ('bad','failures','expired')), 'display driver error')
     out['front']=int(re.search(r'\bfront=(\d+)',lines)[1])
-    require(out['front'] in (0,1,2), 'using boot buffer')
+    require((out['front']==3) if timed else (out['front'] in (0,1,2)), 'wrong buffer selection')
     return out
 
 root=Path(sys.argv[1])
@@ -39,15 +44,22 @@ time=[float(s) for s in parts[1::2]]
 window=[parse_sample(s) for s in parts[2::2]]
 require(len(window)>=5 and time[-1]-time[0]>2,'short motion sample')
 first,last=window[0],window[-1]
+key='lower' if 'lower' in first else 'flips'
 for a,b in zip(window,window[1:]):
-    require(a['period_ns']==b['period_ns'] and a['irq'] < b['irq'] and a['flips'] < b['flips']
+    require(a['period_ns']==b['period_ns'] and a['irq'] < b['irq'] and a[key] < b[key]
             and a['starts']==b['starts'], 'not a continuous sample')
 changes={k:last[k]-first[k] for k in ('irq','queued','flips','replaced','skipped','verified',
                                        'intervals','sum_ns','gaps','fast')}
 require(changes['intervals']>0 and changes['sum_ns']>0,'missing timestamps')
 changes['physical_hz']=round(changes['intervals'] * 1e9 / changes['sum_ns'],3)
 changes['seconds']=round(time[-1]-time[0],3)
-changes['flips_per_s']=round(changes['flips'] / changes['seconds'],3)
+if key=='flips':
+    changes['flips_per_s']=round(changes['flips'] / changes['seconds'],3)
+else:
+    for field in ('lower','upper','timeouts'):
+        changes[field]=last[field]-first[field]
+    changes['lower_windows_per_s']=round(changes['lower'] / changes['seconds'],3)
+    changes['transport']='timed_primary'
 changes['front_pages_sampled']=sorted({s['front'] for s in window})
 changes['max_write_ns_since_boot']=last['deadline_ns']
 changes['paired_bases']=True
@@ -57,4 +69,8 @@ copy=re.findall(r'120 copies avg_us=(\d+) max_us=(\d+)',(root/'copy').read_text(
 check=dict(stable_services=True, sf_period_ns=int(pre[4]), app=app, hardware_sample=changes,
            recent_120_frame_copy_windows_us=[dict(mean=int(a),peak=int(b)) for a,b in copy[-4:]],
            optical_confirmation=False)
+if key=='lower':
+    trace=re.findall(r'K10A primary ([a-z0-9_= -]+)',(root/'copy').read_text())
+    check['cumulative_primary']=[{k:int(v) for k,v in re.findall(r'(\w+)=(-?\d+)',line)}
+                                 for line in trace if 'min_slack_us=' in line]
 print(json.dumps(check,indent=2))

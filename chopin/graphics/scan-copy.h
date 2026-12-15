@@ -3,6 +3,7 @@
 
 #include "../chopin-present.h"
 #include <arm_neon.h>
+#include <stddef.h>
 #include <cstdint>
 
 // RGBA and the LK BGRA buffer both have 1088 pixels of physical pitch.
