@@ -35,6 +35,21 @@ struct cam_ion_query {
 	u64 heaps;
 	u32 reserved[2];
 };
+struct cam_ion_name {
+	u32 code, pad;
+	char name[48];
+};
+struct cam_ion_label {
+	u32 code, pad;
+	s32 handle;
+	u32 reserved;
+	char name[48];
+	u32 values[4];
+};
+struct cam_ion_handle {
+	struct dma_buf *buf;
+	struct cam_ion_label label;
+};
 #define CI_ALLOC	_IOWR('I', 0, struct cam_ion_alloc)
 #define CI_FREE		_IOWR('I', 1, s32)
 #define CI_MAP		_IOWR('I', 2, struct cam_ion_fd)
@@ -49,12 +64,14 @@ struct cam_heap {
 	bool online;
 	atomic_t opens, clients, active, allocs, imports, shares, syncs;
 	atomic_t failures, system_ops, mm_ops, bad_op, error, flags, mask;
+	atomic_t named, labeled, probes, last_port;
 };
 struct cam_heap_client {
 	struct cam_heap *heap;
 	struct mutex lock;
 	struct idr handles;
 	size_t bytes;
+	char name[48];
 };
 
 static const struct cam_ion_heap cam_heaps[] = {
@@ -104,15 +121,16 @@ static int cam_heap_open(struct inode *inode, struct file *file)
 
 static int cam_heap_free(struct cam_heap_client *c, int id)
 {
-	struct dma_buf *buf;
+	struct cam_ion_handle *ref;
 
 	if (id < 1)
 		return -EINVAL;
-	buf = idr_remove(&c->handles, id);
-	if (!buf)
+	ref = idr_remove(&c->handles, id);
+	if (!ref)
 		return -EINVAL;
-	c->bytes -= buf->size;
-	dma_buf_put(buf);
+	c->bytes -= ref->buf->size;
+	dma_buf_put(ref->buf);
+	kfree_sensitive(ref);
 	atomic_dec(&c->heap->active);
 	return 0;
 }
@@ -133,6 +151,7 @@ static int cam_heap_close(struct inode *inode, struct file *file)
 /* Take ownership of a single dma_buf reference, including on failure. */
 static int cam_heap_take(struct cam_heap_client *c, struct dma_buf *buf)
 {
+	struct cam_ion_handle *ref;
 	int id;
 
 	if (IS_ERR(buf))
@@ -141,9 +160,16 @@ static int cam_heap_take(struct cam_heap_client *c, struct dma_buf *buf)
 		dma_buf_put(buf);
 		return -ENOMEM;
 	}
-	id = idr_alloc(&c->handles, buf, 1, 513, GFP_KERNEL);
+	ref = kzalloc(sizeof(*ref), GFP_KERNEL);
+	if (!ref) {
+		dma_buf_put(buf);
+		return -ENOMEM;
+	}
+	ref->buf = buf;
+	id = idr_alloc(&c->handles, ref, 1, 513, GFP_KERNEL);
 	if (id < 0) {
 		dma_buf_put(buf);
+		kfree(ref);
 		return id;
 	}
 	c->bytes += buf->size;
@@ -188,6 +214,7 @@ static int cam_heap_fd(struct cam_heap_client *c, unsigned int op, void __user *
 {
 	struct cam_ion_fd req;
 	struct dma_buf *buf;
+	struct cam_ion_handle *ref;
 	int rc, fd;
 
 	if (copy_from_user(&req, arg, sizeof(req)))
@@ -219,9 +246,10 @@ static int cam_heap_fd(struct cam_heap_client *c, unsigned int op, void __user *
 		atomic_inc(&c->heap->imports);
 		return 0;
 	}
-	buf = idr_find(&c->handles, req.handle);
-	if (!buf || req.handle <= 0)
+	ref = idr_find(&c->handles, req.handle);
+	if (!ref || req.handle <= 0)
 		return -EINVAL;
+	buf = ref->buf;
 	fd = get_unused_fd_flags(O_CLOEXEC);
 	if (fd < 0)
 		return fd;
@@ -234,6 +262,55 @@ static int cam_heap_fd(struct cam_heap_client *c, unsigned int op, void __user *
 	fd_install(fd, buf->file);
 	atomic_inc(&c->heap->shares);
 	return 0;
+}
+
+/* Only handle-scoped debug attributes are retained. Values and names
+ * are opaque to the driver and never included in logs or sysfs.
+ */
+static int cam_heap_info(struct cam_heap_client *c, u32 type, u32 sub, void __user *data)
+{
+	struct cam_ion_handle *ref;
+	struct cam_ion_label label;
+
+	if (type == 0 && sub == 4) {
+		struct cam_ion_name client;
+
+		if (copy_from_user(&client, data, sizeof(client)))
+			return -EFAULT;
+		if (client.code != sub)
+			return -EINVAL;
+		memcpy(c->name, client.name, sizeof(c->name));
+		c->name[sizeof(c->name) - 1] = 0;
+		atomic_inc(&c->heap->named);
+		return 0;
+	}
+	if (type == 1 && (sub == 0 || sub == 5 || sub == 8 || sub == 9)) {
+		s32 port;
+
+		if (get_user(port, (s32 __user *)data + 4))
+			return -EFAULT;
+		atomic_set(&c->heap->last_port, port);
+		return -EOPNOTSUPP;
+	}
+	if (type != 1 || (sub != 1 && sub != 2))
+		return -EOPNOTSUPP;
+	if (copy_from_user(&label, data, sizeof(label)))
+		return -EFAULT;
+	if (label.code != sub || label.handle < 1)
+		return -EINVAL;
+	ref = idr_find(&c->handles, label.handle);
+	if (!ref)
+		return -EINVAL;
+	if (sub == 1) {
+		label.pad = label.reserved = 0;
+		label.name[sizeof(label.name) - 1] = 0;
+		ref->label = label;
+		atomic_inc(&c->heap->labeled);
+		return 0;
+	}
+	memcpy(label.name, ref->label.name, sizeof(label.name));
+	memcpy(label.values, ref->label.values, sizeof(label.values));
+	return copy_to_user(data, &label, sizeof(label)) ? -EFAULT : 0;
 }
 
 static long cam_heap_ioctl(struct file *file, unsigned int op, unsigned long addr)
@@ -258,6 +335,11 @@ static long cam_heap_ioctl(struct file *file, unsigned int op, unsigned long add
 	case CI_FREE:
 		if (get_user(id, (s32 __user *)arg))
 			return -EFAULT;
+		if (!id) {
+			/* libion detects the legacy ABI by freeing a null handle. */
+			atomic_inc(&h->probes);
+			return -EINVAL;
+		}
 		rc = cam_heap_free(c, id);
 		break;
 	case CI_MAP:
@@ -274,8 +356,7 @@ static long cam_heap_ioctl(struct file *file, unsigned int op, unsigned long add
 			atomic_or(BIT(sub), &h->system_ops);
 		if (custom.type == 1 && sub < 32)
 			atomic_or(BIT(sub), &h->mm_ops);
-		/* Address requests require an attached and validated IOMMU. */
-		rc = -EOPNOTSUPP;
+		rc = cam_heap_info(c, custom.type, sub, u64_to_user_ptr(custom.data));
 		break;
 	default:
 		rc = -ENOTTY;
@@ -325,6 +406,8 @@ static int cam_heap_setup(struct device *dev, struct cam_heap **out)
 	BUILD_BUG_ON(sizeof(struct cam_ion_query) != 24);
 	BUILD_BUG_ON(sizeof(struct cam_ion_fd) != 8);
 	BUILD_BUG_ON(sizeof(struct cam_ion_custom) != 16);
+	BUILD_BUG_ON(sizeof(struct cam_ion_label) != 80);
+	BUILD_BUG_ON(sizeof(struct cam_ion_name) != 56);
 	h = devm_kzalloc(dev, sizeof(*h), GFP_KERNEL);
 	if (!h)
 		return -ENOMEM;
@@ -336,7 +419,7 @@ static int cam_heap_setup(struct device *dev, struct cam_heap **out)
 
 static int cam_heap_stats(struct cam_heap *h, char *buf, int n)
 {
-	return sysfs_emit_at(buf, n, "ion_opens=%d registered=%d clients=%d handles=%d allocs=%d imports=%d shares=%d syncs=%d failed=%d op=%d error=%d system_ops=%u mm_ops=%u mask=%u flags=%u\n",
+	int written = sysfs_emit_at(buf, n, "ion_opens=%d registered=%d clients=%d handles=%d allocs=%d imports=%d shares=%d syncs=%d failed=%d op=%d error=%d system_ops=%u mm_ops=%u mask=%u flags=%u\n",
 			     atomic_read(&h->opens), h->online, atomic_read(&h->clients),
 			     atomic_read(&h->active), atomic_read(&h->allocs),
 			     atomic_read(&h->imports), atomic_read(&h->shares),
@@ -344,5 +427,8 @@ static int cam_heap_stats(struct cam_heap *h, char *buf, int n)
 			     atomic_read(&h->bad_op), atomic_read(&h->error),
 			     atomic_read(&h->system_ops), atomic_read(&h->mm_ops),
 			     atomic_read(&h->mask), atomic_read(&h->flags));
+	return written + sysfs_emit_at(buf, n + written, "ion_probes=%d named=%d labeled=%d last_port=%d\n",
+			atomic_read(&h->probes), atomic_read(&h->named),
+			atomic_read(&h->labeled), atomic_read(&h->last_port));
 }
 #endif

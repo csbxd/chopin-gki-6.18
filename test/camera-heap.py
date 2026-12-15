@@ -37,6 +37,7 @@ typedef int atomic_t;
 #define PTR_ERR(x) ((long)(x))
 #define kzalloc(x,k) calloc(1,x)
 #define kfree free
+#define kfree_sensitive free
 #define READ_ONCE(x) (x)
 #define mutex_init(m) (void)(m)
 #define DMA_BIDIRECTIONAL 0
@@ -47,7 +48,7 @@ struct file {void *private_data;};
 struct inode {int dummy;};
 struct dma_buf {size_t size;int refs;struct dma_buf *file;const char *exp_name;};
 struct dma_heap {const char *name;};
-struct idr {struct dma_buf *map[513];};
+struct idr {void *map[513];};
 static bool authorized,fail_copy;
 static int in_use, held_fd;
 static struct dma_buf *installed;
@@ -57,15 +58,15 @@ static int copy_from_user(void *d, const void *s, size_t n){if(!s)return 1;memcp
 static int copy_to_user(void *d,const void *s,size_t n){if(!d||fail_copy)return 1;memcpy(d,s,n);return 0;}
 #define get_user(v,p) copy_from_user(&(v),(p),sizeof(v))
 static void idr_init(struct idr *t){memset(t,0,sizeof(*t));}
-static int idr_alloc(struct idr *t,struct dma_buf *b,int from,int to,int flags){
+static int idr_alloc(struct idr *t,void *b,int from,int to,int flags){
  for(int i=from;i<to;i++)if(!t->map[i]){t->map[i]=b;return i;}
  return -ENOSPC;
 }
-static struct dma_buf *idr_find(struct idr *t,unsigned int i){return i<513?t->map[i]:NULL;}
-static struct dma_buf *idr_remove(struct idr *t,int i){
- struct dma_buf *b=idr_find(t,i);if(b)t->map[i]=NULL;return b;
+static void *idr_find(struct idr *t,unsigned int i){return i<513?t->map[i]:NULL;}
+static void *idr_remove(struct idr *t,int i){
+ void *b=idr_find(t,i);if(b)t->map[i]=NULL;return b;
 }
-static struct dma_buf *idr_get_next(struct idr *t,int *i){
+static void *idr_get_next(struct idr *t,int *i){
  while(*i<513 && !t->map[*i])++*i;
  return idr_find(t,*i);
 }
@@ -109,6 +110,15 @@ int main(void){
  a.align=4096; a.length=UINT64_MAX;assert(call(f,CI_ALLOC,a)==-EINVAL);
  a.length=65536;fail_copy=true;assert(call(f,CI_ALLOC,a)==-EFAULT && !in_use);
  fail_copy=false;assert(!call(f,CI_ALLOC,a)&&in_use==1);
+ struct cam_ion_name name={.code=4,.name="test"};
+ struct cam_ion_custom opt={.type=0,.data=(uintptr_t)&name};
+ assert(!call(f,CI_CUSTOM,opt) && h.named==1);
+ struct cam_ion_label label={.code=1,.handle=a.handle,.name="test2",.values={1,2,3,4}};
+ opt.type=1;opt.data=(uintptr_t)&label;
+ assert(call(g,CI_CUSTOM,opt)==-EINVAL);
+ assert(!call(f,CI_CUSTOM,opt) && h.labeled==1);
+ memset(label.name,0,sizeof(label.name));label.code=2;label.values[1]=0;
+ assert(!call(f,CI_CUSTOM,opt)&&!strcmp(label.name,"test2")&&label.values[1]==2);
  struct cam_ion_fd req={.handle=a.handle};
  assert(call(g,CI_SHARE,req)==-EINVAL);
  fail_copy=true;assert(call(f,CI_MAP,req)==-EFAULT && !held_fd);
@@ -125,9 +135,9 @@ int main(void){
  a.length=SZ_64M;a.flags=1;
  assert(!call(f,CI_ALLOC,a)&&!call(f,CI_ALLOC,a));
  assert(call(f,CI_ALLOC,a)<0 && in_use==514);
- u32 sub=8;
- struct cam_ion_custom extra={.type=1,.data=(uintptr_t)&sub};
- assert(call(f,CI_CUSTOM,extra)==-EOPNOTSUPP && h.mm_ops==BIT(8));
+ u32 sub[5]={8,0,0,0,321};
+ struct cam_ion_custom extra={.type=1,.data=(uintptr_t)sub};
+ assert(call(f,CI_CUSTOM,extra)==-EOPNOTSUPP && (h.mm_ops&BIT(8)) && h.last_port==321);
  h.online=false;assert(call(f,CI_FREE,a.handle)==-ENODEV);
  assert(!cam_heap_close(NULL,&f)&&!cam_heap_close(NULL,&g));
  assert(!in_use&&!h.clients&&!h.active&&!held_fd&&!installed);
