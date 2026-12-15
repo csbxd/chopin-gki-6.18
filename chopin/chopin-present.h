@@ -10,7 +10,7 @@
 #define K10A_STRIDE 4352u
 #define K10A_BYTES (K10A_HEIGHT * K10A_STRIDE)
 #define K10A_COUNT 3u
-#define K10A_VERSION 2u
+#define K10A_VERSION 3u
 
 struct k10a_pulse {
 	__aligned_u64 monotonic_ns;
@@ -25,6 +25,15 @@ struct k10a_caps {
 	__u32 pages;
 };
 
+/* Only the single write-capable display client may create or retire
+ * entries in its own FIFO. No foreign file descriptor is accepted.
+ */
+#define K10A_FENCE_DEPTH 4u
+struct k10a_frame {
+	__u32 id;
+	__s32 result;
+};
+
 /* Timing-only mode for the original simple framebuffer. No page mapping. */
 struct k10a_window {
 	__u32 lower;
@@ -35,5 +44,7 @@ struct k10a_window {
 #define K10A_CAPS	_IOR('F', 0x76, struct k10a_caps)
 #define K10A_VSYNC	_IOR('F', 0x7a, struct k10a_pulse)
 #define K10A_WINDOW	_IOWR('F', 0x7b, struct k10a_window)
+#define K10A_NEW_FRAME	_IOR('F', 0x7c, struct k10a_frame)
+#define K10A_COMPLETE	_IOW('F', 0x7d, struct k10a_frame)
 
 #endif

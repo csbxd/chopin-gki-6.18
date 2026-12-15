@@ -2,15 +2,19 @@
 /* K10A: one video-mode DSI link, two OVL-2L engines, one RDMA0 EOF. */
 #include <linux/device.h>
 #include <linux/delay.h>
+#include <linux/dma-fence.h>
+#include <linux/file.h>
 #include <linux/fs.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/sizes.h>
 #include <linux/spinlock.h>
+#include <linux/sync_file.h>
 #include <linux/uaccess.h>
 #include <linux/wait.h>
 #include "chopin-present.h"
@@ -22,6 +26,19 @@
 #define LINE_OUT	0x12c
 #define HALF		(K10A_WIDTH * 2)
 
+struct scan_fence {
+	struct dma_fence fence;
+	spinlock_t lock;
+};
+
+struct scan_timeline {
+	struct mutex mutex;
+	bool claimed;
+	u64 context, issued, completed;
+	struct dma_fence *fifo[K10A_FENCE_DEPTH];
+	u32 cancelled, full;
+};
+
 struct display {
 	void __iomem *spm, *infra, *mm, *dsi, *mutex;
 	void __iomem *ovl[2], *rd[2], *larb[2];
@@ -31,6 +48,7 @@ struct display {
 	spinlock_t lock;
 	wait_queue_head_t wait;
 	struct k10a_pulse pulse;
+	struct scan_timeline timeline;
 	u32 original_inten, idle, verified, waits, expired;
 	u32 bad, failures, stale, fast, dsi_status, old_hfp;
 	u32 line[2], input[2], safe, state[8], unmapped, min_line[2];
@@ -217,14 +235,123 @@ wake:
 	return IRQ_HANDLED;
 }
 
+static const char *scan_name(struct dma_fence *f)
+{
+	return "chopin-primary";
+}
+
+static const struct dma_fence_ops scan_ops = {
+	.get_driver_name = scan_name,
+	.get_timeline_name = scan_name,
+};
+
+/* The hardware producer returns a sync_file immediately. Its sole copy
+ * worker signals in strict submission order after both screen regions have
+ * been written. No active fence can be discarded or silently overwritten.
+ */
+static long new_frame(struct display *d, void __user *arg)
+{
+	struct scan_timeline *t = &d->timeline;
+	struct k10a_frame out;
+	struct scan_fence *f;
+	struct sync_file *file;
+	u64 seq;
+	int fd;
+
+	guard(mutex)(&t->mutex);
+	if (READ_ONCE(d->stopped) || !t->claimed)
+		return -ENODEV;
+	if (t->issued - t->completed >= K10A_FENCE_DEPTH) {
+		t->full++;
+		return -EAGAIN;
+	}
+	fd = get_unused_fd_flags(O_CLOEXEC);
+	if (fd < 0)
+		return fd;
+	f = kzalloc(sizeof(*f), GFP_KERNEL);
+	if (!f) {
+		put_unused_fd(fd);
+		return -ENOMEM;
+	}
+	seq = t->issued + 1;
+	spin_lock_init(&f->lock);
+	dma_fence_init(&f->fence, &scan_ops, &f->lock, t->context, seq);
+	file = sync_file_create(&f->fence);
+	out.id = seq;
+	out.result = fd;
+	if (!file || copy_to_user(arg, &out, sizeof(out))) {
+		dma_fence_set_error(&f->fence, -ECANCELED);
+		dma_fence_signal(&f->fence);
+		if (file)
+			fput(file->file);
+		put_unused_fd(fd);
+		dma_fence_put(&f->fence);
+		return file ? -EFAULT : -ENOMEM;
+	}
+	t->fifo[t->issued++ % K10A_FENCE_DEPTH] = &f->fence;
+	fd_install(fd, file->file);
+	return 0;
+}
+
+static void retire(struct scan_timeline *t, int status)
+{
+	unsigned int index = t->completed % K10A_FENCE_DEPTH;
+	struct dma_fence *f = t->fifo[index];
+
+	t->fifo[index] = NULL;
+	t->completed++;
+	if (status) {
+		dma_fence_set_error(f, status);
+		t->cancelled++;
+	}
+	dma_fence_signal(f);
+	dma_fence_put(f);
+}
+
+static long complete_frame(struct display *d, void __user *arg)
+{
+	struct scan_timeline *t = &d->timeline;
+	struct k10a_frame in;
+
+	if (copy_from_user(&in, arg, sizeof(in)))
+		return -EFAULT;
+	guard(mutex)(&t->mutex);
+	if (!t->claimed || t->issued == t->completed ||
+	    in.id != (u32)(t->completed + 1) || (in.result && in.result != -EIO))
+		return -EINVAL;
+	retire(t, in.result);
+	return 0;
+}
+
+static int present_close(struct inode *inode, struct file *file)
+{
+	struct display *d = file->private_data;
+	struct scan_timeline *t = &d->timeline;
+
+	if (file->f_mode & FMODE_WRITE) {
+		guard(mutex)(&t->mutex);
+		while (t->completed != t->issued)
+			retire(t, -ECANCELED);
+		t->claimed = false;
+	}
+	return 0;
+}
+
 static int present_open(struct inode *inode, struct file *file)
 {
 	struct display *d = &k10a;
 
 	if (!READ_ONCE(d->available) || !READ_ONCE(d->ready) || READ_ONCE(d->stopped))
 		return -ENODEV;
-	if (file->f_mode & FMODE_WRITE)
-		return -EOPNOTSUPP;
+	if (file->f_mode & FMODE_WRITE) {
+		struct scan_timeline *t = &d->timeline;
+
+		guard(mutex)(&t->mutex);
+		if (t->claimed)
+			return -EBUSY;
+		t->claimed = true;
+		t->context = dma_fence_context_alloc(1);
+	}
 	file->private_data = d;
 	return nonseekable_open(inode, file);
 }
@@ -333,12 +460,19 @@ static long present_ioctl(struct file *file, unsigned int cmd, unsigned long val
 		return wait_pulse(d, arg);
 	if (cmd == K10A_WINDOW)
 		return scan_window(d, arg);
+	if (file->f_mode & FMODE_WRITE) {
+		if (cmd == K10A_NEW_FRAME)
+			return new_frame(d, arg);
+		if (cmd == K10A_COMPLETE)
+			return complete_frame(d, arg);
+	}
 	return -ENOTTY;
 }
 
 static const struct file_operations present_ops = {
 	.owner = THIS_MODULE,
 	.open = present_open,
+	.release = present_close,
 	.unlocked_ioctl = present_ioctl,
 	.compat_ioctl = compat_ptr_ioctl,
 };
@@ -508,6 +642,7 @@ static ssize_t stats_show(struct device *dev, struct device_attribute *attr, cha
 	struct display *d = dev_get_drvdata(dev);
 	int n, i;
 
+	guard(mutex)(&d->timeline.mutex);
 	guard(spinlock_irqsave)(&d->lock);
 	n = sysfs_emit(buf, "available=%d stopped=%d active=%d fixed_primary=1 verified=%u bad=%u failures=%u\n",
 		       d->available, d->stopped, d->active, d->verified, d->bad, d->failures);
@@ -525,6 +660,9 @@ static ssize_t stats_show(struct device *dev, struct device_attribute *attr, cha
 			   d->mode_result);
 	n += sysfs_emit_at(buf, n, "timing_ready=%u upper=%u lower=%u timeouts=%u\n",
 			   d->ready, d->windows[0], d->windows[1], d->window_timeouts);
+	n += sysfs_emit_at(buf, n, "owner=%u issued=%llu completed=%llu cancelled=%u full=%u\n",
+			   d->timeline.claimed, d->timeline.issued, d->timeline.completed,
+			   d->timeline.cancelled, d->timeline.full);
 	if (!live(d))
 		return n;
 	n += sysfs_emit_at(buf, n, "dsi_start=%x mode=%x ctrl=%x flags=%x v=%u,%u,%u,%u h=%u,%u,%u lk_hfp=%u original_inten=%x\n",
@@ -578,6 +716,7 @@ static int present_probe(struct platform_device *pdev)
 	d->min_line[0] = d->min_line[1] = K10A_HEIGHT;
 	d->pulse.period_ns = 16666667;
 	spin_lock_init(&d->lock);
+	mutex_init(&d->timeline.mutex);
 	init_waitqueue_head(&d->wait);
 	d->spm = devm_ioremap(dev, 0x10006000, SZ_4K);
 	d->infra = devm_ioremap(dev, 0x10001000, SZ_4K);
