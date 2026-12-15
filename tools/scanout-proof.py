@@ -18,7 +18,16 @@ for name in ('work','bands','varied_bits','component_offsets','both','reference'
     found=re.search(r'\b'+name+r'=([a-f0-9,/]+)\b',data)
     if found:
         out[name]=found[1]
-if 'test' not in out or out.get('readout',0) != sum(out[k] for k in ('known','wrong','other','dark')):
+if 'fixed_primary=1' in data:
+    if out['timing_ready']!=1 or out['active_hz'] not in (60,90,120):
+        raise ValueError('no active fixed scanout timing')
+    if 'left=7,1,4352,' not in data or 'right=7,1,4352,' not in data:
+        raise ValueError('not scanning both halves of the original framebuffer')
+    out['fixed_primary']=True
+    out['measured_hz']=round(1e9/out['measured_ns'],3)
+    if abs(out['measured_hz']/out['active_hz']-1)>0.05:
+        raise ValueError('refresh outside tolerance')
+elif 'test' not in out or out.get('readout',0) != sum(out[k] for k in ('known','wrong','other','dark')):
     raise ValueError('missing or inconsistent OVL test counters')
 if out['stopped'] or out['bad'] or out['failures'] or data.count('err=0 ovlerr=0 matched=1')!=2:
     raise ValueError('display scanout or readback failure')
@@ -33,6 +42,11 @@ if 'reference' in out:
 out['dsi_errors']=int(re.search(r'\bdsi_errors=([0-9a-f]+)',data)[1],16)
 out['horizontal_bytes']=[int(x) for x in re.search(r'\bh=([0-9,]+)',data)[1].split(',')]
 out['vertical_lines']=[int(x) for x in re.search(r'\bv=([0-9,]+)',data)[1].split(',')]
+if out.get('fixed_primary'):
+    timing={60:1440,90:512,120:48}
+    if (out['horizontal_bytes'] != [20,16,timing[out['active_hz']]] or
+            out['vertical_lines'] != [2,18,54,2400] or out['dsi_errors']):
+        raise ValueError('inconsistent K10A timing or DSI status')
 out['matched_halves']=2
 out['optical_confirmation']=False
 print(json.dumps(out, indent=2))
