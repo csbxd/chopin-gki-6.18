@@ -10,6 +10,7 @@
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
+#include <linux/delay.h>
 #include <linux/pm_wakeup.h>
 #include <linux/power_supply.h>
 #include <linux/reboot.h>
@@ -51,7 +52,8 @@ static int host_supply(struct power_supply *s, enum power_supply_property p)
 static int host_read(struct host_sample *s)
 {
 	struct power_supply *battery, *usb;
-	int i, val, state, online, present;
+	int i, val, state, online, present, rc;
+	bool retried = false;
 
 	battery = power_supply_get_by_name("battery");
 	if (!battery)
@@ -75,8 +77,30 @@ static int host_read(struct host_sample *s)
 	for (i = 0; i < ARRAY_SIZE(host_zones); i++) {
 		struct thermal_zone_device *tz = thermal_zone_get_zone_by_name(host_zones[i]);
 
-		if (IS_ERR(tz) || thermal_zone_get_temp(tz, &val) || val <= 0)
+		if (IS_ERR(tz)) {
+			pr_err_ratelimited("chopin guard lookup %s: %ld\n",
+					   host_zones[i], PTR_ERR(tz));
 			return -ENODATA;
+		}
+		/* The MT6893 LVTS driver polls the measurement-valid bit for
+		 * 4 ms. Only a transient read error may get one fresh conversion
+		 * per complete sweep. Never use the previous sample or retry a
+		 * real overtemperature, a missing device, or a suspect value.
+		 */
+		rc = thermal_zone_get_temp(tz, &val);
+		if (!retried && (rc == -EAGAIN || rc == -ETIMEDOUT || rc == -ENODATA)) {
+			retried = true;
+			usleep_range(1000, 1500);
+			rc = thermal_zone_get_temp(tz, &val);
+			if (!rc && val > 0)
+				pr_info_ratelimited("chopin guard fresh conversion %s: %d\n",
+						    host_zones[i], val);
+		}
+		if (rc || val <= 0) {
+			pr_err_ratelimited("chopin guard invalid %s: rc=%d value=%d\n",
+					   host_zones[i], rc, rc ? 0 : val);
+			return -ENODATA;
+		}
 		s->peak = max(s->peak, val);
 		if (s->peak >= 84000)
 			return -ERANGE;
