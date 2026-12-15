@@ -501,6 +501,8 @@ static int ov_end(struct receiver *r)
 	kfree(a);
 	r->held = NULL;
 	r->owner = NULL;
+	if (r->heap && !r->streaming && !r->cam->fault)
+		cam_heap_reclaim(r->heap);
 	return rc;
 }
 

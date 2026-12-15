@@ -68,11 +68,11 @@ struct cam_cache_range {
 #define CI_CUSTOM	_IOWR('I', 6, struct cam_ion_custom)
 #define CI_SYNC		_IOWR('I', 7, struct cam_ion_fd)
 #define CI_QUERY	_IOWR('I', 8, struct cam_ion_query)
-#define CAM_IOVA_LIMIT	512
+#define CAM_IOVA_LIMIT	768
 /* The ISP and app streams share the session, but have separate ion
  * clients. The mapping budget covers their union, including imports.
  */
-#define CAM_IOVA_BYTES	(3UL * SZ_128M)
+#define CAM_IOVA_BYTES	(4UL * SZ_128M)
 
 struct cam_heap {
 	struct miscdevice dev;
