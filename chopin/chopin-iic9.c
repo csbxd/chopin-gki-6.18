@@ -35,10 +35,45 @@ struct chopin_iic9 {
 	struct clk *clk;
 	void __iomem *ap;
 	u32 index;
-	bool camera;
+	bool camera, pattern;
 };
 
 #include "chopin-sensor-standby.h"
+#include "chopin-ov-modes.h"
+
+/* Both the bus and the mode driver use the same pinned tables. Only
+ * exposure, gain and frame length need variable sensor register values.
+ * A stream-on consumes the immediately preceding pattern readback.
+ */
+static bool sensor_control(struct chopin_iic9 *iic, u32 word)
+{
+	u32 reg = word >> 8;
+	u8 value = word;
+	int sensor = iic->index == 4;
+	int i, j;
+
+	if (iic->index != 2 && iic->index != 4)
+		return false;
+	if (reg == 0x0100)
+		return !value || (value == 1 && iic->pattern);
+	if (reg == 0x5081)
+		return value == 9;
+	if (reg == 0x3208)
+		return value == 0 || value == 0x10 || value == 0xa0 ||
+		       (!sensor && (value == 1 || value == 0x11 || value == 0xa1));
+	if ((reg >= 0x3500 && reg <= 0x3502) || (reg >= 0x3508 && reg <= 0x350c) ||
+	    reg == 0x380e || reg == 0x380f || (reg == 0x3840 && !sensor))
+		return true;
+	for (i = 0; i < ARRAY_SIZE(ov_modes[sensor]); i++) {
+		const struct ov_table *mode = &ov_modes[sensor][i];
+
+		for (j = 0; j < mode->count; j++)
+			if (word == mode->regs[j])
+				return true;
+	}
+	return false;
+}
+
 static bool standby_message(struct chopin_iic9 *iic, struct i2c_msg *m, int n)
 {
 	const u32 *table;
@@ -60,6 +95,8 @@ static bool standby_message(struct chopin_iic9 *iic, struct i2c_msg *m, int n)
 	} else {
 		return false;
 	}
+	if (sensor_control(iic, word))
+		return true;
 	for (i = 0; i < count; i++)
 		if (table[i] == word)
 			return true;
@@ -80,7 +117,7 @@ static bool cal_message(struct chopin_iic9 *iic, struct i2c_msg *m, int n)
 }
 
 /* No generic command interface. The existing AW8697 retains its normal
- * byte operations. Sensor transfers are combined reads of chip IDs only.
+ * byte operations. Sensor reads are limited to ID, timing and pattern.
  */
 static bool camera_message(struct chopin_iic9 *iic, struct i2c_msg *m, int n)
 {
@@ -101,6 +138,7 @@ static bool camera_message(struct chopin_iic9 *iic, struct i2c_msg *m, int n)
 		return m->addr == 0x10 && m->len == 2 &&
 		       ((p[0] == 0x30 && (p[1] == 0x0b || p[1] == 0x0c)) ||
 			(p[0] == 0x01 && p[1] == 0) ||
+			(p[0] == 0x50 && p[1] == 0x81) ||
 			(p[0] == 0x38 && p[1] >= 8 && p[1] <= 15));
 	if (iic->index == 8 && m->addr == 0x37)
 		return m->len == 1 && (p[0] == 0xf0 || p[0] == 0xf1);
@@ -127,6 +165,7 @@ static int iic9_xfer(struct i2c_adapter *bus, struct i2c_msg *m, int n)
 	     (!(iic->index == 9 && m[0].addr == 0x5a && m[0].len == (n == 2 ? 1 : 2)) &&
 	      !camera_message(iic, m, n))))
 		return -EOPNOTSUPP;
+	iic->pattern = false;
 	ret = clk_enable(iic->clk);
 	if (ret)
 		return ret;
@@ -163,6 +202,9 @@ static int iic9_xfer(struct i2c_adapter *bus, struct i2c_msg *m, int n)
 		if (n == 2)
 			for (i = 0; i < m[1].len; ++i)
 				m[1].buf[i] = readb(ap + DATA);
+		if (n == 2 && m->addr == 0x10 && m->len == 2 && m[1].len == 1 &&
+		    m->buf[0] == 0x50 && m->buf[1] == 0x81 && m[1].buf[0] == 9)
+			iic->pattern = true;
 		ret = n;
 	}
 	writew(status, ap + STATUS);

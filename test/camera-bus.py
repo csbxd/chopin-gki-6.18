@@ -25,10 +25,10 @@ struct i2c_msg {u16 addr, flags, len; u8 *buf;};
 #define i2c_get_adapdata(bus) ((bus)->data)
 static int clk_enable(struct clk *c){assert(!c->on);c->on=1;return 0;}
 static void clk_disable(struct clk *c){assert(c->on);c->on=0;}
-static int tx,rx;
+static int tx,rx,pattern;
 static u8 txbuf[3];
 static void writeb(u8 b,void *p){assert(tx<3);txbuf[tx++]=b;}
-static u8 readb(void *p){assert(rx<4);return ++rx;}
+static u8 readb(void *p){assert(rx<4);rx++;return pattern?9:rx;}
 static void writew(u16 x,void *p){*(u16*)p=x;}
 static u16 readw(void *p){return *(u16*)p;}
 static int failure;
@@ -55,7 +55,7 @@ static void test(int bus,int device,int reg,int wlen,int rlen,int n,int flags,in
  assert(regs[RX_LEN/2]==(n==2?rlen:0));
  if(failure){assert(result==-EREMOTEIO && !rx);return;}
  assert(result==n&&rx==(n==2?rlen:0));
- for(int i=0;i<rx;i++)assert(data[i]==i+1);
+ for(int i=0;i<rx;i++)assert(data[i]==(pattern?9:i+1));
 }
 int main(void){
  iic.bus.data=&iic;
@@ -85,6 +85,29 @@ int main(void){
   test(index,0x10,0x3810,2,1,2,I2C_M_RD,0);
   addr[2]=1;
   test(index,0x10,0x100,3,0,1,0,0);
+  test(index,0x10,0x5081,2,1,2,I2C_M_RD,1);
+  test(index,0x10,0x100,3,0,1,0,0);
+  addr[2]=9;test(index,0x10,0x5081,3,0,1,0,1);
+  addr[2]=1;test(index,0x10,0x100,3,0,1,0,0);
+  pattern=1;test(index,0x10,0x5081,2,1,2,I2C_M_RD,1);pattern=0;
+  test(index,0x10,0x100,3,0,1,0,1);
+  test(index,0x10,0x100,3,0,1,0,0);
+  addr[2]=0;test(index,0x10,0x100,3,0,1,0,1);
+  addr[2]=0xa0;test(index,0x10,0x3208,3,0,1,0,1);
+  addr[2]=0xa1;test(index,0x10,0x3208,3,0,1,0,index==2);
+  addr[2]=0x67;test(index,0x10,0x3208,3,0,1,0,0);
+  test(index,0x10,0x3501,3,0,1,0,1);
+  test(index,0x10,0x3509,3,0,1,0,1);
+  test(index,0x51,0x3509,3,0,1,0,0);
+  test(index,0x10,0x5081,3,0,1,0,0);
+  test(index,0x10,0x0100,3,0,1,0,0);
+  for(int k=0;k<11;k++){
+   const struct ov_table *table=&ov_modes[index==4][k];
+   for(int j=0;j<table->count;j++){
+    addr[2]=table->regs[j];test(index,0x10,table->regs[j]>>8,3,0,1,0,1);
+   }
+  }
+  addr[2]=1;
   test(index,0x10,0x103,3,0,1,0,1);
   test(index,0x10,0x5f80,3,0,1,0,index==2);
   test(index,0x10,0x624f,3,0,1,0,index==2);

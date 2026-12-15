@@ -5,37 +5,7 @@
 #ifndef CHOPIN_CAM_PREVIEW_H
 #define CHOPIN_CAM_PREVIEW_H
 
-#include "chopin-sensor-modes.h"
-
-struct ov_table {
-	const u32 *regs;
-	u32 count;
-};
-#define MODE_TABLE(m) { .regs = mode_##m, .count = ARRAY_SIZE(mode_##m) }
-static const struct ov_table ov_modes[2][11] = {
-	{
-		MODE_TABLE(ov64b40sunny_preview),
-		MODE_TABLE(ov64b40sunny_preview),
-		MODE_TABLE(ov64b40sunny_normal_video),
-		MODE_TABLE(ov64b40sunny_hs_video),
-		MODE_TABLE(ov64b40sunny_preview),
-		MODE_TABLE(ov64b40sunny_preview),
-		MODE_TABLE(ov64b40sunny_custom2),
-		MODE_TABLE(ov64b40sunny_custom3),
-		MODE_TABLE(ov64b40sunny_custom4),
-		MODE_TABLE(ov64b40sunny_custom5),
-		MODE_TABLE(ov64b40sunny_preview),
-	}, {
-		MODE_TABLE(ov16a1qofilm_preview),
-		MODE_TABLE(ov16a1qofilm_capture),
-		MODE_TABLE(ov16a1qofilm_capture),
-		MODE_TABLE(ov16a1qofilm_hs_video),
-		MODE_TABLE(ov16a1qofilm_preview),
-		MODE_TABLE(ov16a1qofilm_custom1),
-		MODE_TABLE(ov16a1qofilm_preview),
-	}
-};
-#undef MODE_TABLE
+#include "chopin-ov-modes.h"
 
 static int ov_field(struct receiver *r, u16 reg, u8 value)
 {

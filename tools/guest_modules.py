@@ -153,10 +153,11 @@ def stage_rom(common,enabled):
             local+=ST21_MODULES[1:]
         if os.getenv('CHOPIN_HAPTIC')=='1':
             local+=MOTOR_MODULES
-            header = (common / MOTOR_MODULES[0]).with_name('chopin-sensor-standby.h')
-            with header.open('xb') as dest:
-                created.append(header)
-                dest.write((root/'chopin'/header.name).read_bytes())
+            for item in ('chopin-sensor-standby.h','chopin-sensor-modes.h','chopin-ov-modes.h'):
+                header = (common / MOTOR_MODULES[0]).with_name(item)
+                with header.open('xb') as dest:
+                    created.append(header)
+                    dest.write((root/'chopin'/header.name).read_bytes())
         if os.getenv('CHOPIN_PMU')=='1':
             local+=PMU_MODULES
         if os.getenv('CHOPIN_GOODIX')=='1':
@@ -169,7 +170,8 @@ def stage_rom(common,enabled):
                              'chopin-cam-isp.h','chopin-cam-image.h','chopin-cam-event.h',
                              'chopin-cam-dip.h','chopin-dip-settings.h','chopin-cam-queue.h',
                              'chopin-cam-ccu.h','chopin-ccu-loader.h','chopin-ccu-boot.h',
-                             'chopin-ccu-hal.h','chopin-cam-preview.h','chopin-sensor-modes.h'):
+                             'chopin-ccu-hal.h','chopin-cam-preview.h','chopin-sensor-modes.h',
+                             'chopin-ov-modes.h'):
                 header=common/'drivers/misc'/filename
                 with header.open('xb') as dest:
                     created.append(header)

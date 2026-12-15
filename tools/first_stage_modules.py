@@ -26,6 +26,15 @@ def check(value, reason):
 
 def check_camera_tables(dist):
     header = Path(__file__).resolve().parents[1] / 'chopin/chopin-sensor-standby.h'
+    mode_text=header.with_name('chopin-sensor-modes.h').read_text()
+    sections=re.findall(r'static const u32 mode_(\w+)\[\] = \{([^}]*)\}',mode_text)
+    check(len(sections)==11,'missing camera modes')
+    for label,section in sections:
+        words=[int(x,16) for x in re.findall(r'0x[0-9a-f]{6}',section)]
+        check(len(words) >= 95 and all(w >> 8 != 0x100 for w in words),'bad mode '+label)
+        raw=struct.pack(f'<{len(words)}I',*words)
+        for name in ('chopin-camera.ko','chopin-iic9.ko'):
+            check(raw in (dist/name).read_bytes(),f'{name} lacks the {label} mode')
     for model, count in [('ov64b40sunny',1805), ('ov16a1qofilm',553)]:
         section=header.read_text().split('init_'+model+'[] = {')[1].split('};')[0]
         words=[int(item,16) for item in re.findall(r'0x[0-9a-f]{6}', section)]

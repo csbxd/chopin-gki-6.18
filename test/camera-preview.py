@@ -60,8 +60,9 @@ static int i2c_transfer(int bus,struct i2c_msg *msg,int n){
  bank[0x100]=msg->buf[2];return 1;
 }
 '''
-code+=(root/'chopin-cam-preview.h').read_text().replace('#include "chopin-sensor-modes.h"',
-                                                        (root/'chopin-sensor-modes.h').read_text())
+tables=(root/'chopin-ov-modes.h').read_text().replace('#include "chopin-sensor-modes.h"',
+                                                    (root/'chopin-sensor-modes.h').read_text())
+code+=(root/'chopin-cam-preview.h').read_text().replace('#include "chopin-ov-modes.h"',tables)
 code+=r'''
 int main(void){
  struct file owner={0},other={0};
