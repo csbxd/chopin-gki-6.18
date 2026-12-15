@@ -4,6 +4,7 @@
 #define CHOPIN_RECEIVER_H
 
 #include "chopin-sensor-info.h"
+#include <linux/iopoll.h>
 
 struct sensor_range {
 	u32 start, bytes;
@@ -60,7 +61,172 @@ struct receiver {
 	u32 range_queries, clock_calls, maps, selections, metadata;
 	u32 last_sen, last_kd, last_feature, map_kind, map_kb;
 	int last_result;
+	bool domain_owned, gate_owned, proven;
+	u32 cycles, stage, cam_gates;
+	int domain_err;
 };
+
+/* The MT6893 4.14 tree uses clk-mt6885-pg.c. These are the four CAM
+ * interconnect handshakes in shutdown order. The display, MDP, M4U,
+ * SMI and RAW power domains are never reconfigured by this driver.
+ */
+struct cam_bus_gate {
+	u16 reg, set, clear, ack;
+	u32 mask;
+};
+static const struct cam_bus_gate cam_isolate[] = {
+	{ 0x710, 0x714, 0x718, 0x724, BIT(1) },
+	{ 0x2d0, 0x2d4, 0x2d8, 0x2ec, BIT(0) | BIT(2) | BIT(4) },
+	{ 0x250, 0x2a8, 0x2ac, 0x258, BIT(22) },
+	{ 0x2d0, 0x2d4, 0x2d8, 0x2ec, BIT(1) | BIT(3) | BIT(5) },
+};
+
+#define CAM_MAIN		BIT(23)
+#define CAM_PARENTS		(BIT(19) | BIT(20))
+#define CAM_RAW			GENMASK(26, 24)
+#define CAM_SRAM		BIT(8)
+#define CAM_SRAM_ACK		BIT(12)
+#define CAM_SEN_CG		BIT(8)
+#define CAM_POWER_REG		0x35c
+
+static bool domain_is(struct receiver *r, u32 mask, u32 state)
+{
+	return (readl(r->spm + 0x16c) & mask) == state &&
+	       (readl(r->spm + 0x170) & mask) == state;
+}
+
+static void domain_bits(struct receiver *r, u32 clear, u32 set)
+{
+	void __iomem *reg = r->spm + CAM_POWER_REG;
+
+	writel((readl(reg) & ~clear) | set, reg);
+	readl(reg);
+}
+
+static int cam_power_off(struct receiver *r)
+{
+	u32 val;
+	int i, rc;
+
+	if (!r->domain_owned)
+		return 0;
+	if (!domain_is(r, CAM_MAIN | CAM_RAW | CAM_PARENTS, CAM_MAIN | CAM_PARENTS))
+		return -EBUSY;
+	if (r->gate_owned) {
+		writel(CAM_SEN_CG, r->cg + 4);
+		rc = readl_poll_timeout(r->cg, val, val & CAM_SEN_CG, 5, 5000);
+		if (rc)
+			return rc;
+		r->gate_owned = false;
+	}
+	for (i = 0; i < ARRAY_SIZE(cam_isolate); ++i) {
+		const struct cam_bus_gate *g = &cam_isolate[i];
+
+		r->stage = 20 + i;
+		writel(g->mask, r->infra + g->set);
+		rc = readl_poll_timeout(r->infra + g->ack, val,
+					(val & g->mask) == g->mask, 10, 20000);
+		if (rc)
+			return rc;
+	}
+	r->stage = 24;
+	domain_bits(r, 0, CAM_SRAM);
+	rc = readl_poll_timeout(r->spm + CAM_POWER_REG, val, val & CAM_SRAM_ACK, 10, 20000);
+	if (rc)
+		return rc;
+	domain_bits(r, 0, BIT(1));
+	domain_bits(r, 0, BIT(4));
+	domain_bits(r, BIT(0), 0);
+	domain_bits(r, BIT(2), 0);
+	domain_bits(r, BIT(3), 0);
+	r->stage = 25;
+	rc = readl_poll_timeout(r->spm + 0x16c, val,
+				!(val & CAM_MAIN) && domain_is(r, CAM_MAIN, 0), 10, 20000);
+	if (rc || (readl(r->spm + CAM_POWER_REG) & 0x111f) != 0x1112)
+		return rc ?: -EIO;
+	r->domain_owned = false;
+	r->cycles++;
+	r->stage = 0;
+	return 0;
+}
+
+static bool sen_live(struct receiver *r);
+
+static int cam_power_on(struct receiver *r)
+{
+	static const u8 order[] = { 2, 3, 0, 1 };
+	u32 a, b, c, d, val;
+	int i, rc;
+
+	r->stage = 1;
+	if (r->domain_owned || r->cam->fault ||
+	    !domain_is(r, CAM_PARENTS | CAM_MAIN | CAM_RAW, CAM_PARENTS) ||
+	    (readl(r->spm + CAM_POWER_REG) & 0x111f) != 0x1112)
+		return -EBUSY;
+	/* CLK_CFG_1/2/10/11 were handed off with all four SENINF muxes
+	 * enabled. Require that exact state instead of changing any parent.
+	 */
+	if (regmap_read(r->cam->top, 0x20, &a) || regmap_read(r->cam->top, 0x30, &b) ||
+	    regmap_read(r->cam->top, 0xb0, &c) || regmap_read(r->cam->top, 0xc0, &d))
+		return -EIO;
+	if ((a >> 8 & 0x8f) != 8 || (b >> 16 & 0x8f) != 3 ||
+	    (c >> 16 & 0x8787) != 0x0505 || (d & 0x8787) != 0x0505)
+		return -ERANGE;
+	r->stage = 2;
+	domain_bits(r, 0, BIT(2));
+	domain_bits(r, 0, BIT(3));
+	rc = readl_poll_timeout(r->spm + 0x16c, val,
+				(val & CAM_MAIN) && domain_is(r, CAM_MAIN, CAM_MAIN), 10, 20000);
+	if (rc) {
+		domain_bits(r, BIT(2) | BIT(3), 0);
+		return rc;
+	}
+	r->domain_owned = true;
+	r->stage = 3;
+	domain_bits(r, BIT(4), 0);
+	domain_bits(r, BIT(1), 0);
+	domain_bits(r, 0, BIT(0));
+	domain_bits(r, CAM_SRAM, 0);
+	rc = readl_poll_timeout(r->spm + CAM_POWER_REG, val, !(val & CAM_SRAM_ACK), 10, 20000);
+	if (rc || (val & 0x111f) != 0xd)
+		return rc ?: -EIO;
+	for (i = 0; i < ARRAY_SIZE(order); i++) {
+		const struct cam_bus_gate *g = &cam_isolate[order[i]];
+
+		r->stage = 4 + i;
+		writel(g->mask, r->infra + g->clear);
+		rc = readl_poll_timeout(r->infra + g->reg, val, !(val & g->mask), 10, 20000);
+		if (rc)
+			return rc;
+	}
+	r->stage = 8;
+	if (!domain_is(r, CAM_PARENTS | CAM_MAIN | CAM_RAW, CAM_PARENTS | CAM_MAIN))
+		return -EIO;
+	r->cam_gates = readl(r->cg);
+	if (r->cam_gates & CAM_SEN_CG) {
+		writel(CAM_SEN_CG, r->cg + 8);
+		r->gate_owned = true;
+		rc = readl_poll_timeout(r->cg, val, !(val & CAM_SEN_CG), 5, 5000);
+		if (rc)
+			return rc;
+	}
+	r->stage = 9;
+	return sen_live(r) ? 0 : -EIO;
+}
+
+static int receiver_vote(struct receiver *r, bool on)
+{
+	int rc;
+
+	lockdep_assert_held(&r->cam->lock);
+	rc = on ? cam_power_on(r) : cam_power_off(r);
+	if (rc && r->domain_owned) {
+		if (!on || cam_power_off(r))
+			r->cam->fault = true;
+	}
+	r->domain_err = rc;
+	return rc;
+}
 
 static bool camera_uid(void)
 {
@@ -70,12 +236,18 @@ static bool camera_uid(void)
 static int sen_open(struct inode *inode, struct file *file)
 {
 	struct receiver *r = container_of(file->private_data, struct receiver, sen);
+	int rc;
 
 	if (!camera_uid())
 		return -EACCES;
 	guard(mutex)(&r->cam->lock);
 	if (!r->armed || r->cam->fault)
 		return -EHOSTDOWN;
+	if (!r->sen_users) {
+		rc = receiver_vote(r, true);
+		if (rc)
+			return rc;
+	}
 	r->sen_users++;
 	r->sen_opens++;
 	file->private_data = r;
@@ -137,9 +309,11 @@ static int sen_close(struct inode *inode, struct file *file)
 	int i;
 
 	guard(mutex)(&r->cam->lock);
-	if (--r->sen_users == 0)
+	if (--r->sen_users == 0) {
 		for (i = 0; i < ARRAY_SIZE(sensors); i++)
 			sen_clk(r, i, false);
+		return receiver_vote(r, false);
+	}
 	return 0;
 }
 
@@ -299,7 +473,7 @@ static int sen_mmap(struct file *file, struct vm_area_struct *area)
 	}
 	if (size != region->bytes || !r->armed)
 		return r->last_result = -EINVAL;
-	if (!sen_live(r))
+	if (!r->proven || !r->domain_owned || !sen_live(r))
 		return r->last_result = -EHOSTDOWN;
 	vm_flags_clear(area, VM_MAYEXEC);
 	vm_flags_set(area, VM_IO | VM_DONTEXPAND | VM_DONTDUMP | VM_DONTCOPY);
@@ -336,6 +510,8 @@ static ssize_t receiver_show(struct device *dev, struct device_attribute *attr, 
 	n += sysfs_emit_at(buf, n, "interconnect=%x,%x,%x ack=%x,%x,%x\n",
 			   readl(r->infra + 0x710), readl(r->infra + 0x250), readl(r->infra + 0x2d0),
 			   readl(r->infra + 0x724), readl(r->infra + 0x258), readl(r->infra + 0x2ec));
+	n += sysfs_emit_at(buf, n, "power=%u checked=%u cycles=%u stage=%u status=%d gates=%x\n",
+			   r->domain_owned, r->proven, r->cycles, r->stage, r->domain_err, r->cam_gates);
 	n += sysfs_emit_at(buf, n, "armed=%u sen_open=%u kd_open=%u active=%u,%u ranges=%u clock=%u maps=%u region=%u kb=%u result=%d\n",
 			   r->armed, r->sen_opens, r->kd_opens, r->sen_users, r->kd_users,
 			   r->range_queries, r->clock_calls, r->maps, r->map_kind, r->map_kb,
@@ -355,7 +531,15 @@ static ssize_t receiver_store(struct device *dev, struct device_attribute *attr,
 	guard(mutex)(&cam->lock);
 	if (r->sen_users || r->kd_users)
 		return -EBUSY;
-	if (sysfs_streq(buf, "discovery") && !cam->fault)
+	if (sysfs_streq(buf, "power") && !r->armed && !r->proven && !cam->fault) {
+		int rc = receiver_vote(r, true);
+
+		if (!rc)
+			rc = receiver_vote(r, false);
+		if (rc)
+			return rc;
+		r->proven = true;
+	} else if (sysfs_streq(buf, "discovery") && !cam->fault && r->proven)
 		r->armed = true;
 	else if (sysfs_streq(buf, "off"))
 		r->armed = false;
