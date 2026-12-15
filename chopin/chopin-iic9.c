@@ -38,12 +38,9 @@ struct chopin_iic9 {
 	bool camera;
 };
 
-#if __has_include("chopin-sensor-standby.h")
 #include "chopin-sensor-standby.h"
-#endif
 static bool standby_message(struct chopin_iic9 *iic, struct i2c_msg *m, int n)
 {
-#ifdef CHOPIN_SENSOR_STANDBY_H
 	const u32 *table;
 	u32 word;
 	int i, count;
@@ -66,7 +63,6 @@ static bool standby_message(struct chopin_iic9 *iic, struct i2c_msg *m, int n)
 	for (i = 0; i < count; i++)
 		if (table[i] == word)
 			return true;
-#endif
 	return false;
 }
 

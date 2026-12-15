@@ -150,6 +150,10 @@ def stage_rom(common,enabled):
             local+=ST21_MODULES[1:]
         if os.getenv('CHOPIN_HAPTIC')=='1':
             local+=MOTOR_MODULES
+            header = (common / MOTOR_MODULES[0]).with_name('chopin-sensor-standby.h')
+            with header.open('xb') as dest:
+                created.append(header)
+                dest.write((root/'chopin'/header.name).read_bytes())
         if os.getenv('CHOPIN_PMU')=='1':
             local+=PMU_MODULES
         if os.getenv('CHOPIN_GOODIX')=='1':

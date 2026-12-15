@@ -94,7 +94,7 @@ struct receiver {
 	int domain_err;
 	u32 visible, rate_queries, unknown_cmd;
 	u32 scalars, crops, vc2_absent, drives, failed_queries;
-	u32 vc_queries, gain_queries, failed_feature;
+	u32 vc_queries, gain_queries, failed_feature, drive_mask;
 	int query_error;
 	struct calibration_port cal[ARRAY_SIZE(sensors)];
 	u32 cal_users, cal_opens, cal_reads, cal_bytes, cal_errors;
@@ -631,6 +631,7 @@ static int sensor_query(struct receiver *r, const struct camera_feature *q)
 			return -EMSGSIZE;
 		if (copy_from_user(&drive, args, sizeof(drive)))
 			return -EFAULT;
+		r->drive_mask |= BIT(drive < 31 ? drive : 31);
 		/* The K10A pin states use ISP_DRIVING_4MA (enum value 1). */
 		if (drive != 1)
 			return -ERANGE;
@@ -1015,8 +1016,9 @@ static ssize_t receiver_show(struct device *dev, struct device_attribute *attr, 
 			   r->visible, r->rate_queries, r->unknown_cmd);
 	n += sysfs_emit_at(buf, n, "scalars=%u crops=%u vc2_absent=%u drives=%u failed_queries=%u\n",
 			   r->scalars, r->crops, r->vc2_absent, r->drives, r->failed_queries);
-	n += sysfs_emit_at(buf, n, "vc_queries=%u gain_queries=%u failed_feature=%u query_error=%d\n",
-			   r->vc_queries, r->gain_queries, r->failed_feature, r->query_error);
+	n += sysfs_emit_at(buf, n, "vc_queries=%u gain_queries=%u failed_feature=%u query_error=%d drive_mask=%u\n",
+			   r->vc_queries, r->gain_queries, r->failed_feature, r->query_error,
+			   r->drive_mask);
 	n += sysfs_emit_at(buf, n, "cal_users=%u cal_opens=%u cal_reads=%u cal_bytes=%u cal_errors=%u cal_last=%d\n",
 			   r->cal_users, r->cal_opens, r->cal_reads, r->cal_bytes, r->cal_errors, r->cal_last);
 	n += sysfs_emit_at(buf, n, "init_calls=%u held=%u slot=%u init_status=%d last_write=%u standby=%u pdc=%u down=%u\n",

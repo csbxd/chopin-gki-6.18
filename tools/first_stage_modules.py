@@ -4,7 +4,9 @@ import gzip
 import hashlib
 import json
 from pathlib import Path
+import re
 import stat
+import struct
 import subprocess as sp
 from guest_modules import BOARD_MODULES, CONNECTION_MODULES, BT_MODULES, ST21_MODULES, MOTOR_MODULES
 from audio_board import AUDIO_MODULES
@@ -18,6 +20,17 @@ WAVE_SHA256 = '7e31b22b591d5f45dcf262529b71fd2b5b3277f98553414b54d3b69d7255d4c4'
 def check(value, reason):
     if not value:
         raise ValueError(reason)
+
+
+def check_camera_tables(dist):
+    header = Path(__file__).resolve().parents[1] / 'chopin/chopin-sensor-standby.h'
+    for model, count in [('ov64b40sunny',1805), ('ov16a1qofilm',553)]:
+        section=header.read_text().split('init_'+model+'[] = {')[1].split('};')[0]
+        words=[int(item,16) for item in re.findall(r'0x[0-9a-f]{6}', section)]
+        check(len(words)==count, 'unexpected initialization sequence length')
+        raw=struct.pack(f'<{count}I', *words)
+        for name in ('chopin-camera.ko','chopin-iic9.ko'):
+            check(raw in (dist/name).read_bytes(), f'{name} lacks the {model} sequence')
 
 
 def read_cpio(data):
@@ -101,6 +114,7 @@ def modules(dist,gpu=False,audio=False):
         check('chopin-pmu.ko' in load,'Goodix requires the shared PMU adapter')
         load.extend(Path(path).name for path in GOODIX_MODULES)
     if (dist/'chopin-camera.ko').is_file():
+        check_camera_tables(dist)
         check('chopin-iic9.ko' in load and 'chopin-st21nfc.ko' in load,
               'camera identification requires both AP buses')
         load.extend(Path(path).name for path in CAMERA_MODULES)
