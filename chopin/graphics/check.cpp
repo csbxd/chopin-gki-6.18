@@ -24,14 +24,15 @@ int fdCount() {
     closedir(dir);
     return count;
 }
-void test(Allocator& alloc, Mapper& a, Mapper& b, uint32_t w, uint32_t h, uint32_t f) {
+void test(Allocator& alloc, Mapper& a, Mapper& b, uint32_t w, uint32_t h, uint32_t f,
+          uint64_t usage = 0x33) {
     Info d{};
     d.name = "local-layout-check";
     d.width = w;
     d.height = h;
     d.layerCount = 1;
     d.format = PixelFormat(f);
-    d.usage = 0x33;
+    d.usage = usage;
     d.reservedSize = 128;
     Wire wire;
     Layout l;
@@ -52,6 +53,11 @@ void test(Allocator& alloc, Mapper& a, Mapper& b, uint32_t w, uint32_t h, uint32
         }
     }).isOk());
     MUST(producer && consumer && producer != consumer);
+    MUST(a.getTransportSize(producer, [&](Error e, uint32_t fds, uint32_t ints) {
+        const bool extended = cameraBuffer(wire.desc);
+        MUST(e == Error::NONE && fds == (extended ? 2u : 1u));
+        MUST(ints == uint32_t(extended ? cameraInts : wireInts));
+    }).isOk());
     MUST(a.validateBufferSize(producer, d, l.stride) == Error::NONE);
     MUST(a.validateBufferSize(consumer, d, l.stride) == Error::BAD_BUFFER);
     MUST(a.validateBufferSize(producer, d, l.stride + 1) == Error::BAD_VALUE);
@@ -81,9 +87,15 @@ void test(Allocator& alloc, Mapper& a, Mapper& b, uint32_t w, uint32_t h, uint32
     MUST(b.get(consumer, g4::MetadataType_PlaneLayouts, [&](Error e, const Bytes& data) {
         std::vector<common::PlaneLayout> v;
         MUST(e == Error::NONE && !g4::decodePlaneLayouts(data, &v));
-        MUST(v.size() == (l.chromaStride ? 3 : 1));
+        MUST(v.size() == (semiPlanar(l) ? 2 : l.chromaStride ? 3 : 1));
         MUST(v[0].strideInBytes == l.bytes * l.stride);
-        if (l.chromaStride) MUST(v[1].offsetInBytes == l.vOffset && v[2].offsetInBytes == l.uOffset);
+        if (semiPlanar(l)) {
+            MUST(v[1].offsetInBytes == l.vOffset && v[1].sampleIncrementInBits == 16);
+            MUST(v[1].components.size() == 2 && v[1].components[1].offsetInBits == 8);
+            MUST(v[1].strideInBytes == l.chromaStride && l.uOffset == l.vOffset + 1);
+        } else if (l.chromaStride) {
+            MUST(v[1].offsetInBytes == l.vOffset && v[2].offsetInBytes == l.uOffset);
+        }
     }).isOk());
     MUST(b.getReservedRegion(consumer, [](Error e, void* mem, uint64_t len) {
         MUST(e == Error::NONE && len == 128 && static_cast<uint8_t*>(mem)[127] == 0x54);
@@ -109,6 +121,12 @@ int main() {
     test(*alloc, *a, *b, 1280, 720, YUV420);
     test(*alloc, *a, *b, 1080, 2400, RGB10);
     test(*alloc, *a, *b, 123456, 1, BLOB);
+    test(*alloc, *a, *b, 640, 480, YUV420, 0x20003);
+    test(*alloc, *a, *b, 642, 482, YUV420, 0x20003);
+    test(*alloc, *a, *b, 640, 480, NV21, 0x20003);
+    test(*alloc, *a, *b, 1280, 720, FLEX, 0x20100);
+    test(*alloc, *a, *b, 1920, 1080, YV12, 0x20003);
+    test(*alloc, *a, *b, 1048576, 1, BLOB, 0x20003);
     int after = fdCount();
     printf("open_fd_change=%d\n", after - before);
     MUST(before == after);

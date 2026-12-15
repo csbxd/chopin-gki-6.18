@@ -151,7 +151,8 @@ public:
         return Error::NONE;
     }
     Return<void> getTransportSize(void* h, getTransportSize_cb cb) override {
-        if (find(h)) cb(Error::NONE, 1, wireInts);
+        auto b = find(h);
+        if (b) cb(Error::NONE, b->handle->numFds, b->handle->numInts);
         else cb(Error::BAD_BUFFER, 0, 0);
         return Void();
     }

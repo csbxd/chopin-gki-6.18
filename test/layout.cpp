@@ -13,7 +13,17 @@ int main() {
     assert(l.stride == 1920 && l.vOffset == 1920 * 1080 &&
            l.uOffset == 1920 * 1080 * 5 / 4 && l.pixels == 1920 * 1080 * 3 / 2);
     assert(layout({1280, 720, YUV420, 0, 0}, l) && l.chromaStride == 640);
-    assert(layout({640, 480, FLEX, 0, 0x20000}, l) && l.chromaStride == 320);
+    assert(layout({640, 480, FLEX, 0, 0x20000}, l) && l.chromaStride == 640);
+    assert(semiPlanar(l) && l.vOffset == 307200 && l.uOffset == 307201 && l.pixels == 0x70bc0);
+    assert(layout({642,482,YUV420,0,0x20003},l) && l.stride == 704 && l.pixels == 0x84420);
+    assert(semiPlanar(l) && l.vOffset == 339328 && l.uOffset == 339329);
+    assert(layout({1280,720,YUV420,0,0x20003},l) && l.pixels == 0x159780);
+    assert(layout({1920,1080,YUV420,0,0x20003},l) && l.pixels == 0x2fdb40);
+    assert(layout({640,480,YV12,0,0x20003},l) && l.uOffset == 384000 && !semiPlanar(l));
+    assert(!layout({641,480,NV21,0,0x20003},l));
+    assert(!layout({640,481,YUV420,0,0x20003},l));
+    assert(layout({640,480,YUV420,0,0x33},l) && l.chromaStride == 320 && !semiPlanar(l));
+    assert(layout({640,480,FLEX,0,0x100},l) && !l.chromaStride && !semiPlanar(l));
     assert(layout({4800000, 1, BLOB, 0, 0}, l) && l.stride == 4800000);
     assert(!layout({1080, 2400, RGBA, 0, protectedUsage}, l));
     assert(!layout({1080, 2400, RGBA, maxReserved + 1, 0}, l));

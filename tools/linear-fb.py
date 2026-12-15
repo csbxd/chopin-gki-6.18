@@ -80,7 +80,7 @@ if mapper4:
     *out = {};
     out->ystride = l.stride;
     out->cstride = l.chromaStride;
-    out->chroma_step = 1;
+    out->chroma_step = chopin::semiPlanar(l) ? 2 : 1;
     out->cr = reinterpret_cast<void*>(uintptr_t(l.vOffset));
     out->cb = reinterpret_cast<void*>(uintptr_t(l.uOffset));
     return 0;

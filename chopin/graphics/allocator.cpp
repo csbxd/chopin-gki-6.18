@@ -45,13 +45,25 @@ public:
                 ok = false;
                 break;
             }
-            native_handle_t* h = native_handle_create(1, wireInts);
+            const bool camera = cameraBuffer(w.desc);
+            native_handle_t* h = native_handle_create(camera ? 2 : 1, camera ? cameraInts : wireInts);
             if (!h) {
                 close(alloc.fd);
                 ok = false;
                 break;
             }
             h->data[0] = alloc.fd;
+            if (camera) {
+                h->data[1] = fcntl(alloc.fd, F_DUPFD_CLOEXEC, 0);
+                if (h->data[1] < 0) {
+                    close(alloc.fd);
+                    native_handle_delete(h);
+                    ok = false;
+                    break;
+                }
+                const auto p = cameraPrefix(w.desc, l);
+                memcpy(h->data + 2, &p, sizeof(p));
+            }
             handles[i].setTo(h, true);
             struct stat st{};
             if (fstat(alloc.fd, &st) || !st.st_ino || st.st_size != l.total) {
@@ -59,7 +71,7 @@ public:
                 break;
             }
             w.id = st.st_ino;
-            memcpy(h->data + 1, &w, sizeof(w));
+            memcpy(h->data + h->numFds + h->numInts - wireInts, &w, sizeof(w));
         }
         close(heap);
         if (!ok) cb(Error::NO_RESOURCES, 0, {});

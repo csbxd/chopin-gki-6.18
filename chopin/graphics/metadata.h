@@ -36,7 +36,7 @@ inline const std::vector<Description>& metadataList() {
 
 inline std::vector<common::PlaneLayout> planes(const Descriptor& d, const Layout& l) {
     using namespace android::gralloc4;
-    std::vector<common::PlaneLayout> v(l.chromaStride ? 3 : 1);
+    std::vector<common::PlaneLayout> v(semiPlanar(l) ? 2 : l.chromaStride ? 3 : 1);
     for (size_t i = 0; i < v.size(); ++i) {
         auto& p = v[i];
         p.offsetInBytes = i == 0 ? 0 : (i == 1 ? l.vOffset : l.uOffset);
@@ -53,7 +53,11 @@ inline std::vector<common::PlaneLayout> planes(const Descriptor& d, const Layout
             component.sizeInBits = bits;
             p.components.push_back(component);
         };
-        if (l.chromaStride) {
+        if (semiPlanar(l) && i) {
+            p.sampleIncrementInBits = 16;
+            add(PlaneLayoutComponentType_CR, 0, 8);
+            add(PlaneLayoutComponentType_CB, 8, 8);
+        } else if (l.chromaStride) {
             add(!i ? PlaneLayoutComponentType_Y :
                 i == 1 ? PlaneLayoutComponentType_CR : PlaneLayoutComponentType_CB, 0, 8);
         } else if (d.format == BLOB) {

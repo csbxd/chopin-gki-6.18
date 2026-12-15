@@ -2,5 +2,5 @@
 #pragma once
 struct native_handle_t {
     int version, numFds, numInts;
-    int data[0];
+    int data[];
 };
