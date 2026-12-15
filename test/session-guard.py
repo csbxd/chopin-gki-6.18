@@ -23,6 +23,14 @@ code = r'''
 #define ARRAY_SIZE(x) (sizeof(x)/sizeof((x)[0]))
 #define max(a,b) ((a)>(b)?(a):(b))
 #define IS_ERR(p) (!(p))
+#define PTR_ERR(p) (-19L)
+#define pr_err_ratelimited(...) do { } while(0)
+#define pr_info_ratelimited(...) do { } while(0)
+static int waits, transient[17], sample_errno;
+static void usleep_range(int lo,int hi) {
+ assert(lo==1000 && hi==1500);
+ ++waits;
+}
 struct power_supply {int usb;};
 struct thermal_zone_device {int i;};
 static struct power_supply b={0}, u={1};
@@ -51,6 +59,7 @@ static struct thermal_zone_device *thermal_zone_get_zone_by_name(const char *n){
  return NULL;
 }
 static int thermal_zone_get_temp(struct thermal_zone_device *z,int *v){
+ if (transient[z->i]>0) {--transient[z->i];return sample_errno;}
  *v=temp[z->i];return 0;
 }
 ''' + src[src.index('static int host_supply'):src.index('static void host_watch')] + r'''
@@ -75,7 +84,21 @@ int main(void){
    missing=i;expect(-ENODATA);missing=-1;
    temp[i]=84000;expect(-ERANGE);temp[i]=0;expect(-ENODATA);
    temp[i]=64000;expect(0);
+   int retryable[]={-ETIMEDOUT,-ENODATA,-EAGAIN};
+   for(int n=0;n<3;n++){
+     sample_errno=retryable[n];waits=0;transient[i]=1;
+     expect(0);assert(waits==1);
+     transient[i]=2;waits=0;expect(-ENODATA);assert(waits==1);
+     transient[i]=1;waits=0;temp[i]=84000;expect(-ERANGE);
+     assert(waits==1);temp[i]=64000;
+   }
+   sample_errno=-EIO;waits=0;transient[i]=1;
+   expect(-ENODATA);assert(waits==0);
+   temp[i]=84000;expect(-ERANGE);assert(waits==0);temp[i]=64000;
  }
+ sample_errno=-EAGAIN;transient[0]=transient[16]=1;waits=0;
+ expect(-ENODATA);assert(waits==1);
+ expect(0);assert(waits==1);
  printf("host sensor checks passed: %d\n",cases);
 }
 '''
