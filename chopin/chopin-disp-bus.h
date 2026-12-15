@@ -1,0 +1,20 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#ifndef CHOPIN_DISP_BUS_H
+#define CHOPIN_DISP_BUS_H
+
+/* MT6885 DIS and CAM share MM bits 0 and 1. CAM step 1 requests
+ * bits 0/2/4 in one write, then step 2 requests 1/3/5. On power-up
+ * these two writes are reversed. A lone bit 0 or 1 can still indicate
+ * display isolation. Only exempt the two complete CAM signatures.
+ */
+#define CHOPIN_DISP_MM_MASK	0x0f33d7c3U
+static inline bool chopin_disp_mm_blocked(u32 req, u32 ack)
+{
+	u32 shared = req & 0x3f;
+
+	if (shared == 0x15 || shared == 0x3f)
+		req &= ~3U;
+	return (req & CHOPIN_DISP_MM_MASK) ||
+		(ack & CHOPIN_DISP_MM_MASK) == CHOPIN_DISP_MM_MASK;
+}
+#endif

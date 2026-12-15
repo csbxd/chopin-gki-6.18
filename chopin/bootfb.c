@@ -77,6 +77,7 @@ arch_initcall(chopin_bootfb_init);
 #include <linux/sysfs.h>
 #include <linux/sizes.h>
 #include <linux/workqueue.h>
+#include <linux/chopin-disp-bus.h>
 
 static bool chopin_disp_on(void __iomem *spm)
 {
@@ -88,13 +89,11 @@ static bool chopin_disp_on(void __iomem *spm)
  * clk-mt6885-pg.c checks the ACK while asserting protection, not after
  * release. Never touch MMSYS with a live request or a fully isolated MM bus.
  */
-#define CHOPIN_DISP_MM_MASK 0x0f33d7c3
 static bool chopin_disp_isolated(void __iomem *infra)
 {
 	return (readl(infra + 0x220) & BIT(6)) ||
-	       (readl(infra + 0x2d0) & CHOPIN_DISP_MM_MASK) ||
 	       (readl(infra + 0xbb4) & BIT(21)) ||
-	       (readl(infra + 0x2ec) & CHOPIN_DISP_MM_MASK) == CHOPIN_DISP_MM_MASK;
+	       chopin_disp_mm_blocked(readl(infra + 0x2d0), readl(infra + 0x2ec));
 }
 
 static unsigned int chopin_output(void __iomem *pio, int pin)

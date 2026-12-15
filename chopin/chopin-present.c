@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* K10A: one video-mode DSI link, two OVL-2L engines, one RDMA0 EOF. */
 #include <linux/device.h>
+#include <linux/chopin-disp-bus.h>
 #include <linux/delay.h>
 #include <linux/dma-fence.h>
 #include <linux/file.h>
@@ -69,9 +70,8 @@ static bool live(struct display *d)
 	if (!(readl(d->spm + 0x16c) & readl(d->spm + 0x170) & BIT(20)) ||
 	    (readl(d->spm + 0x350) & 0x111f) != 0xd ||
 	    (readl(d->infra + 0x220) & BIT(6)) ||
-	    (readl(d->infra + 0x2d0) & 0x0f33d7c3) ||
 	    (readl(d->infra + 0xbb4) & BIT(21)) ||
-	    (readl(d->infra + 0x2ec) & 0x0f33d7c3) == 0x0f33d7c3)
+	    chopin_disp_mm_blocked(readl(d->infra + 0x2d0), readl(d->infra + 0x2ec)))
 		return false;
 	return !(readl(d->mm + 0x100) & (BIT(30) | BIT(16) | BIT(17) | BIT(19) |
 					 BIT(20) | BIT(2))) &&

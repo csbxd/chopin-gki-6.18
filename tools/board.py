@@ -9,6 +9,7 @@ def stage_board(common):
     clocks = common / 'drivers/clk/mediatek'
     fw = common / "drivers/firmware"
     fb = fw / "chopin-bootfb.c"
+    disp_bus = common / "include/linux/chopin-disp-bus.h"
     fw_make = fw / "Makefile"
     battery = common / "drivers/power/supply/chopin-battery.c"
     touch = common / 'drivers/input/touchscreen/chopin-touch.c'
@@ -45,6 +46,7 @@ def stage_board(common):
     staged = False
     active = False
     fb_created = False
+    bus_created = False
     battery_created = False
     usb_created = False
     usb_detect = battery.parent / 'chopin-usb-detect.c'
@@ -73,6 +75,9 @@ def stage_board(common):
         with session.open('xb') as target:
             session_created = True
             target.write((source.parent / session.name).read_bytes())
+        with disp_bus.open('xb') as target:
+            bus_created = True
+            target.write((source.parent / disp_bus.name).read_bytes())
         with fb.open('xb') as target:
             fb_created = True
             target.write((source.parent / "bootfb.c").read_bytes())
@@ -128,6 +133,8 @@ config COMMON_CLK_CHOPIN
             session.unlink()
         if fb_created:
             fb.unlink()
+        if bus_created:
+            disp_bus.unlink()
         if staged:
             bridge.unlink()
         if active:

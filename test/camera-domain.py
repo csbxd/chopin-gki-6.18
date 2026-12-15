@@ -6,6 +6,7 @@ import tempfile
 source = (Path(__file__).resolve().parents[1] / "chopin/chopin-receiver.h").read_text()
 driver = source[source.index("struct cam_bus_gate {"):source.index("static bool camera_uid")]
 driver += source[source.index("static bool sen_live(struct receiver *r)\n{"):source.index("static int sen_mmap")]
+driver += (Path(__file__).resolve().parents[1] / "chopin/chopin-disp-bus.h").read_text()
 stub = r'''
 #include <assert.h>
 #include <stdbool.h>
@@ -79,6 +80,9 @@ static void writel(u32 v, void *p) {
       assert(r.stage == order[i]);
       infra[g->reg/4] &= ~v; infra[g->ack/4] &= ~v;
     }
+    /* Check both intermediate and final CAM states while RDMA is live. */
+    if (hang < 0)
+      assert(!chopin_disp_mm_blocked(infra[0x2d0/4], infra[0x2ec/4]));
     return;
   }
   assert(!"unexpected register");
@@ -98,6 +102,20 @@ static void reset(void) {
   cg[0]=0x3ffff;
 }
 int main(void) {
+  const u32 disp1=BIT(0)|BIT(6)|BIT(8)|BIT(10)|BIT(12)|BIT(14)|BIT(16)|BIT(20)|BIT(24)|BIT(26);
+  const u32 disp2=BIT(1)|BIT(7)|BIT(9)|BIT(15)|BIT(17)|BIT(21)|BIT(25)|BIT(27);
+  assert((disp1|disp2)==CHOPIN_DISP_MM_MASK);
+  /* Replay ROM 158 before and after the UI stopped updating. */
+  assert(!chopin_disp_mm_blocked(0,0x55554815));
+  assert(!chopin_disp_mm_blocked(0x3f,0x5555483f));
+  assert(!chopin_disp_mm_blocked(0x15,0x55554815));
+  for(u32 x=0; x<64; x++) {
+    assert(chopin_disp_mm_blocked(x,0) == ((x&3) && x!=21 && x!=63));
+    assert(chopin_disp_mm_blocked(x,disp1|disp2));
+    for (int j=6; j<32; j++)
+      if (BIT(j)&(disp1|disp2))
+        assert(chopin_disp_mm_blocked(x|BIT(j),0));
+  }
   for (int gate=0; gate<=1; gate++) {
     reset();
     if (!gate) cg[0] &= ~CAM_SEN_CG;
