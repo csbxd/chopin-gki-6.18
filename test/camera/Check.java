@@ -4,10 +4,14 @@ import android.app.Activity;
 import android.content.pm.PackageManager;
 import android.graphics.ImageFormat;
 import android.hardware.camera2.CameraAccessException;
+import android.hardware.camera2.CameraCaptureSession;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraDevice;
 import android.hardware.camera2.CameraManager;
 import android.hardware.camera2.params.StreamConfigurationMap;
+import android.hardware.camera2.params.SessionConfiguration;
+import android.hardware.camera2.params.OutputConfiguration;
+import android.media.ImageReader;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -15,18 +19,24 @@ import android.util.Log;
 import android.util.Size;
 import android.view.Gravity;
 import android.widget.TextView;
+import java.util.Collections;
 
-/** Enumerate through Camera2, optionally open and immediately close one
- * device. This activity never creates a capture session or an output. */
+/** Observe Camera2 lifecycle callbacks. The optional session test checks
+ * stream configuration without submitting any capture requests. */
 public final class Check extends Activity {
     private final Handler ui = new Handler(Looper.getMainLooper());
     private static final String TAG = "ChopinCamCheck";
     private boolean done, started;
+    private CameraDevice device;
+    private ImageReader sink;
+    private boolean closing, configured;
 
     private void finishTest(String result) {
         if (done) return;
         done = true;
         ui.removeCallbacksAndMessages(null);
+        if (device != null) device.close();
+        if (sink != null) sink.close();
         Log.i(TAG, "result=" + result);
         finishAndRemoveTask();
     }
@@ -39,7 +49,7 @@ public final class Check extends Activity {
         label.setTextSize(18);
         label.setKeepScreenOn(true);
         setContentView(label);
-        ui.postDelayed(() -> finishTest("timeout"), 9000);
+        ui.postDelayed(() -> finishTest("timeout"), 12000);
     }
 
     private String biggest(StreamConfigurationMap map, int fmt) {
@@ -51,6 +61,42 @@ public final class Check extends Activity {
             if ((long)s.getWidth()*s.getHeight() > (long)best.getWidth()*best.getHeight())
                 best = s;
         return best.toString();
+    }
+
+    private void closeCamera() {
+        if (done || device == null || closing) return;
+        closing = true;
+        device.close();
+    }
+
+    private void configure() {
+        if (done || device == null) return;
+        try {
+            sink = ImageReader.newInstance(640,480,ImageFormat.YUV_420_888,2);
+            OutputConfiguration target = new OutputConfiguration(sink.getSurface());
+            device.createCaptureSession(new SessionConfiguration(SessionConfiguration.SESSION_REGULAR,
+                Collections.singletonList(target), getMainExecutor(), new CameraCaptureSession.StateCallback(){
+                @Override public void onConfigureFailed(CameraCaptureSession session) {
+                    session.close();
+                    finishTest("configuration_failed");
+                }
+                @Override public void onConfigured(CameraCaptureSession session) {
+                    configured = true;
+                    Log.i(TAG, "configured=1");
+                    session.close();
+                    closeCamera();
+                }
+            }));
+        } catch (CameraAccessException e) {
+            finishTest("configuration_error_" + e.getReason());
+        } catch (RuntimeException e) {
+            finishTest("configuration_" + e.getClass().getSimpleName());
+        }
+    }
+
+    @Override protected void onDestroy() {
+        if (!done) finishTest("destroyed");
+        super.onDestroy();
     }
 
     @Override public void onWindowFocusChanged(boolean focused) {
@@ -83,8 +129,19 @@ public final class Check extends Activity {
             }
             m.openCamera(pick, getMainExecutor(), new CameraDevice.StateCallback() {
                 @Override public void onOpened(CameraDevice camera) {
-                    camera.close();
-                    finishTest("opened_and_close_requested");
+                    if (done) { camera.close(); return; }
+                    device = camera;
+                    Log.i(TAG, "opened=1");
+                    if (getIntent().getBooleanExtra("configure", false)) {
+                        ui.postDelayed(Check.this::configure, 600);
+                    } else {
+                        ui.postDelayed(Check.this::closeCamera, 1500);
+                    }
+                }
+                @Override public void onClosed(CameraDevice camera) {
+                    if (!closing) { finishTest("unexpected_close"); return; }
+                    device = null;
+                    finishTest(configured ? "configured_and_closed" : "opened_and_closed");
                 }
                 @Override public void onDisconnected(CameraDevice camera) {
                     camera.close();
