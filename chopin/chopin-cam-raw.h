@@ -412,30 +412,49 @@ unwind:
 	return raw_routes_put(s) ?: rc;
 }
 
-static int raw_route_trial(struct cam_raw *s)
+static int raw_session_stop(struct cam_raw *s)
 {
 	struct cam_mdp *m = s->r->mdp;
-	int rc = mdp_wake(m);
+	int rc = 0;
 
+	if (s->endpoints)
+		rc = raw_routes_put(s) ?: raw_display_check(s, true);
+	if (s->r->owned_raw && !s->r->cam->fault)
+		rc = raw_down(s) ?: rc;
+	if (!s->r->cam->fault && !s->r->owned_raw) {
+		rc = mdp_endpoint_stop(m) ?: rc;
+		rc = mdp_quiesce(m) ?: rc;
+	}
+	if (s->r->cam->fault)
+		return rc ?: -EIO;
+	if (!rc)
+		s->stage = 0;
+	return rc;
+}
+
+static int raw_session_start(struct cam_raw *s, bool test)
+{
+	struct cam_mdp *m = s->r->mdp;
+	int rc;
+
+	if (!s->qualified || (!test && !s->routes_ok))
+		return -EHOSTDOWN;
+	rc = mdp_wake(m);
 	if (rc)
 		return rc;
 	rc = mdp_endpoint_start(m);
 	if (!rc)
 		rc = raw_up(s);
-	if (!rc) {
-		rc = raw_routes_get(s, true);
-		if (!rc)
-			rc = raw_routes_put(s) ?: raw_display_check(s, true);
-		if (!s->r->cam->fault)
-			rc = raw_down(s) ?: rc;
-	}
-	if (!s->r->cam->fault && !s->r->owned_raw) {
-		rc = mdp_endpoint_stop(m) ?: rc;
-		rc = mdp_quiesce(m) ?: rc;
-	}
 	if (!rc)
-		s->stage = 0;
+		rc = raw_routes_get(s, test);
+	if (rc || test)
+		rc = raw_session_stop(s) ?: rc;
 	return rc;
+}
+
+static int raw_route_trial(struct cam_raw *s)
+{
+	return raw_session_start(s, true);
 }
 
 static int raw_setup(struct receiver *r)

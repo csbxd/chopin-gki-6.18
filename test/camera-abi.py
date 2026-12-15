@@ -31,7 +31,7 @@ typedef uint64_t u64;
 struct file {void *private_data;};
 struct miscdevice {int dummy;};
 struct id_result {u32 tests, result, cleanup, id;};
-struct cam {struct id_result sample[4]; u32 top; int lock; bool request8[2];};
+struct cam {struct id_result sample[4]; u32 top; int lock; bool request8[2],fault;};
 struct sensor {u32 id;};
 static const struct sensor sensors[]={{0x6442},{0x1641},{0x02e0},{0x0355}};
 static bool permitted=true;
@@ -56,9 +56,66 @@ static int ov_begin(struct receiver *r, struct file *f, u32 s){return -EHOSTDOWN
 static int ov_end(struct receiver *r){return 0;}
 static int sen_clk(struct receiver *r, int i, bool on){return 0;}
 '''
-code += header[header.index("static int isp_rate("):header.index("/* Mappings are intentionally")]
+code += header[header.index("static int isp_level_mhz("):header.index("/* Mappings are intentionally")]
+isp=(folder/"chopin-cam-isp.h").read_text()
+code += r'''
+#include <stddef.h>
+#define BIT_ULL(n) (1ULL<<(n))
+#define container_of(p,t,m) ((t *)((char *)(p)-offsetof(t,m)))
+#define PAGE_SHIFT 12
+#define VM_EXEC 4
+#define VM_SHARED 8
+#define RAW_MAIN_GATE (BIT(6)|BIT(7))
+struct inode;
+struct cam_mdp {bool test_ok,pm_on;};
+struct cam_raw {bool routes_ok;u32 endpoints;int error;};
+struct vm_area_struct {unsigned long vm_flags,vm_pgoff,vm_start,vm_end;};
+static int raw_display_check(struct cam_raw *s,bool active){assert(active);return s->error;}
+static u32 readl(void *reg){return *(u32 *)reg;}
+'''
+code += isp[isp.index('struct isp_level {'):isp.index('static const struct file_operations isp_ops')]
 tests = r'''
+static void check_isp(void){
+  _Static_assert(K10A_ISP_RATES==0xc02c6b15 && K10A_ISP_CURRENT==0xc0086b16 &&
+                 K10A_SV_RATES==0xc02c6b29 && K10A_SV_CURRENT==0xc0086b28, "ISP6s ABI");
+  u32 gate=0;
+  struct cam c={.top=3<<16};
+  struct cam_raw s={.routes_ok=true,.endpoints=15};
+  struct cam_mdp m={true,true};
+  struct receiver r={.cam=&c,.domain_owned=1,.raw=&s,.mdp=&m,.cg=&gate};
+  struct file f={.private_data=&r.isp};
+  struct isp_rates rates;
+  struct isp_level level;
+  assert(isp_open(NULL,&f)==-EHOSTDOWN);
+  r.armed=r.isp_enabled=true;
+  permitted=false;assert(isp_open(NULL,&f)==-EACCES);permitted=true;
+  assert(!isp_open(NULL,&f)&&r.isp_users==1);
+  assert(!isp_ioctl(&f,K10A_ISP_RATES,(uintptr_t)&rates)&&rates.count==1&&rates.mhz[0]==624);
+  assert(!isp_ioctl(&f,K10A_SV_RATES,(uintptr_t)&rates)&&!rates.mhz[9]);
+  assert(!isp_ioctl(&f,K10A_ISP_CURRENT,(uintptr_t)&level)&&level.current_mhz==624);
+  assert(!isp_ioctl(&f,K10A_SV_CURRENT,(uintptr_t)&level)&&level.target_mhz==624);
+  assert(isp_ioctl(&f,K10A_ISP_CURRENT,0)==-EFAULT);
+  assert(isp_ioctl(&f,SEN_ISP_RATES,0)==-ENOTTY);
+  assert(isp_ioctl(&f,_IO('k',21),0)==-ENOTTY);
+  assert(r.isp_clocks==4&&r.isp_unknown==1);
+  gate=BIT(7);assert(isp_ioctl(&f,K10A_ISP_CURRENT,0)==-EHOSTDOWN);gate=0;
+  s.error=-EIO;assert(!isp_ready(&r));s.error=0;
+  s.endpoints=7;assert(!isp_ready(&r));s.endpoints=15;
+  struct vm_area_struct a={.vm_flags=VM_SHARED};
+  for(int j=4;j<=17;j++){
+    a.vm_end=j<10?0x8000:0x1000;
+    a.vm_pgoff=(j<10 ? 0x1a030+((j-4)%3)*0x20+(j<7?8:0) : 0x1a090+j-10);
+    assert(isp_region(a.vm_pgoff,a.vm_end)==j);
+    assert(isp_region(a.vm_pgoff,a.vm_end+1)==-EINVAL);
+    assert(isp_mmap(&f,&a)==-EOPNOTSUPP);
+  }
+  assert(r.isp_windows==0x3fff0 && r.isp_map_calls==14);
+  a.vm_pgoff=0x1a001;assert(isp_mmap(&f,&a)==-EINVAL);
+  a.vm_flags|=VM_EXEC;assert(isp_mmap(&f,&a)==-EACCES);
+  assert(!isp_close(NULL,&f)&&!r.isp_users);
+}
 int main(void) {
+  check_isp();
   _Static_assert(sizeof(struct camera_info)==48 && sizeof(struct camera_metadata)==24 &&
                  sizeof(struct camera_feature)==24 && sizeof(struct isp_rates)==44,"ABI");
   struct cam c={.top=3<<16};

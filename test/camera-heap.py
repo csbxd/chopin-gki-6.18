@@ -163,6 +163,7 @@ int main(void){
  u32 sub[5]={8,0,0,0,321};
  struct cam_ion_custom extra={.type=1,.data=(uintptr_t)sub};
  assert(call(f,CI_CUSTOM,extra)==-EOPNOTSUPP && (h.mm_ops&BIT(8)) && h.last_port==321);
+ assert(h.rejected_port==321 && h.rejected_sub==8);
  h.online=false;assert(call(f,CI_FREE,a.handle)==-ENODEV);
  assert(!cam_heap_close(NULL,&f)&&!cam_heap_close(NULL,&g));
  assert(!in_use&&!h.clients&&!h.active&&!held_fd&&!installed);

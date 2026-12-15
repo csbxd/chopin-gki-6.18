@@ -83,6 +83,10 @@ struct receiver {
 	struct cam_heap *heap;
 	struct cam_mdp *mdp;
 	struct cam_raw *raw;
+	struct miscdevice isp;
+	bool isp_enabled;
+	u32 isp_opens, isp_users, isp_clocks, isp_unknown, isp_map_calls, isp_windows;
+	u64 isp_requests;
 	u32 owned_raw, raw_isolation;
 	struct miscdevice sen, kd;
 	void __iomem *spm, *infra, *cg;
@@ -549,9 +553,8 @@ static int kd_close(struct inode *inode, struct file *file)
 /* The 4.14 driver reports a table ordered in MHz. The board currently
  * uses a single fixed univpll_d4 handoff, with no runtime DFS.
  */
-static int isp_rate(struct receiver *r, void __user *out, bool table)
+static int isp_level_mhz(struct receiver *r)
 {
-	struct isp_rates rates = {};
 	u32 mux, khz;
 
 	if (!r->domain_owned || !sen_live(r) || regmap_read(r->cam->top, 0x30, &mux))
@@ -559,7 +562,17 @@ static int isp_rate(struct receiver *r, void __user *out, bool table)
 	khz = mclk_parent_khz(r->cam);
 	if ((mux >> 16 & 0x8f) != 3 || khz != 2496000)
 		return -ERANGE;
-	rates.mhz[0] = khz / 4000;
+	return khz / 4000;
+}
+
+static int isp_rate(struct receiver *r, void __user *out, bool table)
+{
+	struct isp_rates rates = {};
+	int mhz = isp_level_mhz(r);
+
+	if (mhz < 0)
+		return mhz;
+	rates.mhz[0] = mhz;
 	rates.count = 1;
 	r->rate_queries++;
 	if (!table)
@@ -1000,6 +1013,8 @@ static const struct file_operations cal_ops = {
 	.read = cal_read, .llseek = cal_seek, .unlocked_ioctl = cal_ioctl,
 };
 
+#include "chopin-cam-isp.h"
+
 static ssize_t receiver_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
 	struct cam *cam = dev_get_drvdata(dev);
@@ -1039,6 +1054,9 @@ static ssize_t receiver_show(struct device *dev, struct device_attribute *attr, 
 			   r->init_calls, !!r->held, r->held_slot, r->init_status, r->last_write,
 			   r->standby_ok, r->pdc_ok, r->power_downs);
 	n += cam_heap_stats(r->heap, buf, n);
+	n += sysfs_emit_at(buf, n, "isp_enabled=%u opens=%u users=%u clocks=%u unknown=%u requests=%llx map_calls=%u windows=%x\n",
+			   r->isp_enabled, r->isp_opens, r->isp_users, r->isp_clocks, r->isp_unknown,
+			   r->isp_requests, r->isp_map_calls, r->isp_windows);
 	n += sysfs_emit_at(buf, n, "unsupported");
 	for (i = 0; i < ARRAY_SIZE(r->unsupported); i++)
 		if (r->unsupported[i])
@@ -1055,7 +1073,7 @@ static ssize_t receiver_store(struct device *dev, struct device_attribute *attr,
 	if (!capable(CAP_SYS_ADMIN))
 		return -EPERM;
 	guard(mutex)(&cam->lock);
-	if (r->sen_users || r->kd_users || r->cal_users)
+	if (r->sen_users || r->kd_users || r->cal_users || r->isp_users)
 		return -EBUSY;
 	if (sysfs_streq(buf, "power") && !r->armed && !r->proven && !cam->fault) {
 		int rc = receiver_vote(r, true);
@@ -1073,7 +1091,11 @@ static ssize_t receiver_store(struct device *dev, struct device_attribute *attr,
 		cam_heap_drop(r->heap);
 		r->armed = false;
 		r->visible = 0;
-		if (r->mdp && r->mdp->pm_on) {
+		if (r->isp_enabled) {
+			r->isp_enabled = false;
+			rc = raw_session_stop(r->raw);
+			r->mdp->last = rc;
+		} else if (r->mdp && r->mdp->pm_on) {
 			rc = mdp_endpoint_stop(r->mdp);
 			rc = mdp_quiesce(r->mdp) ?: rc;
 			r->mdp->last = rc;
@@ -1091,6 +1113,22 @@ static ssize_t receiver_store(struct device *dev, struct device_attribute *attr,
 			if (rc)
 				return rc;
 			r->visible = BIT(0) | BIT(1);
+		} else if (sysfs_streq(buf, "isp")) {
+			int rc;
+
+			if (!r->raw || !r->raw->routes_ok || atomic_read(&r->heap->clients))
+				return -EHOSTDOWN;
+			rc = raw_session_start(r->raw, false);
+			if (rc)
+				return rc;
+			r->heap->mdp = r->mdp;
+			rc = cam_heap_enable(r->heap);
+			if (rc) {
+				r->heap->mdp = NULL;
+				return raw_session_stop(r->raw) ?: rc;
+			}
+			r->visible = BIT(0) | BIT(1);
+			r->isp_enabled = true;
 		} else if (sysfs_streq(buf, "mapped")) {
 			struct cam_mdp *m = r->mdp;
 			int rc;
@@ -1170,6 +1208,16 @@ static int receiver_register(struct cam *cam)
 	rc = raw_setup(r);
 	if (rc)
 		return rc;
+	if (r->raw) {
+		r->isp = (struct miscdevice){ .minor = MISC_DYNAMIC_MINOR, .name = "camera-isp",
+			.fops = &isp_ops, .parent = dev, .mode = 0600 };
+		rc = misc_register(&r->isp);
+		if (rc)
+			return rc;
+		rc = devm_add_action_or_reset(dev, receiver_drop, &r->isp);
+		if (rc)
+			return rc;
+	}
 	r->sen = (struct miscdevice){ .minor = MISC_DYNAMIC_MINOR, .name = "seninf",
 		.fops = &sen_ops, .parent = dev, .mode = 0600 };
 	r->kd = (struct miscdevice){ .minor = MISC_DYNAMIC_MINOR, .name = "kd_camera_hw",

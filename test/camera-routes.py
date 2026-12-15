@@ -77,6 +77,14 @@ int main(void){
   assert(!cam.fault&&s.port_count==64&&checked==4&&!active&&!s.endpoints);
   assert(s.shared_table&&s.display_direct&&s.route_stage==50&&cg[0]==0x3ffff);
  }
+ assert(raw_session_start(&s,false)==-EHOSTDOWN);
+ s.routes_ok=true;
+ for(int n=0;n<2;n++){
+  checked=0;
+  assert(!raw_session_start(&s,false)&&!checked&&s.endpoints==15);
+  assert(m.allowed&&m.pm_on&&active==4&&s.display_direct);
+  assert(!raw_session_stop(&s)&&!active&&!s.endpoints);restored();
+ }
  for(int i=0;i<64;i++){
   init(0);
   if(i<9)arb[0x380/4+i]=1;

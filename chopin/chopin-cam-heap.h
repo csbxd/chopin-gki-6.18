@@ -65,7 +65,7 @@ struct cam_heap {
 	bool online;
 	atomic_t opens, clients, active, allocs, imports, shares, syncs;
 	atomic_t failures, system_ops, mm_ops, bad_op, error, flags, mask;
-	atomic_t named, labeled, probes, last_port;
+	atomic_t named, labeled, probes, last_port, rejected_port, rejected_sub;
 	struct mutex map_lock;
 	struct cam_mdp *mdp;
 	struct cam_iova_item *map_list;
@@ -295,13 +295,17 @@ static int cam_heap_info(struct cam_heap_client *c, u32 type, u32 sub, void __us
 	}
 	if (type == 1 && (sub == 0 || sub == 5 || sub == 8 || sub == 9)) {
 		s32 port;
+		int rc;
 
 		if (get_user(port, (s32 __user *)data + 4))
 			return -EFAULT;
 		atomic_set(&c->heap->last_port, port);
-		if (sub == 8)
-			return cam_heap_iova(c, data);
-		return -EOPNOTSUPP;
+		rc = sub == 8 ? cam_heap_iova(c, data) : -EOPNOTSUPP;
+		if (rc) {
+			atomic_set(&c->heap->rejected_port, port >= 0 && port < 672 ? port : -1);
+			atomic_set(&c->heap->rejected_sub, sub);
+		}
+		return rc;
 	}
 	if (type != 1 || (sub != 1 && sub != 2))
 		return -EOPNOTSUPP;
@@ -445,9 +449,11 @@ static int cam_heap_stats(struct cam_heap *h, char *buf, int n)
 			     atomic_read(&h->bad_op), atomic_read(&h->error),
 			     atomic_read(&h->system_ops), atomic_read(&h->mm_ops),
 			     atomic_read(&h->mask), atomic_read(&h->flags));
-	return written + sysfs_emit_at(buf, n + written, "ion_probes=%d named=%d labeled=%d last_port=%d iovas=%d mapped=%u\n",
+	written += sysfs_emit_at(buf, n + written, "ion_probes=%d named=%d labeled=%d last_port=%d iovas=%d mapped=%u\n",
 			atomic_read(&h->probes), atomic_read(&h->named),
 			atomic_read(&h->labeled), atomic_read(&h->last_port),
 			atomic_read(&h->iovas), READ_ONCE(h->map_count));
+	return written + sysfs_emit_at(buf, n + written, "rejected_port=%d rejected_sub=%d\n",
+				       atomic_read(&h->rejected_port), atomic_read(&h->rejected_sub));
 }
 #endif
