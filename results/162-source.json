@@ -1,0 +1,6 @@
+{
+  "kernel_source": "52058a7641b196d308fb5f52cf7a99ffa1b4cd03",
+  "ack": "3a182c7628ca5d85d08438b5772e0033a5a6b35a",
+  "sensor_tables_in_both_signed_modules": true,
+  "camera_memory_bridge": false
+}
