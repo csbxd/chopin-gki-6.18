@@ -45,6 +45,13 @@ struct isp_rates {
 #define KD_CHECK_ID	3041
 #define KD_SELECT	3107
 #define KD_ALIVE	3108
+#define KD_FPS		3059
+#define KD_CROP		3081
+#define KD_MIPI_RATE	3111
+#define KD_DRIVE	3123
+#define KD_VC2		3124
+#define KD_PIXEL_CLOCK	3129
+#define KD_PERIOD	3130
 
 static const struct sensor_regions sen_ranges = {
 	.core = { 0x1a004000, 0xa000 },
@@ -71,6 +78,7 @@ struct receiver {
 	u32 cycles, stage, cam_gates;
 	int domain_err;
 	u32 visible, rate_queries, unknown_cmd;
+	u32 scalars, crops, vc2_absent, drives, failed_queries;
 	u32 unsupported[192];
 };
 
@@ -412,6 +420,78 @@ static int get_info2(struct receiver *r, void __user *arg)
 	return 0;
 }
 
+/* The vendor translates values into the second u64 in the caller's
+ * pair. Crop and VC2 are the only two indirect outputs here.
+ */
+static int sensor_query(struct receiver *r, const struct camera_feature *q)
+{
+	const struct sensor_scenario *mode;
+	struct id_result *s = &r->cam->sample[q->slot];
+	u32 __user *length = u64_to_user_ptr(q->size);
+	u64 __user *args = u64_to_user_ptr(q->result);
+	u64 pair[2];
+	u32 size, drive, value;
+
+	if (get_user(size, length))
+		return -EFAULT;
+	if (q->number == KD_DRIVE) {
+		if (size < sizeof(drive))
+			return -EMSGSIZE;
+		if (copy_from_user(&drive, args, sizeof(drive)))
+			return -EFAULT;
+		/* The K10A pin states use ISP_DRIVING_4MA (enum value 1). */
+		if (drive != 1)
+			return -ERANGE;
+		r->drives++;
+		return 0;
+	}
+	if (!s->tests || s->result || s->cleanup || s->id != sensors[q->slot].id)
+		return -ENODEV;
+	if (size < sizeof(pair))
+		return -EMSGSIZE;
+	if (copy_from_user(pair, args, sizeof(pair)))
+		return -EFAULT;
+	if (pair[0] >= ARRAY_SIZE(sensor_modes[0]))
+		return -EINVAL;
+	mode = &sensor_modes[q->slot][pair[0]];
+	switch (q->number) {
+	case KD_FPS:
+		value = mode->fps10;
+		break;
+	case KD_MIPI_RATE:
+		value = mode->mipi;
+		break;
+	case KD_PIXEL_CLOCK:
+		value = mode->pclk;
+		break;
+	case KD_PERIOD:
+		value = mode->period;
+		break;
+	case KD_CROP:
+		if (copy_to_user(u64_to_user_ptr(pair[1]), mode->crop, sizeof(mode->crop)))
+			return -EFAULT;
+		r->crops++;
+		return 0;
+	case KD_VC2: {
+		/* These four legacy drivers never fill VC_INFO2. Mirror the
+		 * 4.14 wrapper's empty descriptor, with updated == 0.
+		 */
+		static const u16 absent[61];
+
+		if (copy_to_user(u64_to_user_ptr(pair[1]), absent, sizeof(absent)))
+			return -EFAULT;
+		r->vc2_absent++;
+		return 0;
+	}
+	default:
+		return -EOPNOTSUPP;
+	}
+	if (put_user((u64)value, args + 1))
+		return -EFAULT;
+	r->scalars++;
+	return 0;
+}
+
 static long kd_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
 	struct receiver *r = file->private_data;
@@ -443,6 +523,17 @@ static long kd_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		break;
 	case KD_ALIVE:
 		return identify_slot(r->cam, query.slot);
+	case KD_FPS:
+	case KD_MIPI_RATE:
+	case KD_PIXEL_CLOCK:
+	case KD_PERIOD:
+	case KD_CROP:
+	case KD_VC2:
+	case KD_DRIVE:
+		rc = sensor_query(r, &query);
+		if (rc)
+			r->failed_queries++;
+		return rc;
 	default:
 		if (query.number - 3000U < ARRAY_SIZE(r->unsupported))
 			r->unsupported[query.number - 3000U]++;
@@ -556,6 +647,8 @@ static ssize_t receiver_show(struct device *dev, struct device_attribute *attr, 
 			   r->last_sen, r->last_kd, r->last_feature, r->selections, r->metadata);
 	n += sysfs_emit_at(buf, n, "slots=%u rate_queries=%u unknown=%u\n",
 			   r->visible, r->rate_queries, r->unknown_cmd);
+	n += sysfs_emit_at(buf, n, "scalars=%u crops=%u vc2_absent=%u drives=%u failed_queries=%u\n",
+			   r->scalars, r->crops, r->vc2_absent, r->drives, r->failed_queries);
 	n += sysfs_emit_at(buf, n, "unsupported");
 	for (i = 0; i < ARRAY_SIZE(r->unsupported); i++)
 		if (r->unsupported[i])
@@ -618,6 +711,8 @@ static int receiver_register(struct cam *cam)
 	BUILD_BUG_ON(sizeof(struct camera_info) != 48);
 	BUILD_BUG_ON(sizeof(struct camera_metadata) != 24);
 	BUILD_BUG_ON(ARRAY_SIZE(sensor_metadata) != ARRAY_SIZE(sensors));
+	BUILD_BUG_ON(ARRAY_SIZE(sensor_modes) != ARRAY_SIZE(sensors));
+	BUILD_BUG_ON(sizeof(struct sensor_scenario) != 48);
 	BUILD_BUG_ON(sizeof(sensor_metadata[0]) != 296 + 148);
 	BUILD_BUG_ON(sizeof(struct camera_feature) != 24);
 	BUILD_BUG_ON(sizeof(struct sensor_regions) != 24);

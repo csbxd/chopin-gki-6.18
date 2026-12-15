@@ -14,6 +14,7 @@ setup = r'''
 #include <string.h>
 #include <errno.h>
 typedef uint8_t u8;
+typedef uint16_t u16;
 typedef uint32_t u32;
 typedef uint64_t u64;
 #include "chopin-sensor-info.h"
@@ -25,7 +26,7 @@ typedef uint64_t u64;
 #define guard(name) (void)
 #define u64_to_user_ptr(x) ((void *)(uintptr_t)(x))
 #define get_user(v,p) ((p)?((v)=*(p),0):-EFAULT)
-#define put_user(v,p) ((p)?(*(p)=(v),0):-EFAULT)
+#define put_user(v,p) ({ __typeof__(p) _p=(p); _p?(*_p=(v),0):-EFAULT; })
 #define strscpy(d,s,n) snprintf((char *)(d),n,"%s",s)
 struct file {void *private_data;};
 struct miscdevice {int dummy;};
@@ -104,6 +105,35 @@ int main(void) {
     if(i>1)assert(kd_ioctl(&f,KD_GET_INFO,(uintptr_t)&req)==-ENODEV);
   }
   assert(r.metadata==4 && r.selections==4);
+  u64 pair[2]={};
+  u16 dst[62];
+  struct camera_feature query={.result=(uintptr_t)&pair,.size=(uintptr_t)&bytes};
+  const u32 features[]={KD_FPS,KD_MIPI_RATE,KD_PIXEL_CLOCK,KD_PERIOD,KD_CROP,KD_VC2};
+  bytes=sizeof(pair);
+  for (u32 i=0;i<4;i++) {
+    r.visible=1<<i;
+    query.slot=i;
+    for (u32 j=0;j<20;j++) {
+      const struct sensor_scenario *v=&sensor_modes[i][j];
+      const u32 scalars[]={v->fps10,v->mipi,v->pclk,v->period};
+      for (int k=0;k<6;k++) {
+        query.number=features[k];
+        memset(dst,0xcd,sizeof(dst)); pair[0]=j;pair[1]=(uintptr_t)dst;
+        assert(!kd_ioctl(&f,KD_FEATURE,(uintptr_t)&query) && pair[0]==j);
+        if(k<4)assert(pair[1]==scalars[k] && dst[0]==0xcdcd);
+        if(k==4)assert(!memcmp(dst,v->crop,32) && dst[16]==0xcdcd);
+        if(k==5)assert(!dst[60] && dst[61]==0xcdcd);
+      }
+    }
+  }
+  assert(r.scalars==320 && r.crops==80 && r.vc2_absent==80 && !r.failed_queries);
+  pair[0]=20;assert(kd_ioctl(&f,KD_FEATURE,(uintptr_t)&query)==-EINVAL);
+  pair[0]=0;bytes=15;assert(kd_ioctl(&f,KD_FEATURE,(uintptr_t)&query)==-EMSGSIZE);
+  bytes=16;pair[1]=0;assert(kd_ioctl(&f,KD_FEATURE,(uintptr_t)&query)==-EFAULT);
+  query.number=KD_DRIVE;bytes=4;pair[0]=1;
+  assert(!kd_ioctl(&f,KD_FEATURE,(uintptr_t)&query));
+  pair[0]=2;assert(kd_ioctl(&f,KD_FEATURE,(uintptr_t)&query)==-ERANGE);
+  r.visible=3;
   q.slot=UINT32_MAX;
   assert(kd_ioctl(&f,KD_FEATURE,(uintptr_t)&q)==-ENODEV);
   q.slot=0;
@@ -112,7 +142,7 @@ int main(void) {
     assert(kd_ioctl(&f,KD_FEATURE,(uintptr_t)&q)==-EOPNOTSUPP);
   }
   assert(r.unknown_cmd==2);
-  puts("sensor ABI, masks, physical ID prerequisites and CAM clock validation passed");
+  puts("sensor ABI, masks, physical ID checks, CAM clock and 480 scenario queries passed");
 }
 '''
 with tempfile.TemporaryDirectory() as temp:
