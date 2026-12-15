@@ -19,6 +19,20 @@ Google 的 [6.18.67 MediaTek IOMMU 源码](https://android.googlesource.com/kern
 
 - [第 166 轮](../results/166-mdp.json)三个设备正确绑定，实测 TVDPLL 为 594 MHz。MDP 公共时钟已经开启，临时启用相机 LARB13 后读取状态。M4U1 无继承页表，退出时相机断电，时钟引用归零，显示持续工作。新增的两个驱动[全部使用稳定接口](../results/166-imports.json)。
 - [第 167 轮](../results/167-mdp.json)相机端口进入 DMA 组，系统显示 CCU 区间已保留。最初的检查假定地址区长度为 4 GiB，未扣除 ACK 的 8 MiB 间隔，驱动在第 12 步拒绝接管。已将域校验及每次映射的范围检查改用同一上界。
+- [第 168 轮](../results/168-mdp.json)完成 16 KiB 缓冲区测试，映射的四页逐一比对相符，解除映射后逐页确认失效。两次原厂服务测试共映射 [76 个缓冲区、1,934 页](../results/168-mdp-total.json)。[前摄](../results/168-front.json)返回打开和关闭回调，未配置输出。[主摄](../results/168-camera.json)虽已打开，但在创建输出时，厂商图形扩展获取到错误的格式。两次服务均没有崩溃。
+
+## 相机图形缓冲区
+
+在原厂图形服务与 6.18 的线性分配器上，用同一个程序分别创建空白 Android 硬件缓冲区。只读取结构信息和色度平面相对偏移。原厂扩展在第二个描述符槽取图像，固定位置存放宽、高、格式和行跨度。此前线性布局在这些位置存放其他字段。
+
+相机输出的灵活 YUV 缓冲区改为 NV21。以 640 × 480 为例，色度从第 307,200 字节开始，先 Cr 后 Cb，每个分量步长为 2。YV12 仍为独立色度平面。传输时给图像描述符增加一个引用，导入时核对两者为同一存储对象，根据原始描述重新计算全部扩展字段。没有把进程内的文件描述符数值写入可跨进程复制的整数区。图像尾部为对齐填充，共享的可变元数据另占一页，因此实际分配总长度与原厂实现有差别。
+
+| 轮次 | 实测 |
+|---|---|
+| [169](../results/169-gralloc.json) | 8 组相机分配共 96 个厂商查询值与 4.14 对照相同。主摄通过输出格式检查并[映射 104 个缓冲区](../results/169-camera.json)。3 个未声明相机用途的内部图像仍因文件描述符布局不同而无法导入。 |
+| [170](../results/170-camera.json) | 为相机服务的内部图像保留同一描述符布局。3 个导入错误消失，成功映射 107 个缓冲区。进程未崩溃。结束时[清理了全部客户句柄、映射和时钟引用](../results/170-mdp-total.json)。 |
+
+第 168 至 170 轮使用同一个内核和 48 个相同的模块，后两轮更新了启动镜像中三个图形组件。主摄在配置 640 × 480 输出时仍返回错误，日志显示 ISP、DIP 和 MDP 设备缺失，还有一笔 DIP 缓冲区配置请求没有成功。没有发送采集请求，尚不支持拍照。
 
 ## 复核
 
@@ -29,6 +43,7 @@ python3 test/camera-wiring.py "$STOCK_LIVE_DTB" "$MERGED_DTB" --memory
 python3 test/camera-memory.py
 python3 test/camera-dma.py
 python3 test/camera-heap.py
+python3 tools/camera-gralloc-proof.py "$CONTROL_LAYOUT" "$CANDIDATE_LAYOUT"
 python3 tools/verify-camera-modules.py "$DIST" "$IMAGE_DIR/modules.json"
 ```
 

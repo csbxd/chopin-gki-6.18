@@ -2,6 +2,16 @@
 
 面向国行 Redmi Note 10 Pro 5G（M2104K10AC，MT6891Z/CZA，8 GiB）的宿主内核实验。基于 Google [android17-6.18-lts](https://android.googlesource.com/kernel/common/+/3a182c7628ca5d85d08438b5772e0033a5a6b35a/) 6.18.67，KMI generation 6，4 KiB 页。仓库保存固定清单、补丁、驱动、构建及测试程序。原版源码按清单从 Google 获取。
 
+### lab30 真机状态
+
+**相机已能在真实硬件上完成内存映射，仍不能拍照。** 前摄通过 Camera2 打开和关闭测试。主摄成功打开并通过 YUV 格式检查，在 ISP 输出配置阶段失败。原厂相机服务默认关闭。详情见[硬件验证与限制](chopin/camera-memory.md)。
+
+| 项目 | 结果 |
+|---|---|
+| GKI | Google Android 17 / 6.18.67。核对 [10,049 个必需符号](results/170-kmi.json)、[17 个结构布局](results/170-layout.json)、[48 个模块签名](results/170-signatures.json)。[30 个模块](results/170-imports.json)只使用稳定接口，包含新增的 M4U 和 SMI 驱动。 |
+| DMA | 使用 MDP 侧 M4U1 和相机端口 416。[独立校验](results/168-mdp.json)覆盖映射和撤销。前后摄测试共[映射 76 个缓冲区](results/168-mdp-total.json)。 |
+| 图像格式 | [8 组空白缓冲区](results/169-gralloc.json)的 96 个厂商查询结果与 B 槽一致。主摄最新一次实测[映射 107 个缓冲区](results/170-camera.json)，停止后没有残留句柄。 |
+
 ### lab29 真机状态
 
 **修复相机关电后屏幕永久停止刷新的问题。** 旧版在第 889 帧冻结。新版在同一相机关电标志下，七次采样之间都继续刷新，完成 893 帧。测试窗口内没有新增分段超时，窗口前已有 7 次。详见[卡屏现场](results/158-display.json)和[回归记录](results/159-display.json)。
