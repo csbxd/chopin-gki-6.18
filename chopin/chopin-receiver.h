@@ -80,6 +80,7 @@ struct calibration_port {
 
 struct receiver {
 	struct cam *cam;
+	struct cam_heap *heap;
 	struct miscdevice sen, kd;
 	void __iomem *spm, *infra, *cg;
 	bool armed;
@@ -272,6 +273,8 @@ static bool camera_uid(void)
 {
 	return uid_eq(current_euid(), KUIDT_INIT(1047));
 }
+
+#include "chopin-cam-heap.h"
 
 static int sen_open(struct inode *inode, struct file *file)
 {
@@ -1024,6 +1027,7 @@ static ssize_t receiver_show(struct device *dev, struct device_attribute *attr, 
 	n += sysfs_emit_at(buf, n, "init_calls=%u held=%u slot=%u init_status=%d last_write=%u standby=%u pdc=%u down=%u\n",
 			   r->init_calls, !!r->held, r->held_slot, r->init_status, r->last_write,
 			   r->standby_ok, r->pdc_ok, r->power_downs);
+	n += cam_heap_stats(r->heap, buf, n);
 	n += sysfs_emit_at(buf, n, "unsupported");
 	for (i = 0; i < ARRAY_SIZE(r->unsupported); i++)
 		if (r->unsupported[i])
@@ -1051,6 +1055,7 @@ static ssize_t receiver_store(struct device *dev, struct device_attribute *attr,
 			return rc;
 		r->proven = true;
 	} else if (sysfs_streq(buf, "off")) {
+		cam_heap_drop(r->heap);
 		r->armed = false;
 		r->visible = 0;
 	} else if (!cam->fault && r->proven && !r->armed) {
@@ -1058,7 +1063,13 @@ static ssize_t receiver_store(struct device *dev, struct device_attribute *attr,
 			r->visible = GENMASK(3, 0);
 		else if (sysfs_streq(buf, "pair"))
 			r->visible = BIT(0) | BIT(1);
-		else if (sysfs_streq(buf, "main"))
+		else if (sysfs_streq(buf, "pairmem")) {
+			int rc = cam_heap_enable(r->heap);
+
+			if (rc)
+				return rc;
+			r->visible = BIT(0) | BIT(1);
+		} else if (sysfs_streq(buf, "main"))
 			r->visible = BIT(0);
 		else if (sysfs_streq(buf, "front"))
 			r->visible = BIT(1);
@@ -1102,6 +1113,9 @@ static int receiver_register(struct cam *cam)
 		return -ENOMEM;
 	r->cam = cam;
 	cam->receiver = r;
+	rc = cam_heap_setup(dev, &r->heap);
+	if (rc)
+		return rc;
 	r->spm = devm_ioremap(dev, 0x10006000, 0x1000);
 	r->infra = devm_ioremap(dev, 0x10001000, 0x1000);
 	r->cg = devm_ioremap(dev, 0x1a000000, 0x1000);

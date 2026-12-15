@@ -1,0 +1,348 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/* Legacy 64-bit ION allocation ABI for the paired camera service.
+ * The backing store is always an actual system DMA-BUF. There is no
+ * direct physical address interface or protected heap emulation.
+ */
+#ifndef CHOPIN_CAM_HEAP_H
+#define CHOPIN_CAM_HEAP_H
+#include <linux/dma-buf.h>
+#include <linux/dma-heap.h>
+#include <linux/file.h>
+#include <linux/idr.h>
+#include <linux/sizes.h>
+
+MODULE_IMPORT_NS("DMA_BUF");
+
+struct cam_ion_alloc {
+	u64 length, align;
+	u32 heaps, flags;
+	s32 handle;
+	u32 pad;
+};
+struct cam_ion_fd {
+	s32 handle, fd;
+};
+struct cam_ion_custom {
+	u32 type, pad;
+	u64 data;
+};
+struct cam_ion_heap {
+	char name[32];
+	u32 type, id, reserved[3];
+};
+struct cam_ion_query {
+	u32 count, pad;
+	u64 heaps;
+	u32 reserved[2];
+};
+#define CI_ALLOC	_IOWR('I', 0, struct cam_ion_alloc)
+#define CI_FREE		_IOWR('I', 1, s32)
+#define CI_MAP		_IOWR('I', 2, struct cam_ion_fd)
+#define CI_SHARE	_IOWR('I', 4, struct cam_ion_fd)
+#define CI_IMPORT	_IOWR('I', 5, struct cam_ion_fd)
+#define CI_CUSTOM	_IOWR('I', 6, struct cam_ion_custom)
+#define CI_SYNC		_IOWR('I', 7, struct cam_ion_fd)
+#define CI_QUERY	_IOWR('I', 8, struct cam_ion_query)
+
+struct cam_heap {
+	struct miscdevice dev;
+	bool online;
+	atomic_t opens, clients, active, allocs, imports, shares, syncs;
+	atomic_t failures, system_ops, mm_ops, bad_op, error, flags, mask;
+};
+struct cam_heap_client {
+	struct cam_heap *heap;
+	struct mutex lock;
+	struct idr handles;
+	size_t bytes;
+};
+
+static const struct cam_ion_heap cam_heaps[] = {
+	{ .name = "ion_mm_heap_for_camera", .id = 12, .type = 12 },
+	{ .name = "ion_mm_heap", .id = 10, .type = 10 },
+	{ .name = "ion_system_heap", .id = 0, .type = 0 },
+};
+
+static int cam_heap_query(void __user *arg)
+{
+	struct cam_ion_query q;
+
+	if (copy_from_user(&q, arg, sizeof(q)))
+		return -EFAULT;
+	if (q.pad || q.reserved[0] || q.reserved[1])
+		return -EINVAL;
+	if (!q.heaps) {
+		q.count = ARRAY_SIZE(cam_heaps);
+	} else {
+		if (!q.count)
+			return -EINVAL;
+		q.count = min_t(u32, q.count, ARRAY_SIZE(cam_heaps));
+		if (copy_to_user(u64_to_user_ptr(q.heaps), cam_heaps, q.count * sizeof(cam_heaps[0])))
+			return -EFAULT;
+	}
+	return copy_to_user(arg, &q, sizeof(q)) ? -EFAULT : 0;
+}
+
+static int cam_heap_open(struct inode *inode, struct file *file)
+{
+	struct cam_heap *h = container_of(file->private_data, struct cam_heap, dev);
+	struct cam_heap_client *c;
+
+	if (!camera_uid() || !READ_ONCE(h->online))
+		return -ENODEV;
+	c = kzalloc(sizeof(*c), GFP_KERNEL);
+	if (!c)
+		return -ENOMEM;
+	c->heap = h;
+	mutex_init(&c->lock);
+	idr_init(&c->handles);
+	file->private_data = c;
+	atomic_inc(&h->opens);
+	atomic_inc(&h->clients);
+	return 0;
+}
+
+static int cam_heap_free(struct cam_heap_client *c, int id)
+{
+	struct dma_buf *buf;
+
+	if (id < 1)
+		return -EINVAL;
+	buf = idr_remove(&c->handles, id);
+	if (!buf)
+		return -EINVAL;
+	c->bytes -= buf->size;
+	dma_buf_put(buf);
+	atomic_dec(&c->heap->active);
+	return 0;
+}
+
+static int cam_heap_close(struct inode *inode, struct file *file)
+{
+	struct cam_heap_client *c = file->private_data;
+	int id = 0;
+
+	while (idr_get_next(&c->handles, &id))
+		cam_heap_free(c, id);
+	idr_destroy(&c->handles);
+	atomic_dec(&c->heap->clients);
+	kfree(c);
+	return 0;
+}
+
+/* Take ownership of a single dma_buf reference, including on failure. */
+static int cam_heap_take(struct cam_heap_client *c, struct dma_buf *buf)
+{
+	int id;
+
+	if (IS_ERR(buf))
+		return PTR_ERR(buf);
+	if (buf->size > SZ_128M - c->bytes) {
+		dma_buf_put(buf);
+		return -ENOMEM;
+	}
+	id = idr_alloc(&c->handles, buf, 1, 513, GFP_KERNEL);
+	if (id < 0) {
+		dma_buf_put(buf);
+		return id;
+	}
+	c->bytes += buf->size;
+	atomic_inc(&c->heap->active);
+	return id;
+}
+
+static int cam_heap_alloc(struct cam_heap_client *c, void __user *arg)
+{
+	struct cam_ion_alloc a;
+	struct dma_heap *heap;
+	struct dma_buf *buf;
+	int id;
+
+	if (copy_from_user(&a, arg, sizeof(a)))
+		return -EFAULT;
+	atomic_set(&c->heap->mask, a.heaps);
+	atomic_set(&c->heap->flags, a.flags);
+	if (!a.length || a.length > SZ_64M || a.length > SZ_128M - c->bytes ||
+	    a.align > PAGE_SIZE || (a.align && !is_power_of_2(a.align)))
+		return -EINVAL;
+	if (!a.heaps || a.heaps & ~(BIT(0) | BIT(10) | BIT(12)) || a.flags & ~7U)
+		return -EOPNOTSUPP;
+	heap = dma_heap_find(a.flags & 1 ? "system" : "system-uncached");
+	if (!heap)
+		return -ENODEV;
+	buf = dma_heap_buffer_alloc(heap, a.length, O_RDWR | O_CLOEXEC, 0);
+	dma_heap_put(heap);
+	id = cam_heap_take(c, buf);
+	if (id < 0)
+		return id;
+	a.handle = id;
+	if (copy_to_user(arg, &a, sizeof(a))) {
+		cam_heap_free(c, id);
+		return -EFAULT;
+	}
+	atomic_inc(&c->heap->allocs);
+	return 0;
+}
+
+static int cam_heap_fd(struct cam_heap_client *c, unsigned int op, void __user *arg)
+{
+	struct cam_ion_fd req;
+	struct dma_buf *buf;
+	int rc, fd;
+
+	if (copy_from_user(&req, arg, sizeof(req)))
+		return -EFAULT;
+	if (op == CI_IMPORT || op == CI_SYNC) {
+		buf = dma_buf_get(req.fd);
+		if (IS_ERR(buf))
+			return PTR_ERR(buf);
+		if (!buf->exp_name || (strcmp(buf->exp_name, "system") &&
+		    strcmp(buf->exp_name, "system-uncached"))) {
+			dma_buf_put(buf);
+			return -EOPNOTSUPP;
+		}
+		if (op == CI_SYNC) {
+			rc = dma_buf_end_cpu_access(buf, DMA_BIDIRECTIONAL);
+			dma_buf_put(buf);
+			if (!rc)
+				atomic_inc(&c->heap->syncs);
+			return rc;
+		}
+		rc = cam_heap_take(c, buf);
+		if (rc < 0)
+			return rc;
+		req.handle = rc;
+		if (copy_to_user(arg, &req, sizeof(req))) {
+			cam_heap_free(c, rc);
+			return -EFAULT;
+		}
+		atomic_inc(&c->heap->imports);
+		return 0;
+	}
+	buf = idr_find(&c->handles, req.handle);
+	if (!buf || req.handle <= 0)
+		return -EINVAL;
+	fd = get_unused_fd_flags(O_CLOEXEC);
+	if (fd < 0)
+		return fd;
+	req.fd = fd;
+	if (copy_to_user(arg, &req, sizeof(req))) {
+		put_unused_fd(fd);
+		return -EFAULT;
+	}
+	get_dma_buf(buf);
+	fd_install(fd, buf->file);
+	atomic_inc(&c->heap->shares);
+	return 0;
+}
+
+static long cam_heap_ioctl(struct file *file, unsigned int op, unsigned long addr)
+{
+	struct cam_heap_client *c = file->private_data;
+	struct cam_heap *h = c->heap;
+	void __user *arg = (void __user *)addr;
+	struct cam_ion_custom custom;
+	u32 sub;
+	int id, rc;
+
+	if (!camera_uid() || !READ_ONCE(h->online))
+		return -ENODEV;
+	guard(mutex)(&c->lock);
+	switch (op) {
+	case CI_QUERY:
+		rc = cam_heap_query(arg);
+		break;
+	case CI_ALLOC:
+		rc = cam_heap_alloc(c, arg);
+		break;
+	case CI_FREE:
+		if (get_user(id, (s32 __user *)arg))
+			return -EFAULT;
+		rc = cam_heap_free(c, id);
+		break;
+	case CI_MAP:
+	case CI_SHARE:
+	case CI_IMPORT:
+	case CI_SYNC:
+		rc = cam_heap_fd(c, op, arg);
+		break;
+	case CI_CUSTOM:
+		if (copy_from_user(&custom, arg, sizeof(custom)) ||
+		    get_user(sub, (u32 __user *)u64_to_user_ptr(custom.data)))
+			return -EFAULT;
+		if (custom.type == 0 && sub < 32)
+			atomic_or(BIT(sub), &h->system_ops);
+		if (custom.type == 1 && sub < 32)
+			atomic_or(BIT(sub), &h->mm_ops);
+		/* Address requests require an attached and validated IOMMU. */
+		rc = -EOPNOTSUPP;
+		break;
+	default:
+		rc = -ENOTTY;
+	}
+	if (rc < 0) {
+		atomic_inc(&h->failures);
+		atomic_set(&h->bad_op, _IOC_NR(op));
+		atomic_set(&h->error, rc);
+	}
+	return rc;
+}
+
+static const struct file_operations cam_heap_ops = {
+	.owner = THIS_MODULE, .open = cam_heap_open, .release = cam_heap_close,
+	.unlocked_ioctl = cam_heap_ioctl,
+};
+
+static int cam_heap_enable(struct cam_heap *h)
+{
+	int rc;
+
+	if (h->online || atomic_read(&h->clients))
+		return -EBUSY;
+	WRITE_ONCE(h->online, true);
+	rc = misc_register(&h->dev);
+	if (rc)
+		WRITE_ONCE(h->online, false);
+	return rc;
+}
+
+static void cam_heap_drop(void *arg)
+{
+	struct cam_heap *h = arg;
+
+	if (h->online) {
+		WRITE_ONCE(h->online, false);
+		misc_deregister(&h->dev);
+	}
+}
+
+static int cam_heap_setup(struct device *dev, struct cam_heap **out)
+{
+	struct cam_heap *h;
+
+	BUILD_BUG_ON(sizeof(struct cam_ion_alloc) != 32);
+	BUILD_BUG_ON(sizeof(struct cam_ion_heap) != 52);
+	BUILD_BUG_ON(sizeof(struct cam_ion_query) != 24);
+	BUILD_BUG_ON(sizeof(struct cam_ion_fd) != 8);
+	BUILD_BUG_ON(sizeof(struct cam_ion_custom) != 16);
+	h = devm_kzalloc(dev, sizeof(*h), GFP_KERNEL);
+	if (!h)
+		return -ENOMEM;
+	h->dev = (struct miscdevice){ .minor = MISC_DYNAMIC_MINOR, .name = "ion",
+		.fops = &cam_heap_ops, .parent = dev, .mode = 0600 };
+	*out = h;
+	return devm_add_action_or_reset(dev, cam_heap_drop, h);
+}
+
+static int cam_heap_stats(struct cam_heap *h, char *buf, int n)
+{
+	return sysfs_emit_at(buf, n, "ion_opens=%d registered=%d clients=%d handles=%d allocs=%d imports=%d shares=%d syncs=%d failed=%d op=%d error=%d system_ops=%u mm_ops=%u mask=%u flags=%u\n",
+			     atomic_read(&h->opens), h->online, atomic_read(&h->clients),
+			     atomic_read(&h->active), atomic_read(&h->allocs),
+			     atomic_read(&h->imports), atomic_read(&h->shares),
+			     atomic_read(&h->syncs), atomic_read(&h->failures),
+			     atomic_read(&h->bad_op), atomic_read(&h->error),
+			     atomic_read(&h->system_ops), atomic_read(&h->mm_ops),
+			     atomic_read(&h->mask), atomic_read(&h->flags));
+}
+#endif
