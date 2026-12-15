@@ -65,11 +65,34 @@ code += r'''
 #define PAGE_SHIFT 12
 #define VM_EXEC 4
 #define VM_SHARED 8
+#define VM_MAYEXEC 16
+#define VM_IO 32
+#define VM_DONTEXPAND 64
+#define VM_DONTDUMP 128
+#define VM_DONTCOPY 256
+#define vm_flags_clear(v,m) ((v)->vm_flags&=~(m))
+#define vm_flags_set(v,m) ((v)->vm_flags|=(m))
+#define pgprot_device(p) 777
+#define K10A_CAMSV_GATES 0x1e00
+#define K10A_ISP_MASK 0x7ff
 #define RAW_MAIN_GATE (BIT(6)|BIT(7))
 struct inode;
 struct cam_mdp {bool test_ok,pm_on;};
 struct cam_raw {bool routes_ok;u32 endpoints;int error;};
-struct vm_area_struct {unsigned long vm_flags,vm_pgoff,vm_start,vm_end;};
+struct vm_area_struct {unsigned long vm_flags,vm_pgoff,vm_start,vm_end,vm_page_prot;};
+struct isp_interrupts {bool access;u32 active,maps,wake,reset;};
+static void isp_wake_end(struct isp_interrupts *i){i->wake=0;}
+static int isp_wake_change(struct isp_interrupts *i,u32 value){i->wake=value;return 0;}
+static int isp_idle_reset(struct isp_interrupts *i,u32 n){assert(n<11);i->reset=BIT(n);return 0;}
+static int remap_error;
+static int io_remap_pfn_range(struct vm_area_struct *v,unsigned long base,unsigned long pfn,
+                              unsigned long size,unsigned long prot){
+  assert(pfn==v->vm_pgoff && base==v->vm_start && size==v->vm_end-v->vm_start);
+  assert(prot==777 && !(v->vm_flags&(VM_EXEC|VM_MAYEXEC)));
+  unsigned long required=VM_IO|VM_DONTEXPAND|VM_DONTDUMP|VM_DONTCOPY;
+  assert((v->vm_flags&required)==required);
+  return remap_error;
+}
 static int raw_display_check(struct cam_raw *s,bool active){assert(active);return s->error;}
 static u32 readl(void *reg){return *(u32 *)reg;}
 '''
@@ -82,12 +105,14 @@ static void check_isp(void){
   struct cam c={.top=3<<16};
   struct cam_raw s={.routes_ok=true,.endpoints=15};
   struct cam_mdp m={true,true};
-  struct receiver r={.cam=&c,.domain_owned=1,.raw=&s,.mdp=&m,.cg=&gate};
+  struct isp_interrupts hw={.access=1,.active=K10A_ISP_MASK};
+  struct receiver r={.cam=&c,.domain_owned=1,.raw=&s,.mdp=&m,.cg=&gate,.irq=&hw};
   struct file f={.private_data=&r.isp};
   struct isp_rates rates;
   struct isp_level level;
   assert(isp_open(NULL,&f)==-EHOSTDOWN);
   r.armed=r.isp_enabled=true;
+  hw.active=0x7fe;assert(isp_open(NULL,&f)==-EHOSTDOWN);hw.active=0x7ff;
   permitted=false;assert(isp_open(NULL,&f)==-EACCES);permitted=true;
   assert(!isp_open(NULL,&f)&&r.isp_users==1);
   assert(!isp_ioctl(&f,K10A_ISP_RATES,(uintptr_t)&rates)&&rates.count==1&&rates.mhz[0]==624);
@@ -101,18 +126,27 @@ static void check_isp(void){
   gate=BIT(7);assert(isp_ioctl(&f,K10A_ISP_CURRENT,0)==-EHOSTDOWN);gate=0;
   s.error=-EIO;assert(!isp_ready(&r));s.error=0;
   s.endpoints=7;assert(!isp_ready(&r));s.endpoints=15;
-  struct vm_area_struct a={.vm_flags=VM_SHARED};
+  u32 word=1;
+  assert(!isp_ioctl(&f,K10A_ISP_WAKE,(uintptr_t)&word)&&hw.wake==1);
+  assert(isp_ioctl(&f,K10A_ISP_RESET,(uintptr_t)&word)==-EINVAL);
+  for(word=7;word<=17;word++)
+    assert(!isp_ioctl(&f,K10A_ISP_RESET,(uintptr_t)&word)&&hw.reset==BIT(word-7));
+  assert(isp_ioctl(&f,K10A_ISP_RESET,(uintptr_t)&word)==-EINVAL);
+  struct vm_area_struct a={.vm_flags=VM_SHARED|VM_MAYEXEC};
   for(int j=4;j<=17;j++){
     a.vm_end=j<10?0x8000:0x1000;
     a.vm_pgoff=(j<10 ? 0x1a030+((j-4)%3)*0x20+(j<7?8:0) : 0x1a090+j-10);
     assert(isp_region(a.vm_pgoff,a.vm_end)==j);
     assert(isp_region(a.vm_pgoff,a.vm_end+1)==-EINVAL);
-    assert(isp_mmap(&f,&a)==-EOPNOTSUPP);
+    assert(!isp_mmap(&f,&a));
   }
-  assert(r.isp_windows==0x3fff0 && r.isp_map_calls==14);
+  assert(r.isp_windows==0x3fff0 && r.isp_map_calls==14 && hw.maps==14);
+  remap_error=-EIO;assert(isp_mmap(&f,&a)==-EIO && hw.maps==14);
+  gate=K10A_CAMSV_GATES;assert(isp_mmap(&f,&a)==-EHOSTDOWN);gate=0;
+  a.vm_pgoff=0x10000001a090UL;assert(isp_mmap(&f,&a)==-EINVAL);
   a.vm_pgoff=0x1a001;assert(isp_mmap(&f,&a)==-EINVAL);
   a.vm_flags|=VM_EXEC;assert(isp_mmap(&f,&a)==-EACCES);
-  assert(!isp_close(NULL,&f)&&!r.isp_users);
+  assert(!isp_close(NULL,&f)&&!r.isp_users&&!hw.wake);
 }
 int main(void) {
   check_isp();
