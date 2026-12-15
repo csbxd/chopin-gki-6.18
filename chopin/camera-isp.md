@@ -19,6 +19,13 @@
 | [186](../results/186-camera.json) | 支持读取传感器当前时序后，原厂服务开始请求设置曝光。该请求失败，尚未进入彩条模式，退出时电源和内存全部释放。 |
 | [187](../results/187-camera.json) | IIC 只接受待机配置，拒绝了曝光与增益的分组写入。服务仍在运行，传感器没有输出。 |
 | [188](../results/188-camera.json) | 相机与 IIC 共用配套的模式表后，主摄接受曝光和增益，Camera2 成功配置并提交一次 640×480 请求。启动模式读回失败，应用缓冲区映射连续失败 9 次，服务退出并重启。RAW A 有 7 次中断，但帧开始和帧完成计数都为零。 |
+| [189](../results/189-camera.json) | 170 个映射最高占用 133,256 KiB，超过旧的 128 MiB 会话上限。提高会话映射额度、区分复用的描述符并恢复两个闲置 DIP 核后，映射、ISP 导入与 DIP 的错误计数都为 0。原厂服务在设置图形缓冲区状态时退出。主摄的 0x5081 读回 0，未开启传输。 |
+
+### 测试图案与图形缓冲区
+
+主摄和前摄各自的初始化表分别把 0x50C1 和 0x5081 清零。配套主摄源码在开启测试图案时也访问 0x5081，但在本机上写入 9 后读回 0。[LineageOS 的 OV64B40 实现](https://github.com/LineageOS/android_kernel_xiaomi_mt6785/blob/f97aad3ac38091d7e18adcdf822b0e5d3082a43a/drivers/misc/mediatek/imgsensor/src/mt6785/ov64b40ofilm_mipi_raw/ov64b40ofilm_mipi_raw.c#L1636-L1647)和 [vivo 的同型号实现](https://github.com/vivo-source-mirror/Y53s/blob/2b1b1f054ccce7ed551137f0eb1d0cce6976f2aa/drivers/misc/mediatek/imgsensor/src/common/v1_1/ov64b40_mipi_raw/ov64b40mipiraw_Sensor.c#L6031-L6045)都向 0x50C1 写入 1。第 96 版开始按摄像头选择测试寄存器。传感器控制器和 IIC 适配器都需要看到正确的读回结果才允许开启测试流。相机测试程序只记录尺寸、完成状态和亮度统计，不保存图像。
+
+[原厂图形库的独立对照](../results/189-metadata.json)显示，同一测试程序在第 189 轮读取和写入图形状态时返回 −6，原内核可以写入、读回、恢复数值并保持其他缓冲区不变。第 96 版增加 64 字节的状态记录，按打开的 GED 会话和 DMA-BUF 对象区分，关闭后释放。只处理相机实际使用的第 2 区，不实现 GPU 性能调节。
 
 ### 检查硬件信息
 
@@ -56,6 +63,7 @@ python3 test/camera-standby.py
 python3 test/camera-preview.py
 python3 test/camera-bus.py
 python3 test/camera-mdp.py
+python3 test/camera-meta.py
 python3 tools/camera-mdp.py "$MDP_SOURCE" "$LIVE_DTS" chopin/chopin-cmdq-data.h --check
 python3 tools/camera-dip.py "$DIP_SOURCE" chopin/chopin-dip-settings.h --check
 python3 tools/camera-modes.py "$IMGSENSOR" chopin/chopin-sensor-modes.h --check
