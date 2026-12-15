@@ -29,7 +29,8 @@ struct pinctrl_state {int id;};
 struct regmap {u32 v[80];};
 struct i2c_client {int addr;struct device dev;int adapter;};
 struct i2c_msg {u16 addr;u8 *buf;u16 len;u16 flags;};
-static int cutoff,calls,slot,match;
+static int cutoff,calls,slot,match,calibrating,cal_offset;
+static const u8 addresses[]={0x51,0x51,0x52,0x50};
 static int fault(void){return ++calls==cutoff;}
 static struct gpio_desc pins[5];
 static struct regulator io;
@@ -77,6 +78,15 @@ static int i2c_transfer(int,struct i2c_msg*,int);
 src[src.index('static int check_wl'):src.index('static int identify_slot')] + r'''
 static int i2c_transfer(int bus,struct i2c_msg *m,int n){
  const struct sensor *s=&sensors[slot];
+ if(calibrating && m[0].addr==addresses[slot]){
+  assert(match && io.on && !pins[slot].value && pin.active==slot+1);
+  assert(n==2 && m[0].len==2 && !m[0].flags && m[1].flags==I2C_M_RD);
+  assert(m[1].addr==m[0].addr && m[1].len>0 && m[1].len<=4);
+  assert(cal_offset==m[0].buf[0]*256+m[0].buf[1]);
+  if(fault())return -EREMOTEIO;
+  for(int i=0;i<m[1].len;i++)m[1].buf[i]=(cal_offset++ & 255);
+  return 2;
+ }
  assert(n==2 && !m[0].flags && m[1].flags==I2C_M_RD && m[1].len==1);
  assert(m[0].addr==s->addr && m[1].addr==s->addr);
  assert(m->len==(slot==2?1:2));
@@ -95,9 +105,14 @@ static void one(int failure,int good) {
  const struct sensor *s=&sensors[slot];
  struct pinctrl_state idle={0},mck={slot+1};
  struct i2c_client rail={.addr=40},chip={.addr=s->addr};
+ struct i2c_client cal={.addr=addresses[slot]};
  struct cam c={.io=&io,.pll=pll,.top=&top,.pins=&pin,.standby=&idle,.macro=&pins[4]};
  struct attempt a={.cam=&c,.sensor=s,.rail=&rail,.chip=&chip,.reset=&pins[slot],.mck=&mck};
  struct id_result r={0};u8 saved[16];
+ u8 data[13]={};
+ if(calibrating){
+  a.cal=&cal; a.cal_offset=cal_offset=16373; a.cal_size=11; a.cal_data=data+1;
+ }
  memset(wl,8,sizeof(wl));wl[14]=slot>=2?2:0;
  memset(&top,0x88,sizeof(top));
  memcpy(saved,wl,sizeof(wl));struct regmap original=top;
@@ -110,15 +125,26 @@ static void one(int failure,int good) {
  assert(!pin.active && !pins[4].value && pins[slot].value);
  if(failure || !match)assert(result<0);
  else assert(!result && r.id==s->id);
+ if(calibrating){
+  assert(!data[0]&&!data[12]);
+  if(!match)assert(cal_offset==16373);
+  if(!result){
+   assert(cal_offset==16384);
+   for(int i=0;i<11;i++)assert(data[i+1]==(16373+i)%256);
+   a.cal_size=12; assert(read_calibration(&a)==-EINVAL);
+   a.cal_size=11; cal.adapter=1; assert(read_calibration(&a)==-EINVAL);
+  }
+ }
 }
 int main(void) {
  int total=0;
+ for(calibrating=0;calibrating<=1;calibrating++)
  for(slot=0;slot<4;slot++){
   one(0,1);int steps=calls;one(0,0);
   for(int n=1;n<=steps;n++)one(n,1);
   total+=steps+2;
  }
- printf("camera startup, ID checks, rollback and panel isolation: %d cases\n",total);
+ printf("camera startup, ID, calibration, rollback and panel isolation: %d cases\n",total);
  return 0;
 }
 '''
