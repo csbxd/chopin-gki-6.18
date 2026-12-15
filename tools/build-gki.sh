@@ -109,6 +109,13 @@ if [[ ${CHOPIN_CAMERA_ID:-0} == 1 && ( ${CHOPIN_HAPTIC:-0} != 1 || ${CHOPIN_ST21
   echo "Camera identification requires the paired IIC7 and IIC9 paths" >&2
   exit 1
 fi
+if [[ ${CHOPIN_CAM_MM:-0} == 1 ]]; then
+  [[ ${CHOPIN_CAMERA_ID:-0} == 1 && ${CHOPIN_GUESTS:-0} == layout ]] || {
+    echo "The camera IOMMU profile requires the camera and GKI layout modules" >&2
+    exit 1
+  }
+  printf '\nCONFIG_MTK_IOMMU=m\nCONFIG_MTK_SMI=m\n' >> "$target/chopin_defconfig"
+fi
 if [[ ${CHOPIN_GOODIX:-0} == 1 && ( ${CHOPIN_PMU:-0} != 1 || ${CHOPIN_AUDIO_TAR:-} == "" ) ]]; then
   echo "Goodix needs the MT6360 and K10A extended clock table" >&2
   exit 1

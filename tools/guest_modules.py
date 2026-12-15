@@ -34,6 +34,7 @@ PRESENT_MODULES = ('drivers/misc/chopin-present.ko',)
 CPU_MODULES = ('drivers/misc/chopin-cpu.ko',)
 GOODIX_MODULES = ('drivers/misc/chopin-goodix.ko',)
 CAMERA_MODULES = ('drivers/misc/chopin-camera.ko',)
+CAMERA_IOMMU_MODULES = ('drivers/memory/mtk-smi.ko','drivers/iommu/mtk_iommu.ko')
 ROM_MODULES=(
     'drivers/input/keyboard/chopin-keypad.ko',
     'drivers/clk/mediatek/chopin-mfg.ko',
@@ -91,6 +92,8 @@ def inventory(original,layout=False,connectivity=False,rom=False):
                 drivers+=GOODIX_MODULES
             if os.getenv('CHOPIN_CAMERA_ID')=='1':
                 drivers+=CAMERA_MODULES
+                if os.getenv('CHOPIN_CAM_MM')=='1':
+                    drivers+=CAMERA_IOMMU_MODULES
             if os.getenv('CHOPIN_SCP')=='1':
                 drivers+=SCP_MODULES
         additions=[f'    "{path}",'.encode() for path in drivers]
