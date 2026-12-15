@@ -24,4 +24,18 @@ static inline bool chopin_disp_mm_blocked(u32 req, u32 ack)
 	return (req & CHOPIN_DISP_MM_MASK) ||
 		(ack & CHOPIN_DISP_MM_MASK) == CHOPIN_DISP_MM_MASK;
 }
+
+/* ISP2 shares MM bits 14/15 with DIS. Only its two valid steps are
+ * independent of display, and only while the first image block is
+ * fully isolated and off. A standalone step 2 remains a hard stop.
+ */
+static inline bool chopin_disp_img_blocked(u32 req, u32 ack, u32 aux, u32 power)
+{
+	u32 img = req & 0xc000;
+
+	if ((img == 0x4000 || img == 0xc000) && (aux & 0xbd7) == 0x300 &&
+	    (power & 0x111f) == 0x1112)
+		req &= ~0xc000U;
+	return chopin_disp_mm_blocked(req, ack);
+}
 #endif

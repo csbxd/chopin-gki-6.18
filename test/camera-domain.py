@@ -31,6 +31,9 @@ struct receiver {
   void *spm, *infra, *cg;
   bool domain_owned, gate_owned, proven;
   u32 owned_raw, raw_isolation;
+  struct image_bus *images;
+  struct cam_raw *raw;
+  u32 image_isolation[2], owned_img;
   u32 cycles, stage, cam_gates;
   int domain_err;
 };
@@ -111,6 +114,16 @@ int main(void) {
   assert(!chopin_disp_mm_blocked(0,0x55554815));
   assert(!chopin_disp_mm_blocked(0x3f,0x5555483f));
   assert(!chopin_disp_mm_blocked(0x15,0x55554815));
+  for (unsigned int i=0; i<4; i++) {
+    u32 bits=i<<14;
+    assert(chopin_disp_img_blocked(bits,0,0x300,0x1112)==(i==2));
+    assert(chopin_disp_img_blocked(bits,0,0,0x1112)==(i!=0));
+    assert(chopin_disp_img_blocked(bits,0,0x300,0xd)==(i!=0));
+    assert(chopin_disp_img_blocked(bits,0,0x301,0x1112)==(i!=0));
+    assert(chopin_disp_img_blocked(bits|BIT(6),0,0x300,0x1112));
+    assert(chopin_disp_img_blocked(bits,CHOPIN_DISP_MM_MASK,0x300,0x1112));
+    assert(chopin_disp_img_blocked(bits|0xfc003f,0,0x300,0x1112)==(i==2));
+  }
   for(u32 raw=0;raw<64;raw++) {
     bool safe=!(raw&12) || raw==7 || raw==15 || raw==31 || raw==63;
     assert(chopin_disp_mm_blocked(raw<<18,0)==!safe);

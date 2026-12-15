@@ -72,6 +72,8 @@ struct cam_heap {
 	u32 map_count;
 	size_t map_bytes;
 	atomic_t iovas;
+	atomic_t post_iovas;
+	atomic_t raw_iovas, rejected_flags, first_rejection;
 };
 struct cam_heap_client {
 	struct cam_heap *heap;
@@ -302,6 +304,8 @@ static int cam_heap_info(struct cam_heap_client *c, u32 type, u32 sub, void __us
 		atomic_set(&c->heap->last_port, port);
 		rc = sub == 8 ? cam_heap_iova(c, data) : -EOPNOTSUPP;
 		if (rc) {
+			atomic_cmpxchg(&c->heap->first_rejection, 0,
+				       port >= 0 && port < 672 ? port + 1 : -1);
 			atomic_set(&c->heap->rejected_port, port >= 0 && port < 672 ? port : -1);
 			atomic_set(&c->heap->rejected_sub, sub);
 		}
@@ -453,7 +457,9 @@ static int cam_heap_stats(struct cam_heap *h, char *buf, int n)
 			atomic_read(&h->probes), atomic_read(&h->named),
 			atomic_read(&h->labeled), atomic_read(&h->last_port),
 			atomic_read(&h->iovas), READ_ONCE(h->map_count));
-	return written + sysfs_emit_at(buf, n + written, "rejected_port=%d rejected_sub=%d\n",
-				       atomic_read(&h->rejected_port), atomic_read(&h->rejected_sub));
+	return written + sysfs_emit_at(buf, n + written, "rejected_port=%d rejected_sub=%d post_iovas=%d raw_iovas=%d first_rejection=%d bad_flags=%d\n",
+				       atomic_read(&h->rejected_port), atomic_read(&h->rejected_sub),
+				       atomic_read(&h->post_iovas), atomic_read(&h->raw_iovas),
+				       atomic_read(&h->first_rejection) - 1, atomic_read(&h->rejected_flags));
 }
 #endif

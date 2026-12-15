@@ -65,13 +65,33 @@ struct display {
 
 static struct display k10a;
 
+static bool isolated(struct display *d)
+{
+	u32 req = readl(d->infra + 0x2d0);
+	u32 ack = readl(d->infra + 0x2ec);
+	u32 aux, power;
+
+	if (likely(!(req & 0xc000)))
+		return chopin_disp_mm_blocked(req, ack);
+	aux = readl(d->infra + 0xdc8);
+	power = readl(d->spm + 0x330);
+	/* The IRQ may have raced the last ISP2 release. If the pair is
+	 * gone, do not act on the primary register's previous sample.
+	 */
+	if ((aux & 0xbd7) != 0x300 || (power & 0x111f) != 0x1112) {
+		req = readl(d->infra + 0x2d0);
+		ack = readl(d->infra + 0x2ec);
+	}
+	return chopin_disp_img_blocked(req, ack, aux, power);
+}
+
 static bool live(struct display *d)
 {
 	if (!(readl(d->spm + 0x16c) & readl(d->spm + 0x170) & BIT(20)) ||
 	    (readl(d->spm + 0x350) & 0x111f) != 0xd ||
 	    (readl(d->infra + 0x220) & BIT(6)) ||
 	    (readl(d->infra + 0xbb4) & BIT(21)) ||
-	    chopin_disp_mm_blocked(readl(d->infra + 0x2d0), readl(d->infra + 0x2ec)))
+	    isolated(d))
 		return false;
 	return !(readl(d->mm + 0x100) & (BIT(30) | BIT(16) | BIT(17) | BIT(19) |
 					 BIT(20) | BIT(2))) &&

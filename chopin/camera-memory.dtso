@@ -69,6 +69,22 @@
 	status = "okay";
 };
 
+&smi_larb9 {
+	compatible = "mediatek,mt6893-smi-larb";
+	mediatek,smi = <&mdp_smi_common>;
+	clocks = <&chopin_camera 18>, <&chopin_camera 19>;
+	clock-names = "apb", "smi";
+	status = "okay";
+};
+
+&smi_larb11 {
+	compatible = "mediatek,mt6893-smi-larb";
+	mediatek,smi = <&smi_common>;
+	clocks = <&chopin_camera 20>, <&chopin_camera 21>;
+	clock-names = "apb", "smi";
+	status = "okay";
+};
+
 &{/} {
 	#address-cells = <2>;
 	#size-cells = <2>;
@@ -77,7 +93,7 @@
 		reg = <0 0x1f027000 0 0x1000>;
 		interrupt-parent = <&gic>;
 		interrupts = <0 498 4>;
-		mediatek,larbs = <&smi_larb13 &smi_larb16 &smi_larb18>;
+		mediatek,larbs = <&smi_larb13 &smi_larb16 &smi_larb18 &smi_larb9>;
 		clocks = <&chopin_camera 2>;
 		clock-names = "bclk";
 		#iommu-cells = <1>;
@@ -87,7 +103,7 @@
 		reg = <0 0x1411a000 0 0x1000>;
 		interrupt-parent = <&gic>;
 		interrupts = <0 300 4>;
-		mediatek,larbs = <&smi_larb14 &smi_larb17>;
+		mediatek,larbs = <&smi_larb14 &smi_larb17 &smi_larb11>;
 		clocks = <&chopin_camera 17>;
 		clock-names = "bclk";
 		#iommu-cells = <1>;
@@ -103,6 +119,20 @@
 			  "camsv4", "camsv5", "camsv6", "camsv7", "camsv8";
 	#clock-cells = <1>;
 	xiaomi,k10a-camera-mdp;
+	dip-a-dma {
+		compatible = "xiaomi,k10a-camera-dip-a";
+		iommus = <&cam_m4u 288>, <&cam_m4u 289>, <&cam_m4u 290>, <&cam_m4u 291>,
+			 <&cam_m4u 292>, <&cam_m4u 293>, <&cam_m4u 294>, <&cam_m4u 295>,
+			 <&cam_m4u 296>, <&cam_m4u 297>, <&cam_m4u 298>, <&cam_m4u 299>,
+			 <&cam_m4u 300>, <&cam_m4u 301>, <&cam_m4u 302>;
+	};
+	dip-b-dma {
+		compatible = "xiaomi,k10a-camera-dip-b";
+		iommus = <&cam_m4u0 352>, <&cam_m4u0 353>, <&cam_m4u0 354>, <&cam_m4u0 355>,
+			 <&cam_m4u0 356>, <&cam_m4u0 357>, <&cam_m4u0 358>, <&cam_m4u0 359>,
+			 <&cam_m4u0 360>, <&cam_m4u0 361>, <&cam_m4u0 362>, <&cam_m4u0 363>,
+			 <&cam_m4u0 364>, <&cam_m4u0 365>, <&cam_m4u0 366>;
+	};
 	camera-dma {
 		compatible = "xiaomi,k10a-camera-port416";
 		iommus = <&cam_m4u 416>, <&cam_m4u 417>, <&cam_m4u 418>,

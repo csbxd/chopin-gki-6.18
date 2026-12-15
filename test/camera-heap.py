@@ -22,6 +22,7 @@ typedef int atomic_t;
 #define atomic_dec(v) (--*(v))
 #define atomic_set(v,n) (*(v)=(n))
 #define atomic_or(n,v) (*(v)|=(n))
+#define atomic_cmpxchg(v,a,b) do { if (*(v)==(a)) *(v)=(b); } while (0)
 #define guard(name) (void)
 #define __user
 #define u64_to_user_ptr(a) ((void *)(uintptr_t)(a))
@@ -47,12 +48,17 @@ struct mutex {int dummy;};
 struct file {void *private_data;};
 struct inode {int dummy;};
 struct dma_buf {size_t size;int refs;struct dma_buf *file;const char *exp_name;};
-struct cam_mdp {bool test_ok,pm_on;};
+struct platform_device {int dev;};
+struct cam_mdp {bool test_ok,pm_on;struct platform_device *post[2],**raw_clients;u32 post_refs;};
 struct camera_mapping {u64 start;};
 static int pinned;
 static int mdp_map_buf(struct cam_mdp *m,struct dma_buf *b,struct camera_mapping *item){
  assert(m->test_ok && m->pm_on && b->refs);
  item->start=0x298000000ULL; pinned++;return 0;
+}
+static int mdp_map_for(struct cam_mdp *m,int *d,struct dma_buf *b,struct camera_mapping *item){
+ assert(m->post_refs==3 && d==&m->post[0]->dev);
+ return mdp_map_buf(m,b,item);
 }
 static void mdp_unmap_buf(struct camera_mapping *item){assert(item->start&&pinned);item->start=0;pinned--;}
 struct dma_heap {const char *name;};
@@ -103,7 +109,7 @@ int main(void){
  _Static_assert(sizeof(struct cam_ion_alloc)==32 && sizeof(struct cam_ion_query)==24 &&
                 sizeof(struct cam_ion_custom)==16 && sizeof(struct cam_ion_heap)==52,"ABI");
  struct cam_heap h={0};
- struct cam_mdp mdp={true,true};
+ struct cam_mdp mdp={.test_ok=true,.pm_on=true};
  struct cam_iova_item list[CAM_IOVA_LIMIT]={};
  h.map_list=list;
  struct file f={&h.dev},g={&h.dev};
@@ -147,10 +153,28 @@ int main(void){
  mdp.pm_on=true;io.security=1;
  assert(call(g,CI_CUSTOM,opt)==-EOPNOTSUPP && !pinned);
  io.security=0;io.port=448;
- assert(call(g,CI_CUSTOM,opt)==-EOPNOTSUPP && !pinned);
+ assert(call(g,CI_CUSTOM,opt)==-EHOSTDOWN && !pinned);
+ io.port=425;assert(call(g,CI_CUSTOM,opt)==-EOPNOTSUPP && !pinned);
+ int nports=0;
+ for(int j=-10;j<1024;j++)nports+=cam_memory_endpoint(j)>=0;
+ assert(nports==94&&cam_memory_endpoint(426)<0&&cam_memory_endpoint(452)<0);
+ struct platform_device post={.dev=9};
+ io.port=288;
+ assert(call(g,CI_CUSTOM,opt)==-EHOSTDOWN && !pinned && h.rejected_port==288);
+ mdp.post[0]=&post;mdp.post_refs=1;
+ assert(call(g,CI_CUSTOM,opt)==-EHOSTDOWN && !pinned);
+ mdp.post_refs=3;
+ assert(!call(g,CI_CUSTOM,opt)&&h.post_iovas==1&&pinned==1);
  io.port=416;
  assert(!call(g,CI_CUSTOM,opt) && io.address==0x298000000ULL && io.length==65536);
- assert(!call(g,CI_CUSTOM,opt) && pinned==1 && h.iovas==2 && h.map_bytes==65536);
+ assert(!call(g,CI_CUSTOM,opt) && pinned==1 && h.iovas==3 && h.map_bytes==65536);
+ struct platform_device *raw[4]={&post,&post,&post,&post};
+ mdp.raw_clients=raw;
+ io.port=514;
+ assert(!call(g,CI_CUSTOM,opt)&&pinned==1&&h.raw_iovas==1&&h.post_iovas==1);
+ mdp.raw_clients=NULL;
+ assert(call(g,CI_CUSTOM,opt)==-EHOSTDOWN);
+ io.port=416;
  dma_buf_put(installed);installed=NULL;held_fd=0;
  assert(!call(g,CI_FREE,req.handle)&&in_use==1);
  assert(call(g,CI_CUSTOM,opt)==-EINVAL);

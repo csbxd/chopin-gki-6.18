@@ -301,6 +301,7 @@ static int raw_routes_put(struct cam_raw *s)
 	struct cam_mdp *m = s->r->mdp;
 	int i, rc = 0;
 
+	m->raw_clients = NULL;
 	for (i = ARRAY_SIZE(s->route) - 1; i >= 0; --i) {
 		if (s->endpoints & BIT(i)) {
 			int ret = pm_runtime_put_sync_suspend(&s->route[i]->dev);
@@ -407,6 +408,7 @@ static int raw_routes_get(struct cam_raw *s, bool test)
 	if (rc)
 		goto unwind;
 	s->route_stage = 50;
+	m->raw_clients = s->route;
 	return 0;
 unwind:
 	return raw_routes_put(s) ?: rc;

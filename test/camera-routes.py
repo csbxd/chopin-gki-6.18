@@ -108,4 +108,5 @@ int main(void){
  printf("%d cross-controller route tests with 64 ports and both live display readers\n",tests);
 }
 '''
-api["mem"]["fixture"]["run"](code)
+if __name__ == '__main__':
+    api["mem"]["fixture"]["run"](code)

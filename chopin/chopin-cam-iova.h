@@ -19,26 +19,61 @@ struct cam_iova_item {
 	struct camera_mapping map;
 };
 
+/* The seven client groups are exactly those checked in the merged DT.
+ * Never fall back to port 416 for a missing or inactive engine.
+ */
+static int cam_memory_endpoint(int port)
+{
+	if (port >= 416 && port <= 424)
+		return 0;
+	if (port >= 512 && port <= 528)
+		return 1;
+	if (port >= 576 && port <= 592)
+		return 2;
+	if (port >= 544 && port <= 560)
+		return 3;
+	if (port >= 448 && port <= 451)
+		return 4;
+	if (port >= 288 && port <= 302)
+		return 5;
+	if (port >= 352 && port <= 366)
+		return 6;
+	return -EOPNOTSUPP;
+}
+
 static int cam_heap_iova(struct cam_heap_client *c, void __user *data)
 {
 	struct cam_heap *h = c->heap;
 	struct cam_iova_request req;
 	struct cam_ion_handle *ref;
 	struct cam_iova_item *item;
+	struct platform_device *client = NULL;
 	unsigned int i;
-	int rc;
+	int rc, index;
 
 	if (!h->mdp)
 		return -EOPNOTSUPP;
 	if (copy_from_user(&req, data, sizeof(req)))
 		return -EFAULT;
-	if (req.code != 8 || req.handle < 1 || req.port != 416 || req.security || req.coherent)
+	if (req.code != 8 || req.handle < 1 || req.security || req.coherent) {
+		atomic_or((!!req.security) | (!!req.coherent << 1) | ((req.handle < 1) << 2),
+			  &h->rejected_flags);
 		return -EOPNOTSUPP;
+	}
+	index = cam_memory_endpoint(req.port);
+	if (index < 0)
+		return index;
 	ref = idr_find(&c->handles, req.handle);
 	if (!ref)
 		return -EINVAL;
 	guard(mutex)(&h->map_lock);
 	if (!READ_ONCE(h->online) || !h->mdp || !h->mdp->test_ok || !h->mdp->pm_on)
+		return -EHOSTDOWN;
+	if (index >= 5 && h->mdp->post_refs == 3)
+		client = h->mdp->post[index - 5];
+	else if (index > 0 && index <= 4 && h->mdp->raw_clients)
+		client = h->mdp->raw_clients[index - 1];
+	if (index && !client)
 		return -EHOSTDOWN;
 	for (i = 0; i < h->map_count; i++)
 		if (h->map_list[i].buf == ref->buf)
@@ -47,7 +82,10 @@ static int cam_heap_iova(struct cam_heap_client *c, void __user *data)
 		if (i >= CAM_IOVA_LIMIT || ref->buf->size > SZ_128M - h->map_bytes)
 			return -ENOMEM;
 		item = &h->map_list[i];
-		rc = mdp_map_buf(h->mdp, ref->buf, &item->map);
+		if (client)
+			rc = mdp_map_for(h->mdp, &client->dev, ref->buf, &item->map);
+		else
+			rc = mdp_map_buf(h->mdp, ref->buf, &item->map);
 		if (rc)
 			return rc;
 		get_dma_buf(ref->buf);
@@ -60,6 +98,10 @@ static int cam_heap_iova(struct cam_heap_client *c, void __user *data)
 	if (copy_to_user(data, &req, sizeof(req)))
 		return -EFAULT;
 	atomic_inc(&h->iovas);
+	if (index >= 5)
+		atomic_inc(&h->post_iovas);
+	else if (index)
+		atomic_inc(&h->raw_iovas);
 	return 0;
 }
 
