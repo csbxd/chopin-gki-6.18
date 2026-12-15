@@ -48,6 +48,11 @@ static u32 readl(void *p){assert(m.live);return *(u32*)p;}
 static void writel(u32 value,void *p){
  assert(m.live && !(cg&0x1e08));
  for(int i=0;i<11;i++){
+  u32 *tg=registers[i]+(i<3?0x1f00:0x130)/4;
+  if(p==tg||p==tg+1){
+   assert(!enabled&&value==(*(u32*)p&~1U));
+   *(u32*)p=value;return;
+  }
   u32 *reg=registers[i]+(i<3?0x7c:0x20)/4;
   if(reg!=p)continue;
   assert(value==0||value==1||value==4);
@@ -57,7 +62,7 @@ static void writel(u32 value,void *p){
  }
  assert(!"unrecognized reset");
 }
-#define readl_poll_timeout(p,v,ok,gap,limit) ({assert((limit)==5000);(v)=readl(p);(ok)?0:-ETIMEDOUT;})
+#define readl_poll_timeout(p,v,ok,gap,limit) ({assert((limit)==5000||(limit)==256000);(v)=readl(p);(ok)?0:-ETIMEDOUT;})
 #define atomic_read(p) (*(p))
 static void __pm_stay_awake(struct wakeup_source *w){assert(!w->refs++);}
 static void __pm_relax(struct wakeup_source *w){assert(!--w->refs);}
@@ -128,7 +133,15 @@ int main(void){
   assert(isp_irq_trial(&r)==-EBUSY&&hw.enabled==BIT(i));released();
   init();assert(!isp_irq_trial(&r)&&!raw_session_start(&s,false)&&!isp_irq_open(&r,false));
   registers[i][(i<3?0x1f04:0x134)/4]|=1;
+  registers[i][(i<3?0x1f00:0x130)/4]|=3;
+  assert(isp_idle_reset(&hw,i)==-EBUSY);
+  assert(!isp_irq_close(&r)&&hw.drained_vf==BIT(i)&&hw.drained_tg==BIT(i)&&!hw.busy);
+  assert(registers[i][(i<3?0x1f00:0x130)/4]==2);
+  assert(!raw_session_stop(&s));released();
+  init();assert(!isp_irq_trial(&r)&&!raw_session_start(&s,false)&&!isp_irq_open(&r,false));
+  registers[i][(i<3?0x1f3c:0x16c)/4]=0x200;
   assert(isp_irq_close(&r)==-EIO&&c.fault&&m.live&&s.endpoints==15&&!enabled);
+  assert(hw.busy==BIT(i));
  }
  init();drop_clock=1;assert(isp_irq_trial(&r)==-ETIMEDOUT);released();
  init();drop_clock=2;assert(isp_irq_trial(&r)==-EIO&&c.fault&&m.live);

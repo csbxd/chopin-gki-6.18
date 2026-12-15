@@ -30,6 +30,7 @@ struct isp_interrupts {
 	u32 sv_module, sv_tg, sv_vf, sv_state, sv_dma, sv_irq;
 	u32 target, phase, before, trigger, ack, after, final, dma_status;
 	u32 ccu, camtm, control;
+	u32 drained_vf, drained_tg, busy;
 	bool access;
 	unsigned int keys;
 	char names[ISP6S_KEYS][32];
@@ -136,18 +137,36 @@ static bool isp_source_idle(struct isp_source *p)
 /* Both legacy drivers wait for SW_CTL bit 1, then pulse bit 2. Only
  * bits 0 and 2 are commands. Bit 1 may still report ready on release.
  */
-static int isp_idle_reset(struct isp_interrupts *hw, unsigned int id)
+static int isp_reset_source(struct isp_interrupts *hw, unsigned int id, bool stop)
 {
 	struct isp_source *p;
-	void __iomem *ctl;
+	void __iomem *ctl, *tg;
 	u32 val, done;
 	int rc;
 
 	if (id >= ARRAY_SIZE(hw->source))
 		return -EINVAL;
 	p = hw->source + id;
-	if (!isp_tg_idle(p))
+	tg = p->base + (p->sv ? 0x130 : 0x1f00);
+	if (stop) {
+		/* A dead provider can leave the viewfinder enabled. No fd,
+		 * sensor or VMA may remain during this path. Stop future
+		 * frames first and wait for the TG to drain before reset.
+		 */
+		val = readl(tg + 4);
+		if (val & BIT(0)) {
+			writel(val & ~BIT(0), tg + 4);
+			hw->drained_vf |= BIT(id);
+		}
+		rc = readl_poll_timeout(tg + 0x3c, val,
+					((val >> 8) & 0x3f) <= 1, 20, 256000);
+		if (rc || (readl(tg + 4) & BIT(0))) {
+			hw->busy |= BIT(id);
+			return rc ?: -EBUSY;
+		}
+	} else if (!isp_tg_idle(p)) {
 		return -EBUSY;
+	}
 	ctl = p->base + (p->sv ? 0x20 : 0x7c);
 	done = p->sv ? 3 : 2;
 	hw->target = id;
@@ -172,12 +191,24 @@ static int isp_idle_reset(struct isp_interrupts *hw, unsigned int id)
 		return rc;
 	rc = readl_poll_timeout(ctl, val, !(val & 5), 5, 5000);
 	hw->final = val;
+	if (!rc && stop) {
+		val = readl(tg);
+		if (val & BIT(0)) {
+			writel(val & ~BIT(0), tg);
+			hw->drained_tg |= BIT(id);
+		}
+	}
 	if (rc || !isp_source_idle(p))
 		return rc ?: -EBUSY;
 	hw->phase = 0;
 	hw->resets++;
 	hw->reset_mask |= BIT(id);
 	return 0;
+}
+
+static int isp_idle_reset(struct isp_interrupts *hw, unsigned int id)
+{
+	return isp_reset_source(hw, id, false);
 }
 
 static u32 isp_pending_enable(struct isp_source *p)
@@ -221,7 +252,7 @@ static int isp_irq_close(struct receiver *r)
 	struct isp_interrupts *hw = r->irq;
 	int i, rc;
 
-	if (r->isp_users)
+	if (r->isp_users || r->held)
 		return -EBUSY;
 	isp_wake_end(hw);
 	/* disable_irq() synchronizes handlers before removing power. */
@@ -242,12 +273,13 @@ static int isp_irq_close(struct receiver *r)
 			goto fault;
 		for (i = K10A_ISP_LINES - 1; i >= 0; --i) {
 			hw->stage = 120 + i;
-			rc = isp_idle_reset(hw, i);
+			rc = isp_reset_source(hw, i, true);
 			if (rc || isp_pending_enable(&hw->source[i]))
 				goto fault;
 			hw->closed |= BIT(i);
 		}
 		hw->access = false;
+		hw->stage = 0;
 	}
 	rc = raw_clk(r->cg, hw->cg, false);
 	if (rc)
@@ -272,6 +304,7 @@ static int isp_irq_open(struct receiver *r, bool test)
 	hw->keys = 1;
 	memset(hw->names, 0, sizeof(hw->names));
 	hw->closed = hw->idle = hw->enabled = hw->observed = hw->reset_mask = 0;
+	hw->drained_tg = hw->drained_vf = hw->busy = 0;
 	hw->sv_module = hw->sv_tg = hw->sv_vf = hw->sv_state = hw->sv_dma = hw->sv_irq = 0;
 	hw->cg = readl(r->cg) & K10A_ISP_GATES;
 	rc = raw_clk(r->cg, hw->cg, true);
@@ -378,6 +411,8 @@ static int isp_irq_stats(struct receiver *r, char *buf, int n)
 	written += sysfs_emit_at(buf, n + written, "isp_reset=%u phase=%u before=%x trigger=%x ack=%x after=%x final=%x status=%x control=%x ccu=%x camtm=%x\n",
 				 hw->target, hw->phase, hw->before, hw->trigger, hw->ack, hw->after,
 				 hw->final, hw->dma_status, hw->control, hw->ccu, hw->camtm);
+	written += sysfs_emit_at(buf, n + written, "isp_drain=%x tg=%x busy=%x\n",
+				 hw->drained_vf, hw->drained_tg, hw->busy);
 	return written + sysfs_emit_at(buf, n + written, "isp_run=%u reset_mask=%x resets=%u closed=%x cg=%x votes=%u changes=%u maps=%u\n",
 				       hw->access, hw->reset_mask, hw->resets, hw->closed, hw->cg,
 				       hw->votes, hw->calls, hw->maps);
