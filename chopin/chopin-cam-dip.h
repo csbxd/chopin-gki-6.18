@@ -182,7 +182,7 @@ static int dip_set_region(struct dip_client *c, const struct dip_region *v)
 		u32 low = lower_32_bits(entry->map.start);
 		u32 offset;
 
-		if (v->low < low || v->low - low >= entry->buf->size)
+		if (entry->region || v->low < low || v->low - low >= entry->buf->size)
 			continue;
 		offset = v->low - low;
 		c->offsets[v->kind - 1] = offset;

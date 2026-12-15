@@ -88,6 +88,7 @@ struct receiver {
 	struct image_bus *images;
 	struct dip_client *dip;
 	struct cam_control *ccu;
+	struct control_provider *provider;
 	u32 image_isolation[2], owned_img;
 	struct miscdevice isp;
 	bool isp_enabled;
@@ -1028,6 +1029,7 @@ static void receiver_drop(void *data);
 #include "chopin-cam-ccu.h"
 #include "chopin-ccu-loader.h"
 #include "chopin-ccu-boot.h"
+#include "chopin-ccu-hal.h"
 
 static ssize_t receiver_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
@@ -1078,6 +1080,7 @@ static ssize_t receiver_show(struct device *dev, struct device_attribute *attr, 
 	n += ccu_stats(r, buf, n);
 	n += controller_stats(r, buf, n);
 	n += controller_boot_stats(r, buf, n);
+	n += control_stats(r, buf, n);
 	n += sysfs_emit_at(buf, n, "img1=%x img2=%x mux=%x,%x mm2=%x mm2ack=%x\n",
 			   readl(r->spm + 0x330), readl(r->spm + 0x334), (a >> 16) & 0x8f,
 			   (a >> 24) & 0x8f, readl(r->infra + 0xdc8), readl(r->infra + 0xdd8));
@@ -1098,7 +1101,7 @@ static ssize_t receiver_store(struct device *dev, struct device_attribute *attr,
 		return -EPERM;
 	guard(mutex)(&cam->lock);
 	if (r->sen_users || r->kd_users || r->cal_users || r->isp_users ||
-	    (r->dip && r->dip->users))
+	    (r->dip && r->dip->users) || (r->provider && r->provider->users))
 		return -EBUSY;
 	if (sysfs_streq(buf, "power") && !r->armed && !r->proven && !cam->fault) {
 		int rc = receiver_vote(r, true);
@@ -1113,6 +1116,12 @@ static ssize_t receiver_store(struct device *dev, struct device_attribute *attr,
 
 		if (atomic_read(&r->heap->clients))
 			return -EBUSY;
+		if (r->provider && r->provider->active) {
+			rc = control_finish(r->provider);
+			if (rc)
+				return rc;
+			r->provider->active = false;
+		}
 		if (r->dip && r->dip->enabled) {
 			rc = dip_idle(r);
 			if (rc)
@@ -1128,6 +1137,11 @@ static ssize_t receiver_store(struct device *dev, struct device_attribute *attr,
 		cam_heap_drop(r->heap);
 		r->armed = false;
 		r->visible = 0;
+		if (r->ccu && r->ccu->refs) {
+			rc = ccu_detach(r->ccu);
+			if (rc)
+				return rc;
+		}
 		if (r->mdp && r->mdp->post_refs) {
 			rc = image_stop(r->images);
 			if (rc)
@@ -1180,12 +1194,14 @@ static ssize_t receiver_store(struct device *dev, struct device_attribute *attr,
 
 			return rc ? rc : count;
 		} else if (sysfs_streq(buf, "isp") || sysfs_streq(buf, "post") ||
-			   sysfs_streq(buf, "pipeline")) {
-			bool pipeline = sysfs_streq(buf, "pipeline");
+			   sysfs_streq(buf, "pipeline") || sysfs_streq(buf, "ccupipe")) {
+			bool controller = sysfs_streq(buf, "ccupipe");
+			bool pipeline = controller || sysfs_streq(buf, "pipeline");
 			bool post = pipeline || sysfs_streq(buf, "post");
 			int rc;
 
-			if ((pipeline && (!r->dip || !r->dip->verified)) ||
+			if ((controller && (!r->provider || !r->ccu->core->service->complete)) ||
+			    (pipeline && (!r->dip || !r->dip->verified)) ||
 			    !r->irq || !r->irq->checked || !r->raw->routes_ok ||
 			    atomic_read(&r->heap->clients))
 				return -EHOSTDOWN;
@@ -1197,7 +1213,10 @@ static ssize_t receiver_store(struct device *dev, struct device_attribute *attr,
 				if (rc)
 					return cam->fault ? rc : raw_session_stop(r->raw) ?: rc;
 			}
-			rc = isp_irq_open(r, false);
+			if (controller)
+				rc = ccu_attach(r->ccu, false);
+			if (!rc)
+				rc = isp_irq_open(r, false);
 			if (!rc) {
 				r->heap->mdp = r->mdp;
 				rc = cam_heap_enable(r->heap);
@@ -1207,6 +1226,8 @@ static ssize_t receiver_store(struct device *dev, struct device_attribute *attr,
 				}
 			}
 			if (rc) {
+				if (!cam->fault && controller && r->ccu->refs)
+					rc = ccu_detach(r->ccu) ?: rc;
 				if (!cam->fault && post)
 					rc = image_stop(r->images) ?: rc;
 				return cam->fault ? rc : raw_session_stop(r->raw) ?: rc;
@@ -1214,6 +1235,7 @@ static ssize_t receiver_store(struct device *dev, struct device_attribute *attr,
 			r->visible = BIT(0) | BIT(1);
 			r->isp_enabled = true;
 			r->dip->enabled = pipeline;
+			r->provider->active = controller;
 		} else if (sysfs_streq(buf, "mapped")) {
 			struct cam_mdp *m = r->mdp;
 			int rc;
@@ -1316,6 +1338,9 @@ static int receiver_register(struct cam *cam)
 		if (rc)
 			return rc;
 		rc = controller_irq_setup(r);
+		if (rc)
+			return rc;
+		rc = control_device_setup(r);
 		if (rc)
 			return rc;
 		r->isp = (struct miscdevice){ .minor = MISC_DYNAMIC_MINOR, .name = "camera-isp",

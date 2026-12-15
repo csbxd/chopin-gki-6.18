@@ -21,6 +21,11 @@ code=r'''
 #define CCU_RUN_HANDSHAKE BIT(4)
 #define CCU_INFO(n) (0x80+4*(n))
 #define READ_ONCE(x) (x)
+#define ARRAY_SIZE(x) (sizeof(x)/sizeof((x)[0]))
+#define atomic_set(p,v) (*(p)=(v))
+#define wake_up_interruptible_all(p) (++*(p))
+typedef int wait_queue_head_t;
+typedef int atomic_t;
 #define WRITE_ONCE(x,v) ((x)=(v))
 #define lower_32_bits(x) ((uint32_t)(x))
 #define IRQ_HANDLED 1
@@ -49,7 +54,8 @@ static void writel(u32 val,void *reg){
  }
  if(reg==regs+CCU_INFO(8)/4&&val==0&&err!=4){
   regs[CCU_INFO(8)/4]=0xffff00a5;
-  ram[2]=0x3e00;ram[3]=0x5200;ram[4]=err==5?0x3ff:0x80;
+  ram[0]=0x80003e00;ram[1]=0x80005200;
+  ram[2]=0x3e00;ram[3]=0x5200;ram[4]=err==5?0x80:0xce88;
  }
  if(reg==regs+0x3c/4&&err!=6)regs[0x28/4]=0x100;
 }
@@ -72,6 +78,7 @@ int main(void){
    u32 *rx=ram+CCU_RX_RING/4;
    rx[1]=1;
    assert(controller_irq(1,&s)==IRQ_HANDLED&&rx[0]==1&&s.messages==1);
+   assert(s.notice[0].posted==4&&s.notice[0].wait==1);
    rx[1]=8;
    assert(controller_irq(1,&s)==IRQ_HANDLED&&rx[0]==1&&s.messages==1&&s.invalid==1);
   }

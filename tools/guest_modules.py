@@ -168,7 +168,8 @@ def stage_rom(common,enabled):
                              'chopin-cam-iova.h','chopin-cam-raw.h','chopin-cam-irq.h',
                              'chopin-cam-isp.h','chopin-cam-image.h','chopin-cam-event.h',
                              'chopin-cam-dip.h','chopin-dip-settings.h','chopin-cam-queue.h',
-                             'chopin-cam-ccu.h','chopin-ccu-loader.h','chopin-ccu-boot.h'):
+                             'chopin-cam-ccu.h','chopin-ccu-loader.h','chopin-ccu-boot.h',
+                             'chopin-ccu-hal.h'):
                 header=common/'drivers/misc'/filename
                 with header.open('xb') as dest:
                     created.append(header)

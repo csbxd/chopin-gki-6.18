@@ -33,6 +33,7 @@ struct cam_mdp {
 	void __iomem *image_cg[2];
 	struct platform_device *post[2];
 	struct platform_device **raw_clients;
+	struct platform_device **controller_clients;
 	u32 post_refs;
 	struct platform_device *endpoint;
 	bool allowed, inspected, bound, test_ok, pm_on;

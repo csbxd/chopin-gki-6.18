@@ -49,7 +49,7 @@ struct file {void *private_data;};
 struct inode {int dummy;};
 struct dma_buf {size_t size;int refs;struct dma_buf *file;const char *exp_name;};
 struct platform_device {int dev;};
-struct cam_mdp {bool test_ok,pm_on;struct platform_device *post[2],**raw_clients;u32 post_refs;};
+struct cam_mdp {bool test_ok,pm_on;struct platform_device *post[2],**raw_clients,**controller_clients;u32 post_refs;};
 struct camera_mapping {u64 start;};
 static int pinned;
 static int mdp_map_buf(struct cam_mdp *m,struct dma_buf *b,struct camera_mapping *item){
@@ -61,6 +61,13 @@ static int mdp_map_for(struct cam_mdp *m,int *d,struct dma_buf *b,struct camera_
  return mdp_map_buf(m,b,item);
 }
 static void mdp_unmap_buf(struct camera_mapping *item){assert(item->start&&pinned);item->start=0;pinned--;}
+#define CCU_CTRL_START 0x244000000ULL
+#define CCU_DDR_START 0x240000000ULL
+static int camera_map_for(struct cam_mdp *m,int *dev,struct dma_buf *b,struct camera_mapping *map,u64 base){
+ assert(dev==&m->controller_clients[base==CCU_CTRL_START]->dev);
+ assert(base==CCU_CTRL_START||base==CCU_DDR_START);
+ map->start=base+0x80000;pinned++;return 0;
+}
 struct dma_heap {const char *name;};
 struct idr {void *map[513];};
 static bool authorized,fail_copy;
@@ -157,7 +164,7 @@ int main(void){
  io.port=425;assert(call(g,CI_CUSTOM,opt)==-EOPNOTSUPP && !pinned);
  int nports=0;
  for(int j=-10;j<1024;j++)nports+=cam_memory_endpoint(j)>=0;
- assert(nports==94&&cam_memory_endpoint(426)<0&&cam_memory_endpoint(452)<0);
+ assert(nports==96&&cam_memory_endpoint(426)<0&&cam_memory_endpoint(452)<0);
  struct platform_device post={.dev=9};
  io.port=288;
  assert(call(g,CI_CUSTOM,opt)==-EHOSTDOWN && !pinned && h.rejected_port==288);
@@ -174,6 +181,13 @@ int main(void){
  assert(!call(g,CI_CUSTOM,opt)&&pinned==1&&h.raw_iovas==1&&h.post_iovas==1);
  mdp.raw_clients=NULL;
  assert(call(g,CI_CUSTOM,opt)==-EHOSTDOWN);
+ io.port=704;io.coherent=1;
+ assert(call(g,CI_CUSTOM,opt)==-EHOSTDOWN&&h.rejected_port==704);
+ mdp.controller_clients=raw;
+ assert(call(g,CI_CUSTOM,opt)==-EXDEV);
+ io.port=736;assert(call(g,CI_CUSTOM,opt)==-EXDEV);
+ io.port=416;assert(call(g,CI_CUSTOM,opt)==-EOPNOTSUPP);
+ io.coherent=0;
  io.port=416;
  dma_buf_put(installed);installed=NULL;held_fd=0;
  assert(!call(g,CI_FREE,req.handle)&&in_use==1);

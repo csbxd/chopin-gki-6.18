@@ -107,7 +107,7 @@ code += r'''
 #define PTR_ERR(x) (-EBADF)
 typedef int32_t s32;
 struct dma_buf {int refs;u32 size;const char *exp_name;};
-struct cam_iova_item {struct dma_buf *buf;struct{u64 start;}map;};
+struct cam_iova_item {struct dma_buf *buf;struct{u64 start;}map;u32 region;};
 struct cam_heap {int map_lock;u32 map_count;struct cam_iova_item map_list[1];};
 static struct dma_buf a_buf={1,4096,"system"}, b_buf={1,4096,"system-uncached"};
 static struct dma_buf *test_buffer=&a_buf;

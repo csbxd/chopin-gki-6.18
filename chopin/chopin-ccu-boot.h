@@ -9,11 +9,16 @@
 #define CCU_RING_BYTES (8 * 24 + 8)
 #define CCU_IN_BEGIN 0x3e00
 #define CCU_OUT_BEGIN 0x5200
+#define CCU_IPC_BUFFER 0xce88 /* _ipc_buffer in the pinned ARC ELF, 36 bytes */
 #define CCU_MAILBOX_READY 0xffff0000
 #define CCU_IPC_READY 0xffff00a5
 
 struct ccu_run_buffer {
 	u32 level, tags, ctrl, ref, ref_mb, backup;
+};
+struct control_notice {
+	wait_queue_head_t wait;
+	atomic_t posted;
 };
 struct ccu_service {
 	struct control_core *core;
@@ -22,8 +27,16 @@ struct ccu_service {
 	u32 stage, booted, stopped, entered, leaves;
 	u32 interrupts, messages, warnings, failures, invalid;
 	u32 ack, state, mailbox, ipc;
+	u32 layout;
+	struct control_notice notice[6];
 	bool live, complete, irq_enabled;
 };
+
+static void controller_notify(struct control_notice *n, int value)
+{
+	atomic_set(&n->posted, value + 4);
+	wake_up_interruptible_all(&n->wait);
+}
 
 static irqreturn_t controller_irq(int irq, void *data)
 {
@@ -40,7 +53,8 @@ static irqreturn_t controller_irq(int irq, void *data)
 		return IRQ_HANDLED;
 	front = readl(ring);
 	for (n = 0; n < 8; n++) {
-		u32 kind;
+		u32 kind, index;
+		void __iomem *slot;
 
 		rear = readl(ring + 4);
 		if (front >= 8 || rear >= 8) {
@@ -50,11 +64,27 @@ static irqreturn_t controller_irq(int irq, void *data)
 		if (front == rear)
 			break;
 		front = (front + 1) & 7;
-		kind = readl(ring + 8 + front * 24 + 4);
-		if (kind == 1)
+		slot = ring + 8 + front * 24;
+		kind = readl(slot + 4);
+		if (kind == 0) {
+			index = readl(slot + 8);
+			if (index <= 1)
+				controller_notify(svc->notice, index);
+		} else if (kind == 1) {
 			svc->failures++;
-		else if (kind == 2)
+			controller_notify(svc->notice, -1);
+		} else if (kind == 2) {
 			svc->warnings++;
+			controller_notify(svc->notice, -2);
+		} else if (kind == 3) {
+			index = readl(slot + 20);
+			if (index < 5) {
+				controller_notify(&svc->notice[index + 1], index);
+			} else if (index == 5) {
+				for (index = 1; index < ARRAY_SIZE(svc->notice); index++)
+					controller_notify(svc->notice + index, 5);
+			}
+		}
 		svc->messages++;
 		writel(front, ring);
 	}
@@ -109,7 +139,9 @@ static int controller_handshake(struct ccu_service *s, const struct ccu_run_buff
 	if (!(readl(base + 0x28) & CCU_HALTED) || !(readl(base + 0x0c) & BIT(6)))
 		return -EBUSY;
 	s->stage = 50;
-	s->ack = s->mailbox = s->ipc = 0;
+	s->ack = s->mailbox = s->ipc = s->layout = 0;
+	for (i = 0; i < ARRAY_SIZE(s->notice); i++)
+		atomic_set(&s->notice[i].posted, 0);
 	s->failures = s->invalid = 0;
 	off = lower_32_bits(p->code.mapping.start) - CCU_CACHE_WINDOW;
 	writel(off, base + 0x20);
@@ -160,8 +192,12 @@ static int controller_handshake(struct ccu_service *s, const struct ccu_run_buff
 		return rc;
 	s->ack = 3;
 	s->stage++;
-	if (readl(ram + 8) != CCU_IN_BEGIN || readl(ram + 12) != CCU_OUT_BEGIN ||
-	    (readl(ram + 16) & 3) || readl(ram + 16) > 0x400 - 36)
+	s->layout = (readl(ram) == 0x80000000U + CCU_IN_BEGIN) |
+		    ((readl(ram + 4) == 0x80000000U + CCU_OUT_BEGIN) << 1) |
+		    ((readl(ram + 8) == CCU_IN_BEGIN) << 2) |
+		    ((readl(ram + 12) == CCU_OUT_BEGIN) << 3) |
+		    ((readl(ram + 16) == CCU_IPC_BUFFER) << 4);
+	if (s->layout != 31)
 		return -EPROTO;
 	s->ipc = 1;
 	s->booted++;
@@ -255,12 +291,15 @@ static int controller_irq_setup(struct receiver *r)
 {
 	struct device *dev = r->cam->dev;
 	struct ccu_service *s;
+	int i;
 
 	s = devm_kzalloc(dev, sizeof(*s), GFP_KERNEL);
 	if (!s)
 		return -ENOMEM;
 	s->core = r->ccu->core;
 	s->core->service = s;
+	for (i = 0; i < ARRAY_SIZE(s->notice); ++i)
+		init_waitqueue_head(&s->notice[i].wait);
 	s->irq = platform_get_irq(to_platform_device(dev), K10A_ISP_LINES);
 	if (s->irq < 0)
 		return s->irq;
@@ -275,9 +314,9 @@ static int controller_boot_stats(struct receiver *r, char *buf, int n)
 	if (!r->ccu || !r->ccu->core || !r->ccu->core->service)
 		return 0;
 	s = r->ccu->core->service;
-	return sysfs_emit_at(buf, n, "ccu_boot=%u stage=%u last=%d ack=%u mailbox=%u ipc=%u entered=%u starts=%u stops=%u returned=%u state=%x irqs=%u messages=%u warnings=%u errors=%u invalid=%u live=%u irq_on=%u\n",
+	return sysfs_emit_at(buf, n, "ccu_boot=%u stage=%u last=%d ack=%u mailbox=%u ipc=%u entered=%u starts=%u stops=%u returned=%u state=%x irqs=%u messages=%u warnings=%u errors=%u invalid=%u live=%u irq_on=%u layout=%u\n",
 			     s->complete, s->stage, s->last, s->ack, s->mailbox, s->ipc,
 			     s->entered, s->booted, s->stopped, s->leaves, s->state, s->interrupts,
-			     s->messages, s->warnings, s->failures, s->invalid, s->live, s->irq_enabled);
+			     s->messages, s->warnings, s->failures, s->invalid, s->live, s->irq_enabled, s->layout);
 }
 #endif

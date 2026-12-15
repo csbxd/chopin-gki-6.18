@@ -170,7 +170,7 @@ static bool cq_mapped(struct cam_heap *h, u32 low)
 		struct cam_iova_item *e = h->map_list + i;
 		u32 start = lower_32_bits(e->map.start);
 
-		if (low >= start && low - start < e->buf->size)
+		if (e->region == 0 && low >= start && low - start < e->buf->size)
 			return true;
 	}
 	return false;

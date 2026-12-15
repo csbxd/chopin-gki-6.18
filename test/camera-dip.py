@@ -28,7 +28,7 @@ struct isp_island {void *cg,*core,*pwr;};
 struct image_bus {struct isp_island unit[2];void *larb[2];bool verified;u32 active;};
 struct cam_mdp {int post_refs;};
 struct dma_buf {u32 size;};
-struct cam_iova_item {struct dma_buf *buf;struct{u64 start;}map;};
+struct cam_iova_item {struct dma_buf *buf;struct{u64 start;}map;u32 region;};
 struct cam_heap {int map_lock;u32 map_count;struct cam_iova_item map_list[2];};
 struct receiver {struct image_bus *images;struct cam_mdp *mdp;
  u32 owned_img,image_isolation[2];void *raw;struct cam_heap *heap;};

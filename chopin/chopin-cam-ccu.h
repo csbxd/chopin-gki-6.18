@@ -136,6 +136,7 @@ static int ccu_detach(struct cam_control *c)
 {
 	int i, rc = 0;
 
+	c->r->mdp->controller_clients = NULL;
 	for (i = 1; i >= 0; --i) {
 		if (c->refs & BIT(i)) {
 			int ret = pm_runtime_put_sync_suspend(&c->client[i]->dev);
@@ -195,6 +196,8 @@ static int ccu_attach(struct cam_control *c, bool probe)
 		goto unwind;
 	}
 	c->stage = 50;
+	if (!probe)
+		m->controller_clients = c->client;
 	return 0;
 unwind:
 	return ccu_detach(c) ?: rc;
