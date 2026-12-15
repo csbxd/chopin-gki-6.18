@@ -1,0 +1,35 @@
+{
+  "early_drivers": {
+    "1f002000": "mtk-smi-common",
+    "1f027000": "mtk-iommu",
+    "1a001000": "mtk-smi-larb"
+  },
+  "status": {
+    "inspected": 1,
+    "bound": 0,
+    "verified": 0,
+    "live": 0,
+    "refs": 0,
+    "stage": 10,
+    "result": 0
+  },
+  "tvd_khz": 594000,
+  "clocks_hex": {
+    "protection": "0,0,0,0",
+    "before": "0,ffff0000,3feff",
+    "after": "0,ffff0000,3fefe"
+  },
+  "bus_hex": {
+    "bus": "0",
+    "control": "1000",
+    "irq": "0",
+    "larb": "1"
+  },
+  "table_present_before_attach": false,
+  "maps": 0,
+  "pages": 0,
+  "tests": 0,
+  "cam_powered_after": false,
+  "display_errors": 0,
+  "notes": "The two ACK modules bound all three expected MDP path devices. The bootloader left MDP clock gates open, the CAM LARB13 gate closed and M4U1 without a table. Only the CAM gate was temporarily enabled for observation. No client or DMA mapping was created."
+}
