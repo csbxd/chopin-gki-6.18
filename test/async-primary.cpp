@@ -19,7 +19,7 @@
 #include "../chopin/chopin-present.h"
 
 static unsigned issued,completed;
-static std::atomic<unsigned> begins=0,ends=0;
+static std::atomic<unsigned> begins=0,ends=0,bands=0;
 static int done[K10A_FENCE_DEPTH];
 static uint32_t* screen;
 static int fixtureOpen(const char*,int) {
@@ -45,10 +45,15 @@ static int fixtureIoctl(int,unsigned long op,void* arg) {
         int fd=done[completed++%K10A_FENCE_DEPTH];
         assert(!eventfd_write(fd,1));
         close(fd);
-    } else if (op==K10A_WINDOW) {
+    } else if (op==K10A_BAND) {
         timespec t{};
         clock_gettime(CLOCK_MONOTONIC,&t);
-        static_cast<k10a_window*>(arg)->cutoff_ns=uint64_t(t.tv_sec)*1000000000+t.tv_nsec+100000000;
+        auto* window=static_cast<k10a_band*>(arg);
+        auto n=bands++;
+        assert(window->index==n%K10A_BANDS);
+        if (window->index==0) window->sequence=n/K10A_BANDS;
+        else assert(window->sequence==n/K10A_BANDS);
+        window->cutoff_ns=uint64_t(t.tv_sec)*1000000000+t.tv_nsec+100000000;
     } else {
         assert(op==DMA_BUF_IOCTL_SYNC);
         if (static_cast<dma_buf_sync*>(arg)->flags & DMA_BUF_SYNC_END) ++ends;
@@ -122,7 +127,7 @@ int main() {
         }
     }
     assert(issued==12 && completed==12);
-    assert(begins==12 && ends==12);
+    assert(begins==12 && ends==12 && bands==12*K10A_BANDS);
     assert(dst.front()==0x5811aa77 && dst.back()==dst.front());
     assert(before==fds());
     puts("Async scanout: 12 ordered completions, reverse acquires, closed originals, zero fd drift");

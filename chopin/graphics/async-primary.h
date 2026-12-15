@@ -21,8 +21,8 @@
 
 namespace chopin {
 class AsyncPrimary {
-    static constexpr size_t halfPixels = K10A_BYTES / 8;
-    static_assert(halfPixels % 16 == 0);
+    static constexpr size_t bandPixels = K10A_BYTES / (4 * K10A_BANDS);
+    static_assert(bandPixels % 16 == 0 && bandPixels * 4 * K10A_BANDS == K10A_BYTES);
     struct Task {
         int source = -1;
         bool reading = false;
@@ -91,19 +91,19 @@ class AsyncPrimary {
         return 0;
     }
 
-    bool window(k10a_window& w) {
+    bool window(k10a_band& w) {
         for (int i = 0; i < 2; i++) {
-            if (!ioctl(fd, K10A_WINDOW, &w) && w.cutoff_ns > now() + 1150000)
+            if (!ioctl(fd, K10A_BAND, &w) && w.cutoff_ns > now() + 900000)
                 return true;
         }
         ++waitErrors;
         return false;
     }
 
-    void copy(uint32_t* screen, const uint32_t* src, const k10a_window& w) {
-        const size_t offset = w.lower ? halfPixels : 0;
+    void copy(uint32_t* screen, const uint32_t* src, const k10a_band& w) {
+        const size_t offset = w.index * bandPixels;
         const uint64_t start = now();
-        k10aCopy(screen + offset, src + offset, halfPixels);
+        k10aCopy(screen + offset, src + offset, bandPixels);
         asm volatile("dsb st" ::: "memory");
         const uint64_t end = now();
         const int64_t slack = int64_t(w.cutoff_ns) - int64_t(end);
@@ -134,17 +134,11 @@ class AsyncPrimary {
         const auto* src = mapping(task);
         if (!src) return false;
         if (task.waited > maxWait) maxWait = task.waited;
-        k10a_window w{};
-        if (window(w)) {
+        k10a_band w{};
+        for (uint32_t i = 0; i < K10A_BANDS; i++) {
+            w.index = i;
+            if (!window(w) || w.index != i) return false;
             copy(task.screen, src, w);
-            w.lower = 1;
-            if (window(w)) {
-                copy(task.screen, src, w);
-            } else {
-                k10aCopy(task.screen + halfPixels, src + halfPixels, halfPixels);
-            }
-        } else {
-            k10aCopy(task.screen, src);
         }
         asm volatile("dsb st" ::: "memory");
         return true;
