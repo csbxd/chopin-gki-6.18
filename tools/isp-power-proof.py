@@ -17,7 +17,9 @@ def one(section, start):
 
 def analyze(data):
     parts = re.split(r'^\[(\w+)\] ', data, flags=re.M)
-    check(parts[1::2] == ['started','before','complete','after','end'], 'incomplete sample')
+    routed = 'ready' in parts[1::2]
+    names = ['started', 'before'] + (['ready'] if routed else []) + ['complete', 'after', 'end']
+    check(parts[1::2] == names, 'incomplete sample')
     samples = {}
     for name, section in zip(parts[1::2], parts[2::2]):
         display = one(section, 'available=')
@@ -31,6 +33,18 @@ def analyze(data):
         check(one(section,'power=')['power']=='0','CAM still active')
         check(one(section,'active=')['stopping']=='0','host leaving')
         trace = one(section,'progress=')
+        if routed:
+            ports = one(section, 'routes=')
+            done = name in ('complete', 'after', 'end')
+            check(ports['refs'] == ports['error'] == '0', 'unfinished RAW route')
+            check([int(ports[k]) for k in ('routes', 'ports', 'stage')] ==
+                  ([1, 41, 30] if done else [0, 0, 0]), 'wrong route count or stage')
+            counters = one(section,'bus=')
+            check([int(counters[k]) for k in ('tests','maps','pages')] ==
+                  ([3, 3, 12] if done else [1, 1, 4]), 'incomplete buffer map')
+            if name == 'ready':
+                check(trace['checked'] == '1' and trace['mask'] == '7' and
+                      trace['cycles'] == '2', 'power sequence not proven')
         samples[name] = dict(uptime_s=float(section.split()[0]),
                              completed=int(fences['completed']),irq=int(one(section,'irq=')['irq']),
                              band_timeouts=int(one(section,'bands=')['band_timeouts']),
@@ -48,8 +62,12 @@ def analyze(data):
         engine = one(last,f'raw={i} ')
         check(engine['spm']==engine['initial']=='1112' and engine['dma']=='0,0','RAW activity')
         check(not (int(engine['mode'],16)&1 or int(engine['vf'],16)&1),'streaming active')
-    return dict(samples=samples, clocks_released=True, raw_engines=3, frames_captured=0,
-                panel_hz=120, completed_after=samples['end']['completed']-samples['complete']['completed'])
+    report = dict(samples=samples, clocks_released=True, raw_engines=3, frames_captured=0,
+                  panel_hz=120, completed_after=samples['end']['completed']-samples['complete']['completed'])
+    if routed:
+        report.update(verified_ports=41, route_probes=3, mapped_pages=12,
+                      display_observation=one(last,'display_checked='))
+    return report
 
 
 if __name__ == '__main__':
