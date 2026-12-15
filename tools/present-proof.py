@@ -25,6 +25,10 @@ def parse_sample(lines):
     if timed:
         for key in ('upper', 'lower', 'timeouts'):
             out[key]=int(re.search(r'\b'+key+r'=(\d+)',lines)[1])
+    if 'owner=1 ' in lines:
+        for key in ('issued','completed','cancelled','full'):
+            out[key]=int(re.search(r'\b'+key+r'=(\d+)',lines)[1])
+        require(0<=out['issued']-out['completed']<=4,'invalid outstanding frame count')
     require('dsi_errors=0\n' in lines and lines.count('err=0 ovlerr=0 matched=1')==2,
             'scanout status')
     require(not any(out[k] for k in ('bad','failures','expired')), 'display driver error')
@@ -70,6 +74,13 @@ if 'front' in last:
     changes['max_write_ns_since_boot']=last['deadline_ns']
 else:
     changes['fixed_primary']=True
+if 'completed' in first:
+    require(all('completed' in row for row in window),'lost fence owner')
+    for attr in ('issued','completed','cancelled','full'):
+        changes[attr]=last[attr]-first[attr]
+    changes['completed_per_s']=round(changes['completed'] / changes['seconds'],3)
+    changes['max_in_flight_sampled']=max(row['issued']-row['completed'] for row in window)
+    changes['clean_fences_since_boot']=not (last['cancelled'] or last['full'])
 changes['paired_bases']=True
 changes['display_error_latches']=0
 changes['samples']=len(window)
