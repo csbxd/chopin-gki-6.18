@@ -63,6 +63,7 @@ int main(void){
   u32 old=BIT(24)|(initial&16?BIT(9):0)|(initial&32?BIT(27):0);
   infra[0x90/4]=old;
   larb[0x388/4]=fail==7?1:0xaa01;
+  larb[0x384/4]=larb[0x38c/4]=0xaa01;
   gce[0x60/4]=9;gce[0x104/4]=fail==12;
   tx[0x20/4]=fail==13;rot[0x7c/4]=fail==14;
   int rc=preview_open(&l);

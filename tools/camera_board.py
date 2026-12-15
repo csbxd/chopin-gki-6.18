@@ -259,7 +259,7 @@ def verify_memory(tree, live, get, require):
             and get(tree,camera,'interrupt-parent','u')==ph(tree,'/interrupt-controller')
             and get(tree,camera,'interrupt-names')==' '.join(names),'ISP interrupt topology')
     for child,suffix,ports in [
-            ('mdp-even-dma','mdp-even',[66]),
+            ('mdp-even-dma','mdp-even',[65,66,67]),
             ('dip-a-dma','dip-a',range(288,303)),('dip-b-dma','dip-b',range(352,367)),
             ('camera-dma','port416',range(416,425)),
             ('camsv-dma','camsv',range(448,452)),('raw-b-dma','raw-b',range(544,561)),

@@ -168,10 +168,15 @@ static int isp_viewfinder(struct receiver *r, void __user *data)
 		r->view_fail++;
 		return -EIO;
 	}
-	if (enable)
+	if (enable) {
+		if (!p->sv)
+			r->irq->vf_stop &= ~BIT(args[1] - 7);
 		r->view_on++;
-	else
+	} else {
 		r->view_off++;
+		if (!p->sv && (val & 1))
+			return isp_vf_drain(r->irq, args[1] - 7);
+	}
 	return 0;
 }
 

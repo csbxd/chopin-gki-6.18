@@ -66,6 +66,11 @@ struct preview_scan {
 	struct preview_bounds b;
 };
 
+struct preview_input {
+	u32 format, stride, c_stride, span[2], source[2], offset[2], width[2], height[2];
+	u32 count, linked, output, separate;
+};
+
 struct mdp_discovery {
 	struct miscdevice misc;
 	struct receiver *r;
@@ -76,6 +81,7 @@ struct mdp_discovery {
 	u64 units, flags;
 	u32 plan[448], plan_count;
 	struct preview_bounds bounds;
+	struct preview_input input;
 	u32 phase, bad_step, executed, presented, waits, event, started;
 	u32 aborted, attempts, read_count, extension;
 	int status;
@@ -85,6 +91,7 @@ struct mdp_discovery {
 struct mdp_file {
 	struct mdp_discovery *m;
 	u64 completed[16];
+	u32 last_output;
 	struct mdp_slot {
 		u32 count;
 		u32 *data;
@@ -206,7 +213,7 @@ static void preview_measure(struct cam_heap *h, struct preview_scan *s, const st
 		guard(mutex)(&h->map_lock);
 		b->cq = !!preview_span(h, v, 0, 4096);
 	}
-	if (op->engine != 17)
+	if (op->engine != 17 && op->engine != 19)
 		return;
 	switch (op->offset) {
 	case 0xf00: s->base = v; return;
@@ -245,6 +252,71 @@ static void preview_measure(struct cam_heap *h, struct preview_scan *s, const st
 	if (y && y == c) {
 		b->checked |= BIT(n);
 		b->last += width;
+	}
+}
+
+/* RDMA2 is the follow-on image consumer. Only measure it until its
+ * geometry, format and event sequence have been checked separately.
+ */
+static void preview_source(struct mdp_file *f, struct preview_input *b,
+			   const struct mdp_op *ops, u32 count)
+{
+	struct cam_heap *h = f->m->r->heap;
+	u32 base[2] = {}, n;
+
+	memset(b, 0, sizeof(*b));
+	guard(mutex)(&h->map_lock);
+	for (n = 0; n < count; n++) {
+		const struct mdp_op *op = ops + n;
+		u32 value = op->value;
+
+		if (op->op)
+			continue;
+		if (op->engine == 19 && op->offset == 0xf00) {
+			b->output = !!preview_span(h, value, 0, 1);
+			b->separate = b->output && preview_span(h, value, 0, 1) != f->last_output;
+		}
+		if (op->engine != 3)
+			continue;
+		switch (op->offset) {
+		case 0x030: b->format = value & 31; break;
+		case 0x060: b->stride = value & 65535; break;
+		case 0x090: b->c_stride = value & 65535; break;
+		case 0xf00:
+		case 0xf08: {
+			u32 p = op->offset == 0xf08;
+			u32 pos = preview_span(h, value, 0, 1);
+
+			base[p] = value;
+			if (pos && pos == f->last_output)
+				b->linked |= BIT(p);
+			break;
+		}
+		case 0x100:
+		case 0x108: {
+			u32 p = op->offset == 0x108;
+
+			if (base[p] && value >= base[p] && value - base[p] < (4U << 20))
+				b->span[p] = value - base[p];
+			break;
+		}
+		case 0x118:
+		case 0x120:
+			if (b->count < 2 && value < 4096) {
+				if (op->offset == 0x118)
+					b->source[b->count] = value;
+				else
+					b->offset[b->count] = value;
+			}
+			break;
+		case 0x070:
+			if (b->count < 2) {
+				b->width[b->count] = value & 0x1fff;
+				b->height[b->count] = (value >> 16) & 0x1fff;
+			}
+			b->count++;
+			break;
+		}
 	}
 }
 
@@ -313,8 +385,17 @@ static int mdp_inspect(struct mdp_file *f, void __user *data)
 	m->submitted++;
 	m->read_count = s.reads;
 	m->extension = !!s.extension;
-	if (m->r->execute)
+	if (s.count == 200)
+		preview_source(f, &m->input, ops, s.count);
+	if (m->r->execute) {
 		rc = preview_submit(f, &s, ops, data);
+		if (!rc && s.count == 421) {
+			struct cam_heap *h = m->r->heap;
+
+			guard(mutex)(&h->map_lock);
+			f->last_output = preview_span(h, scan.base, 0, 640 * 720);
+		}
+	}
 done:
 	kfree_sensitive(ops);
 	return rc;
@@ -436,6 +517,25 @@ static ssize_t mdp_plan_show(struct device *dev, struct device_attribute *attr, 
 
 static struct device_attribute dev_attr_mdp_plan =
 	__ATTR(mdp_plan, 0400, mdp_plan_show, NULL);
+
+static ssize_t mdp_input_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct cam *cam = dev_get_drvdata(dev);
+	struct receiver *r = cam->receiver;
+	struct preview_input *p;
+
+	guard(mutex)(&cam->lock);
+	if (!r || !r->discovery)
+		return -ENODEV;
+	p = &r->discovery->input;
+	return sysfs_emit(buf, "mdp_input=%u format=%u stride=%u,%u span=%u,%u y=%u,%u c=%u,%u w=%u,%u h=%u,%u linked=%u output=%u separate=%u\n",
+			  p->count, p->format, p->stride, p->c_stride, p->span[0], p->span[1],
+			  p->source[0], p->source[1], p->offset[0], p->offset[1], p->width[0],
+			  p->width[1], p->height[0], p->height[1], p->linked, p->output, p->separate);
+}
+
+static struct device_attribute dev_attr_mdp_input =
+	__ATTR(mdp_input, 0400, mdp_input_show, NULL);
 
 static int mdp_info_setup(struct receiver *r)
 {

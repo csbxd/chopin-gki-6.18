@@ -35,6 +35,7 @@ struct isp_interrupts {
 	u32 pre_vf, pre_idle, pre_busy, pre_state, pre_after;
 	u32 rejected_tg, rejected_dma, rejected_vf, rejected_mode, rejected_state;
 	u32 prepared;
+	u32 vf_stop, vf_idle, vf_timeout, latched;
 	u32 dma_clear, frame_done, sof_count, raw_faults, raw_irqs;
 	bool access;
 	unsigned int keys;
@@ -183,8 +184,33 @@ static void isp_stop_input(struct receiver *r)
 	}
 }
 
-/* The HAL programs TG mode before resetting the RAW pipeline. No frame
- * can be flowing in this state. Keep the stronger off check at close.
+static int isp_vf_drain(struct isp_interrupts *hw, u32 id)
+{
+	struct isp_source *p;
+	void __iomem *tg;
+	u32 val;
+	int rc;
+
+	if (id >= 3 || !hw->access || !(hw->active & BIT(id)))
+		return -EHOSTDOWN;
+	p = hw->source + id;
+	tg = p->base + 0x1f00;
+	if (readl(tg + 4) & 1)
+		return -EBUSY;
+	/* Keep the caller in VF-off until VS, before it clears CMOS_EN.
+	 * The AP sensor can then enter standby without losing the edge.
+	 */
+	hw->vf_stop |= BIT(id);
+	rc = readl_poll_timeout(tg + 0x3c, val, ((val >> 8) & 0x3f) <= 1, 30, 256000);
+	if (rc)
+		hw->vf_timeout |= BIT(id);
+	else
+		hw->vf_idle |= BIT(id);
+	return rc;
+}
+
+/* The HAL programs TG mode before resetting the RAW pipeline. Only
+ * allow that handoff with an idle TG, no VF and DMA still disabled.
  */
 static bool isp_prepared(struct isp_source *p)
 {
@@ -204,12 +230,20 @@ static int isp_reset_source(struct isp_interrupts *hw, unsigned int id, bool sto
 	void __iomem *ctl, *tg;
 	u32 val, done;
 	bool ready = false;
+	bool latched;
 	int rc;
 
 	if (id >= ARRAY_SIZE(hw->source))
 		return -EINVAL;
 	p = hw->source + id;
 	tg = p->base + (p->sv ? 0x130 : 0x1f00);
+	/* If the HAL already disabled both CMOS and VF, TG can retain
+	 * state 2 indefinitely. Only request the paired SW_CTL handshake
+	 * for an explicitly stopped RAW stream with no live input. Still
+	 * require hardware acknowledgement and true idle after the pulse.
+	 */
+	latched = !p->sv && (hw->vf_stop & BIT(id)) && !(readl(tg) & 1) &&
+		  !(readl(tg + 4) & 1) && ((readl(tg + 0x3c) >> 8) & 0x3f) == 2;
 	if (stop) {
 		/* A dead provider can leave the viewfinder enabled. No fd,
 		 * sensor or VMA may remain during this path. Stop future
@@ -220,15 +254,17 @@ static int isp_reset_source(struct isp_interrupts *hw, unsigned int id, bool sto
 			writel(val & ~BIT(0), tg + 4);
 			hw->drained_vf |= BIT(id);
 		}
-		rc = readl_poll_timeout(tg + 0x3c, val,
-					((val >> 8) & 0x3f) <= 1, 20, 256000);
+		rc = 0;
+		if (!latched)
+			rc = readl_poll_timeout(tg + 0x3c, val,
+						((val >> 8) & 0x3f) <= 1, 20, 256000);
 		if (rc || (readl(tg + 4) & BIT(0))) {
 			hw->busy |= BIT(id);
 			return rc ?: -EBUSY;
 		}
 	} else if (hw->access && hw->active == K10A_ISP_MASK && isp_prepared(p)) {
 		ready = true;
-	} else if (!isp_tg_idle(p)) {
+	} else if (!latched && !isp_tg_idle(p)) {
 		hw->rejected_tg |= BIT(id);
 		hw->rejected_mode = readl(tg) & 1;
 		hw->rejected_vf = readl(tg + 4) & 1;
@@ -248,6 +284,11 @@ static int isp_reset_source(struct isp_interrupts *hw, unsigned int id, bool sto
 	rc = readl_poll_timeout(ctl, val, (val & done) == done, 5, 5000);
 	hw->ack = val;
 	hw->dma_status = readl(p->base + (p->sv ? 0x400 : 0x4000));
+	if (latched) {
+		hw->latched |= BIT(id);
+		if (!rc && ((readl(tg) | readl(tg + 4)) & 1))
+			rc = -EBUSY;
+	}
 	if (!rc) {
 		hw->phase = 2;
 		writel(4, ctl);
@@ -420,6 +461,7 @@ static int isp_irq_open(struct receiver *r, bool test)
 	hw->closed = hw->idle = hw->enabled = hw->observed = hw->reset_mask = 0;
 	hw->drained_tg = hw->drained_vf = hw->busy = hw->masked = hw->dma_clear = 0;
 	hw->pre_vf = hw->pre_idle = hw->pre_busy = hw->pre_state = hw->pre_after = 0;
+	hw->vf_stop = hw->vf_idle = hw->vf_timeout = hw->latched = 0;
 	hw->sv_module = hw->sv_tg = hw->sv_vf = hw->sv_state = hw->sv_dma = hw->sv_irq = 0;
 	hw->cg = readl(r->cg) & K10A_ISP_GATES;
 	rc = raw_clk(r->cg, hw->cg, true);
@@ -529,8 +571,9 @@ static int isp_irq_stats(struct receiver *r, char *buf, int n)
 				 hw->final, hw->dma_status, hw->control, hw->ccu, hw->camtm);
 	written += sysfs_emit_at(buf, n + written, "isp_drain=%x tg=%x busy=%x masked=%x\n",
 				 hw->drained_vf, hw->drained_tg, hw->busy, hw->masked);
-	written += sysfs_emit_at(buf, n + written, "isp_pre=%u idle=%u busy=%u before=%u after=%u\n",
-				 hw->pre_vf, hw->pre_idle, hw->pre_busy, hw->pre_state, hw->pre_after);
+	written += sysfs_emit_at(buf, n + written, "isp_pre=%u idle=%u busy=%u before=%u after=%u vf_stop=%u vf_idle=%u timeout=%u latched=%u\n",
+				 hw->pre_vf, hw->pre_idle, hw->pre_busy, hw->pre_state, hw->pre_after,
+				 hw->vf_stop, hw->vf_idle, hw->vf_timeout, hw->latched);
 	written += sysfs_emit_at(buf, n + written, "isp_busy=%u post_reset=%u mode=%u vf=%u state=%u prepared=%u\n",
 				 hw->rejected_tg, hw->rejected_dma, hw->rejected_mode,
 				 hw->rejected_vf, hw->rejected_state, hw->prepared);

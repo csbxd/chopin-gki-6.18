@@ -87,12 +87,13 @@ struct cam_raw {bool routes_ok;u32 endpoints;int error;};
 struct vm_area_struct {unsigned long vm_flags,vm_pgoff,vm_start,vm_end,vm_page_prot;};
 #define K10A_ISP_LINES 11
 struct isp_source {struct isp_event_queue queue;bool sv;void *base;};
-struct isp_interrupts {bool access;u32 active,maps,wake,reset;
+struct isp_interrupts {bool access;u32 active,maps,wake,reset,vf_stop;
  unsigned keys;char names[32][32];struct isp_source source[11];};
 static void writel(u32 v,void *p){*(u32*)p=v;}
 static void isp_wake_end(struct isp_interrupts *i){i->wake=0;}
 static int isp_wake_change(struct isp_interrupts *i,u32 value){i->wake=value;return 0;}
 static int isp_idle_reset(struct isp_interrupts *i,u32 n){assert(n<11);i->reset=BIT(n);return 0;}
+static int isp_vf_drain(struct isp_interrupts *i,u32 n){assert(n<3);i->vf_stop|=BIT(n);return 0;}
 static int remap_error;
 static int io_remap_pfn_range(struct vm_area_struct *v,unsigned long base,unsigned long pfn,
                               unsigned long size,unsigned long prot){
@@ -163,6 +164,7 @@ static void check_isp(void){
   r.chart=true;
   assert(!isp_ioctl(&f,K10A_ISP_VF,(uintptr_t)pair)&&frame[0x1f04/4]==0x401);
   pair[0]=0;assert(!isp_ioctl(&f,K10A_ISP_VF,(uintptr_t)pair)&&frame[0x1f04/4]==0x400);
+  assert(hw.vf_stop==1);
   pair[1]=10;assert(isp_ioctl(&f,K10A_ISP_VF,(uintptr_t)pair)==-EINVAL);
   pair[0]=11;assert(!isp_ioctl(&f,K10A_ISP_VF,(uintptr_t)pair)&&frame[0x134/4]==1);
   pair[0]=10;assert(!isp_ioctl(&f,K10A_ISP_VF,(uintptr_t)pair)&&!frame[0x134/4]);

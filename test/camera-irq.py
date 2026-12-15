@@ -43,7 +43,7 @@ static struct cam_mdp m;
 static struct cam_heap heap;
 static struct wakeup_source wake;
 static u32 registers[11][8192],cg,enabled;
-static int timeout,drop_clock,inject,tests,sticky,send_vs;
+static int timeout,drop_clock,inject,tests,sticky,send_vs,ack_tg;
 static u32 readl(void *p){assert(m.live);return *(u32*)p;}
 static void writel(u32 value,void *p){
  assert(m.live && !(cg&0x1e08));
@@ -73,7 +73,10 @@ static void writel(u32 value,void *p){
   u32 *reg=registers[i]+(i<3?0x7c:0x20)/4;
   if(reg!=p)continue;
   assert(value==0||value==1||value==4);
-  if(value==4)assert(*reg==3);
+  if(value==4){
+   assert(*reg==3);
+   if(ack_tg&&i<3&&!(tg[0]&1)&&!(tg[1]&1))tg[15]=0x100;
+  }
   *reg=(value==1&&timeout!=i)?3:(!value&&sticky?2:value);
   return;
  }
@@ -166,8 +169,21 @@ int main(void){
   assert(hw.busy==BIT(i));
  }
  for(int i=0;i<3;i++){
+  for(ack_tg=0;ack_tg<2;ack_tg++){
+   init();assert(!isp_irq_trial(&r)&&!raw_session_start(&s,false)&&!isp_irq_open(&r,false));
+   registers[i][0x1f3c/4]=0x200;
+   assert(isp_vf_drain(&hw,i)==-ETIMEDOUT&&hw.vf_timeout==BIT(i));
+   if(ack_tg){
+    assert(!isp_idle_reset(&hw,i)&&hw.latched==BIT(i));
+    assert(isp_tg_idle(&hw.source[i])&&!isp_irq_close(&r)&&!raw_session_stop(&s));released();
+   }else{
+    assert(isp_irq_close(&r)==-EIO&&c.fault&&m.live&&hw.latched==BIT(i));
+   }
+  }
+  ack_tg=0;
   init();assert(!isp_irq_trial(&r)&&!raw_session_start(&s,false)&&!isp_irq_open(&r,false));
   registers[i][0x1f00/4]=1;registers[i][0x1f3c/4]=0x100;
+  assert(!isp_vf_drain(&hw,i)&&hw.vf_idle==BIT(i));
   assert(!isp_idle_reset(&hw,i)&&hw.prepared==1);
   registers[i][0x14/4]=1;
   assert(isp_idle_reset(&hw,i)==-EBUSY&&hw.prepared==1);

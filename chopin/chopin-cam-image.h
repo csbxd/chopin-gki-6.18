@@ -13,7 +13,7 @@ struct image_bus {
 	void __iomem *larb[2];
 	struct platform_device *output;
 	void __iomem *output_larb;
-	u32 output_port, output_count;
+	u32 output_port, output_count, output_ports;
 	bool output_on;
 	u32 stage, cycles, ports, active, last_clock[2], start[2];
 	bool verified;
@@ -232,8 +232,8 @@ static int image_attach(struct image_bus *b, int i, bool test)
 	return test ? mdp_test_for(m, &pdev->dev) : 0;
 }
 
-/* Only WROT0 is used by the paired 640x480 HAL preview. It has its
- * own DMA client on M4U1, sharing the normal camera IOVA domain.
+/* WROT0 and the following RDMA2/WROT2 pair use LARB2. Check all
+ * three ports on the same M4U1 camera domain before any transfer.
  */
 static int image_output_get(struct image_bus *b, bool probe)
 {
@@ -273,8 +273,12 @@ static int image_output_get(struct image_bus *b, bool probe)
 	    (readl(m->mdp + 0x110) & (BIT(1) | BIT(8) | BIT(12))))
 		return -EHOSTDOWN;
 	b->output_port = readl(b->output_larb + 0x388) & 0xff01;
-	if (b->output_port != 0xaa01)
+	b->output_ports = 0;
+	if (b->output_port != 0xaa01 ||
+	    (readl(b->output_larb + 0x384) & 0xff01) != 0xaa01 ||
+	    (readl(b->output_larb + 0x38c) & 0xff01) != 0xaa01)
 		return -EIO;
+	b->output_ports = 3;
 	b->stage++;
 	if (probe) {
 		rc = mdp_test_for(m, &pdev->dev);
@@ -419,11 +423,11 @@ static int image_stats(struct receiver *r, char *buf, int n)
 	if (!b)
 		return 0;
 	return sysfs_emit_at(buf, n, "dip_verified=%u stage=%u result=%d cycles=%u active=%u ports=%u refs=%u owned=%x isolate=%x,%x clock=%x,%x start=%x,%x\n"
-			     "wrot_path=%u on=%u port=%x tests=%u\n",
+			     "wrot_path=%u on=%u port=%x tests=%u ports=%u\n",
 			     b->verified, b->stage, b->last, b->cycles, b->active, b->ports,
 			     r->mdp->post_refs, r->owned_img, r->image_isolation[0],
 			     r->image_isolation[1], b->last_clock[0], b->last_clock[1],
 			     b->start[0], b->start[1], !!b->output, b->output_on,
-			     b->output_port, b->output_count);
+			     b->output_port, b->output_count, b->output_ports);
 }
 #endif

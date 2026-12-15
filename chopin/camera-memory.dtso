@@ -21,8 +21,8 @@
 	status = "okay";
 };
 
-/* The paired preview path uses WROT0 on LARB2, port 2
- * on M4U1. Reuse the common MDP APB and SMI clock votes. */
+/* The paired preview uses RDMA2, WROT0 and WROT2 on LARB2.
+ * Reuse the common MDP APB and SMI clock votes. */
 &smi_larb2 {
 	compatible = "mediatek,mt6893-smi-larb";
 	mediatek,smi = <&mdp_smi_common>;
@@ -143,7 +143,7 @@
 	};
 	mdp-even-dma {
 		compatible = "xiaomi,k10a-camera-mdp-even";
-		iommus = <&cam_m4u 66>;
+		iommus = <&cam_m4u 65>, <&cam_m4u 66>, <&cam_m4u 67>;
 	};
 	dip-a-dma {
 		compatible = "xiaomi,k10a-camera-dip-a";

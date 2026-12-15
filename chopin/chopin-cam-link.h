@@ -34,7 +34,9 @@ static bool preview_powered(struct preview_link *l)
 	struct image_bus *b = r->images;
 
 	return b->output_on && b->output_count == 2 && b->output_port == 0xaa01 &&
-	       dip_powered(r) && (readl(b->output_larb + 0x388) & 0xff01) == 0xaa01;
+	       dip_powered(r) && (readl(b->output_larb + 0x388) & 0xff01) == 0xaa01 &&
+	       (readl(b->output_larb + 0x384) & 0xff01) == 0xaa01 &&
+	       (readl(b->output_larb + 0x38c) & 0xff01) == 0xaa01;
 }
 
 static int preview_state(struct preview_link *l)
