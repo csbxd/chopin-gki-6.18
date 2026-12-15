@@ -1,0 +1,37 @@
+{
+  "target_hz": 120,
+  "active_hz": 120,
+  "measured_ns": 8234952,
+  "commands": 3,
+  "rollbacks": 0,
+  "mode_result": 0,
+  "other": 0,
+  "timing_ready": 1,
+  "upper": 170,
+  "lower": 170,
+  "timeouts": 1,
+  "bad": 0,
+  "failures": 0,
+  "stopped": 0,
+  "owner": 1,
+  "issued": 170,
+  "completed": 170,
+  "cancelled": 0,
+  "full": 0,
+  "fixed_primary": true,
+  "measured_hz": 121.434,
+  "dsi_errors": 0,
+  "horizontal_bytes": [
+    20,
+    16,
+    48
+  ],
+  "vertical_lines": [
+    2,
+    18,
+    54,
+    2400
+  ],
+  "matched_halves": 2,
+  "optical_confirmation": false
+}
