@@ -10,6 +10,8 @@
 
 第 164 轮基于 Google Android 17 的 6.18.67 内核。核对了 [10,049 个必需符号](results/164-kmi.json)和 [17 个结构的布局](results/164-layout.json)。通过内核内嵌证书核验了 [46 个首阶段模块的签名](results/164-signatures.json)，其中 [28 个仅依赖稳定接口](results/164-imports.json)。本机自编译版本未经 Google 认证。深度休眠、完整充电管理和视频硬件编解码仍待适配。
 
+[第 165 轮](results/165-onboard.json)使用本机配对的第 7 版启动模块，从 B 槽发起一次 A 槽启动。17 秒内核对 12 个分区并设好 B 槽回退，第 30 秒由手机激活 6.18。测试时 USB 仍连接。[操作说明](chopin/onboard.md)
+
 ### lab28 真机状态
 
 **原厂指纹服务已在 GKI 上连续两次成功打开 Goodix。** 设备树和驱动使用本机 MT6360 LDO1、GPIO14、GPIO15 和 SPI1 时钟。Android 系统接口、厂商模块选择和指纹控制驱动分别检查。[第 154 轮](results/154-fp.json)和[第二次启动](results/155-fp.json)均完成初始化。[手机端启动模块](results/155-onboard.json)在开机 31 秒完成激活，并启用调频。未测试个人指纹录入或解锁。详见[硬件适配记录](chopin/side.md)。
