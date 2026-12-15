@@ -8,10 +8,14 @@ import android.hardware.camera2.CameraCaptureSession;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraDevice;
 import android.hardware.camera2.CameraManager;
+import android.hardware.camera2.CaptureRequest;
+import android.hardware.camera2.CaptureFailure;
+import android.hardware.camera2.TotalCaptureResult;
 import android.hardware.camera2.params.StreamConfigurationMap;
 import android.hardware.camera2.params.SessionConfiguration;
 import android.hardware.camera2.params.OutputConfiguration;
 import android.media.ImageReader;
+import android.media.Image;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -20,16 +24,17 @@ import android.util.Size;
 import android.view.Gravity;
 import android.widget.TextView;
 import java.util.Collections;
+import java.nio.ByteBuffer;
 
-/** Observe Camera2 lifecycle callbacks. The optional session test checks
- * stream configuration without submitting any capture requests. */
+/** Observe Camera2 lifecycle callbacks. Only the explicit chart mode requests
+ * a single frame with the kernel's OV color bars already enforced. No storage. */
 public final class Check extends Activity {
     private final Handler ui = new Handler(Looper.getMainLooper());
     private static final String TAG = "ChopinCamCheck";
     private boolean done, started;
     private CameraDevice device;
     private ImageReader sink;
-    private boolean closing, configured;
+    private boolean closing, configured, chart, received;
 
     private void finishTest(String result) {
         if (done) return;
@@ -44,12 +49,14 @@ public final class Check extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         TextView label = new TextView(this);
-        label.setText("Chopin  ·  Camera2\n正在检查相机接口，不采集画面");
+        chart = getIntent().getBooleanExtra("chart", false);
+        label.setText(chart ? "Chopin  ·  Camera2\n正在检查传感器内置彩条，不保存图像" :
+            "Chopin  ·  Camera2\n正在检查相机接口，不采集画面");
         label.setGravity(Gravity.CENTER);
         label.setTextSize(18);
         label.setKeepScreenOn(true);
         setContentView(label);
-        ui.postDelayed(() -> finishTest("timeout"), 12000);
+        ui.postDelayed(() -> finishTest("timeout"), chart ? 18000 : 12000);
     }
 
     private String biggest(StreamConfigurationMap map, int fmt) {
@@ -69,6 +76,63 @@ public final class Check extends Activity {
         device.close();
     }
 
+    private void testChart(CameraCaptureSession session) {
+        try {
+            sink.setOnImageAvailableListener(source -> {
+                if (done || received) return;
+                try (Image im = source.acquireNextImage()) {
+                    if (im == null) return;
+                    if (im.getFormat() != ImageFormat.YUV_420_888 || im.getWidth() != 640 ||
+                        im.getHeight() != 480 || im.getPlanes().length != 3) {
+                        finishTest("bad_layout");
+                        return;
+                    }
+                    Image.Plane luma = im.getPlanes()[0];
+                    ByteBuffer pixels = luma.getBuffer();
+                    int levels = 0, low = 255, high = 0;
+                    for (int y = 8; y < 480; y += 16) {
+                        for (int x = 8; x < 640; x += 16) {
+                            int offset = y * luma.getRowStride() + x * luma.getPixelStride();
+                            int value = pixels.get(pixels.position() + offset) & 255;
+                            levels |= 1 << (value / 16);
+                            low = Math.min(low, value);
+                            high = Math.max(high, value);
+                        }
+                    }
+                    received = true;
+                    Log.i(TAG, "yuv=1 width=640 height=480 luma_bins=" + Integer.bitCount(levels)
+                          + " luma_range=" + (high-low));
+                } catch (RuntimeException e) {
+                    finishTest("reader_" + e.getClass().getSimpleName());
+                    return;
+                }
+                ui.postDelayed(() -> { session.close(); closeCamera(); }, 180);
+            }, ui);
+            CaptureRequest.Builder b = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+            b.addTarget(sink.getSurface());
+            b.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF);
+            b.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON);
+            b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF);
+            session.captureSingleRequest(b.build(), getMainExecutor(),
+                new CameraCaptureSession.CaptureCallback() {
+                    @Override public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest r,
+                                                              TotalCaptureResult result) {
+                        Log.i(TAG, "frame_complete=1");
+                    }
+                    @Override public void onCaptureFailed(CameraCaptureSession s, CaptureRequest r,
+                                                           CaptureFailure failure) {
+                        Log.i(TAG, "frame_failed=1 reason=" + failure.getReason());
+                        finishTest("request_failed");
+                    }
+                });
+            Log.i(TAG, "submitted=1");
+        } catch (CameraAccessException e) {
+            finishTest("request_access_" + e.getReason());
+        } catch (RuntimeException e) {
+            finishTest("request_" + e.getClass().getSimpleName());
+        }
+    }
+
     private void configure() {
         if (done || device == null) return;
         try {
@@ -83,6 +147,10 @@ public final class Check extends Activity {
                 @Override public void onConfigured(CameraCaptureSession session) {
                     configured = true;
                     Log.i(TAG, "configured=1");
+                    if (chart) {
+                        testChart(session);
+                        return;
+                    }
                     session.close();
                     closeCamera();
                 }
@@ -141,7 +209,8 @@ public final class Check extends Activity {
                 @Override public void onClosed(CameraDevice camera) {
                     if (!closing) { finishTest("unexpected_close"); return; }
                     device = null;
-                    finishTest(configured ? "configured_and_closed" : "opened_and_closed");
+                    finishTest(received ? "frame_and_closed" :
+                               configured ? "configured_and_closed" : "opened_and_closed");
                 }
                 @Override public void onDisconnected(CameraDevice camera) {
                     camera.close();

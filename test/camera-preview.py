@@ -1,0 +1,85 @@
+"""Simulate OV mode selection, the physical test-pattern gate and standby return."""
+from pathlib import Path
+import runpy
+
+here=Path(__file__).resolve()
+root=here.parents[1]/'chopin'
+run=runpy.run_path(str(here.with_name('camera-domain.py')))['run']
+code=r'''
+#include <assert.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+typedef uint8_t u8;typedef uint16_t u16;typedef uint32_t u32;
+#define BIT(x) (1U<<(x))
+#define ARRAY_SIZE(a) (sizeof(a)/sizeof((a)[0]))
+#define __user
+#define usleep_range(lo,hi) assert((lo)<(hi))
+struct file {int unused;};
+struct i2c_client {int addr,adapter;};
+struct i2c_msg {int addr,len;u8 *buf;};
+struct attempt {struct i2c_client *chip;};
+struct cam {int fault;};
+struct ov_request {u32 slot,scenario;};
+struct cam_raw {u32 endpoints;};
+struct cam_mdp {bool pm_on;};
+struct receiver {
+ struct cam *cam;struct cam_raw *raw;struct cam_mdp *mdp;
+ struct file *owner;struct attempt *held;
+ bool chart,streaming,domain_owned,isp_enabled,mode_set,armed;
+ int held_slot,scenario[2],stream_on,stream_off,width,height,controls,mode_writes,output_error;
+ u32 visible;
+};
+static int copy_from_user(void *dst,const void *src,size_t len){if(!src)return -1;memcpy(dst,src,len);return 0;}
+static bool sen_live(struct receiver *r){return r->domain_owned;}
+static u8 bank[65536];static int error;
+static int ov_setting(struct attempt *a,u32 v){
+ assert((v>>8)!=0x100);
+ if((v>>8)==error)return -EREMOTEIO;
+ bank[v>>8]=v;return 0;
+}
+static int ov_verify(struct attempt *a,u16 reg,u8 val){return bank[reg]==val?0:-EIO;}
+static int i2c_transfer(int bus,struct i2c_msg *msg,int n){
+ assert(bus==8&&msg->addr==0x10&&msg->len==3&&n==1);
+ assert(msg->buf[0]==1&&msg->buf[1]==0);
+ if(msg->buf[2])assert(bank[0x5081]==9);
+ bank[0x100]=msg->buf[2];return 1;
+}
+'''
+code+=(root/'chopin-cam-preview.h').read_text().replace('#include "chopin-sensor-modes.h"',
+                                                        (root/'chopin-sensor-modes.h').read_text())
+code+=r'''
+int main(void){
+ struct file owner={0},other={0};
+ struct i2c_client client={.addr=0x10,.adapter=8};struct attempt a={&client};
+ struct cam c={};struct cam_raw raw={15};struct cam_mdp m={true};
+ struct receiver r={.cam=&c,.raw=&raw,.mdp=&m,.owner=&owner,.held=&a,.visible=3,
+                    .domain_owned=true,.isp_enabled=true,.armed=true};
+ struct ov_request q={};
+ assert(ov_control(&r,&owner,&q)==-EHOSTDOWN);
+ assert(ov_change_stream(&r,&owner,0,true)==-EOPNOTSUPP);
+ r.chart=true;
+ assert(ov_control(&r,&other,&q)==-EACCES);
+ error=0x5081;assert(ov_control(&r,&owner,&q)==-EREMOTEIO&&!bank[0x100]);error=0;
+ for(q.slot=0;q.slot<2;q.slot++){
+  r.held_slot=q.slot;
+  for(q.scenario=0;q.scenario<11;q.scenario++){
+   if(!ov_modes[q.slot][q.scenario].regs){assert(ov_control(&r,&owner,&q)==-EINVAL);continue;}
+   assert(!ov_control(&r,&owner,&q)&&r.mode_set&&r.width>0&&r.height>0);
+   assert(!bank[0x100]&&bank[0x5081]==9);
+   if(!q.scenario)assert(r.width==(q.slot?2304:4624)&&r.height==(q.slot?1728:3472));
+   bank[0x5081]=0;assert(ov_change_stream(&r,&owner,q.slot,true)==-EIO&&!r.streaming);
+   bank[0x5081]=9;m.pm_on=false;
+   assert(ov_change_stream(&r,&owner,q.slot,true)==-EHOSTDOWN&&!bank[0x100]);m.pm_on=true;
+   assert(!ov_change_stream(&r,&owner,q.slot,true)&&bank[0x100]&&r.streaming);
+   assert(ov_control(&r,&owner,&q)==-EBUSY);
+   assert(!ov_finish_output(&r)&&!bank[0x100]&&!r.streaming&&!r.mode_set);
+  }
+ }
+ assert(r.stream_on==18&&r.stream_off==18&&r.mode_writes==18);
+ puts("18 front and rear chart scenarios, start/stop balance and lost-pattern checks passed");
+}
+'''
+run(code)
