@@ -17,6 +17,12 @@
 | [184](../results/184-ccu.json) | 原厂固件通过两个初始化阶段，产生两次实际中断。IPC 结构位置检查拒绝了首次启动。配套 ELF 的 36 字节控制块位于数据区偏移 0xce88。 |
 | [185](../results/185-camera.json) | [独立启动与原厂服务启动](../results/185-ccu.json)都成功，原厂服务完成五次 IPC。主摄配置 640 × 480 YUV 成功。应用没有发起取帧请求，关闭会话超时，RAW A 没有满足空闲条件，重启后回收。 |
 | [186](../results/186-camera.json) | 支持读取传感器当前时序后，原厂服务开始请求设置曝光。该请求失败，尚未进入彩条模式，退出时电源和内存全部释放。 |
+| [187](../results/187-camera.json) | IIC 只接受待机配置，拒绝了曝光与增益的分组写入。服务仍在运行，传感器没有输出。 |
+| [188](../results/188-camera.json) | 相机与 IIC 共用配套的模式表后，主摄接受曝光和增益，Camera2 成功配置并提交一次 640×480 请求。启动模式读回失败，应用缓冲区映射连续失败 9 次，服务退出并重启。RAW A 有 7 次中断，但帧开始和帧完成计数都为零。 |
+
+### 检查硬件信息
+
+[MDP 查询表](chopin-cmdq-data.h)由配套的 MediaTek 源码和设备树生成。原驱动绑定在 `mdp_rdma0@1f006000`，显示控制器另有一套事件编号。用[只读程序](../test/camera-mdp.c)在[原内核](../results/stock-mdp-layout.json)上读取能力位与布局，事件表、子系统表和整个结构的 CRC32 分别为 `06d86da4`、`b31170f3`、`d14db542`。查询通过只能证明布局一致。是否成功处理图像需要另外验证。
 
 ## 内存、固件与关断
 
@@ -48,6 +54,9 @@ python3 test/camera-ccu-boot.py
 python3 test/camera-ccu-hal.py
 python3 test/camera-standby.py
 python3 test/camera-preview.py
+python3 test/camera-bus.py
+python3 test/camera-mdp.py
+python3 tools/camera-mdp.py "$MDP_SOURCE" "$LIVE_DTS" chopin/chopin-cmdq-data.h --check
 python3 tools/camera-dip.py "$DIP_SOURCE" chopin/chopin-dip-settings.h --check
 python3 tools/camera-modes.py "$IMGSENSOR" chopin/chopin-sensor-modes.h --check
 ```
