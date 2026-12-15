@@ -70,6 +70,12 @@ def perf(directory,tool,pid,sf,window):
             ELSE 'other' END AS op,dur FROM app_slices
     )
     SELECT op AS key,count(*) AS n,sum(dur) AS ns FROM ops WHERE op!='other' GROUP BY op
+    UNION ALL SELECT 'surfaces',count(DISTINCT substr(name,1,instr(name,')'))),0
+        FROM app_slices WHERE name GLOB 'Texture upload(*) *x*'
+    UNION ALL SELECT 'small_masks',count(*),sum(dur) FROM app_slices
+        WHERE name GLOB 'Texture upload(*) 66x66'
+    UNION ALL SELECT 'large_masks',count(*),sum(dur) FROM app_slices
+        WHERE name GLOB 'Texture upload(*) 992x655'
     UNION ALL SELECT 'timeline',count(*),sum(dur) FROM app_frames
     UNION ALL SELECT 'app_miss',count(*),0 FROM app_frames WHERE jank_type LIKE '%App Deadline Missed%'
     UNION ALL SELECT 'display_miss',count(*),0 FROM app_frames WHERE jank_type LIKE '%Display HAL%'
@@ -109,6 +115,11 @@ def perf(directory,tool,pid,sf,window):
                 summary['uploads']=count
                 summary['uploads_per_draw']=round(count/n,2)
                 summary['us_per_upload']=round(ns/1000/count,2)
+                summary['distinct_uploaded_surface_ids']=rows['surfaces'][0]
+                for label,dimensions in (('small_masks','66x66'),('large_masks','992x655')):
+                    calls,elapsed=rows[label]
+                    if calls:
+                        summary['upload_'+dimensions]=dict(calls=calls,mean_us=round(elapsed/calls/1000,2))
     return summary
 
 def reduce(directory,tool):
