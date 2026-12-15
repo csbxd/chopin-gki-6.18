@@ -48,6 +48,16 @@ struct mdp_op {
 #define MDP_RB_ALLOC	_IOW('x', 22, struct mdp_readback)
 #define MDP_RB_FREE	_IOW('x', 23, struct mdp_readback)
 
+struct preview_bounds {
+	u32 stride, c_stride, tiles, format, checked, layout, last, cq;
+	u32 w[3], h[3], y[3], c[3];
+};
+
+struct preview_scan {
+	u32 base, chroma, third, offset, c_offset, target;
+	struct preview_bounds b;
+};
+
 struct mdp_discovery {
 	struct miscdevice misc;
 	struct receiver *r;
@@ -57,6 +67,7 @@ struct mdp_discovery {
 	u32 submitted, meta_count, op_mask, rejected, job_size;
 	u64 units, flags;
 	u32 plan[448], plan_count;
+	struct preview_bounds bounds;
 };
 
 struct mdp_file {
@@ -64,7 +75,7 @@ struct mdp_file {
 	struct mdp_slot {
 		u32 count;
 		u32 *data;
-	} slots[256];
+	} slots[512];
 };
 
 static void mdp_drop_slot(struct mdp_file *f, struct mdp_slot *slot)
@@ -99,7 +110,7 @@ static int mdp_readback_slot(struct mdp_file *f, void __user *data, bool allocat
 	}
 	if (!req.count || req.count > 4096)
 		return -EINVAL;
-	if (m->live >= 512)
+	if (m->live >= 1024)
 		return -ENOSPC;
 	for (i = 0; i < ARRAY_SIZE(f->slots); i++)
 		if (!f->slots[i].data)
@@ -150,12 +161,87 @@ static u32 mdp_describe(struct mdp_discovery *m, const struct mdp_op *op)
 	       (mask << 4) | tag;
 }
 
+/* Return a one-based index only when the entire range belongs to a live
+ * non-firmware camera DMA-BUF. Addresses stay inside the kernel.
+ */
+static u32 preview_span(struct cam_heap *h, u32 base, u32 offset, u32 length)
+{
+	u32 i;
+
+	if (!base || !length)
+		return 0;
+	for (i = 0; i < h->map_count; ++i) {
+		struct cam_iova_item *e = h->map_list + i;
+		u32 low = lower_32_bits(e->map.start);
+
+		if (!e->region && base >= low &&
+		    (u64)(base - low) + offset + length <= e->buf->size)
+			return i + 1;
+	}
+	return 0;
+}
+
+static void preview_measure(struct cam_heap *h, struct preview_scan *s, const struct mdp_op *op)
+{
+	struct preview_bounds *b = &s->b;
+	u32 n, width, height, y, c;
+	u32 v = op->value;
+
+	if (op->op)
+		return;
+	if (op->engine == 36 && op->offset == 0x208) {
+		guard(mutex)(&h->map_lock);
+		b->cq = !!preview_span(h, v, 0, 4096);
+	}
+	if (op->engine != 17)
+		return;
+	switch (op->offset) {
+	case 0xf00: s->base = v; return;
+	case 0xf04: s->chroma = v; return;
+	case 0xf08: s->third = v; return;
+	case 0x000: b->format = v & 31; return;
+	case 0x024: s->target = v; return;
+	case 0x02c: s->offset = v; return;
+	case 0x038: s->c_offset = v; return;
+	case 0x030: b->stride = v & 65535; return;
+	case 0x03c: b->c_stride = v & 65535; return;
+	case 0x07c:
+		if (!(v & op->mask & 1))
+			return;
+		break;
+	default:
+		return;
+	}
+	n = b->tiles++;
+	if (n >= ARRAY_SIZE(b->w))
+		return;
+	width = s->target & 0x1fff;
+	height = (s->target >> 16) & 0x1fff;
+	b->w[n] = width;
+	b->h[n] = height;
+	b->y[n] = s->offset < 640 * 480 ? s->offset : U32_MAX;
+	b->c[n] = s->c_offset < 640 * 240 ? s->c_offset : U32_MAX;
+	if (!width || width > 640 || height != 480 || b->stride != 640 || b->c_stride != 640 ||
+	    s->third || s->chroma < s->base || s->chroma - s->base != 640 * 480 ||
+	    s->offset != b->last || s->c_offset != s->offset || s->offset > 640 - width)
+		return;
+	b->layout |= BIT(n);
+	guard(mutex)(&h->map_lock);
+	y = preview_span(h, s->base, s->offset, 479 * 640 + width);
+	c = preview_span(h, s->chroma, s->c_offset, 239 * 640 + width);
+	if (y && y == c) {
+		b->checked |= BIT(n);
+		b->last += width;
+	}
+}
+
 /* Classify the paired HAL's workload without saving its input, accepting
  * secure requests, or issuing any operations. No job ID is produced.
  */
 static int mdp_inspect(struct mdp_discovery *m, void __user *data)
 {
 	struct mdp_submit s;
+	struct preview_scan scan = {};
 	struct mdp_op ops[32];
 	struct mdp_op __user *src;
 	u32 pos, i, count;
@@ -175,6 +261,7 @@ static int mdp_inspect(struct mdp_discovery *m, void __user *data)
 
 			if (op > 14 || op == 10)
 				return -EOPNOTSUPP;
+			preview_measure(m->r->heap, &scan, &ops[i]);
 			if (pos + i < ARRAY_SIZE(m->plan))
 				m->plan[pos + i] = mdp_describe(m, &ops[i]);
 			m->op_mask |= BIT(op);
@@ -182,6 +269,7 @@ static int mdp_inspect(struct mdp_discovery *m, void __user *data)
 				m->units |= BIT_ULL(unit);
 		}
 	}
+	m->bounds = scan.b;
 	m->flags |= s.flags;
 	m->plan_count = min_t(u32, s.count, ARRAY_SIZE(m->plan));
 	m->meta_count = s.count;
@@ -324,15 +412,22 @@ static int mdp_info_setup(struct receiver *r)
 static int mdp_info_stats(struct receiver *r, char *buf, int n)
 {
 	struct mdp_discovery *m = r->discovery;
+	struct preview_bounds *b;
+	int written;
 
 	if (!m)
 		return 0;
-	return sysfs_emit_at(buf, n, "mdp_info=%u users=%u caps=%u reads=%u requests=%llx denied=%u last=%u\n"
+	b = &m->bounds;
+	written = sysfs_emit_at(buf, n, "mdp_info=%u users=%u caps=%u reads=%u requests=%llx denied=%u last=%u\n"
 			     "mdp_slots=%u freed=%u live=%u max_words=%u errors=%u\n"
 			     "mdp_jobs=%u size=%u records=%u ops=%x engines=%llx flags=%llx rejected=%u\n",
 			     m->opens, m->users, m->caps, m->reads, m->requests, m->denied, m->last,
 			     m->allocated, m->freed, m->live, m->max_words, m->failures,
 			     m->submitted, m->job_size, m->meta_count, m->op_mask, m->units,
 			     m->flags, m->rejected);
+	return written + sysfs_emit_at(buf, n + written, "mdp_tiles=%u format=%u stride=%u,%u widths=%u,%u,%u heights=%u,%u,%u y=%u,%u,%u c=%u,%u,%u layout=%u checked=%u end=%u cq=%u\n",
+			b->tiles, b->format, b->stride, b->c_stride, b->w[0], b->w[1], b->w[2],
+			b->h[0], b->h[1], b->h[2], b->y[0], b->y[1], b->y[2],
+			b->c[0], b->c[1], b->c[2], b->layout, b->checked, b->last, b->cq);
 }
 #endif

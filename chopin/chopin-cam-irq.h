@@ -34,6 +34,7 @@ struct isp_interrupts {
 	u32 drained_vf, drained_tg, busy, masked;
 	u32 pre_vf, pre_idle, pre_busy, pre_state, pre_after;
 	u32 rejected_tg, rejected_dma, rejected_vf, rejected_mode, rejected_state;
+	u32 prepared;
 	u32 dma_clear, frame_done, sof_count, raw_faults, raw_irqs;
 	bool access;
 	unsigned int keys;
@@ -182,6 +183,18 @@ static void isp_stop_input(struct receiver *r)
 	}
 }
 
+/* The HAL programs TG mode before resetting the RAW pipeline. No frame
+ * can be flowing in this state. Keep the stronger off check at close.
+ */
+static bool isp_prepared(struct isp_source *p)
+{
+	void __iomem *tg = p->base + 0x1f00;
+
+	return !p->sv && (readl(tg) & 1) && !(readl(tg + 4) & 1) &&
+	       ((readl(tg + 0x3c) >> 8) & 0x3f) == 1 &&
+	       !readl(p->base + 0x14) && !readl(p->base + 0x18);
+}
+
 /* Both legacy drivers wait for SW_CTL bit 1, then pulse bit 2. Only
  * bits 0 and 2 are commands. Bit 1 may still report ready on release.
  */
@@ -190,6 +203,7 @@ static int isp_reset_source(struct isp_interrupts *hw, unsigned int id, bool sto
 	struct isp_source *p;
 	void __iomem *ctl, *tg;
 	u32 val, done;
+	bool ready = false;
 	int rc;
 
 	if (id >= ARRAY_SIZE(hw->source))
@@ -212,6 +226,8 @@ static int isp_reset_source(struct isp_interrupts *hw, unsigned int id, bool sto
 			hw->busy |= BIT(id);
 			return rc ?: -EBUSY;
 		}
+	} else if (hw->access && hw->active == K10A_ISP_MASK && isp_prepared(p)) {
+		ready = true;
 	} else if (!isp_tg_idle(p)) {
 		hw->rejected_tg |= BIT(id);
 		hw->rejected_mode = readl(tg) & 1;
@@ -269,12 +285,14 @@ static int isp_reset_source(struct isp_interrupts *hw, unsigned int id, bool sto
 	}
 	if (rc)
 		return rc;
-	if (!isp_source_idle(p)) {
+	if (!isp_source_idle(p) && !(ready && isp_prepared(p))) {
 		if (!stop)
 			hw->rejected_dma |= BIT(id);
 		return -EBUSY;
 	}
 	hw->phase = 0;
+	if (ready)
+		hw->prepared++;
 	hw->resets++;
 	hw->reset_mask |= BIT(id);
 	return 0;
@@ -513,9 +531,9 @@ static int isp_irq_stats(struct receiver *r, char *buf, int n)
 				 hw->drained_vf, hw->drained_tg, hw->busy, hw->masked);
 	written += sysfs_emit_at(buf, n + written, "isp_pre=%u idle=%u busy=%u before=%u after=%u\n",
 				 hw->pre_vf, hw->pre_idle, hw->pre_busy, hw->pre_state, hw->pre_after);
-	written += sysfs_emit_at(buf, n + written, "isp_busy=%u post_reset=%u mode=%u vf=%u state=%u\n",
+	written += sysfs_emit_at(buf, n + written, "isp_busy=%u post_reset=%u mode=%u vf=%u state=%u prepared=%u\n",
 				 hw->rejected_tg, hw->rejected_dma, hw->rejected_mode,
-				 hw->rejected_vf, hw->rejected_state);
+				 hw->rejected_vf, hw->rejected_state, hw->prepared);
 	written += sysfs_emit_at(buf, n + written, "isp_irqs=%u sof=%u done=%u dma_errors=%u cleared=%x\n",
 				 hw->raw_irqs, hw->sof_count, hw->frame_done, hw->raw_faults, hw->dma_clear);
 	return written + sysfs_emit_at(buf, n + written, "isp_run=%u reset_mask=%x resets=%u closed=%x cg=%x votes=%u changes=%u maps=%u\n",

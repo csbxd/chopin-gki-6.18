@@ -38,7 +38,10 @@ typedef uint32_t u32; typedef uint64_t u64; typedef int32_t s32;
 struct inode {int dummy;};
 struct miscdevice {int id;};
 struct file {void *private_data;};
-struct cam_heap {int map_lock;};
+struct dma_buf {u32 size;};
+struct cam_iova_item {struct dma_buf *buf;u32 region;struct {u64 start;} map;};
+struct cam_heap {int map_lock;u32 map_count;struct cam_iova_item map_list[2];};
+#define lower_32_bits(x) ((u32)(x))
 struct receiver {bool armed,chart;struct {int lock;} *cam;struct cam_heap *heap;};
 #define U32_MAX UINT32_MAX
 static bool cq_mapped(struct cam_heap *h,u32 value){return h && value==0x50000000;}
@@ -71,13 +74,13 @@ int main(void) {
  assert(mdp_info_ioctl(&f,MDP_RB_ALLOC,(uintptr_t)&rb)==-EINVAL);
  rb.count=4097;assert(mdp_info_ioctl(&f,MDP_RB_ALLOC,(uintptr_t)&rb)==-EINVAL);
  rb.count=40;
- for(int i=0;i<256;i++){
+ for(int i=0;i<512;i++){
   assert(!mdp_info_ioctl(&f,MDP_RB_ALLOC,(uintptr_t)&rb)&&rb.start==(i<<16));
   assert(mdp_info_ioctl(&g,MDP_RB_FREE,(uintptr_t)&rb)==-EINVAL);
  }
  assert(mdp_info_ioctl(&f,MDP_RB_ALLOC,(uintptr_t)&rb)==-ENOSPC);
- assert(m.live==256&&m.allocated==256&&!m.freed);
- assert(!mdp_info_ioctl(&f,MDP_RB_FREE,(uintptr_t)&rb)&&m.live==255);
+ assert(m.live==512&&m.allocated==512&&!m.freed);
+ assert(!mdp_info_ioctl(&f,MDP_RB_FREE,(uintptr_t)&rb)&&m.live==511);
  assert(mdp_info_ioctl(&f,MDP_RB_FREE,(uintptr_t)&rb)==-EINVAL);
  struct mdp_op items[67]={{.op=8,.engine=18},[66]={.op=3}};
  items[3].value=0x50000000;items[4].value=0xdead1234;items[4].mask=0xabcdef12;
@@ -87,14 +90,27 @@ int main(void) {
  assert(m.plan_count==67&&m.plan[3]==8&&m.plan[4]==0x2a&&m.plan[66]==0x30000000u);
  job.secure=1;assert(mdp_info_ioctl(&f,MDP_SUBMIT,(uintptr_t)&job)==-EINVAL);
  assert(m.rejected==2&&m.submitted==1&&!job.job&&m.job_size==336);
+ struct dma_buf buf={.size=640*720};
+ h.map_count=1;h.map_list[0].buf=&buf;h.map_list[0].map.start=0x250000000ULL;
+ struct preview_scan scan={.base=0x50000000,.chroma=0x50000000+640*480,
+  .b={.stride=640,.c_stride=640}};
+ struct mdp_op enable={.engine=17,.offset=0x7c,.mask=1,.value=1};
+ for(int i=0;i<3;i++){
+  scan.offset=scan.c_offset=i*224;scan.target=(480<<16)|(i==2?192:224);
+  preview_measure(&h,&scan,&enable);
+ }
+ assert(scan.b.checked==7&&scan.b.layout==7&&scan.b.last==640);
+ assert(!preview_span(&h,scan.chroma,0,640*240+1));
+ assert(!preview_span(&h,scan.base,UINT32_MAX,2));
+ h.map_list[0].region=7;assert(!preview_span(&h,scan.base,0,1));
  assert(!mdp_info_release(NULL,&g)&&m.users==1);
  camera=false;
  assert(mdp_info_ioctl(&f,MDP_GET_CAPS,(uintptr_t)&caps)==-EACCES);
  assert(!mdp_info_release(NULL,&f)&&!m.users);
- assert(m.freed==256&&!m.live);f.private_data=&m.misc;
+ assert(m.freed==512&&!m.live);f.private_data=&m.misc;
  r.armed=r.chart=false;admin=true;
  assert(!mdp_info_open(NULL,&f)&&!mdp_info_release(NULL,&f)&&!m.users);
- puts("MDP layout, 256 unknown commands, 256 private slots, metadata redaction and job refusal passed.");
+ puts("MDP layout, 256 unknown commands, 512 private slots, metadata redaction and job refusal passed.");
 }
 '''
 runpy.run_path(str(root / 'test/camera-domain.py'))['run'](code)

@@ -107,6 +107,7 @@ struct receiver {
 	struct image_bus *images;
 	struct dip_client *dip;
 	struct mdp_discovery *discovery;
+	struct preview_link *link;
 	u32 ge_users, ge_opens, ge_reads, ge_writes, ge_fail;
 	int ge_last;
 	struct cam_control *ccu;
@@ -1139,6 +1140,7 @@ static const struct file_operations cal_ops = {
 static void receiver_drop(void *data);
 #include "chopin-cam-dip.h"
 #include "chopin-cam-cmdq.h"
+#include "chopin-cam-link.h"
 #include "chopin-cam-meta.h"
 #include "chopin-cam-ccu.h"
 #include "chopin-ccu-loader.h"
@@ -1195,6 +1197,7 @@ static ssize_t receiver_show(struct device *dev, struct device_attribute *attr, 
 	n += image_stats(r, buf, n);
 	n += dip_stats(r, buf, n);
 	n += mdp_info_stats(r, buf, n);
+	n += preview_stats(r, buf, n);
 	n += sysfs_emit_at(buf, n, "ge_opens=%u users=%u reads=%u writes=%u errors=%u last=%d\n",
 			   r->ge_opens, r->ge_users, r->ge_reads, r->ge_writes, r->ge_fail, r->ge_last);
 	n += ccu_stats(r, buf, n);
@@ -1299,6 +1302,10 @@ static ssize_t receiver_store(struct device *dev, struct device_attribute *attr,
 			if (rc)
 				return rc;
 			r->visible = BIT(0) | BIT(1);
+		} else if (sysfs_streq(buf, "linkcheck")) {
+			int rc = preview_trial(r);
+
+			return rc ? rc : count;
 		} else if (sysfs_streq(buf, "ccuboot")) {
 			int rc = controller_boot_trial(r);
 
@@ -1466,6 +1473,9 @@ static int receiver_register(struct cam *cam)
 		if (rc)
 			return rc;
 		rc = mdp_info_setup(r);
+		if (rc)
+			return rc;
+		rc = preview_setup(r);
 		if (rc)
 			return rc;
 		rc = cam_ge_setup(r);

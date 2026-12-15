@@ -166,6 +166,12 @@ int main(void){
   assert(hw.busy==BIT(i));
  }
  for(int i=0;i<3;i++){
+  init();assert(!isp_irq_trial(&r)&&!raw_session_start(&s,false)&&!isp_irq_open(&r,false));
+  registers[i][0x1f00/4]=1;registers[i][0x1f3c/4]=0x100;
+  assert(!isp_idle_reset(&hw,i)&&hw.prepared==1);
+  registers[i][0x14/4]=1;
+  assert(isp_idle_reset(&hw,i)==-EBUSY&&hw.prepared==1);
+  assert(!isp_irq_close(&r)&&!raw_session_stop(&s));released();
   for(send_vs=0;send_vs<=1;++send_vs){
    init();assert(!isp_irq_trial(&r)&&!raw_session_start(&s,false)&&!isp_irq_open(&r,false));
    registers[i][0x1f04/4]=0x401;registers[i][0x1f3c/4]=0x300;
