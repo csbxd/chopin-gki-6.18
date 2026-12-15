@@ -31,9 +31,15 @@ struct camera_metadata {
 	u32 slot, pad;
 	u64 info, resolution;
 };
+struct isp_rates {
+	u8 count, pad[3];
+	u32 mhz[10];
+};
 
 #define SEN_GET_RANGES	_IOWR('s', 40, struct sensor_regions)
 #define SEN_SET_MCLK	_IOWR('s', 60, struct camera_mclk)
+#define SEN_ISP_RATES	_IOWR('s', 100, struct isp_rates)
+#define SEN_CURRENT_ISP	_IOWR('s', 105, u32)
 #define KD_FEATURE	_IOWR('i', 15, struct camera_feature)
 #define KD_GET_INFO	_IOWR('i', 65, struct camera_metadata)
 #define KD_CHECK_ID	3041
@@ -64,6 +70,8 @@ struct receiver {
 	bool domain_owned, gate_owned, proven;
 	u32 cycles, stage, cam_gates;
 	int domain_err;
+	u32 visible, rate_queries, unknown_cmd;
+	u32 unsupported[192];
 };
 
 /* The MT6893 4.14 tree uses clk-mt6885-pg.c. These are the four CAM
@@ -326,6 +334,27 @@ static int kd_close(struct inode *inode, struct file *file)
 	return 0;
 }
 
+/* The 4.14 driver reports a table ordered in MHz. The board currently
+ * uses a single fixed univpll_d4 handoff, with no runtime DFS.
+ */
+static int isp_rate(struct receiver *r, void __user *out, bool table)
+{
+	struct isp_rates rates = {};
+	u32 mux, khz;
+
+	if (!r->domain_owned || !sen_live(r) || regmap_read(r->cam->top, 0x30, &mux))
+		return -EIO;
+	khz = mclk_parent_khz(r->cam);
+	if ((mux >> 16 & 0x8f) != 3 || khz != 2496000)
+		return -ERANGE;
+	rates.mhz[0] = khz / 4000;
+	rates.count = 1;
+	r->rate_queries++;
+	if (!table)
+		return put_user(rates.mhz[0], (u32 __user *)out);
+	return copy_to_user(out, &rates, sizeof(rates)) ? -EFAULT : 0;
+}
+
 static long sen_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
 	static const u8 timing_generator[] = { 0, 4, 3, 2 };
@@ -342,6 +371,9 @@ static long sen_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	case SEN_GET_RANGES:
 		r->range_queries++;
 		return copy_to_user(out, &sen_ranges, sizeof(sen_ranges)) ? -EFAULT : 0;
+	case SEN_ISP_RATES:
+	case SEN_CURRENT_ISP:
+		return isp_rate(r, out, cmd == SEN_ISP_RATES);
 	case SEN_SET_MCLK:
 		if (copy_from_user(&m, out, sizeof(m)))
 			return -EFAULT;
@@ -367,7 +399,7 @@ static int get_info2(struct receiver *r, void __user *arg)
 
 	if (copy_from_user(&req, arg, sizeof(req)))
 		return -EFAULT;
-	if (req.slot >= ARRAY_SIZE(sensors))
+	if (req.slot >= ARRAY_SIZE(sensors) || !(r->visible & BIT(req.slot)))
 		return -ENODEV;
 	s = &r->cam->sample[req.slot];
 	if (!s->tests || s->result || s->cleanup || s->id != sensors[req.slot].id)
@@ -400,7 +432,7 @@ static long kd_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	if (copy_from_user(&query, (void __user *)arg, sizeof(query)))
 		return -EFAULT;
 	r->last_feature = query.number;
-	if (query.slot >= ARRAY_SIZE(sensors))
+	if (query.slot >= ARRAY_SIZE(sensors) || !(r->visible & BIT(query.slot)))
 		return -ENODEV;
 	switch (query.number) {
 	case KD_SELECT:
@@ -412,6 +444,10 @@ static long kd_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	case KD_ALIVE:
 		return identify_slot(r->cam, query.slot);
 	default:
+		if (query.number - 3000U < ARRAY_SIZE(r->unsupported))
+			r->unsupported[query.number - 3000U]++;
+		else
+			r->unknown_cmd++;
 		return -EOPNOTSUPP;
 	}
 	lenp = u64_to_user_ptr(query.size);
@@ -497,7 +533,7 @@ static ssize_t receiver_show(struct device *dev, struct device_attribute *attr, 
 	struct cam *cam = dev_get_drvdata(dev);
 	struct receiver *r = cam->receiver;
 	u32 a, b, c, d;
-	int n;
+	int n, i;
 
 	guard(mutex)(&cam->lock);
 	if (regmap_read(cam->top, 0x20, &a) || regmap_read(cam->top, 0x30, &b) ||
@@ -516,8 +552,15 @@ static ssize_t receiver_show(struct device *dev, struct device_attribute *attr, 
 			   r->armed, r->sen_opens, r->kd_opens, r->sen_users, r->kd_users,
 			   r->range_queries, r->clock_calls, r->maps, r->map_kind, r->map_kb,
 			   r->last_result);
-	return n + sysfs_emit_at(buf, n, "sen_cmd=%u kd_cmd=%u feature=%u selections=%u metadata=%u\n",
-				 r->last_sen, r->last_kd, r->last_feature, r->selections, r->metadata);
+	n += sysfs_emit_at(buf, n, "sen_cmd=%u kd_cmd=%u feature=%u selections=%u metadata=%u\n",
+			   r->last_sen, r->last_kd, r->last_feature, r->selections, r->metadata);
+	n += sysfs_emit_at(buf, n, "slots=%u rate_queries=%u unknown=%u\n",
+			   r->visible, r->rate_queries, r->unknown_cmd);
+	n += sysfs_emit_at(buf, n, "unsupported");
+	for (i = 0; i < ARRAY_SIZE(r->unsupported); i++)
+		if (r->unsupported[i])
+			n += sysfs_emit_at(buf, n, " %u=%u", 3000 + i, r->unsupported[i]);
+	return n + sysfs_emit_at(buf, n, "\n");
 }
 
 static ssize_t receiver_store(struct device *dev, struct device_attribute *attr,
@@ -539,11 +582,22 @@ static ssize_t receiver_store(struct device *dev, struct device_attribute *attr,
 		if (rc)
 			return rc;
 		r->proven = true;
-	} else if (sysfs_streq(buf, "discovery") && !cam->fault && r->proven)
-		r->armed = true;
-	else if (sysfs_streq(buf, "off"))
+	} else if (sysfs_streq(buf, "off")) {
 		r->armed = false;
-	else
+		r->visible = 0;
+	} else if (!cam->fault && r->proven && !r->armed) {
+		if (sysfs_streq(buf, "discovery"))
+			r->visible = GENMASK(3, 0);
+		else if (sysfs_streq(buf, "pair"))
+			r->visible = BIT(0) | BIT(1);
+		else if (sysfs_streq(buf, "main"))
+			r->visible = BIT(0);
+		else if (sysfs_streq(buf, "front"))
+			r->visible = BIT(1);
+		else
+			return -EINVAL;
+		r->armed = true;
+	} else
 		return -EINVAL;
 	return count;
 }
@@ -568,6 +622,7 @@ static int receiver_register(struct cam *cam)
 	BUILD_BUG_ON(sizeof(struct camera_feature) != 24);
 	BUILD_BUG_ON(sizeof(struct sensor_regions) != 24);
 	BUILD_BUG_ON(sizeof(struct camera_mclk) != 12);
+	BUILD_BUG_ON(sizeof(struct isp_rates) != 44);
 	r = devm_kzalloc(dev, sizeof(*r), GFP_KERNEL);
 	if (!r)
 		return -ENOMEM;
