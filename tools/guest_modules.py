@@ -165,7 +165,8 @@ def stage_rom(common,enabled):
             local+=CAMERA_MODULES
             for filename in ('chopin-receiver.h','chopin-sensor-info.h','chopin-sensor-standby.h',
                              'chopin-cam-heap.h','chopin-cam-mdp.h','chopin-cam-dma.h',
-                             'chopin-cam-iova.h','chopin-cam-raw.h','chopin-cam-isp.h'):
+                             'chopin-cam-iova.h','chopin-cam-raw.h','chopin-cam-irq.h',
+                             'chopin-cam-isp.h'):
                 header=common/'drivers/misc'/filename
                 with header.open('xb') as dest:
                     created.append(header)

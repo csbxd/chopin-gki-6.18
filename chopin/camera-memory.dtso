@@ -95,6 +95,12 @@
 };
 
 &chopin_camera {
+	interrupt-parent = <&gic>;
+	interrupts = <0 318 4>, <0 319 4>, <0 320 4>,
+		     <0 323 4>, <0 324 4>, <0 325 4>, <0 326 4>,
+		     <0 327 4>, <0 328 4>, <0 332 4>, <0 333 4>;
+	interrupt-names = "cam1", "cam2", "cam3", "camsv1", "camsv2", "camsv3",
+			  "camsv4", "camsv5", "camsv6", "camsv7", "camsv8";
 	#clock-cells = <1>;
 	xiaomi,k10a-camera-mdp;
 	camera-dma {

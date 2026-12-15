@@ -83,6 +83,7 @@ struct receiver {
 	struct cam_heap *heap;
 	struct cam_mdp *mdp;
 	struct cam_raw *raw;
+	struct isp_interrupts *irq;
 	struct miscdevice isp;
 	bool isp_enabled;
 	u32 isp_opens, isp_users, isp_clocks, isp_unknown, isp_map_calls, isp_windows;
@@ -1013,6 +1014,7 @@ static const struct file_operations cal_ops = {
 	.read = cal_read, .llseek = cal_seek, .unlocked_ioctl = cal_ioctl,
 };
 
+#include "chopin-cam-irq.h"
 #include "chopin-cam-isp.h"
 
 static ssize_t receiver_show(struct device *dev, struct device_attribute *attr, char *buf)
@@ -1057,6 +1059,7 @@ static ssize_t receiver_show(struct device *dev, struct device_attribute *attr, 
 	n += sysfs_emit_at(buf, n, "isp_enabled=%u opens=%u users=%u clocks=%u unknown=%u requests=%llx map_calls=%u windows=%x\n",
 			   r->isp_enabled, r->isp_opens, r->isp_users, r->isp_clocks, r->isp_unknown,
 			   r->isp_requests, r->isp_map_calls, r->isp_windows);
+	n += isp_irq_stats(r, buf, n);
 	n += sysfs_emit_at(buf, n, "unsupported");
 	for (i = 0; i < ARRAY_SIZE(r->unsupported); i++)
 		if (r->unsupported[i])
@@ -1088,6 +1091,11 @@ static ssize_t receiver_store(struct device *dev, struct device_attribute *attr,
 
 		if (atomic_read(&r->heap->clients))
 			return -EBUSY;
+		if (r->isp_enabled) {
+			rc = isp_irq_close(r);
+			if (rc)
+				return rc;
+		}
 		cam_heap_drop(r->heap);
 		r->armed = false;
 		r->visible = 0;
@@ -1113,19 +1121,27 @@ static ssize_t receiver_store(struct device *dev, struct device_attribute *attr,
 			if (rc)
 				return rc;
 			r->visible = BIT(0) | BIT(1);
+		} else if (sysfs_streq(buf, "ispcheck")) {
+			int rc = isp_irq_trial(r);
+
+			return rc ? rc : count;
 		} else if (sysfs_streq(buf, "isp")) {
 			int rc;
 
-			if (!r->raw || !r->raw->routes_ok || atomic_read(&r->heap->clients))
+			if (!r->irq || !r->irq->checked || !r->raw->routes_ok ||
+			    atomic_read(&r->heap->clients))
 				return -EHOSTDOWN;
 			rc = raw_session_start(r->raw, false);
 			if (rc)
 				return rc;
+			rc = isp_irq_open(r, false);
+			if (rc)
+				return r->cam->fault ? rc : raw_session_stop(r->raw) ?: rc;
 			r->heap->mdp = r->mdp;
 			rc = cam_heap_enable(r->heap);
 			if (rc) {
 				r->heap->mdp = NULL;
-				return raw_session_stop(r->raw) ?: rc;
+				return isp_irq_close(r) ?: raw_session_stop(r->raw) ?: rc;
 			}
 			r->visible = BIT(0) | BIT(1);
 			r->isp_enabled = true;
@@ -1209,6 +1225,9 @@ static int receiver_register(struct cam *cam)
 	if (rc)
 		return rc;
 	if (r->raw) {
+		rc = isp_irq_setup(r);
+		if (rc)
+			return rc;
 		r->isp = (struct miscdevice){ .minor = MISC_DYNAMIC_MINOR, .name = "camera-isp",
 			.fops = &isp_ops, .parent = dev, .mode = 0600 };
 		rc = misc_register(&r->isp);

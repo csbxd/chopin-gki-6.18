@@ -1,0 +1,328 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/* MT6893 ISP6s. Eleven level interrupts share the lifetime of the camera
+ * power vote. Capture and clear status by reading each status register
+ * once, in the same order as the paired driver.
+ */
+#ifndef CHOPIN_CAM_IRQ_H
+#define CHOPIN_CAM_IRQ_H
+#include <linux/interrupt.h>
+#include <linux/pm_wakeup.h>
+
+#define K10A_CAMSV_GATES GENMASK(12, 9)
+#define K10A_ISP_LINES 11
+#define K10A_ISP_MASK GENMASK(10, 0)
+
+struct isp_source {
+	void __iomem *base;
+	int irq;
+	bool sv;
+	u32 events, empty, status[6];
+};
+
+struct isp_interrupts {
+	struct isp_source source[K10A_ISP_LINES];
+	struct wakeup_source *wake;
+	u32 installed, idle, active, enabled, observed, closed, cg, unexpected;
+	u32 resets, reset_mask, stage, votes, calls, maps;
+	bool access;
+	bool checked;
+	int last;
+};
+
+static irqreturn_t isp_legacy_irq(int irq, void *data)
+{
+	struct isp_source *p = data;
+	u32 status;
+
+	if (p->sv) {
+		p->status[0] = readl(p->base + 0x01c);
+		status = p->status[0];
+	} else {
+		p->status[0] = readl(p->base + 0x104);
+		p->status[1] = readl(p->base + 0x114);
+		p->status[5] = readl(p->base + 0x154);
+		p->status[2] = readl(p->base + 0x124);
+		p->status[3] = readl(p->base + 0x134);
+		p->status[4] = readl(p->base + 0x144);
+		status = p->status[0] | p->status[1] | p->status[2] |
+			 p->status[3] | p->status[4] | p->status[5];
+	}
+	if (!status)
+		p->empty++;
+	p->events++;
+	return IRQ_HANDLED;
+}
+
+static void isp_drop_wake(void *data)
+{
+	wakeup_source_unregister(data);
+}
+
+static int isp_irq_setup(struct receiver *r)
+{
+	static const char *const names[] = {
+		"cam1", "cam2", "cam3", "camsv1", "camsv2", "camsv3", "camsv4",
+		"camsv5", "camsv6", "camsv7", "camsv8"
+	};
+	struct device *dev = r->cam->dev;
+	struct platform_device *pdev = to_platform_device(dev);
+	struct isp_interrupts *hw;
+	unsigned int i;
+	int rc;
+
+	BUILD_BUG_ON(ARRAY_SIZE(names) != K10A_ISP_LINES);
+	hw = devm_kzalloc(dev, sizeof(*hw), GFP_KERNEL);
+	if (!hw)
+		return -ENOMEM;
+	hw->wake = wakeup_source_register(dev, "chopin-camera-isp");
+	if (!hw->wake)
+		return -ENOMEM;
+	rc = devm_add_action_or_reset(dev, isp_drop_wake, hw->wake);
+	if (rc)
+		return rc;
+	r->irq = hw;
+	for (i = 0; i < ARRAY_SIZE(hw->source); ++i) {
+		struct isp_source *p = &hw->source[i];
+
+		p->sv = i >= 3;
+		if (p->sv)
+			p->base = devm_ioremap(dev, 0x1a090000 + (i - 3) * SZ_4K, SZ_4K);
+		else
+			p->base = r->raw->pipe[i].core;
+		if (!p->base)
+			return -ENOMEM;
+		p->irq = platform_get_irq(pdev, i);
+		if (p->irq < 0)
+			return p->irq;
+		rc = devm_request_irq(dev, p->irq, isp_legacy_irq, IRQF_NO_AUTOEN |
+				      IRQF_NO_THREAD | IRQF_TRIGGER_HIGH, names[i], p);
+		if (rc)
+			return rc;
+		hw->installed |= BIT(i);
+	}
+	return 0;
+}
+
+static bool isp_tg_idle(struct isp_source *p)
+{
+	unsigned int offset = p->sv ? 0x130 : 0x1f00;
+	void __iomem *tg = p->base + offset;
+
+	return !((readl(tg) | readl(tg + 4)) & 1) &&
+	       ((readl(tg + 0x3c) >> 8) & 0x3f) <= 1;
+}
+
+static bool isp_source_idle(struct isp_source *p)
+{
+	if (!isp_tg_idle(p))
+		return false;
+	if (p->sv)
+		return !readl(p->base + 0x10);
+	return !readl(p->base + 0x14) && !readl(p->base + 0x18);
+}
+
+/* Reset only a stationary engine. The idle test and the release path
+ * run with no HAL file or memory mapping. No sensor clock is started.
+ */
+static int isp_idle_reset(struct isp_interrupts *hw, unsigned int id)
+{
+	struct isp_source *p;
+	void __iomem *ctl;
+	u32 val, done;
+	int rc;
+
+	if (id >= ARRAY_SIZE(hw->source))
+		return -EINVAL;
+	p = hw->source + id;
+	if (!isp_tg_idle(p))
+		return -EBUSY;
+	ctl = p->base + (p->sv ? 0x20 : 0x7c);
+	done = p->sv ? 3 : 2;
+	writel(0, ctl);
+	writel(1, ctl);
+	rc = readl_poll_timeout(ctl, val, (val & done) == done, 5, 5000);
+	if (!rc)
+		writel(4, ctl);
+	writel(0, ctl);
+	if (rc)
+		return rc;
+	rc = readl_poll_timeout(ctl, val, !(val & 7), 5, 5000);
+	if (rc || !isp_source_idle(p))
+		return rc ?: -EBUSY;
+	hw->resets++;
+	hw->reset_mask |= BIT(id);
+	return 0;
+}
+
+static u32 isp_pending_enable(struct isp_source *p)
+{
+	int i;
+	u32 mask = 0;
+
+	if (p->sv)
+		return readl(p->base + 0x18);
+	for (i = 0; i < 6; i++)
+		mask |= readl(p->base + 0x100 + i * 0x10);
+	return mask;
+}
+
+static void isp_wake_end(struct isp_interrupts *hw)
+{
+	if (hw->votes) {
+		hw->votes = 0;
+		__pm_relax(hw->wake);
+	}
+}
+
+static int isp_wake_change(struct isp_interrupts *hw, u32 on)
+{
+	if (on > 1)
+		return -EINVAL;
+	if (on) {
+		if (hw->votes >= 4096)
+			return -EOVERFLOW;
+		if (!hw->votes++)
+			__pm_stay_awake(hw->wake);
+	} else if (hw->votes && !--hw->votes) {
+		__pm_relax(hw->wake);
+	}
+	hw->calls++;
+	return 0;
+}
+
+static int isp_irq_close(struct receiver *r)
+{
+	struct isp_interrupts *hw = r->irq;
+	int i, rc;
+
+	if (r->isp_users)
+		return -EBUSY;
+	isp_wake_end(hw);
+	/* disable_irq() synchronizes handlers before removing power. */
+	for (i = K10A_ISP_LINES - 1; i >= 0; --i) {
+		struct isp_source *p = hw->source + i;
+
+		if (!(hw->active & BIT(i)))
+			continue;
+		disable_irq(p->irq);
+		hw->active &= ~BIT(i);
+		if (p->events)
+			hw->observed |= BIT(i);
+		hw->unexpected += p->empty;
+	}
+	if (hw->access) {
+		/* Do not release the DMA buffers beneath a running writer. */
+		if (!display_bus_ready(r->mdp) || (readl(r->cg) & K10A_CAMSV_GATES))
+			goto fault;
+		for (i = K10A_ISP_LINES - 1; i >= 0; --i) {
+			hw->stage = 120 + i;
+			rc = isp_idle_reset(hw, i);
+			if (rc || isp_pending_enable(&hw->source[i]))
+				goto fault;
+			hw->closed |= BIT(i);
+		}
+		hw->access = false;
+	}
+	rc = raw_clk(r->cg, hw->cg, false);
+	if (rc)
+		goto fault;
+	hw->cg = 0;
+	return 0;
+fault:
+	r->cam->fault = true;
+	hw->last = -EIO;
+	return -EIO;
+}
+
+static int isp_irq_open(struct receiver *r, bool test)
+{
+	struct isp_interrupts *hw = r->irq;
+	int i, rc;
+
+	if (!hw || hw->installed != K10A_ISP_MASK || hw->active || hw->access ||
+	    (!hw->checked && !test) || r->raw->endpoints != 15 || raw_display_check(r->raw, true))
+		return -EHOSTDOWN;
+	hw->stage = 1;
+	hw->closed = hw->idle = hw->enabled = hw->observed = hw->reset_mask = 0;
+	hw->cg = readl(r->cg) & K10A_CAMSV_GATES;
+	rc = raw_clk(r->cg, hw->cg, true);
+	if (rc)
+		goto unwind;
+	for (i = 0; i < K10A_ISP_LINES; ++i) {
+		struct isp_source *p = hw->source + i;
+
+		hw->stage = 10 + i;
+		p->events = p->empty = 0;
+		if (isp_source_idle(p))
+			hw->idle |= BIT(i);
+		if (isp_pending_enable(p))
+			hw->enabled |= BIT(i);
+	}
+	if (hw->enabled || hw->idle != K10A_ISP_MASK) {
+		rc = -EBUSY;
+		goto unwind;
+	}
+	if (test) {
+		for (i = 0; i < K10A_ISP_LINES; ++i) {
+			hw->stage = 30 + i;
+			rc = isp_idle_reset(hw, i);
+			if (rc)
+				goto unwind;
+		}
+	}
+	for (i = 0; i < K10A_ISP_LINES; ++i) {
+		hw->stage = 50 + i;
+		enable_irq(hw->source[i].irq);
+		hw->active |= BIT(i);
+	}
+	if (!test)
+		hw->access = true;
+	hw->stage = 80;
+	return 0;
+unwind:
+	return isp_irq_close(r) ?: rc;
+}
+
+static int isp_irq_trial(struct receiver *r)
+{
+	struct isp_interrupts *hw = r->irq;
+	int rc;
+
+	if (!hw || !r->raw->routes_ok || hw->checked || r->held || r->armed ||
+	    r->cam->fault || atomic_read(&r->heap->clients))
+		return -EBUSY;
+	rc = raw_session_start(r->raw, false);
+	if (rc)
+		return rc;
+	rc = isp_irq_open(r, true);
+	if (!rc) {
+		usleep_range(3000, 4000);
+		rc = isp_irq_close(r);
+		if (hw->observed && !rc)
+			rc = -EIO;
+	}
+	if (!r->cam->fault)
+		rc = raw_session_stop(r->raw) ?: rc;
+	hw->last = rc;
+	if (!rc) {
+		hw->checked = true;
+		hw->stage = 0;
+	}
+	return rc;
+}
+
+static int isp_irq_stats(struct receiver *r, char *buf, int n)
+{
+	struct isp_interrupts *hw = r->irq;
+	int written;
+
+	if (!hw)
+		return 0;
+	written = sysfs_emit_at(buf, n, "isp_irq=%x checked=%u stage=%u last=%d idle_mask=%x enabled_mask=%x active=%x events=%x empty=%u\n",
+				hw->installed, hw->checked, hw->stage, hw->last, hw->idle, hw->enabled,
+				hw->active, hw->observed, hw->unexpected);
+	return written + sysfs_emit_at(buf, n + written, "isp_run=%u reset_mask=%x resets=%u closed=%x cg=%x votes=%u changes=%u maps=%u\n",
+				       hw->access, hw->reset_mask, hw->resets, hw->closed, hw->cg,
+				       hw->votes, hw->calls, hw->maps);
+}
+#endif

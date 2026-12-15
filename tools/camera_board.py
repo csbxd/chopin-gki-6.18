@@ -225,6 +225,11 @@ def verify_memory(tree, live, get, require):
             get(tree,m4u,'mediatek,larbs','u')==' '.join(ph(tree,k) for k in mdp_larbs) and
             all(get(tree,k,'mediatek,smi','u')==ph(tree,common) for k in mdp_larbs),'M4U topology')
     require(get(tree,camera,'#clock-cells','u')=='1','camera clock identifier width')
+    irqs=[318,319,320,323,324,325,326,327,328,332,333]
+    names=['cam1','cam2','cam3']+[f'camsv{i}' for i in range(1,9)]
+    require(get(tree,camera,'interrupts','u')==' '.join(f'0 {i} 4' for i in irqs)
+            and get(tree,camera,'interrupt-parent','u')==ph(tree,'/interrupt-controller')
+            and get(tree,camera,'interrupt-names')==' '.join(names),'ISP interrupt topology')
     for child,suffix,ports in [
             ('camera-dma','port416',range(416,425)),
             ('camsv-dma','camsv',range(448,452)),('raw-b-dma','raw-b',range(544,561)),
