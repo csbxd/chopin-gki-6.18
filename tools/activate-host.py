@@ -21,18 +21,46 @@ def boot(op):
     require(m, 'unreadable BootControl service')
     return int(m[1],16)
 
-def sample(active):
+class WarmSample(Exception):
+    """The boot monitor is live but its current reading cannot be admitted."""
+
+def sample(active, allow_wait=False):
     raw = shell('cat /sys/firmware/chopin_session')
     fields = dict(word.split('=') for word in raw.split())
     require(all(v.isdigit() for v in fields.values()), 'invalid guard reading')
     s = {k:int(v) for k,v in fields.items()}
     up = float(shell('cat /proc/uptime').split()[0])
     require(s['active']==active and s['stopping']==0 and s['samples']>=10 and
-            s['zones']==17 and 0 < s['peak'] < 80000 and 0 < s['cell'] < 440 and
+            s['zones']==17 and 0 < s['peak'] < 84000 and 0 < s['cell'] < 440 and
             s['limit'] in (450,500) and 10 < s['level'] <= 100 and
             0 <= up-s['last'] < 3, 'session not ready or sensor limits exceeded')
+    if s['peak']>=80000:
+        if allow_wait and not active and up < 128:
+            raise WarmSample
+        raise SystemExit('chip too warm for admission')
     print(raw,flush=True)
     return s
+
+def check_pair(observed, activate):
+    # Wait only for an otherwise valid sample below the activation limit.
+    # Discard an interrupted pair and recheck the entire display sequence.
+    first=watchdog()
+    for attempt in range(60):
+        try:
+            a=sample(int(observed),activate)
+            scan()
+            time.sleep(2)
+            b=sample(int(observed),activate)
+            scan()
+        except WarmSample:
+            require(watchdog()==first,'watchdog changed during cooldown')
+            if not attempt:
+                print('Waiting for two fresh readings below 80 C',flush=True)
+            time.sleep(1)
+            continue
+        require(b['samples']>a['samples'] and first==watchdog(), 'stalled monitor')
+        return
+    raise SystemExit('no cool pair before boot deadline')
 
 def scan():
     output = shell('cat /sys/firmware/chopin_scanout')
@@ -79,19 +107,15 @@ def main():
             'timeout_period' not in section, 'incorrect Android watchdog profile')
     require([boot(i) for i in ('1','2','3','4','7 i32 1')]==[1,0,2,0,1],
             'known-good B is not the next boot')
-    first=watchdog()
-    a=sample(int(args.observed))
-    scan()
-    time.sleep(2)
-    b=sample(int(args.observed))
-    scan()
-    require(b['samples']>a['samples'] and first==watchdog(), 'stalled monitor')
+    check_pair(args.observed,args.activate)
     if args.observed:
         require(boot('7 i32 0')==1, 'Android has not marked A successful')
         print('HOST_ON_DEVICE_NEXT_B')
         return
     require(float(shell('cat /proc/uptime').split()[0])<140, 'too close to startup deadline')
     if args.activate:
+        require([boot(i) for i in ('1','2','3','4','7 i32 1')]==[1,0,2,0,1],
+                'fallback changed during admission')
         shell('echo activate >/sys/firmware/chopin_session')
         sample(1)
         print('HOST_ACTIVE_NEXT_B')
