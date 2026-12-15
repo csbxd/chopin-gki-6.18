@@ -4,7 +4,7 @@
 
 [第 164 轮](../results/164-camera.json)确认原厂相机进程申请的第一个设备地址属于 416 号端口。分配、命名和共享缓冲区已经成功。相机在缺少设备地址时停止初始化。本分支基于 [lab29 的设备适配](camera.md)，单独开发这个端口和映射生命周期。
 
-只使用本机 64 位相机接口。设备树、驱动和测试都没有接管显示侧 M4U0，用户进程不能通过此接口选择任意端口或指定物理内存。相机服务默认关闭，内存路径需要显式激活。
+只使用本机 64 位相机接口。第 170 轮之前只接入 M4U1。第 174 轮开始，M4U0 的相机端口也加入同一个受限 DMA 域，两条显示读取路径继续使用引导程序的直接寻址。用户进程不能通过此接口选择任意端口或指定物理内存。相机服务默认关闭，内存路径需要显式激活。
 
 | 路径 | 检查依据 | 用途 |
 |---|---|---|
@@ -14,6 +14,24 @@
 | 地址范围 | Google 驱动中对应的第 2 区及其保留区域 | 起点 8 GiB，终点在 12 GiB 前 8 MiB，排除两个各 64 MiB 的 CCU 窗口 |
 
 Google 的 [6.18.67 MediaTek IOMMU 源码](https://android.googlesource.com/kernel/common/+/3a182c7628ca5d85d08438b5772e0033a5a6b35a/drivers/iommu/mtk_iommu.c)已含 MT6893 表项。这一配置使用共享页表，构建时通过[板级补丁](../patches/chopin-m4u.patch)接入原有的 M4U 实例列表。保留 GKI 的 DMA API、页表和中断处理。
+
+## 两套控制器共用的相机地址空间
+
+接入顺序由[电源与端口代码](chopin-cam-raw.h)控制。启动后不能直接请求映射。先检查 CAM 电源域、互连隔离、父时钟和 MDP 的初始状态，再由 416 号端口建立地址空间。三个 RAW 引擎完成冷、热两轮电源切换后，驱动检查每一个启用端口的转换开关和地址段，随后用五个客户端各自分配的缓冲区做映射和撤销检查。
+
+| 控制器 | LARB | 端口编号 | 用途 |
+|---|---|---|---|
+| M4U1 | 13 | 416–424 | MRAW 与相机视频接口 |
+| M4U1 | 16 | 512–528 | RAW A |
+| M4U1 | 18 | 576–592 | RAW C |
+| M4U0 | 17 | 544–560 | RAW B |
+| M4U0 | 14 | 448–451 | MRAW 与 CAMSV0 |
+
+[设备树](camera-memory.dtso)没有把 LARB0 和 LARB1 加入相机 IOMMU。显示侧公共 SMI 通过 K10A 专用兼容串保留原有总线选择，另一侧 SMI 使用 Google 驱动的默认值。四个显示时钟仅核实是否开启，驱动不会改变它们。首次连接前检查 M4U0 不存在已启用的页表及中断。连接后在驱动内确认两套控制器的页表一致，输出只保留布尔值。退出时等待所有异步总线引用释放，接着关闭 RAW 和相机主电源。
+
+- [第 172 轮](../results/172-raw.json)在 120 Hz 刷新下完成三组 RAW 电源域切换，关断后显示继续提交 238 帧。
+- [第 173 轮](../results/173-raw.json)检查了 M4U1 上的 41 个端口。M4U0 仅观察，显示总线选择、页表和中断使能均为零。
+- [第 174 轮](../results/174-raw.json)检查了全部 64 个端口配置，验证五个独立缓冲区共 20 页的映射。显示两路仍是直接读取，关闭相机电源后完成 240 帧，测试区间新增分带超时为零。[九个设备](../results/174-mdp-total.json)和五个客户端均已挂起。以上检查没有启动相机图像传输。
 
 ## 实机记录
 
@@ -41,6 +59,8 @@ Google 的 [6.18.67 MediaTek IOMMU 源码](https://android.googlesource.com/kern
 ```sh
 python3 test/camera-wiring.py "$STOCK_LIVE_DTB" "$MERGED_DTB" --memory
 python3 test/camera-memory.py
+python3 test/camera-raw.py
+python3 test/camera-routes.py
 python3 test/camera-dma.py
 python3 test/camera-heap.py
 python3 tools/camera-gralloc-proof.py "$CONTROL_LAYOUT" "$CANDIDATE_LAYOUT"
