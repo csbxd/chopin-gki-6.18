@@ -1,0 +1,19 @@
+{
+  "boot_sha256": "2108ced22704f417fc7c36502a1225160858fca1d362d7da4d383a38bb74c7e5",
+  "android_slot": "A",
+  "initiated_by": "ksud module action via ADB",
+  "usb_connected": true,
+  "pc_selected_boot_slot": false,
+  "pc_requested_activation": false,
+  "partitions_verified": 12,
+  "partitions_matched_s": 17,
+  "android_selected_b_s": 17,
+  "guard_activated_s": 31,
+  "observed_active_s": 156.21,
+  "watchdog": "running",
+  "next_slot": "B",
+  "selinux": "Enforcing",
+  "kernel_taint": 0,
+  "both_marked_successful": true,
+  "flashed": false
+}

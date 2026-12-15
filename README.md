@@ -11,6 +11,7 @@
 | GKI | Google Android 17 / 6.18.67。核对 [10,049 个必需符号](results/170-kmi.json)、[17 个结构布局](results/170-layout.json)、[48 个模块签名](results/170-signatures.json)。[30 个模块](results/170-imports.json)只使用稳定接口，包含新增的 M4U 和 SMI 驱动。 |
 | DMA | 使用 MDP 侧 M4U1 和相机端口 416。[独立校验](results/168-mdp.json)覆盖映射和撤销。前后摄测试共[映射 76 个缓冲区](results/168-mdp-total.json)。 |
 | 图像格式 | [8 组空白缓冲区](results/169-gralloc.json)的 96 个厂商查询结果与 B 槽一致。主摄最新一次实测[映射 107 个缓冲区](results/170-camera.json)，停止后没有残留句柄。 |
+| 手机端启动 | [第 171 轮](results/171-onboard.json)使用本机专用第 8 版模块，17 秒内核对 12 个分区并选择 B 槽回退，第 31 秒自行激活 A。未重刷，USB 仍连接。 |
 
 ### lab29 真机状态
 
