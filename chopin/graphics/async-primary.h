@@ -24,8 +24,9 @@ class AsyncPrimary {
     static constexpr size_t halfPixels = K10A_BYTES / 8;
     static_assert(halfPixels % 16 == 0);
     struct Task {
-        int source = -1, ready = -1;
-        uint64_t id = 0, enqueued = 0;
+        int source = -1;
+        bool reading = false;
+        uint64_t id = 0, enqueued = 0, waited = 0;
         uint32_t* screen = nullptr;
         k10a_frame signal{};
     };
@@ -39,7 +40,7 @@ class AsyncPrimary {
         }
     };
     int fd = -1;
-    std::mutex lock;
+    std::mutex lock, producer;
     std::condition_variable wake;
     std::thread worker;
     Task queue[K10A_FENCE_DEPTH]{};
@@ -57,10 +58,37 @@ class AsyncPrimary {
         return uint64_t(t.tv_sec) * 1000000000 + t.tv_nsec;
     }
 
-    static void destroy(Task& t) {
-        if (t.ready >= 0) close(t.ready);
+    static bool destroy(Task& t) {
+        bool ok = true;
+        if (t.reading) {
+            dma_buf_sync end{DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ};
+            ok = !TEMP_FAILURE_RETRY(ioctl(t.source, DMA_BUF_IOCTL_SYNC, &end));
+            t.reading = false;
+        }
         if (t.source >= 0) close(t.source);
-        t.source = t.ready = -1;
+        t.source = -1;
+        return ok;
+    }
+
+    static bool readable(int input) {
+        pollfd item{input, POLLIN, 0};
+        return TEMP_FAILURE_RETRY(poll(&item, 1, 300)) == 1 &&
+               (item.revents & POLLIN) && !(item.revents & (POLLERR | POLLNVAL));
+    }
+
+    static int prepare(const K10AClient& frame, Task& task) {
+        // After HWC returns a present fence the producer may submit another
+        // write of this DMA-BUF. Beginning CPU access then could wait for a
+        // future write which itself needs our unsignalled fence. Resolve both
+        // the original GPU fence and the current implicit reservation first.
+        const uint64_t start = now();
+        if ((frame.acquire >= 0 && !readable(frame.acquire)) || !readable(task.source))
+            return -ETIMEDOUT;
+        dma_buf_sync op{DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ};
+        if (TEMP_FAILURE_RETRY(ioctl(task.source, DMA_BUF_IOCTL_SYNC, &op))) return -errno;
+        task.reading = true;
+        task.waited = now() - start;
+        return 0;
     }
 
     bool window(k10a_window& w) {
@@ -102,18 +130,10 @@ class AsyncPrimary {
     bool transfer(const Task& task) {
         const uint64_t start = now();
         if (start - task.enqueued > longestQueue) longestQueue = start - task.enqueued;
-        if (task.ready >= 0) {
-            pollfd item{task.ready, POLLIN, 0};
-            if (TEMP_FAILURE_RETRY(poll(&item, 1, 1500)) != 1 ||
-                !(item.revents & POLLIN) || (item.revents & (POLLERR | POLLNVAL)))
-                return false;
-        }
+        if (!task.reading) return false;
         const auto* src = mapping(task);
         if (!src) return false;
-        dma_buf_sync op{DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ};
-        if (TEMP_FAILURE_RETRY(ioctl(task.source, DMA_BUF_IOCTL_SYNC, &op))) return false;
-        const uint64_t elapsed = now() - start;
-        if (elapsed > maxWait) maxWait = elapsed;
+        if (task.waited > maxWait) maxWait = task.waited;
         k10a_window w{};
         if (window(w)) {
             copy(task.screen, src, w);
@@ -127,8 +147,7 @@ class AsyncPrimary {
             k10aCopy(task.screen, src);
         }
         asm volatile("dsb st" ::: "memory");
-        op.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ;
-        return !TEMP_FAILURE_RETRY(ioctl(task.source, DMA_BUF_IOCTL_SYNC, &op));
+        return true;
     }
 
     void loop() {
@@ -141,11 +160,11 @@ class AsyncPrimary {
             Task& t = queue[head % K10A_FENCE_DEPTH];
             guard.unlock();
             bool ok = transfer(t);
+            ok = destroy(t) && ok;
             if (!ok) {
                 ++errors;
                 ALOGE("K10A client copy failed: %d", errno);
             }
-            destroy(t);
             t.signal.result = ok ? 0 : -EIO;
             guard.lock();
             if (ioctl(fd, K10A_COMPLETE, &t.signal)) {
@@ -191,6 +210,7 @@ public:
     }
 
     int submit(K10AClient& frame, uint32_t* screen) {
+        std::lock_guard serial(producer);
         Wire w;
         Layout l;
         struct stat st{};
@@ -210,13 +230,14 @@ public:
             destroy(t);
             return -EINVAL;
         }
-        if (frame.acquire >= 0) {
-            t.ready = fcntl(frame.acquire, F_DUPFD_CLOEXEC, 0);
-            if (t.ready < 0) {
-                int error = errno;
-                destroy(t);
-                return -error;
-            }
+        // The copy worker must be able to complete every preceding fence
+        // while this producer waits for a GPU read dependency.
+        guard.unlock();
+        int rc = prepare(frame, t);
+        guard.lock();
+        if (rc || failed || stopping) {
+            destroy(t);
+            return rc ? rc : -ENODEV;
         }
         if (ioctl(fd, K10A_NEW_FRAME, &t.signal)) {
             int error = errno;

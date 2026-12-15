@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // AArch64 fixture. Real CPU maps and GPU wait fds, synthetic timing device.
 #include <array>
+#include <atomic>
 #include <cassert>
 #include <cstdio>
 #include <cstdlib>
@@ -18,6 +19,7 @@
 #include "../chopin/chopin-present.h"
 
 static unsigned issued,completed;
+static std::atomic<unsigned> begins=0,ends=0;
 static int done[K10A_FENCE_DEPTH];
 static uint32_t* screen;
 static int fixtureOpen(const char*,int) {
@@ -28,12 +30,14 @@ static int fixtureIoctl(int,unsigned long op,void* arg) {
         *static_cast<k10a_caps*>(arg)={K10A_VERSION,8333333,K10A_STRIDE,0};
     } else if (op==K10A_NEW_FRAME) {
         assert(issued-completed<K10A_FENCE_DEPTH);
+        assert(begins.load()==issued+1);
         int fd=eventfd(0,EFD_CLOEXEC);
         assert(fd>=0);
         done[issued%K10A_FENCE_DEPTH]=dup(fd);
         *static_cast<k10a_frame*>(arg)={++issued,fd};
     } else if (op==K10A_COMPLETE) {
         const auto result=*static_cast<k10a_frame*>(arg);
+        assert(ends.load()==completed+1);
         assert(result.id==completed+1 && !result.result);
         uint32_t expected=0xff460000u|result.id;
         for (unsigned i=0;i<K10A_BYTES/4;i+=53) assert(screen[i]==expected);
@@ -47,6 +51,8 @@ static int fixtureIoctl(int,unsigned long op,void* arg) {
         static_cast<k10a_window*>(arg)->cutoff_ns=uint64_t(t.tv_sec)*1000000000+t.tv_nsec+100000000;
     } else {
         assert(op==DMA_BUF_IOCTL_SYNC);
+        if (static_cast<dma_buf_sync*>(arg)->flags & DMA_BUF_SYNC_END) ++ends;
+        else ++begins;
     }
     return 0;
 }
@@ -77,6 +83,11 @@ int main() {
         assert(display.start());
         for (unsigned batch=0;batch<3;batch++) {
             std::array<int,4> signals{},release{};
+            for (int& s:signals) s=eventfd(0,EFD_CLOEXEC);
+            std::thread gpu([&signals]{
+                usleep(12000);
+                for (int i=3;i>=0;i--) assert(!eventfd_write(signals[i],1));
+            });
             for (unsigned i=0;i<4;i++) {
                 Wire w{Wire::tag,1,{1080,2400,RGBA,0,0x900},0,{}};
                 Layout l;
@@ -95,21 +106,14 @@ int main() {
                 assert(h);
                 h->version=sizeof(*h);h->numFds=1;h->numInts=wireInts;
                 h->data[0]=buf;memcpy(h->data+1,&w,sizeof(w));
-                int acquire=eventfd(0,EFD_CLOEXEC);
-                signals[i]=dup(acquire);
+                int acquire=dup(signals[i]);
                 K10AClient job{h,acquire,-1};
                 assert(!display.submit(job,screen) && job.present>=0);
                 release[i]=job.present;
                 free(h);close(buf);close(acquire);
             }
-            for (int i=3;i>=0;i--) {
-                if (i==0) {
-                    pollfd item{release[3],POLLIN,0};
-                    assert(poll(&item,1,4)==0); // Later buffers cannot pass the oldest GPU wait.
-                }
-                assert(!eventfd_write(signals[i],1));
-                close(signals[i]);
-            }
+            gpu.join();
+            for (int s:signals) close(s);
             for (int fd:release) {
                 pollfd item{fd,POLLIN,0};
                 assert(poll(&item,1,1000)==1);
@@ -118,6 +122,7 @@ int main() {
         }
     }
     assert(issued==12 && completed==12);
+    assert(begins==12 && ends==12);
     assert(dst.front()==0x5811aa77 && dst.back()==dst.front());
     assert(before==fds());
     puts("Async scanout: 12 ordered completions, reverse acquires, closed originals, zero fd drift");
