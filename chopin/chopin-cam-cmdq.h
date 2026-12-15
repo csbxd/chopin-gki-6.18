@@ -56,6 +56,7 @@ struct mdp_discovery {
 	u32 allocated, freed, live, max_words, failures;
 	u32 submitted, meta_count, op_mask, rejected, job_size;
 	u64 units, flags;
+	u32 plan[448], plan_count;
 };
 
 struct mdp_file {
@@ -63,7 +64,7 @@ struct mdp_file {
 	struct mdp_slot {
 		u32 count;
 		u32 *data;
-	} slots[128];
+	} slots[256];
 };
 
 static void mdp_drop_slot(struct mdp_file *f, struct mdp_slot *slot)
@@ -98,7 +99,7 @@ static int mdp_readback_slot(struct mdp_file *f, void __user *data, bool allocat
 	}
 	if (!req.count || req.count > 4096)
 		return -EINVAL;
-	if (m->live >= 256)
+	if (m->live >= 512)
 		return -ENOSPC;
 	for (i = 0; i < ARRAY_SIZE(f->slots); i++)
 		if (!f->slots[i].data)
@@ -122,6 +123,33 @@ static int mdp_readback_slot(struct mdp_file *f, void __user *data, bool allocat
 	return 0;
 }
 
+/* Keep only operation, engine, register offset or event, and coarse
+ * value and mask categories. No addresses, pixel data, or caller masks.
+ * This format cannot be replayed as a hardware command stream.
+ */
+static u32 mdp_describe(struct mdp_discovery *m, const struct mdp_op *op)
+{
+	struct cam_heap *h = m->r->heap;
+	u32 tag = 0, mask = 0, engine = op->engine & 63;
+
+	if (!op->op) {
+		guard(mutex)(&h->map_lock);
+		if (op->value < 8)
+			tag = op->value;
+		else if (cq_mapped(h, op->value))
+			tag = 8;
+		else if (op->value <= 65535)
+			tag = 9;
+		else
+			tag = 10;
+		mask = op->mask == U32_MAX ? 3 : !op->mask ? 0 : op->mask == 1 ? 1 : 2;
+	} else if (op->op == 3 || op->op == 5) {
+		engine = 0;
+	}
+	return ((u32)op->op << 28) | (engine << 22) | ((u32)op->offset << 6) |
+	       (mask << 4) | tag;
+}
+
 /* Classify the paired HAL's workload without saving its input, accepting
  * secure requests, or issuing any operations. No job ID is produced.
  */
@@ -137,6 +165,7 @@ static int mdp_inspect(struct mdp_discovery *m, void __user *data)
 	if (s.secure || !s.records || !s.count || s.count > 32768)
 		return -EINVAL;
 	src = u64_to_user_ptr(s.records);
+	m->plan_count = 0;
 	for (pos = 0; pos < s.count; pos += count) {
 		count = min_t(u32, s.count - pos, ARRAY_SIZE(ops));
 		if (copy_from_user(ops, src + pos, count * sizeof(*ops)))
@@ -146,12 +175,15 @@ static int mdp_inspect(struct mdp_discovery *m, void __user *data)
 
 			if (op > 14 || op == 10)
 				return -EOPNOTSUPP;
+			if (pos + i < ARRAY_SIZE(m->plan))
+				m->plan[pos + i] = mdp_describe(m, &ops[i]);
 			m->op_mask |= BIT(op);
 			if ((op < 3 || (op >= 8 && op < 14)) && unit < 64)
 				m->units |= BIT_ULL(unit);
 		}
 	}
 	m->flags |= s.flags;
+	m->plan_count = min_t(u32, s.count, ARRAY_SIZE(m->plan));
 	m->meta_count = s.count;
 	m->submitted++;
 	return -EOPNOTSUPP;
@@ -246,6 +278,26 @@ static const struct file_operations mdp_info_ops = {
 	.owner = THIS_MODULE, .open = mdp_info_open, .release = mdp_info_release,
 	.unlocked_ioctl = mdp_info_ioctl,
 };
+
+static ssize_t mdp_plan_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct cam *cam = dev_get_drvdata(dev);
+	struct receiver *r = cam->receiver;
+	struct mdp_discovery *m;
+	u32 i;
+	int n = 0;
+
+	guard(mutex)(&cam->lock);
+	if (!r || !r->discovery)
+		return -ENODEV;
+	m = r->discovery;
+	for (i = 0; i < m->plan_count; ++i)
+		n += sysfs_emit_at(buf, n, "%08x\n", m->plan[i]);
+	return n;
+}
+
+static struct device_attribute dev_attr_mdp_plan =
+	__ATTR(mdp_plan, 0400, mdp_plan_show, NULL);
 
 static int mdp_info_setup(struct receiver *r)
 {

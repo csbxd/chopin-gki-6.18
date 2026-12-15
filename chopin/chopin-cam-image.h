@@ -11,6 +11,10 @@ struct image_bus {
 	struct receiver *r;
 	struct isp_island unit[2];
 	void __iomem *larb[2];
+	struct platform_device *output;
+	void __iomem *output_larb;
+	u32 output_port, output_count;
+	bool output_on;
 	u32 stage, cycles, ports, active, last_clock[2], start[2];
 	bool verified;
 	int last;
@@ -228,11 +232,73 @@ static int image_attach(struct image_bus *b, int i, bool test)
 	return test ? mdp_test_for(m, &pdev->dev) : 0;
 }
 
+/* Only WROT0 is used by the paired 640x480 HAL preview. It has its
+ * own DMA client on M4U1, sharing the normal camera IOVA domain.
+ */
+static int image_output_get(struct image_bus *b, bool probe)
+{
+	struct cam_mdp *m = b->r->mdp;
+	struct platform_device *pdev = b->output;
+	struct device *parent = b->r->cam->dev;
+	struct device_node *node;
+	int rc;
+
+	b->stage = 45;
+	if (b->output_on || m->post_refs != 3 || raw_display_check(b->r->raw, true))
+		return -EBUSY;
+	if (!pdev) {
+		node = of_get_child_by_name(parent->of_node, "mdp-even-dma");
+		if (!node)
+			return -ENODEV;
+		pdev = of_platform_device_create(node, NULL, parent);
+		of_node_put(node);
+		if (!pdev)
+			return -ENODEV;
+		rc = devm_add_action_or_reset(parent, raw_drop_endpoint, pdev);
+		if (rc)
+			return rc;
+		b->output = pdev;
+	}
+	b->stage++;
+	if (platform_get_drvdata(pdev) != m || !mdp_domain(&pdev->dev) ||
+	    mdp_domain(&pdev->dev) != mdp_domain(&m->endpoint->dev))
+		return -EXDEV;
+	b->stage++;
+	rc = pm_runtime_resume_and_get(&pdev->dev);
+	if (rc < 0)
+		return rc;
+	b->output_on = true;
+	b->stage++;
+	if (!mdp_powered(b->r) || (readl(m->mdp + 0x100) & BIT(31)) ||
+	    (readl(m->mdp + 0x110) & (BIT(1) | BIT(8) | BIT(12))))
+		return -EHOSTDOWN;
+	b->output_port = readl(b->output_larb + 0x388) & 0xff01;
+	if (b->output_port != 0xaa01)
+		return -EIO;
+	b->stage++;
+	if (probe) {
+		rc = mdp_test_for(m, &pdev->dev);
+		if (rc)
+			return rc;
+		b->output_count++;
+	}
+	return 0;
+}
+
 static int image_stop(struct image_bus *b)
 {
 	struct cam_mdp *m = b->r->mdp;
 	int i, rc = 0;
 
+	if (b->output_on) {
+		rc = pm_runtime_put_sync_suspend(&b->output->dev);
+		if (rc < 0) {
+			b->r->cam->fault = true;
+			return rc;
+		}
+		b->output_on = false;
+		rc = 0;
+	}
 	for (i = 1; i >= 0; i--) {
 		if (m->post_refs & BIT(i)) {
 			int ret = pm_runtime_put_sync_suspend(&m->post[i]->dev);
@@ -277,6 +343,8 @@ static int image_start(struct image_bus *b, bool probe)
 	rc = image_attach(b, 0, probe);
 	if (!rc)
 		rc = image_attach(b, 1, probe);
+	if (!rc)
+		rc = image_output_get(b, probe);
 	if (!rc)
 		rc = raw_display_check(b->r->raw, true);
 	if (rc) {
@@ -324,6 +392,9 @@ static int image_setup(struct receiver *r)
 		return -ENOMEM;
 	r->images = b;
 	b->r = r;
+	b->output_larb = devm_ioremap(dev, 0x1f003000, 0x1000);
+	if (!b->output_larb)
+		return -ENOMEM;
 	for (i = 0; i < 2; i++) {
 		struct isp_island *p = b->unit + i;
 		u32 base = i ? 0x15820000 : 0x15020000;
@@ -347,10 +418,12 @@ static int image_stats(struct receiver *r, char *buf, int n)
 
 	if (!b)
 		return 0;
-	return sysfs_emit_at(buf, n, "dip_verified=%u stage=%u result=%d cycles=%u active=%u ports=%u refs=%u owned=%x isolate=%x,%x clock=%x,%x start=%x,%x\n",
+	return sysfs_emit_at(buf, n, "dip_verified=%u stage=%u result=%d cycles=%u active=%u ports=%u refs=%u owned=%x isolate=%x,%x clock=%x,%x start=%x,%x\n"
+			     "wrot_path=%u on=%u port=%x tests=%u\n",
 			     b->verified, b->stage, b->last, b->cycles, b->active, b->ports,
 			     r->mdp->post_refs, r->owned_img, r->image_isolation[0],
 			     r->image_isolation[1], b->last_clock[0], b->last_clock[1],
-			     b->start[0], b->start[1]);
+			     b->start[0], b->start[1], !!b->output, b->output_on,
+			     b->output_port, b->output_count);
 }
 #endif

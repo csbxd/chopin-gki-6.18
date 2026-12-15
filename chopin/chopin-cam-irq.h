@@ -33,6 +33,7 @@ struct isp_interrupts {
 	u32 ccu, camtm, control;
 	u32 drained_vf, drained_tg, busy, masked;
 	u32 pre_vf, pre_idle, pre_busy, pre_state, pre_after;
+	u32 rejected_tg, rejected_dma, rejected_vf, rejected_mode, rejected_state;
 	u32 dma_clear, frame_done, sof_count, raw_faults, raw_irqs;
 	bool access;
 	unsigned int keys;
@@ -212,6 +213,10 @@ static int isp_reset_source(struct isp_interrupts *hw, unsigned int id, bool sto
 			return rc ?: -EBUSY;
 		}
 	} else if (!isp_tg_idle(p)) {
+		hw->rejected_tg |= BIT(id);
+		hw->rejected_mode = readl(tg) & 1;
+		hw->rejected_vf = readl(tg + 4) & 1;
+		hw->rejected_state = (readl(tg + 0x3c) >> 8) & 0x3f;
 		return -EBUSY;
 	}
 	ctl = p->base + (p->sv ? 0x20 : 0x7c);
@@ -262,8 +267,13 @@ static int isp_reset_source(struct isp_interrupts *hw, unsigned int id, bool sto
 			hw->dma_clear |= BIT(id);
 		}
 	}
-	if (rc || !isp_source_idle(p))
-		return rc ?: -EBUSY;
+	if (rc)
+		return rc;
+	if (!isp_source_idle(p)) {
+		if (!stop)
+			hw->rejected_dma |= BIT(id);
+		return -EBUSY;
+	}
 	hw->phase = 0;
 	hw->resets++;
 	hw->reset_mask |= BIT(id);
@@ -503,6 +513,9 @@ static int isp_irq_stats(struct receiver *r, char *buf, int n)
 				 hw->drained_vf, hw->drained_tg, hw->busy, hw->masked);
 	written += sysfs_emit_at(buf, n + written, "isp_pre=%u idle=%u busy=%u before=%u after=%u\n",
 				 hw->pre_vf, hw->pre_idle, hw->pre_busy, hw->pre_state, hw->pre_after);
+	written += sysfs_emit_at(buf, n + written, "isp_busy=%u post_reset=%u mode=%u vf=%u state=%u\n",
+				 hw->rejected_tg, hw->rejected_dma, hw->rejected_mode,
+				 hw->rejected_vf, hw->rejected_state);
 	written += sysfs_emit_at(buf, n + written, "isp_irqs=%u sof=%u done=%u dma_errors=%u cleared=%x\n",
 				 hw->raw_irqs, hw->sof_count, hw->frame_done, hw->raw_faults, hw->dma_clear);
 	return written + sysfs_emit_at(buf, n + written, "isp_run=%u reset_mask=%x resets=%u closed=%x cg=%x votes=%u changes=%u maps=%u\n",

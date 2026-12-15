@@ -38,12 +38,15 @@ typedef uint32_t u32; typedef uint64_t u64; typedef int32_t s32;
 struct inode {int dummy;};
 struct miscdevice {int id;};
 struct file {void *private_data;};
-struct receiver {bool armed,chart;struct {int lock;} *cam;};
+struct cam_heap {int map_lock;};
+struct receiver {bool armed,chart;struct {int lock;} *cam;struct cam_heap *heap;};
+#define U32_MAX UINT32_MAX
+static bool cq_mapped(struct cam_heap *h,u32 value){return h && value==0x50000000;}
 static bool admin,camera;
 static bool camera_uid(void){return camera;}
 ''' + checksum + source + r'''
 int main(void) {
- struct receiver r={};struct mdp_discovery m={.r=&r};
+ struct cam_heap h={};struct receiver r={.heap=&h};struct mdp_discovery m={.r=&r};
  struct file f={&m.misc};
  struct mdp_info copy={};
  u32 caps=0;
@@ -68,28 +71,30 @@ int main(void) {
  assert(mdp_info_ioctl(&f,MDP_RB_ALLOC,(uintptr_t)&rb)==-EINVAL);
  rb.count=4097;assert(mdp_info_ioctl(&f,MDP_RB_ALLOC,(uintptr_t)&rb)==-EINVAL);
  rb.count=40;
- for(int i=0;i<128;i++){
+ for(int i=0;i<256;i++){
   assert(!mdp_info_ioctl(&f,MDP_RB_ALLOC,(uintptr_t)&rb)&&rb.start==(i<<16));
   assert(mdp_info_ioctl(&g,MDP_RB_FREE,(uintptr_t)&rb)==-EINVAL);
  }
  assert(mdp_info_ioctl(&f,MDP_RB_ALLOC,(uintptr_t)&rb)==-ENOSPC);
- assert(m.live==128&&m.allocated==128&&!m.freed);
- assert(!mdp_info_ioctl(&f,MDP_RB_FREE,(uintptr_t)&rb)&&m.live==127);
+ assert(m.live==256&&m.allocated==256&&!m.freed);
+ assert(!mdp_info_ioctl(&f,MDP_RB_FREE,(uintptr_t)&rb)&&m.live==255);
  assert(mdp_info_ioctl(&f,MDP_RB_FREE,(uintptr_t)&rb)==-EINVAL);
  struct mdp_op items[67]={{.op=8,.engine=18},[66]={.op=3}};
+ items[3].value=0x50000000;items[4].value=0xdead1234;items[4].mask=0xabcdef12;
  struct mdp_submit job={.count=67,.records=(uintptr_t)items,.flags=12};
  assert(mdp_info_ioctl(&f,MDP_SUBMIT,(uintptr_t)&job)==-EOPNOTSUPP);
  assert(m.op_mask==265&&m.meta_count==67&&m.flags==12&&m.units==0x40001&&!job.job);
+ assert(m.plan_count==67&&m.plan[3]==8&&m.plan[4]==0x2a&&m.plan[66]==0x30000000u);
  job.secure=1;assert(mdp_info_ioctl(&f,MDP_SUBMIT,(uintptr_t)&job)==-EINVAL);
  assert(m.rejected==2&&m.submitted==1&&!job.job&&m.job_size==336);
  assert(!mdp_info_release(NULL,&g)&&m.users==1);
  camera=false;
  assert(mdp_info_ioctl(&f,MDP_GET_CAPS,(uintptr_t)&caps)==-EACCES);
  assert(!mdp_info_release(NULL,&f)&&!m.users);
- assert(m.freed==128&&!m.live);f.private_data=&m.misc;
+ assert(m.freed==256&&!m.live);f.private_data=&m.misc;
  r.armed=r.chart=false;admin=true;
  assert(!mdp_info_open(NULL,&f)&&!mdp_info_release(NULL,&f)&&!m.users);
- puts("MDP layout, 256 unknown commands, 128 private slot allocations and secure and ordinary job refusal passed.");
+ puts("MDP layout, 256 unknown commands, 256 private slots, metadata redaction and job refusal passed.");
 }
 '''
 runpy.run_path(str(root / 'test/camera-domain.py'))['run'](code)

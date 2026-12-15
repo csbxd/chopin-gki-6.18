@@ -502,7 +502,7 @@ static struct device_attribute dev_attr_identify = __ATTR(identify, 0600, identi
 #include "chopin-receiver.h"
 static struct attribute *cam_attrs[] = {
 	&dev_attr_identify.attr, &dev_attr_receiver.attr, &dev_attr_memory.attr,
-	&dev_attr_raw.attr, NULL
+	&dev_attr_raw.attr, &dev_attr_mdp_plan.attr, NULL
 };
 ATTRIBUTE_GROUPS(cam);
 

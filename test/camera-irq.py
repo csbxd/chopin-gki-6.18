@@ -154,6 +154,7 @@ int main(void){
   registers[i][(i<3?0x110:0x18)/4]=0x10001;
   registers[i][(i<3?0x14:0x10)/4]=0x50000010;
   assert(isp_idle_reset(&hw,i)==-EBUSY);
+  assert(hw.rejected_tg==BIT(i)&&hw.rejected_mode&&hw.rejected_vf);
   assert(!isp_irq_close(&r)&&hw.drained_vf==BIT(i)&&hw.drained_tg==BIT(i)&&!hw.busy);
   assert(hw.masked==BIT(i)&&!isp_pending_enable(&hw.source[i]));
   assert(hw.dma_clear==BIT(i)&&isp_source_idle(&hw.source[i]));
