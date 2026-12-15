@@ -1,0 +1,7 @@
+{
+  "kernel_sha256": "285470c851069bcaf6fb78bbd5f8999faa2690fe51e218e9973517ef752f43ca",
+  "signer_der_sha256": "7d3b5a05925839c63edfe1225bb0a0fff86a9aee1dd2510edffc994a7e1b6d87",
+  "verified_modules": 48,
+  "verifier": "OpenSSL CMS",
+  "external_trust_checked": false
+}
