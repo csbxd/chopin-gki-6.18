@@ -4,7 +4,7 @@
 
 ### lab28 真机状态
 
-**原厂指纹服务已在 GKI 上连续两次成功打开 Goodix。** 设备树和驱动使用本机 MT6360 LDO1、GPIO14、GPIO15 和 SPI1 时钟。Android 系统接口、厂商模块选择和指纹控制驱动分别检查。[第 154 轮](results/154-fp.json)和[第二次启动](results/155-fp.json)均完成初始化。未测试个人指纹录入或解锁。详见[硬件适配记录](chopin/side.md)。
+**原厂指纹服务已在 GKI 上连续两次成功打开 Goodix。** 设备树和驱动使用本机 MT6360 LDO1、GPIO14、GPIO15 和 SPI1 时钟。Android 系统接口、厂商模块选择和指纹控制驱动分别检查。[第 154 轮](results/154-fp.json)和[第二次启动](results/155-fp.json)均完成初始化。[手机端启动模块](results/155-onboard.json)在开机 31 秒完成激活，并启用调频。未测试个人指纹录入或解锁。详见[硬件适配记录](chopin/side.md)。
 
 CPU 仍使用 2.0 / 2.6 GHz 上限和 1.7 GHz 互连。小核与互连共用供电调整至 900 mV 后，[同一 MyGoolApk 固定页](results/151-mygool.json)实测 77.15 帧/秒，未跟踪中位数 22 毫秒、P95 为 29 毫秒。[温度样本](results/151-rails.json)不足以证明改善发热。工作负载、温度和频率均会变化，仍按实验版使用。
 
