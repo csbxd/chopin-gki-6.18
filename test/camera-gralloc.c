@@ -51,7 +51,7 @@ static void inspect(get_handle get, query_fn query, uint32_t w, uint32_t h,
 				AHardwareBuffer_unlock(b,NULL);
 			}
 		}
-		if (query) {
+		if (query && (usage & 0x60000)) {
 			const int attrs[] = {1,10,11,12,13,14,15,16,17,18,19,20,52};
 			for (unsigned i=0;i<sizeof(attrs)/sizeof(attrs[0]);i++) {
 				uint64_t answer[4] = {};

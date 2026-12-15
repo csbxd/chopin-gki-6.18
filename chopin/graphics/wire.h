@@ -34,8 +34,10 @@ inline CameraPrefix cameraPrefix(const Descriptor& d, const Layout& l) {
     CameraPrefix p{};
     p.width = d.width;
     p.rows = p.visibleRows = p.height = d.height;
-    p.format = semiPlanar(l) ? uint32_t(NV21) : d.format;
-    p.stride = p.byteStride = l.stride;
+    p.format = semiPlanar(l) ? uint32_t(NV21) : l.chromaStride ? uint32_t(YV12) :
+               d.format == FLEX ? uint32_t(RGBX) : d.format;
+    p.stride = l.stride;
+    p.byteStride = l.stride * l.bytes;
     p.bytes = l.pixels;
     p.usage[0] = p.consumer[0] = uint32_t(d.usage);
     p.usage[1] = p.consumer[1] = uint32_t(d.usage >> 32);
@@ -50,8 +52,9 @@ inline bool readWire(const native_handle_t* h, Wire& w, Layout& l) {
     if (!camera && (h->numFds != 1 || h->numInts != wireInts)) return false;
     if (h->data[0] < 0) return false;
     memcpy(&w, h->data + h->numFds + h->numInts - wireInts, sizeof(w));
-    if (w.magic != Wire::tag || w.version != 1 || w.name[sizeof(w.name) - 1] ||
-        !w.id || !layout(w.desc, l) || cameraBuffer(w.desc) != camera) return false;
+    const bool internal = w.version == 2 && !cameraBuffer(w.desc);
+    if (w.magic != Wire::tag || (!internal && w.version != 1) || w.name[sizeof(w.name) - 1] ||
+        !w.id || !layout(w.desc, l) || (cameraBuffer(w.desc) || internal) != camera) return false;
     if (!camera) return true;
     const auto p = cameraPrefix(w.desc, l);
     struct stat a{}, b{};

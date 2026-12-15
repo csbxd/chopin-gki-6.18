@@ -4,6 +4,7 @@
 #include <android/hardware/graphics/allocator/4.0/IAllocator.h>
 #include <fcntl.h>
 #include <hidl/HidlTransportSupport.h>
+#include <hwbinder/IPCThreadState.h>
 #include <linux/dma-heap.h>
 #include <log/log.h>
 #include <sys/ioctl.h>
@@ -30,6 +31,13 @@ public:
             cb(Error::NO_RESOURCES, 0, {});
             return Void();
         }
+        // The shipping camera service also allocates intermediate images
+        // without CAMERA_OUTPUT. Give it the same descriptor convention,
+        // without changing the actual layout or any protected usage rule.
+        const auto* thread = android::hardware::IPCThreadState::selfOrNull();
+        const bool internal = thread && thread->getCallingUid() == 1047 && !cameraBuffer(w.desc);
+        if (internal) w.version = 2;
+        const bool camera = cameraBuffer(w.desc) || internal;
         int heap = open("/dev/dma_heap/system", O_RDONLY | O_CLOEXEC);
         if (heap < 0) {
             cb(Error::NO_RESOURCES, 0, {});
@@ -45,7 +53,6 @@ public:
                 ok = false;
                 break;
             }
-            const bool camera = cameraBuffer(w.desc);
             native_handle_t* h = native_handle_create(camera ? 2 : 1, camera ? cameraInts : wireInts);
             if (!h) {
                 close(alloc.fd);
