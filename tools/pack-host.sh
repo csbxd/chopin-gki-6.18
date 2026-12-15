@@ -36,6 +36,7 @@ if [[ -e "$dist/chopin-session.ko" ]]; then
     if [[ -e "$dist/chopin-scp.ko" ]]; then args+=(--scp); fi
     if [[ ${LOAD_SENSORS:-0} == 1 ]]; then args+=(--hf); fi
     if [[ -e "$dist/chopin-pmu.ko" ]]; then args+=(--pmu); fi
+    if [[ -e "$dist/chopin-goodix.ko" ]]; then args+=(--goodix); fi
     if [[ -e "$dist/chopin-cpu.ko" ]]; then args+=(--cpu-observe); fi
     if [[ -e "$dist/chopin-present.ko" ]]; then
         args+=(--present --display-hz "${CHOPIN_DISPLAY_HZ:-60}")

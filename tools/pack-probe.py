@@ -94,6 +94,7 @@ def main():
     p.add_argument("--mic", action="store_true", help="add the MT6359 DCC mic and UL1")
     p.add_argument("--scp", action="store_true", help="inspect the K10A SCP handoff")
     p.add_argument("--pmu", action="store_true", help="MT6360 status over IIC5")
+    p.add_argument("--goodix", action="store_true", help="K10A side fingerprint controls for the original vendor HAL")
     p.add_argument("--torch", action="store_true", help="enable the guarded low-current FLED1 torch")
     p.add_argument("--hf", action="store_true", help="activate the Android sensor interface")
     a = p.parse_args()
@@ -132,6 +133,9 @@ def main():
         require(a.scp and b"xiaomi,android-sensors" in drivers and b"hf_manager\0" in drivers,
                 "missing HF transport")
     require(a.pmu == (b"xiaomi,chopin-mt6360-observe" in drivers), "PMU DT/module mismatch")
+    require(a.goodix == (b"xiaomi,chopin-goodix-controls" in drivers), "Goodix module profile")
+    if a.goodix:
+        require(a.pmu and a.audio and b'chopin_spi1' in drivers,'Goodix needs the matched SPI1 clock')
     if a.pmu:
         require(a.st21 and b"chopin_i2c5_wrap" in drivers, "missing IIC5 clock")
     if a.torch:
@@ -450,6 +454,10 @@ def main():
                 pmu = Path(td) / "pmu.dtbo"
                 run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", pmu, board / "pmu.dtso")
                 overlays.append(pmu)
+            if a.goodix:
+                fp = Path(td) / "goodix.dtbo"
+                run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", fp, board / "goodix.dtso")
+                overlays.append(fp)
             if a.torch:
                 led = Path(td) / "torch.dtbo"
                 run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", led, board / "torch.dtso")
@@ -557,6 +565,9 @@ def main():
         if a.pmu:
             from periph_board import verify_pmu
             verify_pmu(merged,live,get,require)
+            if a.goodix:
+                from periph_board import verify_goodix
+                verify_goodix(merged,live,get,require)
             torch_props=run('fdtget','-p',merged,'/chopin-iic5@11f00000/pmu@34').split()
             require(('xiaomi,k10a-low-torch' in torch_props)==a.torch,'torch mode mismatch')
             if a.torch:

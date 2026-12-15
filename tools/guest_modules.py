@@ -32,6 +32,7 @@ SCP_MODULES = ('drivers/misc/chopin-scp.ko',)
 PMU_MODULES = ('drivers/misc/chopin-pmu.ko',)
 PRESENT_MODULES = ('drivers/misc/chopin-present.ko',)
 CPU_MODULES = ('drivers/misc/chopin-cpu.ko',)
+GOODIX_MODULES = ('drivers/misc/chopin-goodix.ko',)
 ROM_MODULES=(
     'drivers/input/keyboard/chopin-keypad.ko',
     'drivers/clk/mediatek/chopin-mfg.ko',
@@ -85,6 +86,8 @@ def inventory(original,layout=False,connectivity=False,rom=False):
                 drivers+=PRESENT_MODULES
             if os.getenv('CHOPIN_CPU_OBSERVE')=='1':
                 drivers+=CPU_MODULES
+            if os.getenv('CHOPIN_GOODIX')=='1':
+                drivers+=GOODIX_MODULES
             if os.getenv('CHOPIN_SCP')=='1':
                 drivers+=SCP_MODULES
         additions=[f'    "{path}",'.encode() for path in drivers]
@@ -146,6 +149,8 @@ def stage_rom(common,enabled):
             local+=MOTOR_MODULES
         if os.getenv('CHOPIN_PMU')=='1':
             local+=PMU_MODULES
+        if os.getenv('CHOPIN_GOODIX')=='1':
+            local+=GOODIX_MODULES
         if os.getenv('CHOPIN_PRESENT')=='1':
             local+=PRESENT_MODULES
             header=common/'drivers/misc/chopin-present.h'

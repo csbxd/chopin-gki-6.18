@@ -100,3 +100,38 @@ def verify_pmu(tree, live, get, require):
             and get(tree,'/pinctrl/chopin-iic5/pins','pinmux','x')=='ca01 cb01'
             and get(tree,bus+'/pmu@34','reg','x')==get(live,orig+'/subpmic@34','reg','x')=='34',
             'unexpected MT6360 bus')
+
+
+def verify_goodix(tree, live, get, require):
+    """Do not infer VFP from the unmerged base DT, which routes it differently."""
+    spi='/spi1@11010000'
+    fp=spi+'/fingerprint@0'
+    vfp='/mt6360_ldo_dts/ldo1'
+    ctl='/chopin-iic5@11f00000/vfp@64'
+    for t in (live,tree):
+        require(get(t,spi,'reg','x')=='0 11010000 0 100' and
+                get(t,spi,'mediatek,pad-select','u')=='0' and
+                get(t,fp,'compatible')=='goodix,goodix-fp' and
+                get(t,fp,'status')=='okay' and get(t,fp,'spi-max-frequency','u')=='8000000' and
+                get(t,fp,'vfp-supply','x')==get(t,vfp,'phandle','x') and
+                get(t,vfp,'regulator-name')=='VFP' and
+                get(t,vfp,'regulator-compatible')=='LDO1' and
+                int(get(t,vfp,'regulator-min-microvolt','u'))<=3300000<=
+                int(get(t,vfp,'regulator-max-microvolt','u')) and
+                get(t,'/fingerprint','interrupts','u')=='15 1 15 0' and
+                get(t,'/pinctrl/state_reset_high/pins_cmd_dat','pinmux','x')=='e00' and
+                get(t,'/pinctrl/state_reset_low/pins_cmd_dat','pinmux','x')=='e00' and
+                get(t,'/pinctrl/state_spi_cs/pins_cmd_dat','pinmux','x')=='9d01',
+                'unsupported Goodix wiring or VFP regulator')
+    infra=get(tree,get(tree,'/__symbols__','infracfg_ao'),'phandle','u')
+    gpio=get(tree,'/pinctrl','phandle','u')
+    require(get(tree,spi,'status')=='reserved' and
+            get(tree,ctl,'compatible')=='xiaomi,chopin-goodix-controls' and
+            get(tree,ctl,'reg','x')=='64' and
+            get(tree,ctl,'xiaomi,pmu','u')==get(tree,'/chopin-iic5@11f00000/pmu@34','phandle','u') and
+            get(tree,ctl,'clocks','u')==f'{infra} 13' and
+            get(tree,ctl,'interrupt-parent','u')==gpio and
+            get(tree,ctl,'interrupts','u')=='15 1 15 0' and
+            get(tree,ctl,'reset-gpios','u')==f'{gpio} 14 1' and
+            get(tree,'/pinctrl/chopin-fp-pins/pins','pinmux','x')=='9c01 9d01 9e01 9f01',
+            'unexpected side fingerprint controls')

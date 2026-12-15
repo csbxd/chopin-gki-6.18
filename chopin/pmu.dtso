@@ -34,7 +34,7 @@
 		status = "okay";
 		#address-cells = <1>;
 		#size-cells = <0>;
-		pmu@34 {
+		chopin_mt6360_pmu: pmu@34 {
 			compatible = "xiaomi,chopin-mt6360-observe";
 			reg = <0x34>;
 		};

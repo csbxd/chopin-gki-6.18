@@ -105,6 +105,10 @@ if [[ ${CHOPIN_PMU:-0} == 1 && ${CHOPIN_ST21:-0} != 1 ]]; then
   echo "PMU observer needs the MT8192-class IIC module and clock" >&2
   exit 1
 fi
+if [[ ${CHOPIN_GOODIX:-0} == 1 && ( ${CHOPIN_PMU:-0} != 1 || ${CHOPIN_AUDIO_TAR:-} == "" ) ]]; then
+  echo "Goodix needs the MT6360 and K10A extended clock table" >&2
+  exit 1
+fi
 if [[ ${CHOPIN_CPU_OBSERVE:-0} == 1 && ${CHOPIN_PRESENT:-0} != 1 ]]; then
   echo "CPU observation requires a monitored direct framebuffer" >&2
   exit 1

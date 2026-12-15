@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// MT6893 bring-up. Only own the gates used by UFS, USB, LVTS, I2C and SPI0.
+// MT6893 bring-up. Only own the gates used by the K10A board drivers.
 // Top-level muxes and PLL rates remain as set by the boot firmware.
 #include <linux/clk-provider.h>
 #include <linux/mfd/syscon.h>
@@ -121,6 +121,7 @@ static const struct mtk_gate gates[] = {
 #if IS_ENABLED(CONFIG_SND_SOC_MT8192)
 	GATE_MTK(11, "infra_ao_audio", NULL, &bank1, 25, &mtk_clk_gate_ops_setclr),
 	GATE_MTK(12, "infra_ao_audio26m", "clk26m", &bank2, 4, &mtk_clk_gate_ops_setclr),
+	CHOPIN_GATE(13, "chopin_spi1", 6),
 #endif
 #endif
 };
