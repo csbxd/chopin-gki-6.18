@@ -29,7 +29,8 @@ def analyze(data):
         check(rate['active_hz'] == '120', 'unexpected panel rate')
         check(parse_stage(part, 'safe=')['dsi_errors'] == '0', 'DSI failure')
         bands = parse_stage(part, 'bands=')
-        check(bands['band_timeouts'] == '0', 'copy stalled')
+        # This counter starts at boot. Keep its original value and test the
+        # *increment* across the recorded workload separately.
         irq = parse_stage(part, 'irq=')
         queue = parse_stage(part, 'owner=')
         check(queue['owner'] == '1' and queue['cancelled'] == '0', 'lost compositor')
@@ -39,6 +40,7 @@ def analyze(data):
         check(parse_stage(part, 'active=')['stopping'] == '0', 'inactive session')
         result[name] = dict(uptime_s=float(part.split()[0]), irq=int(irq['irq']),
                             completed=int(queue['completed']), missed=int(bands['missed']),
+                            band_timeouts=int(bands['band_timeouts']),
                             cycles=int(power['cycles']), cam_on=bool(int(power['power'])),
                             mm_request_hex=parse_stage(part, 'interconnect=')['interconnect'].split(',')[2])
     for first, second in zip(names, names[1:]):
@@ -46,6 +48,7 @@ def analyze(data):
         check(after['uptime_s'] > before['uptime_s'], 'non-monotone uptime')
         check(after['irq'] > before['irq'], f'no frame interrupts after {first}')
         check(after['completed'] > before['completed'], f'no new frames after {first}')
+        check(after['band_timeouts'] == before['band_timeouts'], f'new copy timeout after {first}')
     last = stages[-1]
     power = parse_stage(last, 'power=')
     rx = parse_stage(last, 'armed=')
@@ -58,6 +61,8 @@ def analyze(data):
     return dict(stages=result, completed_delta=result['end']['completed']-result['motion']['completed'],
                 completed_after_stop=result['end']['completed']-result['after']['completed'],
                 panel_hz=120, display_stopped=False, dsi_errors=0, cam_released=True,
+                no_band_timeouts_since_boot=result['end']['band_timeouts'] == 0,
+                new_band_timeouts=result['end']['band_timeouts']-result['motion']['band_timeouts'],
                 camera_devices=int(re.search(r'Number of camera devices: (\d+)', data)[1]),
                 camera_devices_normal=int(re.search(r'Number of normal camera devices: (\d+)', data)[1]),
                 camera_streaming_tested=False)

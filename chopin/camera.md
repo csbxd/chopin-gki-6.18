@@ -33,12 +33,17 @@
 
 ## 复核
 
+[第 159 轮](../results/159-display.json)在同样的关电标志下，七个采样点之间都有新中断和新帧。总共完成 893 帧，其中最后一段完成 141 帧。测试开始时已有 7 次分段等待超时，所有采样中均为 7。分析器原先用从开机起累计为零判断测试期间是否超时，已改成分别报告累计和本次增量。启动阶段的超时原因仍待查。
+
+仅启用主摄和前摄后，[原厂服务](../results/159-receiver.json)向 Android 注册 2 个普通设备，进程在检查期间保持稳定。供电和时钟已回收，手动启动的服务已停止。此配置未加载双摄标定所需的 APU，仍缺场景参数和相机数据通路。
+
 以下测试在开发机上运行。传感器描述表的生成器校验[原厂输入文件摘要](../tools/camera-table-sources.json)，只取指定四个驱动的静态属性。运行前应以实际路径设置变量，并使用尚不存在的输出文件。
 
 ```sh
 python3 test/camera-wiring.py "$STOCK_LIVE_DTB" "$MERGED_DTB"
 python3 test/camera-id.py
 python3 test/camera-domain.py
+python3 test/camera-abi.py
 python3 tools/camera-metadata.py "$VENDOR_IMGSENSOR" "$NEW_HEADER"
 cmp "$NEW_HEADER" chopin/chopin-sensor-info.h
 ```
