@@ -1,0 +1,194 @@
+{
+  "baseline": "142-mygool.json",
+  "counter_binary": "6ced210f2a559551c73711a83ba71d08a791d62b7853e03b12bbb6089fb7260b",
+  "same_fixed_page_and_layout": true,
+  "warmed_medians": {
+    "cpu0": {
+      "cycles_per_us": 1962.6,
+      "adds_per_us": 1960.3,
+      "copy_MB_s": 3300.2
+    },
+    "cpu4": {
+      "cycles_per_us": 2453.2,
+      "adds_per_us": 2452.9,
+      "copy_MB_s": 9909.1
+    },
+    "cpu7": {
+      "cycles_per_us": 2594.3,
+      "adds_per_us": 2594.1,
+      "copy_MB_s": 11481.8
+    }
+  },
+  "trace": {
+    "slot": "_a",
+    "view": "local",
+    "hwui_frames": 706,
+    "hwui_janky": 389,
+    "hwui_jank_pct": 55.1,
+    "median_ms": 25,
+    "p95_ms": 31,
+    "gpu_median_ms": 5,
+    "interval_sample": 119,
+    "median_interval_hz": 121.44,
+    "battery_before_deciC": 374,
+    "battery_after_deciC": 375,
+    "start_view_count": 62,
+    "start_image_views": 0,
+    "finish_view_count": 62,
+    "finish_image_views": 0,
+    "trace": {
+      "timeline_frames": 695,
+      "app_deadline_misses": 100,
+      "display_hal_misses": 17,
+      "dropped": 1,
+      "display_frames": 698,
+      "display_late": 18,
+      "completed_during_drag": 397,
+      "drag_seconds": 5.12,
+      "drag_fps": 77.54,
+      "render_draws": 694,
+      "render_cpu_percent": [
+        1.41,
+        0.01,
+        0.04,
+        0.0,
+        1.16,
+        0.81,
+        1.89,
+        94.69
+      ],
+      "render_a55_percent": 1.45,
+      "render_ms_per_draw": 12.702,
+      "flush_ms_per_draw": 6.54,
+      "layers_ms_per_draw": 2.425,
+      "uploads_ms_per_draw": 2.458,
+      "uploads": 32452,
+      "uploads_per_draw": 46.76,
+      "us_per_upload": 52.56,
+      "distinct_uploaded_surface_ids": 48,
+      "upload_66x66": {
+        "calls": 9613,
+        "mean_us": 9.48
+      },
+      "upload_992x655": {
+        "calls": 692,
+        "mean_us": 197.92
+      },
+      "tree_ms_per_draw": 1.273,
+      "glyphs_ms_per_draw": 0.649,
+      "paths_ms_per_draw": 0.423,
+      "render_cpu_ms_per_draw": 11.88,
+      "ui_cpu_ms_per_draw": 0.943
+    },
+    "frequency": {
+      "governor": "schedutil",
+      "changes": 1504,
+      "policies": {
+        "policy0": {
+          "mean_MHz": 1730.7,
+          "percent_by_kHz": {
+            "500000": 0.0,
+            "750000": 3.82,
+            "1000000": 10.45,
+            "1250000": 6.93,
+            "1450000": 5.83,
+            "1625000": 5.43,
+            "1791000": 5.73,
+            "1800000": 0.3,
+            "2000000": 61.51
+          }
+        },
+        "policy4": {
+          "mean_MHz": 2532.1,
+          "percent_by_kHz": {
+            "730000": 1.2,
+            "902000": 0.3,
+            "1046000": 0.3,
+            "1162000": 0.4,
+            "1451000": 0.7,
+            "1624000": 0.5,
+            "1740000": 0.4,
+            "1855000": 0.2,
+            "1985000": 0.3,
+            "2200000": 0.6,
+            "2354000": 2.91,
+            "2507000": 0.6,
+            "2600000": 91.58
+          }
+        }
+      }
+    },
+    "display_delta": {
+      "irq": 1201,
+      "missed": 0,
+      "band_timeouts": 0,
+      "completed": 706,
+      "cancelled": 0,
+      "full": 0
+    }
+  },
+  "control": {
+    "slot": "_a",
+    "view": "local",
+    "hwui_frames": 728,
+    "hwui_janky": 356,
+    "hwui_jank_pct": 48.9,
+    "median_ms": 23,
+    "p95_ms": 30,
+    "gpu_median_ms": 5,
+    "interval_sample": 119,
+    "median_interval_hz": 121.44,
+    "battery_before_deciC": 369,
+    "battery_after_deciC": 372,
+    "start_view_count": 62,
+    "start_image_views": 0,
+    "finish_view_count": 62,
+    "finish_image_views": 0,
+    "frequency": {
+      "governor": "schedutil",
+      "changes": 1586,
+      "policies": {
+        "policy0": {
+          "mean_MHz": 1753.3,
+          "percent_by_kHz": {
+            "500000": 1.49,
+            "750000": 5.95,
+            "1000000": 6.34,
+            "1250000": 3.67,
+            "1450000": 4.66,
+            "1625000": 5.35,
+            "1791000": 5.85,
+            "1800000": 0.59,
+            "2000000": 66.11
+          }
+        },
+        "policy4": {
+          "mean_MHz": 2502.3,
+          "percent_by_kHz": {
+            "730000": 1.79,
+            "902000": 0.4,
+            "1046000": 0.4,
+            "1162000": 0.3,
+            "1451000": 1.0,
+            "1624000": 0.5,
+            "1740000": 0.5,
+            "1855000": 0.4,
+            "1985000": 0.7,
+            "2200000": 0.9,
+            "2354000": 6.07,
+            "2507000": 0.7,
+            "2600000": 86.37
+          }
+        }
+      }
+    },
+    "display_delta": {
+      "irq": 1224,
+      "missed": 0,
+      "band_timeouts": 0,
+      "completed": 731,
+      "cancelled": 0,
+      "full": 0
+    }
+  }
+}
