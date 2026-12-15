@@ -148,9 +148,14 @@ int main(void) {
  return 0;
 }
 '''
-with tempfile.TemporaryDirectory() as tmp:
-    path=Path(tmp)
-    (path/'test.c').write_text(code)
-    subprocess.run(['cc','-Wall','-Werror','-O2','-fsanitize=undefined',
-                    '-fno-sanitize-recover=all',path/'test.c','-o',path/'test'],check=True)
-    subprocess.run([path/'test'],check=True)
+def run(text):
+    with tempfile.TemporaryDirectory() as tmp:
+        path=Path(tmp)
+        (path/'test.c').write_text(text)
+        subprocess.run(['cc','-Wall','-Werror','-O2','-fsanitize=undefined',
+                        '-fno-sanitize-recover=all',path/'test.c','-o',path/'test'],check=True)
+        subprocess.run([path/'test'],check=True)
+
+
+if __name__=='__main__':
+    run(code)
