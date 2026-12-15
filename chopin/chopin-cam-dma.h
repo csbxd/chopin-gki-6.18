@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
-/* LARB13 port 0. Use the generic DMA API only with its actual translated
- * ACK domain. Do not create mappings in M4U0 or manipulate page tables.
+/* All camera clients use the same verified ACK region-2 DMA domain.
+ * Do not touch the framebuffer clients or manipulate page tables.
  */
 #ifndef CHOPIN_CAM_DMA_H
 #define CHOPIN_CAM_DMA_H
@@ -68,7 +68,9 @@ static int mdp_endpoint_probe(struct platform_device *pdev)
 static const struct of_device_id endpoint_ids[] = {
 	{ .compatible = "xiaomi,k10a-camera-port416" },
 	{ .compatible = "xiaomi,k10a-camera-raw-a" },
+	{ .compatible = "xiaomi,k10a-camera-raw-b" },
 	{ .compatible = "xiaomi,k10a-camera-raw-c" },
+	{ .compatible = "xiaomi,k10a-camera-camsv" },
 	{}
 };
 MODULE_DEVICE_TABLE(of, endpoint_ids);

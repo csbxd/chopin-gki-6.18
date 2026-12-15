@@ -96,7 +96,7 @@ def main():
     p.add_argument("--pmu", action="store_true", help="MT6360 status over IIC5")
     p.add_argument("--goodix", action="store_true", help="K10A side fingerprint controls for the original vendor HAL")
     p.add_argument("--camera-id", action="store_true", help="K10A camera sensor identity and power test")
-    p.add_argument("--camera-memory", action="store_true", help="MT6893 SMI and MDP-side camera M4U")
+    p.add_argument("--camera-memory", action="store_true", help="MT6893 camera DMA through both M4Us")
     p.add_argument("--torch", action="store_true", help="enable the guarded low-current FLED1 torch")
     p.add_argument("--hf", action="store_true", help="activate the Android sensor interface")
     a = p.parse_args()

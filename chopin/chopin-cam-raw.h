@@ -20,14 +20,14 @@ struct cam_raw {
 	u32 main_gate, stage, runs, mask;
 	int last;
 	bool qualified;
-	struct platform_device *route[2];
-	void __iomem *larb[2];
+	struct platform_device *route[4];
+	void __iomem *larb[4];
 	u32 endpoints, port_count, route_stage;
 	int route_error;
 	bool routes_ok;
-	void __iomem *disp, *smi0, *m4u0;
+	void __iomem *panel[2], *smi0, *m4u0;
 	u32 display_gates, display_route, display_irq;
-	bool display_sampled, display_table;
+	bool display_sampled, display_table, shared_table, display_direct;
 };
 
 static void raw_update(struct isp_island *p, u32 clear, u32 set)
@@ -248,8 +248,8 @@ static int raw_trial(struct cam_raw *s)
 	return rc;
 }
 
-/* The port-416 endpoint already owns a group in region 2. Attach A and
- * C only after all the timing gates and the two power cycles are proven.
+/* The port-416 endpoint already owns a group in region 2. Attach A, C
+ * and the display-side camera clients only after the idle power checks.
  */
 static void raw_drop_endpoint(void *p)
 {
@@ -262,13 +262,17 @@ static int raw_attach_one(struct cam_raw *s, unsigned int i)
 {
 	struct cam_mdp *m = s->r->mdp;
 	struct device *parent = s->r->cam->dev;
+	static const char *const names[] = {
+		"raw-a-dma", "raw-c-dma", "raw-b-dma", "camsv-dma"
+	};
 	struct platform_device *pdev = s->route[i];
 	struct device_node *node;
 	int rc;
 
+	BUILD_BUG_ON(ARRAY_SIZE(names) != ARRAY_SIZE(s->route));
 	s->route_stage = 10 + i * 10;
 	if (!pdev) {
-		node = of_get_child_by_name(parent->of_node, i ? "raw-c-dma" : "raw-a-dma");
+		node = of_get_child_by_name(parent->of_node, names[i]);
 		if (!node)
 			return -ENODEV;
 		pdev = of_platform_device_create(node, NULL, parent);
@@ -297,7 +301,7 @@ static int raw_routes_put(struct cam_raw *s)
 	struct cam_mdp *m = s->r->mdp;
 	int i, rc = 0;
 
-	for (i = 1; i >= 0; --i) {
+	for (i = ARRAY_SIZE(s->route) - 1; i >= 0; --i) {
 		if (s->endpoints & BIT(i)) {
 			int ret = pm_runtime_put_sync_suspend(&s->route[i]->dev);
 
@@ -309,14 +313,44 @@ static int raw_routes_put(struct cam_raw *s)
 	for (i = RAW_A_APB; i < K10A_MDP_CLOCKS; i++) {
 		int retry;
 
-		for (retry = 0; retry < 150 && READ_ONCE(m->gates[i].voting); ++retry)
+		for (retry = 0; retry < 150 && (READ_ONCE(m->gates[i].voting) ||
+		     READ_ONCE(m->gates[i].owned)); ++retry)
 			usleep_range(1000, 1500);
-		if (READ_ONCE(m->gates[i].voting))
+		if (READ_ONCE(m->gates[i].voting) || READ_ONCE(m->gates[i].owned))
 			rc = -EBUSY;
 	}
 	if (rc)
 		s->r->cam->fault = true;
 	return rc;
+}
+
+/* Both inherited scanout readers must remain untranslated. Do not
+ * export addresses. Compare table ownership only while the clocks are
+ * live. MMU initialization and all DMA mappings belong to the ACK.
+ */
+static int raw_display_check(struct cam_raw *s, bool attached)
+{
+	struct cam_mdp *m = s->r->mdp;
+	u32 table;
+
+	s->display_sampled = false;
+	if (!display_bus_ready(m))
+		return -EHOSTDOWN;
+	s->display_gates = readl(m->display + 0x110) &
+			   (BIT(19) | BIT(23) | BIT(27) | BIT(31));
+	s->display_route = readl(s->smi0 + 0x220);
+	s->display_irq = readl(s->m4u0 + 0x124);
+	table = readl(s->m4u0);
+	s->display_table = !!table;
+	s->shared_table = table && table == readl(m->iommu);
+	s->display_direct = !((readl(s->panel[0] + 0x398) |
+			       readl(s->panel[1] + 0x398)) & 0xff01);
+	s->display_sampled = true;
+	if (s->display_gates || s->display_route || !s->display_direct)
+		return -EBUSY;
+	if (attached)
+		return s->shared_table && s->display_irq == 0x3fff ? 0 : -EIO;
+	return table || s->display_irq ? -EBUSY : 0;
 }
 
 static int raw_routes_get(struct cam_raw *s, bool test)
@@ -329,22 +363,31 @@ static int raw_routes_get(struct cam_raw *s, bool test)
 	s->route_stage = 1;
 	s->port_count = 0;
 	for (port = 0; port <= 8; ++port) {
-		if (port == 1 || port == 2)
-			continue;
 		if ((readl(m->larb + 0x380 + port * 4) & 0xff01) != 0xaa01)
 			return -ENXIO;
 		s->port_count++;
 	}
-	for (i = 0; i < 2; i++) {
+	for (i = 0; i < ARRAY_SIZE(s->route); i++) {
+		if (i == 2) {
+			rc = raw_display_check(s, !!s->route[2]);
+			if (rc)
+				goto unwind;
+		}
 		rc = raw_attach_one(s, i);
 		if (rc)
 			goto unwind;
 		s->route_stage++;
-		if (!READ_ONCE(m->gates[RAW_A_SMI + 2 * i].voting)) {
+		if (i >= 2) {
+			rc = raw_display_check(s, true);
+			if (rc)
+				goto unwind;
+		}
+		if (i == 3 ? (readl(s->r->cg) & BIT(2)) :
+		    !READ_ONCE(m->gates[RAW_A_SMI + 2 * i].voting)) {
 			rc = -EHOSTDOWN;
 			goto unwind;
 		}
-		for (port = 0; port < 17; port++) {
+		for (port = 0; port < (i == 3 ? 4 : 17); port++) {
 			u32 val = readl(s->larb[i] + 0x380 + port * 4);
 
 			if ((val & 0xff01) != 0xaa01) {
@@ -360,35 +403,13 @@ static int raw_routes_get(struct cam_raw *s, bool test)
 				goto unwind;
 		}
 	}
-	s->route_stage = 30;
+	rc = raw_display_check(s, true);
+	if (rc)
+		goto unwind;
+	s->route_stage = 50;
 	return 0;
 unwind:
 	return raw_routes_put(s) ?: rc;
-}
-
-/* RAW B is still disconnected. Only sample whether another client
- * already owns the display-side M4U, and never expose its table base.
- * The receiver has released all interconnect requests at this point.
- */
-static void raw_display_state(struct cam_raw *s)
-{
-	struct receiver *r = s->r;
-
-	s->display_sampled = false;
-	if (!mdp_powered(r) || r->owned_raw != CAM_RAW ||
-	    (readl(r->spm + 0x350) & 0x111f) != 0xd ||
-	    (readl(r->infra + 0x220) & BIT(6)) ||
-	    (readl(r->infra + 0x2d0) & 0x0f33d7c3) ||
-	    (readl(r->infra + 0xbb4) & BIT(21)) ||
-	    (readl(r->infra + 0x2ec) & 0x0f33d7c3) == 0x0f33d7c3)
-		return;
-	s->display_gates = readl(s->disp + 0x110) & (BIT(19) | BIT(23) | BIT(27) | BIT(31));
-	if (s->display_gates)
-		return;
-	s->display_route = readl(s->smi0 + 0x220);
-	s->display_irq = readl(s->m4u0 + 0x124);
-	s->display_table = !!readl(s->m4u0);
-	s->display_sampled = true;
 }
 
 static int raw_route_trial(struct cam_raw *s)
@@ -402,10 +423,9 @@ static int raw_route_trial(struct cam_raw *s)
 	if (!rc)
 		rc = raw_up(s);
 	if (!rc) {
-		raw_display_state(s);
 		rc = raw_routes_get(s, true);
 		if (!rc)
-			rc = raw_routes_put(s);
+			rc = raw_routes_put(s) ?: raw_display_check(s, true);
 		if (!s->r->cam->fault)
 			rc = raw_down(s) ?: rc;
 	}
@@ -432,10 +452,14 @@ static int raw_setup(struct receiver *r)
 	s->r = r;
 	s->larb[0] = devm_ioremap(dev, 0x1a00f000, 0x1000);
 	s->larb[1] = devm_ioremap(dev, 0x1a011000, 0x1000);
-	s->disp = devm_ioremap(dev, 0x14116000, 0x1000);
+	s->larb[2] = devm_ioremap(dev, 0x1a010000, 0x1000);
+	s->larb[3] = devm_ioremap(dev, 0x1a002000, 0x1000);
+	s->panel[0] = devm_ioremap(dev, 0x14118000, 0x1000);
+	s->panel[1] = devm_ioremap(dev, 0x14119000, 0x1000);
 	s->smi0 = devm_ioremap(dev, 0x1411f000, 0x1000);
 	s->m4u0 = devm_ioremap(dev, 0x1411a000, 0x1000);
-	if (!s->larb[0] || !s->larb[1] || !s->disp || !s->smi0 || !s->m4u0)
+	if (!s->larb[0] || !s->larb[1] || !s->larb[2] || !s->larb[3] ||
+	    !s->panel[0] || !s->panel[1] || !s->smi0 || !s->m4u0)
 		return -ENOMEM;
 	for (i = 0; i < ARRAY_SIZE(s->pipe); i++) {
 		struct isp_island *p = &s->pipe[i];
@@ -468,9 +492,10 @@ static ssize_t raw_show(struct device *dev, struct device_attribute *attr, char 
 		       r->owned_raw >> 24, (u32)(readl(r->infra + 0x2d0) & RAW_ISOLATE) >> 18);
 	n += sysfs_emit_at(buf, n, "routes=%u ports=%u refs=%u stage=%u error=%d\n",
 			   s->routes_ok, s->port_count, s->endpoints, s->route_stage, s->route_error);
-	n += sysfs_emit_at(buf, n, "display_checked=%u gates=%x bus=%x irq=%x table=%u\n",
+	n += sysfs_emit_at(buf, n, "display_checked=%u gates=%x bus=%x irq=%x table=%u shared=%u direct=%u\n",
 			   s->display_sampled, s->display_gates, s->display_route,
-			   s->display_irq, s->display_table);
+			   s->display_irq, s->display_table,
+				   s->shared_table, s->display_direct);
 	for (i = 0; i < ARRAY_SIZE(s->pipe); i++) {
 		struct isp_island *p = &s->pipe[i];
 

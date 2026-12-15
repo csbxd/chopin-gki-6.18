@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
-/* K10A camera memory path. MDP M4U1 and LARB13 only. */
+/* K10A camera memory paths, no control of display clocks. */
 #ifndef CHOPIN_CAM_MDP_H
 #define CHOPIN_CAM_MDP_H
 #include <linux/clk.h>
@@ -11,7 +11,9 @@
 
 enum k10a_clock_id {
 	MDP_APB, MDP_SMI1, MDP_SMI2, MDP_GALS, CAM_APB, CAM_LARB13, K10A_GATE_COUNT,
-	RAW_A_APB = K10A_GATE_COUNT, RAW_A_SMI, RAW_C_APB, RAW_C_SMI, K10A_MDP_CLOCKS
+	RAW_A_APB = K10A_GATE_COUNT, RAW_A_SMI, RAW_C_APB, RAW_C_SMI,
+	RAW_B_APB, RAW_B_SMI, CAM14_APB, CAM14_SMI,
+	DISP_INFRA, DISP_SMI, DISP_GALS, DISP_MMU, K10A_MDP_CLOCKS
 };
 
 struct cam_gate {
@@ -26,7 +28,7 @@ struct cam_gate {
 struct cam_mdp {
 	struct receiver *r;
 	struct cam_gate gates[K10A_MDP_CLOCKS];
-	void __iomem *mdp, *common, *iommu, *larb;
+	void __iomem *mdp, *common, *iommu, *larb, *display;
 	struct platform_device *endpoint;
 	bool allowed, inspected, bound, test_ok, pm_on;
 	int last, probe_result;
@@ -64,6 +66,24 @@ static bool mdp_powered(struct receiver *r)
 	       sen_live(r);
 }
 
+/* The scanout path is live throughout. Borrow references only if all
+ * four inherited clocks, the display bus and both islands are live.
+ */
+static bool display_bus_ready(struct cam_mdp *m)
+{
+	struct receiver *r = m->r;
+	u32 mux;
+
+	return m->display && mdp_powered(r) && r->owned_raw == CAM_RAW &&
+	       (readl(r->spm + 0x350) & 0x111f) == 0xd &&
+	       !(readl(r->infra + 0x220) & BIT(6)) &&
+	       !(readl(r->infra + 0x2d0) & 0x0f33d7c3) &&
+	       !(readl(r->infra + 0xbb4) & BIT(21)) &&
+	       (readl(r->infra + 0x2ec) & 0x0f33d7c3) != 0x0f33d7c3 &&
+	       !regmap_read(r->cam->top, 0x20, &mux) && (mux & 0x8f) == 8 &&
+	       !(readl(m->display + 0x110) & (BIT(19) | BIT(23) | BIT(27) | BIT(31)));
+}
+
 static int cam_gate_prepare(struct clk_hw *hw)
 {
 	struct cam_gate *g = container_of(hw, struct cam_gate, hw);
@@ -73,11 +93,18 @@ static int cam_gate_prepare(struct clk_hw *hw)
 
 	if (!READ_ONCE(m->allowed) || !mdp_powered(m->r))
 		return -EHOSTDOWN;
-	if (g->index >= RAW_A_APB) {
+	if (g->index >= DISP_INFRA) {
+		if (!display_bus_ready(m))
+			return -EHOSTDOWN;
+		WRITE_ONCE(g->voting, true);
+		return 0;
+	}
+	if (g->index >= RAW_A_APB && g->index < CAM14_APB) {
 		/* The RAW island owns the three local clocks. Only accept
 		 * the SMI reference while the powered gate reads enabled.
 		 */
-		u32 bit = g->index >= RAW_C_APB ? BIT(26) : BIT(24);
+		u32 bit = g->index >= RAW_B_APB ? BIT(25) :
+			  g->index >= RAW_C_APB ? BIT(26) : BIT(24);
 
 		if (!(READ_ONCE(m->r->owned_raw) & bit) || !domain_is(m->r, bit, bit) ||
 		    (readl(g->reg) & 7))
@@ -85,6 +112,8 @@ static int cam_gate_prepare(struct clk_hw *hw)
 		WRITE_ONCE(g->voting, true);
 		return 0;
 	}
+	if (g->index >= CAM14_APB && !display_bus_ready(m))
+		return -EHOSTDOWN;
 	if (!g->mask || !(readl(g->reg) & g->mask))
 		return 0;
 	writel(g->mask, g->reg + 8);
@@ -102,7 +131,7 @@ static void cam_gate_unprepare(struct clk_hw *hw)
 	struct cam_gate *g = container_of(hw, struct cam_gate, hw);
 	u32 val;
 
-	if (g->index >= RAW_A_APB) {
+	if (g->index >= RAW_A_APB && g->index != CAM14_SMI) {
 		WRITE_ONCE(g->voting, false);
 		return;
 	}
@@ -118,6 +147,14 @@ static unsigned long cam_gate_rate(struct clk_hw *hw, unsigned long parent)
 	struct cam_gate *g = container_of(hw, struct cam_gate, hw);
 	struct cam *cam = g->mdp->r->cam;
 
+	if (g->index >= DISP_INFRA) {
+		u32 cfg = readl(cam->pll + 0x344);
+		u32 div = FIELD_GET(GENMASK(26, 24), cfg);
+
+		if (!(readl(cam->pll + 0x340) & 1) || div > 4)
+			return 0;
+		return ((cfg & GENMASK(21, 0)) * 26000000ULL) >> (16 + div);
+	}
 	if (g->index >= CAM_APB)
 		return mclk_parent_khz(cam) * 250UL;
 	return tvd_rate_khz(cam) * 1000UL;
@@ -130,10 +167,15 @@ static const struct clk_ops cam_gate_ops = {
 
 static int mdp_setup(struct receiver *r)
 {
-	static const u32 masks[] = { BIT(31), BIT(8), BIT(12), BIT(1), 0, BIT(0), 0, 0, 0, 0 };
+	static const u32 masks[K10A_MDP_CLOCKS] = {
+		[MDP_APB] = BIT(31), [MDP_SMI1] = BIT(8), [MDP_SMI2] = BIT(12),
+		[MDP_GALS] = BIT(1), [CAM_LARB13] = BIT(0), [CAM14_SMI] = BIT(2)
+	};
 	static const char *const names[] = { "chopin_mdp_apb", "chopin_mdp_smi1",
 		"chopin_mdp_smi2", "chopin_mdp_gals", "chopin_cam_apb", "chopin_cam_larb13",
-		"chopin_cam_rawa_apb", "chopin_cam_rawa_smi", "chopin_cam_rawc_apb", "chopin_cam_rawc_smi" };
+		"chopin_cam_rawa_apb", "chopin_cam_rawa_smi", "chopin_cam_rawc_apb", "chopin_cam_rawc_smi",
+		"chopin_cam_rawb_apb", "chopin_cam_rawb_smi", "chopin_cam_14_apb", "chopin_cam_14_smi",
+		"chopin_cam_disp_infra", "chopin_cam_disp_smi", "chopin_cam_disp_gals", "chopin_cam_disp_mmu" };
 	struct device *dev = r->cam->dev;
 	struct clk_hw_onecell_data *provider;
 	struct cam_mdp *m;
@@ -152,7 +194,8 @@ static int mdp_setup(struct receiver *r)
 	m->common = devm_ioremap(dev, 0x1f002000, 0x1000);
 	m->iommu = devm_ioremap(dev, 0x1f027000, 0x1000);
 	m->larb = devm_ioremap(dev, 0x1a001000, 0x1000);
-	if (!m->mdp || !m->common || !m->iommu || !m->larb)
+	m->display = devm_ioremap(dev, 0x14116000, 0x1000);
+	if (!m->mdp || !m->common || !m->iommu || !m->larb || !m->display)
 		return -ENOMEM;
 	provider->num = K10A_MDP_CLOCKS;
 	for (i = 0; i < K10A_MDP_CLOCKS; i++) {
@@ -167,8 +210,9 @@ static int mdp_setup(struct receiver *r)
 		g->mask = masks[i];
 		g->hw.init = &init;
 		g->reg = i >= CAM_APB ? r->cg : m->mdp + (i == MDP_APB ? 0x100 : 0x110);
-		if (i >= RAW_A_APB) {
-			g->reg = devm_ioremap(dev, i >= RAW_C_APB ? 0x1a08f000 : 0x1a04f000, 0x1000);
+		if (i >= RAW_A_APB && i < CAM14_APB) {
+			g->reg = devm_ioremap(dev, i >= RAW_B_APB ? 0x1a06f000 :
+					      i >= RAW_C_APB ? 0x1a08f000 : 0x1a04f000, 0x1000);
 			if (!g->reg)
 				return -ENOMEM;
 		}
@@ -216,7 +260,7 @@ static int mdp_quiesce(struct cam_mdp *m)
 	mdp_snapshot(m, state);
 	if (((state[0] ^ m->before[0]) & BIT(31)) ||
 	    ((state[1] ^ m->before[1]) & 0x1102) ||
-	    ((state[2] ^ m->before[2]) & BIT(0)))
+	    ((state[2] ^ m->before[2]) & (BIT(0) | BIT(2))))
 		goto fault;
 	rc = receiver_vote(r, false);
 	return rc;

@@ -11,3 +11,17 @@
  	.banks_enable = {true},
  	.iova_region  = mt8192_multi_dom,
  	.iova_region_nr = ARRAY_SIZE(mt8192_multi_dom),
+--- a/drivers/memory/mtk-smi.c
++++ b/drivers/memory/mtk-smi.c
+@@ -939,6 +939,9 @@
+ 	for (i = 0; i < SMI_COMMON_INIT_REGS_NR && init && init[i].offset; i++)
+ 		writel_relaxed(init[i].value, common->base + init[i].offset);
+-
+-	writel(bus_sel, common->base + SMI_BUS_SEL);
++	/* K10A keeps both physical boot-display consumers live. Do not
++	 * change their bus balance when the camera resumes M4U0.
++	 */
++	if (!of_device_is_compatible(dev->of_node, "xiaomi,k10a-display-smi-common"))
++		writel(bus_sel, common->base + SMI_BUS_SEL);
+ 	return 0;
+ }

@@ -2,9 +2,13 @@
 /dts-v1/;
 /plugin/;
 
-/* Keep the old vendor phandle separate. Only the explicit port-416
- * child may attach to the new domain. M4U0 remains owned by LK.
+/* Keep both vendor phandles separate. Only the explicit camera
+ * children attach. Neither display LARB is part of the new domain.
  */
+&iommu0 {
+	status = "disabled";
+};
+
 &iommu1 {
 	status = "disabled";
 };
@@ -41,6 +45,30 @@
 	status = "okay";
 };
 
+&smi_common {
+	compatible = "xiaomi,k10a-display-smi-common", "mediatek,mt6893-smi-common";
+	clocks = <&chopin_camera 14>, <&chopin_camera 15>,
+		 <&chopin_camera 16>, <&chopin_camera 17>;
+	clock-names = "apb", "smi", "gals0", "gals1";
+	status = "okay";
+};
+
+&smi_larb14 {
+	compatible = "mediatek,mt6893-smi-larb";
+	mediatek,smi = <&smi_common>;
+	clocks = <&chopin_camera 12>, <&chopin_camera 13>;
+	clock-names = "apb", "smi";
+	status = "okay";
+};
+
+&smi_larb17 {
+	compatible = "mediatek,mt6893-smi-larb";
+	mediatek,smi = <&smi_common>;
+	clocks = <&chopin_camera 10>, <&chopin_camera 11>;
+	clock-names = "apb", "smi";
+	status = "okay";
+};
+
 &{/} {
 	#address-cells = <2>;
 	#size-cells = <2>;
@@ -54,6 +82,16 @@
 		clock-names = "bclk";
 		#iommu-cells = <1>;
 	};
+	cam_m4u0: camera-mmu@1411a000 {
+		compatible = "mediatek,mt6893-iommu-mm";
+		reg = <0 0x1411a000 0 0x1000>;
+		interrupt-parent = <&gic>;
+		interrupts = <0 300 4>;
+		mediatek,larbs = <&smi_larb14 &smi_larb17>;
+		clocks = <&chopin_camera 17>;
+		clock-names = "bclk";
+		#iommu-cells = <1>;
+	};
 };
 
 &chopin_camera {
@@ -61,8 +99,21 @@
 	xiaomi,k10a-camera-mdp;
 	camera-dma {
 		compatible = "xiaomi,k10a-camera-port416";
-		iommus = <&cam_m4u 416>, <&cam_m4u 419>, <&cam_m4u 420>,
+		iommus = <&cam_m4u 416>, <&cam_m4u 417>, <&cam_m4u 418>,
+			 <&cam_m4u 419>, <&cam_m4u 420>,
 			 <&cam_m4u 421>, <&cam_m4u 422>, <&cam_m4u 423>, <&cam_m4u 424>;
+	};
+	camsv-dma {
+		compatible = "xiaomi,k10a-camera-camsv";
+		iommus = <&cam_m4u0 448>, <&cam_m4u0 449>, <&cam_m4u0 450>, <&cam_m4u0 451>;
+	};
+	raw-b-dma {
+		compatible = "xiaomi,k10a-camera-raw-b";
+		iommus = <&cam_m4u0 544>, <&cam_m4u0 545>, <&cam_m4u0 546>, <&cam_m4u0 547>,
+			 <&cam_m4u0 548>, <&cam_m4u0 549>, <&cam_m4u0 550>, <&cam_m4u0 551>,
+			 <&cam_m4u0 552>, <&cam_m4u0 553>, <&cam_m4u0 554>, <&cam_m4u0 555>,
+			 <&cam_m4u0 556>, <&cam_m4u0 557>, <&cam_m4u0 558>, <&cam_m4u0 559>,
+			 <&cam_m4u0 560>;
 	};
 	raw-a-dma {
 		compatible = "xiaomi,k10a-camera-raw-a";
