@@ -6,6 +6,7 @@
 #include <mutex>
 #include <thread>
 #include <sys/prctl.h>
+#include <sys/resource.h>
 
 namespace chopin {
 
@@ -57,6 +58,10 @@ class Primary {
 
     void loop() {
         prctl(PR_SET_NAME, "K10APrimary", 0, 0, 0);
+        // Normal scheduling, matching the priority of UI display work.
+        // Never request realtime scheduling or change another thread.
+        if (getpriority(PRIO_PROCESS, 0) > -8)
+            setpriority(PRIO_PROCESS, 0, -8);
         std::unique_lock guard(lock);
         while (!stopping) {
             wake.wait(guard, [this] { return stopping || pending != freeSlot; });
@@ -84,18 +89,21 @@ class Primary {
             }
             guard.lock();
             busy = freeSlot;
-            if (!(++posted % 60))
+            if (!(++posted % 60)) {
                 ALOGI("K10A primary submitted=%u shown=%u replaced=%u waits_failed=%u "
                       "late=%u max_copy_us=%u min_slack_us=%lld",
                       submitted, posted, replaced, waitErrors, late,
                       unsigned(slowest / 1000), static_cast<long long>(least / 1000));
+                slowest = 0;
+                least = INT64_MAX;
+            }
         }
     }
 
 public:
     bool start(int display) {
         void* mem = mmap(nullptr, size_t(K10A_COUNT) * K10A_BYTES, PROT_READ | PROT_WRITE,
-                         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                         MAP_PRIVATE | MAP_ANONYMOUS | MAP_POPULATE, -1, 0);
         if (mem == MAP_FAILED) return false;
         fd = display;
         stage = static_cast<uint32_t*>(mem);

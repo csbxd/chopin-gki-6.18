@@ -10,12 +10,16 @@ def require(ok, reason):
 
 def parse_sample(lines):
     out={}
-    for key in ('irq','queued','flips','replaced','skipped','verified','intervals','sum_ns',
-                'deadline_ns','gaps','fast','expired','bad','failures','period_ns','starts'):
+    fixed = 'fixed_primary=1' in lines
+    for key in ('irq','verified','intervals','sum_ns','gaps','fast',
+                'expired','bad','failures','period_ns','starts'):
         m=re.search(r'\b'+key+r'=(\d+)\b',lines)
         require(m is not None, 'missing '+key)
         out[key]=int(m[1])
-    timed = 'writer=0' in lines and 'timing_ready=1' in lines
+    if not fixed:
+        for key in ('queued','flips','replaced','skipped','deadline_ns'):
+            out[key]=int(re.search(r'\b'+key+r'=(\d+)',lines)[1])
+    timed = (fixed or 'writer=0' in lines) and 'timing_ready=1' in lines
     require('available=1 stopped=0' in lines and (timed or 'writer=1' in lines),
             'display producer missing')
     if timed:
@@ -24,8 +28,9 @@ def parse_sample(lines):
     require('dsi_errors=0\n' in lines and lines.count('err=0 ovlerr=0 matched=1')==2,
             'scanout status')
     require(not any(out[k] for k in ('bad','failures','expired')), 'display driver error')
-    out['front']=int(re.search(r'\bfront=(\d+)',lines)[1])
-    require((out['front']==3) if timed else (out['front'] in (0,1,2)), 'wrong buffer selection')
+    if not fixed:
+        out['front']=int(re.search(r'\bfront=(\d+)',lines)[1])
+        require((out['front']==3) if timed else (out['front'] in (0,1,2)), 'wrong buffer selection')
     return out
 
 root=Path(sys.argv[1])
@@ -49,7 +54,7 @@ for a,b in zip(window,window[1:]):
     require(a['period_ns']==b['period_ns'] and a['irq'] < b['irq'] and a[key] < b[key]
             and a['starts']==b['starts'], 'not a continuous sample')
 changes={k:last[k]-first[k] for k in ('irq','queued','flips','replaced','skipped','verified',
-                                       'intervals','sum_ns','gaps','fast')}
+                                       'intervals','sum_ns','gaps','fast') if k in first}
 require(changes['intervals']>0 and changes['sum_ns']>0,'missing timestamps')
 changes['physical_hz']=round(changes['intervals'] * 1e9 / changes['sum_ns'],3)
 changes['seconds']=round(time[-1]-time[0],3)
@@ -60,8 +65,11 @@ else:
         changes[field]=last[field]-first[field]
     changes['lower_windows_per_s']=round(changes['lower'] / changes['seconds'],3)
     changes['transport']='timed_primary'
-changes['front_pages_sampled']=sorted({s['front'] for s in window})
-changes['max_write_ns_since_boot']=last['deadline_ns']
+if 'front' in last:
+    changes['front_pages_sampled']=sorted({s['front'] for s in window})
+    changes['max_write_ns_since_boot']=last['deadline_ns']
+else:
+    changes['fixed_primary']=True
 changes['paired_bases']=True
 changes['display_error_latches']=0
 changes['samples']=len(window)
