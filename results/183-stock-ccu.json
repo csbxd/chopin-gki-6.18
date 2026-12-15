@@ -1,0 +1,30 @@
+{
+  "reference_kernel": "4.14.357",
+  "size": [
+    640,
+    480
+  ],
+  "camera2_configured": true,
+  "ccu_irq_delta": 9,
+  "ccu_hwirq": 361,
+  "ccu_boot_observed": true,
+  "allocations": {
+    "CPU reference": {
+      "bytes": 8388608,
+      "cached": true
+    },
+    "CCU ctrl": {
+      "bytes": 4194304,
+      "cached": false
+    },
+    "CCU BIN": {
+      "bytes": 8388608,
+      "cached": false
+    }
+  },
+  "log_offsets_in_ctrl": [
+    0,
+    1048576
+  ],
+  "frame_requests": 0
+}
