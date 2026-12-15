@@ -219,8 +219,11 @@ static int check_rails(struct cpu_view *v)
 	    !(readl(v->pmif) & 1) || !(readl(v->pmif + 0x24) & BIT(6)) ||
 	    !(readl(v->pmif + 0x150) & BIT(6)) || !(readl(v->pmif + 0x3b4) & 1))
 		return -EIO;
-	if (read_sram(v, &s) || s.sel1 != s.val1 || s.val1 < 40 || s.val1 > 64 ||
-	    s.sel2 != s.val2 || s.val2 < 96 || s.val2 > 100)
+	/* LK leaves SRAM1 at 750 mV and SRAM2 at 1000 mV. The latter is
+	 * shared by the A55 and CCI, which this driver does not change.
+	 */
+	if (read_sram(v, &s) || s.sel1 != s.val1 || s.val1 != 40 ||
+	    s.sel2 != s.val2 || s.val2 != 80)
 		return -ERANGE;
 	if (read_buck(v, MT6315_PP, MT6315_BUCK_TOP_ELR0, &sel) ||
 	    read_buck(v, MT6315_PP, MT6315_VBUCK1_DBG0, &val) ||
@@ -355,6 +358,7 @@ static int policy_target(struct cpufreq_policy *p, unsigned int index)
 
 static int initial_check(struct cpu_view *v)
 {
+	u8 sel, val, enabled;
 	int i;
 
 	guard(mutex)(&v->lock);
@@ -364,7 +368,13 @@ static int initial_check(struct cpu_view *v)
 	for (i = 1; i <= 4; i++)
 		if (domain_rate(v, i) != 730000)
 			return -ENODEV;
-	return check_rails(v);
+	if (check_rails(v))
+		return -ERANGE;
+	if (read_buck(v, MT6315_SP, MT6315_BUCK_TOP_ELR4, &sel) ||
+	    read_buck(v, MT6315_SP, MT6315_VBUCK3_DBG0, &val) ||
+	    read_buck(v, MT6315_SP, MT6315_VBUCK3_DBG4, &enabled))
+		return -EIO;
+	return sel == 160 && val == sel && (enabled & 1) ? 0 : -ERANGE;
 }
 
 static ssize_t policy_show(struct device *dev, struct device_attribute *attr, char *buf)
