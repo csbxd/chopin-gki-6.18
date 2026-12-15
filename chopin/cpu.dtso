@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+/plugin/;
+
+/* Only one AP user of the PMIF software channel. */
+&spmi_bus {
+	status = "reserved";
+};
+&{/} {
+	#address-cells = <2>;
+	#size-cells = <2>;
+	chopin-cpu@10027000 {
+		compatible = "xiaomi,chopin-cpu-observe";
+		reg = <0 0x10027000 0 0xe00>;
+		xiaomi,wrapper = <&pwrap>;
+	};
+};

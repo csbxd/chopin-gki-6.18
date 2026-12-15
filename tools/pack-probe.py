@@ -72,6 +72,7 @@ def main():
     p.add_argument("--scanout-check", action="store_true", help="sample the LK dual display path")
     p.add_argument("--present", action="store_true", help="use K10A scan-synchronous buffers")
     p.add_argument("--display-hz", type=int, choices=(60,90,120), default=60)
+    p.add_argument("--cpu-observe",action="store_true",help="read MT6891 CPU clock and voltage state")
     p.add_argument("--light-check", action="store_true", help="read K10A backlight status over I2C6")
     p.add_argument("--light-control", action="store_true",
                    help="offer bounded LM36273 LED control in a monitored Android trial")
@@ -210,6 +211,9 @@ def main():
         require(a.idle_wfi and a.touch and a.bootfb and
                 b"xiaomi,chopin-scanout-check" in drivers, "need a supervised K10A scanout build")
     require(a.present == (b"xiaomi,chopin-k10a-present\0" in drivers), "display DT/module mismatch")
+    require(a.cpu_observe == (b"xiaomi,chopin-cpu-observe\0" in drivers),"CPU DT/module mismatch")
+    if a.cpu_observe:
+        require(a.present and a.vm_session and a.first_stage_modules,"need the monitored ROM")
     if a.display_hz != 60:
         require(a.present and b"xiaomi,k10a-hz\0" in drivers and
                 a.slot == "a" and a.vm_session and not a.video_once and not a.rdma_qos,
@@ -373,6 +377,10 @@ def main():
                 swap = Path(td) / "present.dtbo"
                 run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", swap, board / "present.dtso")
                 overlays.append(swap)
+            if a.cpu_observe:
+                observe = Path(td) / "cpu.dtbo"
+                run("dtc","-@","-I","dts","-O","dtb","-o",observe,board/"cpu.dtso")
+                overlays.append(observe)
             if a.idle_wfi:
                 idle = Path(td) / "idle.dtbo"
                 run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", idle, board / "idle.dtso")
@@ -641,6 +649,26 @@ def main():
             require(get(merged, bus6, "compatible") == "xiaomi,chopin-i2c6-observe"
                     and get(merged, bus6, "clocks", "x") ==
                     get(merged, wrapper6, "phandle", "x") + " 0", "I2C6 handoff mismatch")
+        if a.cpu_observe:
+            bus="/spmi@10027000"
+            driver="/chopin-cpu@10027000"
+            for tree in (live,merged):
+                for path,reg in [
+                    (bus,"0 10027000 0 e00 0 10027f00 0 8c 0 10029000 0 100"),
+                    (bus+"/mt6315@6","6 0 b 1"), (bus+"/mt6315@7","7 0 b 1"),
+                    ("/apmixed@1000c000","0 1000c000 0 e00"),
+                    ("/mcucfg@0c530000","0 c530000 0 10000"),
+                    ("/topckgen@10000000","0 10000000 0 1000"),
+                    ("/pwrap@10026000","0 10026000 0 1000 0 10028000 0 1000")]:
+                    require(get(tree,path,"reg","x")==reg,"CPU resource mismatch "+path)
+                require(get(tree,bus,"ap_swinf_no","u")=="2" and
+                        get(tree,bus,"swinf_ch_start","u")=="4" and
+                        get(tree,bus,"compatible")=="mediatek,mt6885-pmif","unexpected PMIF model")
+            require(get(merged,bus,"status")=="reserved" and
+                    get(merged,driver,"compatible")=="xiaomi,chopin-cpu-observe" and
+                    get(merged,driver,"reg","x")=="0 10027000 0 e00" and
+                    get(merged,driver,"xiaomi,wrapper","x")==
+                    get(merged,"/pwrap@10026000","phandle","x"),"CPU power observation handoff")
         if a.scanout_check:
             require("xiaomi,chopin-scanout-check" in run("fdtget", "-p", merged, "/").split(),
                     "scanout flag missing")
