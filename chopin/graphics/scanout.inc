@@ -9,6 +9,23 @@ struct Scanout {
     uint32_t* page[K10A_COUNT]{};
     int rate = 0;
     uint64_t copies = 0, sum = 0, worst = 0;
+    uint32_t verified = 0;
+
+    static bool palette(const uint32_t* ptr, unsigned slot) {
+        // This table is produced once before Android starts. On compositor
+        // restart it may already contain previously submitted frames.
+        const volatile uint32_t* p = ptr;
+        for (unsigned j = 0; j < 4; j++) {
+            for (unsigned half = 0; half < 2; half++) {
+                unsigned level = 16 + 2 * (slot * 8 + j * 2 + half);
+                unsigned y = 600 * j + 300;
+                unsigned x = 540 * half + 270;
+                if (p[y * (K10A_STRIDE / 4) + x] != (0xff000000u | 0x010101u * level))
+                    return false;
+            }
+        }
+        return true;
+    }
 
     void connect() {
         if (fd >= 0) return;
@@ -38,6 +55,10 @@ struct Scanout {
         }
         fd = display;
         rate = (1000000000000ULL + caps.period_ns / 2) / caps.period_ns;
+        unsigned palettePages = 0;
+        for (uint32_t i = 0; i < K10A_COUNT; i++)
+            if (palette(page[i], i)) palettePages |= 1u << i;
+        ALOGI("K10A mapped test page mask=%u", palettePages);
         ALOGI("K10A frame queue ready: %d mHz", rate);
     }
 
@@ -54,6 +75,24 @@ struct Scanout {
         uint64_t start = now();
         k10aCopy(page[item.slot], pixels);
         __atomic_thread_fence(__ATOMIC_RELEASE);
+        if (!(verified & (1u << item.slot))) {
+            const volatile uint32_t* mapped = page[item.slot];
+            unsigned wrong = 0;
+            for (uint32_t y = 0; y < K10A_HEIGHT; y += 53) {
+                for (uint32_t x = 0; x < K10A_WIDTH; x += 29) {
+                    const auto i = y * K10A_STRIDE / 4 + x;
+                    const uint32_t p = pixels[i];
+                    const uint32_t bgra = (p & 0xff00ff00u) | ((p & 255u) << 16) | ((p >> 16) & 255u);
+                    wrong += mapped[i] != bgra;
+                }
+            }
+            ALOGI("K10A first copy slot=%u mismatches=%u", item.slot, wrong);
+            if (wrong) {
+                ioctl(fd, K10A_DISCARD, &item);
+                return -EIO;
+            }
+            verified |= 1u << item.slot;
+        }
         if (ioctl(fd, K10A_SUBMIT, &item)) {
             int err = errno;
             ioctl(fd, K10A_DISCARD, &item);
