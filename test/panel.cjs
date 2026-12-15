@@ -10,7 +10,9 @@ function get(id) {
     return elements.get(id);
 }
 let status="slot=A release=6.18.67-android17-6-4k level=97 cell=403 peak=54200 " +
-           "active=1 stopping=0 watchdog=running zones=17 torch=0 started=1 irq_faults=0 complete=1";
+           "active=1 stopping=0 watchdog=running zones=17 torch=0 started=1 irq_faults=0 " +
+           "display_active_hz=120 display_measured_ns=8234855 display_timing_ready=1 " +
+           "display_owner=1 display_completed=973 complete=1";
 const actions=[];
 const ctx=vm.createContext({
     document:{getElementById:get,addEventListener(){}},
@@ -28,6 +30,9 @@ vm.runInContext(code,ctx);
 assert.equal(get("level").textContent,"97");
 assert.equal(get("cell").textContent,"40.3");
 assert.equal(get("peak").textContent,"54.2");
+assert.equal(get("display-mode").textContent,"120 Hz");
+assert.equal(get("display-hz").textContent,"121.4 Hz");
+assert.equal(get("completed").textContent,"973");
 assert.equal(get("low").disabled,false);
 get("low").onclick();
 assert.equal(get("low")["aria-pressed"],"true");
@@ -41,6 +46,8 @@ get("off").onclick();
 assert.equal(get("lamp-state").textContent,"已关闭");
 status="slot=B release=4.14.357 level=92 cell=390 complete=1";
 get("refresh").onclick();
+assert.equal(get("display-hz").textContent,"—");
+assert.equal(get("completed").textContent,"—");
 assert.equal(get("low").disabled,true);
 assert.equal(get("off").disabled,true);
 status="slot=A level=97";

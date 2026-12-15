@@ -48,5 +48,15 @@ if [ "$board" = A ]; then
     if [ -r "$node" ]; then
         head -n 1 "$node"
     fi
+    timing=/sys/bus/platform/devices/chopin-present/stats
+    if [ -r "$timing" ]; then
+        awk '{
+            for (i=1; i<=NF; ++i) {
+                split($i,v,"=")
+                if (v[1] ~ /^(timing_ready|active_hz|measured_ns|owner|completed|cancelled)$/ &&
+                    v[2] ~ /^[0-9]+$/) print "display_" v[1] "=" v[2]
+            }
+        }' "$timing"
+    fi
 fi
 echo complete=1

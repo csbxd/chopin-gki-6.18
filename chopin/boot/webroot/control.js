@@ -35,6 +35,14 @@ function draw(v) {
     text("peak", number(v.peak,1000,1));
     text("watchdog", v.watchdog === "running" ? "运行中" : "未确认");
     text("zones", active ? v.zones+" 个温区" : "—");
+    const panel = primary && v.display_timing_ready === "1" &&
+        ["60","90","120"].includes(v.display_active_hz);
+    const ns = Number(v.display_measured_ns);
+    text("display-mode", panel ? v.display_active_hz+" Hz" : "—");
+    text("display-hz", panel && ns>7600000 && ns<17500000 ?
+        (1e9/ns).toFixed(1)+" Hz" : "—");
+    text("completed", panel && v.display_owner==="1" ?
+        number(v.display_completed,1,0) : "—");
     text("hub", v.started === "1" ? v.irq_faults === "0" ? "已连接" : "中断异常" : "—");
     text("lamp-state", canSee ? ["已关闭","25 mA","37.5 mA"][Number(v.torch)] : "不可用");
     text("lamp-hint", !primary ? "请在 6.18 系统中使用手电筒。" :
