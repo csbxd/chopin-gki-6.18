@@ -16,6 +16,10 @@ pan="--g77" in opts
 mapper4="--mapper4" in opts
 if mapper4 and not pan:
     raise SystemExit("The linear Gralloc4 transport requires the G77 ROM profile")
+present="--present" in opts
+if present and (not mapper4 or b'K10A physical VSync' not in hwc.read_bytes() or
+                b'K10A frame queue ready' not in (dest.parent/'linear/gralloc.default.so').read_bytes()):
+    raise SystemExit("K10A present requires the matching HWC, mapper and framebuffer transport")
 if pan and not {"--native-udc","--vm-session","--defer-missing-media"} <= opts:
     raise SystemExit("G77 build requires the modular ROM profile")
 egl_src=dest.parent/"egl" if pan else dest.parents[1]/"softpipe/egl"
@@ -115,6 +119,17 @@ if "--native-udc" in opts:
     (root/name).write_bytes(data.replace(old,b'setprop sys.usb.controller "11201000.mtu3_0"'))
     (root/name).chmod(0o644)
     subprocess.run(["out/host/linux-x86/bin/host_init_verifier",root/name],check=True)
+if present:
+    name="etc/ueventd.rc"
+    ueventd=(vendor/name).read_bytes()
+    if hashlib.sha256(ueventd).hexdigest() != "e504bf7543eb4bc0350d7c683cb9f1cacc2661985d8e930becc164e541b7ef08":
+        raise SystemExit("unknown vendor ueventd configuration")
+    (root/name).write_bytes(ueventd + b"""
+subsystem chopin_display
+    devname uevent_devpath
+    dirname /dev/graphics
+""")
+    (root/name).chmod(0o644)
 if "--battery-thermal" in sys.argv[4:] and "--lvts" not in sys.argv[4:]:
     raise SystemExit("battery zone requires the supervised thermal profile")
 if "--lvts" in sys.argv[4:]:

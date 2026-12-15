@@ -13,6 +13,9 @@ commands, out = (Path(x).resolve() for x in sys.argv[1:3])
 dma_heap = '--dma-heap' in sys.argv[3:]
 cached = '--cached' in sys.argv[3:]
 mapper4 = '--mapper4' in sys.argv[3:]
+present = '--present' in sys.argv[3:]
+if present and not mapper4:
+    raise SystemExit('--present requires the Gralloc4 transport')
 if mapper4 and not cached:
     raise SystemExit('--mapper4 requires cached DMA-BUF')
 if cached and not dma_heap:
@@ -218,6 +221,31 @@ if mapper4:
     private_handle_t frame(buffer->data[0], l.pixels, 0);
     const private_handle_t* hnd = &frame;
 ''' + fb[end:]
+if present:
+    pos = fb.index('static int fb_post(')
+    fb = fb[:pos] + '#include "scanout.inc"\n\n' + fb[pos:]
+    pos = fb.index('    float fps  = refreshRate')
+    fb = fb[:pos] + '''    if (info.xres == 1080 && info.yres == 2400 &&
+        finfo.line_length == 4352 && info.red.offset == 16) {
+        displayQueue.connect();
+        if (displayQueue.fd >= 0) refreshRate = displayQueue.rate;
+    }
+''' + fb[pos:]
+    pos = fb.index('    for (size_t y = 0; y < rows;')
+    fb = fb[:pos] + '''    if (displayQueue.fd >= 0) {
+        int err = displayQueue.submit(src);
+        op.flags = DMA_BUF_SYNC_READ | DMA_BUF_SYNC_END;
+        if (ioctl(hnd->fd, DMA_BUF_IOCTL_SYNC, &op) && !err) err = -errno;
+        munmap(mapping, mapped);
+        if (err) ALOGE("K10A present failed: %d", err);
+        return err;
+    }
+''' + fb[pos:]
+    pos = fb.index('    if (int(info.width) <= 0')
+    fb = fb[:pos] + '''    // CSOT K10A's active area, rounded to framebuffer millimetres.
+    info.width = 70;
+    info.height = 152;
+''' + fb[pos:]
 (out/'framebuffer.cpp').write_text(fb)
 
 def replace(args, flag, path):

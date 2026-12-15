@@ -79,6 +79,7 @@
     std::string device_list;
     const bool have_devices = android::base::ReadFileToString("/proc/devices", &device_list);
     for (const char* path : {"/system/etc/init/bootanim.rc",
+                             "/vendor/etc/ueventd.rc",
                              "/vendor/etc/init/hw/init.mt6893.usb.rc",
                              "/vendor/etc/init/vpud.rc",
                              "/vendor/etc/init/miteelog.rc",
