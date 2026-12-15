@@ -1,0 +1,149 @@
+{
+  "baseline": "142-mygool.json",
+  "counter_binary": "6ced210f2a559551c73711a83ba71d08a791d62b7853e03b12bbb6089fb7260b",
+  "same_fixed_page_and_layout": true,
+  "warmed_medians": {
+    "cpu0": {
+      "cycles_per_us": 1768.4,
+      "adds_per_us": 1767.0,
+      "copy_MB_s": 3283.5
+    },
+    "cpu4": {
+      "cycles_per_us": 1159.5,
+      "adds_per_us": 1159.4,
+      "copy_MB_s": 8513.9
+    },
+    "cpu7": {
+      "cycles_per_us": 1159.2,
+      "adds_per_us": 1159.1,
+      "copy_MB_s": 8010.6
+    }
+  },
+  "trace": {
+    "slot": "_a",
+    "view": "local",
+    "hwui_frames": 378,
+    "hwui_janky": 378,
+    "hwui_jank_pct": 100.0,
+    "median_ms": 48,
+    "p95_ms": 53,
+    "gpu_median_ms": 3,
+    "interval_sample": 119,
+    "median_interval_hz": 121.44,
+    "battery_before_deciC": 413,
+    "battery_after_deciC": 413,
+    "start_view_count": 62,
+    "start_image_views": 0,
+    "finish_view_count": 62,
+    "finish_image_views": 0,
+    "trace": {
+      "timeline_frames": 372,
+      "app_deadline_misses": 365,
+      "display_hal_misses": 2,
+      "dropped": 0,
+      "display_frames": 376,
+      "display_late": 2,
+      "completed_during_drag": 205,
+      "drag_seconds": 5.12,
+      "drag_fps": 40.04,
+      "render_draws": 371,
+      "render_ms_per_draw": 25.23,
+      "flush_ms_per_draw": 16.569,
+      "layers_ms_per_draw": 4.659,
+      "uploads_ms_per_draw": 10.741,
+      "uploads": 17331,
+      "uploads_per_draw": 46.71,
+      "us_per_upload": 229.92,
+      "distinct_uploaded_surface_ids": 48,
+      "upload_66x66": {
+        "calls": 5118,
+        "mean_us": 178.76
+      },
+      "upload_992x655": {
+        "calls": 370,
+        "mean_us": 652.29
+      },
+      "tree_ms_per_draw": 1.715,
+      "glyphs_ms_per_draw": 1.145,
+      "paths_ms_per_draw": 0.788,
+      "render_cpu_ms_per_draw": 26.262,
+      "ui_cpu_ms_per_draw": 1.271
+    },
+    "frequency": {
+      "governor": "schedutil",
+      "changes": 310,
+      "policies": {
+        "policy0": {
+          "mean_MHz": 1791.0,
+          "percent_by_kHz": {
+            "1791000": 100.0
+          }
+        },
+        "policy4": {
+          "mean_MHz": 1133.1,
+          "percent_by_kHz": {
+            "730000": 5.44,
+            "902000": 1.47,
+            "1046000": 1.38,
+            "1162000": 91.71
+          }
+        }
+      }
+    },
+    "display_delta": {
+      "irq": 1319,
+      "missed": 0,
+      "band_timeouts": 0,
+      "completed": 378,
+      "cancelled": 0,
+      "full": 0
+    }
+  },
+  "control": {
+    "slot": "_a",
+    "view": "local",
+    "hwui_frames": 392,
+    "hwui_janky": 392,
+    "hwui_jank_pct": 100.0,
+    "median_ms": 44,
+    "p95_ms": 53,
+    "gpu_median_ms": 3,
+    "interval_sample": 119,
+    "median_interval_hz": 121.44,
+    "battery_before_deciC": 412,
+    "battery_after_deciC": 412,
+    "start_view_count": 62,
+    "start_image_views": 0,
+    "finish_view_count": 62,
+    "finish_image_views": 0,
+    "frequency": {
+      "governor": "schedutil",
+      "changes": 387,
+      "policies": {
+        "policy0": {
+          "mean_MHz": 1791.0,
+          "percent_by_kHz": {
+            "1791000": 100.0
+          }
+        },
+        "policy4": {
+          "mean_MHz": 1125.7,
+          "percent_by_kHz": {
+            "730000": 6.38,
+            "902000": 2.41,
+            "1046000": 2.13,
+            "1162000": 89.08
+          }
+        }
+      }
+    },
+    "display_delta": {
+      "irq": 1321,
+      "missed": 0,
+      "band_timeouts": 0,
+      "completed": 393,
+      "cancelled": 0,
+      "full": 0
+    }
+  }
+}
