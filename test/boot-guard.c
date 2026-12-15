@@ -41,10 +41,6 @@ int main(void)
     const char *scan="power=1 isolated=0 pins=3 gates=15 dsi=0 mode=1 height=2400 samples=100 "
         "left=7,1,4352,100,1 right=7,1,4352,99,3\ncorners owned=1 verified=1\n";
     assert(scan_valid(scan));
-    assert(scan_valid("power=1 isolated=0 pins=3 gates=15 height=2400 samples=100 "
-                      "left=7,6,4352,98,4 right=7,6,4352,99,4\ncorners owned=1 verified=1\n"));
-    assert(!scan_valid("power=1 isolated=0 pins=3 gates=15 height=2400 samples=100 "
-                       "left=7,4,4352,98,4 right=7,5,4352,99,4\ncorners owned=1 verified=1\n"));
     assert(!scan_valid(scan+1));
     char bad[256];
     strcpy(bad,scan);

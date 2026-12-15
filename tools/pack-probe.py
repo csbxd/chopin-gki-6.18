@@ -217,7 +217,7 @@ def main():
     if a.present:
         require(a.scanout_check and a.first_stage_modules and a.links and
                 a.display_bus == "observe" and a.corner_patterns and
-                b"xiaomi,chopin-swapchain" in raw, "need the K10A fixed framebuffer reservation")
+                b"xiaomi,chopin-fixed-scanout" in drivers, "need the K10A fixed framebuffer reservation")
     if a.idle_wfi:
         require(a.rtc and b"xiaomi,retain-usb2-s2idle" in drivers and
                 b"xiaomi,chopin-idle-wfi" in drivers and
@@ -645,7 +645,7 @@ def main():
             require("xiaomi,chopin-scanout-check" in run("fdtget", "-p", merged, "/").split(),
                     "scanout flag missing")
             if a.present:
-                require("xiaomi,chopin-swapchain" in run("fdtget","-p",merged,"/").split() and
+                require("xiaomi,chopin-fixed-scanout" in run("fdtget","-p",merged,"/").split() and
                         get(merged,"/chopin-present","compatible") == "xiaomi,chopin-k10a-present" and
                         get(merged,"/chopin-present","xiaomi,k10a-hz","u") == str(a.display_hz) and
                         get(merged,"/chopin-present","interrupts","x") == "0 ff 4" and

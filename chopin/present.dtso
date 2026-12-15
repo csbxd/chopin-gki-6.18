@@ -2,7 +2,7 @@
 /dts-v1/;
 /plugin/;
 &{/} {
-	xiaomi,chopin-swapchain;
+	xiaomi,chopin-fixed-scanout;
 	chopin-present {
 		compatible = "xiaomi,chopin-k10a-present";
 		interrupt-parent = <&gic>;

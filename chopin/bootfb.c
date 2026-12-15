@@ -15,7 +15,6 @@
 #define LK_SIZE		(LK_PITCH * LK_HEIGHT)
 
 static bool __initdata scanout_ready;
-static bool swapchain;
 
 void __init chopin_reserve_scanout(unsigned long node, phys_addr_t base, phys_addr_t size);
 
@@ -36,12 +35,8 @@ void __init chopin_reserve_scanout(unsigned long node, phys_addr_t base, phys_ad
 		return;
 	BUILD_BUG_ON(LK_PRIMARY < LK_FB_RESERVE);
 	BUILD_BUG_ON(LK_PRIMARY + LK_SIZE > LK_FB_RESERVE + LK_FB_BYTES);
-	BUILD_BUG_ON(LK_PRIMARY != LK_FB_RESERVE + 2 * LK_SIZE);
-	BUILD_BUG_ON(4 * LK_SIZE > LK_FB_BYTES);
 	/* LK marks this region as reserved RAM. Avoid a cached alias for WC. */
-	swapchain = of_get_flat_dt_prop(root, "xiaomi,chopin-swapchain", NULL) != NULL;
-	if (!memblock_mark_nomap(swapchain ? LK_FB_RESERVE : LK_PRIMARY,
-				 swapchain ? 4 * LK_SIZE : LK_SIZE))
+	if (!memblock_mark_nomap(LK_PRIMARY, LK_SIZE))
 		scanout_ready = true;
 }
 
@@ -353,12 +348,6 @@ static void chopin_layer(void __iomem *ovl, int layers, unsigned int pipe,
 		p->pitch = pitch;
 		if (addr == LK_PRIMARY + pipe * 540 * 4)
 			p->source = 1;
-		else if (swapchain && !p->source && !i && layers == 2 &&
-			 (addr == LK_FB_RESERVE + pipe * 2160 ||
-			  addr == LK_FB_RESERVE + LK_SIZE + pipe * 2160 ||
-			  addr == LK_PRIMARY + LK_SIZE + pipe * 2160))
-			p->source = addr < LK_PRIMARY ?
-				4 + (addr - LK_FB_RESERVE) / LK_SIZE : 6;
 		else if (!p->source && addr == LK_FB_RESERVE + pipe * 540 * 4)
 			p->source = 2;
 		else if (!p->source && addr == LK_PRIMARY)

@@ -6,56 +6,41 @@
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
-#include <linux/mm.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/sizes.h>
 #include <linux/spinlock.h>
 #include <linux/uaccess.h>
-#include <linux/vmalloc.h>
 #include <linux/wait.h>
 #include "chopin-present.h"
 
-#define POOL		0x78d20000U
 #define PRIMARY		0x7a10c000U
 #define ADDRESS		0xf40
 #define ST_FME		BIT(2)
 #define LINE_IN		0x124
 #define LINE_OUT	0x12c
 #define HALF		(K10A_WIDTH * 2)
-#define NO_SLOT		K10A_COUNT
-
-/* The LK page stays exclusively owned by simplefb. */
-static const u32 pages[] = { POOL, POOL + K10A_BYTES, PRIMARY + K10A_BYTES, PRIMARY };
 
 struct display {
 	void __iomem *spm, *infra, *mm, *dsi, *mutex;
 	void __iomem *ovl[2], *rd[2], *larb[2];
-	void __iomem *area[K10A_COUNT + 1];
 	struct class *class;
 	struct device *dev;
 	int major, irq;
 	spinlock_t lock;
 	wait_queue_head_t wait;
-	atomic_t writer;
 	struct k10a_pulse pulse;
-	u32 original_inten, front, pending, acquired, ticket, idle;
-	u32 acquired_count, queued, replaced, flipped, skipped, verified, waits, expired;
+	u32 original_inten, idle, verified, waits, expired;
 	u32 bad, failures, stale, fast, dsi_status, old_hfp;
 	u32 line[2], input[2], safe, state[8], unmapped, min_line[2];
-	u64 first_ns, dt_min, dt_max, dt_sum, max_delay;
+	u64 first_ns, dt_min, dt_max, dt_sum;
 	u32 intervals, gaps, starts;
 	u32 target_hz, active_hz, measured_ns, commands, rollbacks;
 	int mode_result;
 	bool active, stopped, available, halt_at_eof, parked;
-	bool to_primary, qualified;
-	u32 check[3][2], work[4], readout, known, other, dark, base_ok, wrong;
-	u32 reference, calibration, calib_variation, reference_points, primary_restored;
-	u32 sample[24], seen[2], variance, shifts, levels, common, phase;
 	u32 windows[2], window_timeouts;
 	bool ready;
-	int test_result;
 };
 
 static struct display k10a;
@@ -75,10 +60,13 @@ static bool live(struct display *d)
 	       !(readl(d->mm + 0x1a0) & 1);
 }
 
-static bool matches(struct display *d, u32 slot)
+/* LK primary is the only supported physical scanout. Never change an
+ * OVL address or format register, even temporarily during probe.
+ */
+static bool matches(struct display *d)
 {
-	return slot <= NO_SLOT && readl(d->ovl[0] + ADDRESS) == pages[slot] &&
-	       readl(d->ovl[1] + ADDRESS) == pages[slot] + HALF;
+	return readl(d->ovl[0] + ADDRESS) == PRIMARY &&
+	       readl(d->ovl[1] + ADDRESS) == PRIMARY + HALF;
 }
 
 static bool geometry(struct display *d)
@@ -100,7 +88,7 @@ static bool geometry(struct display *d)
 		    (readl(d->larb[i] + 0x380 + 6 * 4) & 0xff01))
 			return false;
 	}
-	return matches(d, d->front);
+	return matches(d);
 }
 
 static void quiesce(struct display *d)
@@ -156,7 +144,7 @@ static irqreturn_t frame_end(int irq, void *data)
 {
 	struct display *d = data;
 	u64 now = ktime_get_ns();
-	u32 f, v, next;
+	u32 f, v;
 	bool valid;
 	int i;
 
@@ -200,14 +188,13 @@ static irqreturn_t frame_end(int irq, void *data)
 		if (d->input[i] != K10A_HEIGHT)
 			valid = false;
 	}
-	if (!matches(d, d->front) || d->fast > 8) {
+	if (!matches(d) || d->fast > 8) {
 		d->bad++;
 		d->stopped = true;
 		quiesce(d);
 		goto wake;
 	}
-	if (d->front < NO_SLOT)
-		d->verified++;
+	d->verified++;
 	/* 0x164 is the horizontal packet generator state. HSA, HBP, active
 	 * data and HFP can all occur during vertical blanking. RDMA EOF and
 	 * the two complete input/output line counts locate the frame edge.
@@ -223,32 +210,6 @@ static irqreturn_t frame_end(int irq, void *data)
 		d->parked = true;
 		goto wake;
 	}
-	next = d->to_primary ? NO_SLOT : d->pending;
-	if (d->to_primary || next != NO_SLOT) {
-		if (valid && next <= NO_SLOT &&
-		    next != d->front && ktime_get_ns() - now < 80000) {
-			/* The outputs have both finished. Write the two fixed bases
-			 * back to back before the next start-of-frame.
-			 */
-			writel_relaxed(pages[next], d->ovl[0] + ADDRESS);
-			writel_relaxed(pages[next] + HALF, d->ovl[1] + ADDRESS);
-			wmb();
-			if (unlikely(!matches(d, next))) {
-				d->failures++;
-				d->stopped = true;
-				quiesce(d);
-				goto wake;
-			}
-			d->max_delay = max(d->max_delay, ktime_get_ns() - now);
-			d->pending = NO_SLOT;
-			d->to_primary = false;
-			d->front = next;
-			d->flipped++;
-			d->idle = 0;
-		} else {
-			d->skipped++;
-		}
-	}
 	if (++d->idle >= 12)
 		quiesce(d);
 wake:
@@ -262,42 +223,10 @@ static int present_open(struct inode *inode, struct file *file)
 
 	if (!READ_ONCE(d->available) || !READ_ONCE(d->ready) || READ_ONCE(d->stopped))
 		return -ENODEV;
-	if (!d->qualified && (file->f_mode & FMODE_WRITE))
+	if (file->f_mode & FMODE_WRITE)
 		return -EOPNOTSUPP;
-	if ((file->f_mode & FMODE_WRITE) && atomic_cmpxchg(&d->writer, 0, 1))
-		return -EBUSY;
 	file->private_data = d;
 	return nonseekable_open(inode, file);
-}
-
-static int present_close(struct inode *inode, struct file *file)
-{
-	struct display *d = file->private_data;
-
-	if (file->f_mode & FMODE_WRITE) {
-		guard(spinlock_irqsave)(&d->lock);
-		d->acquired = NO_SLOT;
-		d->pending = NO_SLOT;
-		atomic_set(&d->writer, 0);
-	}
-	return 0;
-}
-
-static int present_map(struct file *file, struct vm_area_struct *vma)
-{
-	unsigned long offset = vma->vm_pgoff;
-	unsigned long stride = K10A_BYTES / PAGE_SIZE;
-
-	if (!(file->f_mode & FMODE_WRITE) || !(vma->vm_flags & VM_SHARED) ||
-	    (vma->vm_flags & VM_EXEC) || vma->vm_end - vma->vm_start != K10A_BYTES ||
-	    offset >= K10A_COUNT * stride || offset % stride)
-		return -EINVAL;
-	vma->vm_page_prot = pgprot_writecombine(vma->vm_page_prot);
-	/* Only the fourth slot is noncontiguous. The mmap offset is already
-	 * accounted for by vm_iomap_memory. Slot 2 of the physical pool is fb0.
-	 */
-	return vm_iomap_memory(vma, offset == 2 * stride ? POOL + K10A_BYTES : POOL,
-			       K10A_COUNT * K10A_BYTES);
 }
 
 static long wait_pulse(struct display *d, void __user *arg)
@@ -328,7 +257,7 @@ static long wait_pulse(struct display *d, void __user *arg)
 	return copy_to_user(arg, &p, sizeof(p)) ? -EFAULT : 0;
 }
 
-/* If direct layer flips cannot be verified, keep fb0. Write the upper
+/* Write the upper
  * half after both receivers have consumed it, then the lower half after
  * both have advanced to the next frame. Return the conservative deadline
  * before either reader reaches the first row of the destination region.
@@ -339,13 +268,13 @@ static long scan_window(struct display *d, void __user *arg)
 	u64 end;
 	u32 floor, period, target;
 
-	if (d->qualified || !d->active_hz || d->front != NO_SLOT)
+	if (!d->active_hz)
 		return -EOPNOTSUPP;
 	if (copy_from_user(&req, arg, sizeof(req)))
 		return -EFAULT;
 	if (req.lower > 1)
 		return -EINVAL;
-	floor = req.lower ? 16 : 1232;
+	floor = req.lower ? 12 : 1220;
 	target = req.lower ? 1140 : 2400;
 	period = d->measured_ns;
 	if (period < 7600000 || period > 17500000)
@@ -356,7 +285,7 @@ static long scan_window(struct display *d, void __user *arg)
 		u64 now;
 
 		scoped_guard(spinlock_irqsave, &d->lock) {
-			if (!live(d) || !arm(d) || !matches(d, NO_SLOT))
+			if (!live(d) || !arm(d) || !matches(d))
 				return -EIO;
 			seq = d->pulse.sequence;
 			now = ktime_get_ns();
@@ -366,7 +295,7 @@ static long scan_window(struct display *d, void __user *arg)
 			hi = max(a, b);
 			if (hi > K10A_HEIGHT)
 				return -EIO;
-			if (lo >= floor && hi <= floor + 248 &&
+			if (lo >= floor && hi <= floor + 360 &&
 			    (!req.lower || seq != req.sequence)) {
 				req.sequence = seq;
 				req.cutoff_ns = now + div_u64((u64)(target - hi) * period, 2474);
@@ -379,7 +308,7 @@ static long scan_window(struct display *d, void __user *arg)
 			return copy_to_user(arg, &req, sizeof(req)) ? -EFAULT : 0;
 		lines = lo < floor ? floor - lo : 2474 + floor - lo;
 		nap = div_u64((u64)lines * period, 2474000);
-		nap = clamp_t(u32, nap, 60, 5000);
+		nap = clamp_t(u32, nap, 60, 2800);
 		usleep_range(nap - 30, nap + 60);
 	} while (ktime_get_ns() < end);
 	scoped_guard(spinlock_irqsave, &d->lock)
@@ -391,15 +320,11 @@ static long present_ioctl(struct file *file, unsigned int cmd, unsigned long val
 {
 	struct display *d = file->private_data;
 	void __user *arg = (void __user *)value;
-	struct k10a_buffer item;
-	u32 i;
 
 	if (cmd == K10A_CAPS) {
 		struct k10a_caps caps = { K10A_VERSION, READ_ONCE(d->pulse.period_ns),
-					  K10A_STRIDE, K10A_COUNT };
+					  K10A_STRIDE, 0 };
 
-		if (!d->qualified)
-			caps.pages = 0;
 		if (READ_ONCE(d->safe) < 4 || READ_ONCE(d->stopped))
 			return -EAGAIN;
 		return copy_to_user(arg, &caps, sizeof(caps)) ? -EFAULT : 0;
@@ -408,302 +333,15 @@ static long present_ioctl(struct file *file, unsigned int cmd, unsigned long val
 		return wait_pulse(d, arg);
 	if (cmd == K10A_WINDOW)
 		return scan_window(d, arg);
-	if (!(file->f_mode & FMODE_WRITE))
-		return -EBADF;
-	if (cmd == K10A_ACQUIRE) {
-		scoped_guard(spinlock_irqsave, &d->lock) {
-			if (d->stopped)
-				return -ENODEV;
-			if (d->acquired != NO_SLOT)
-				return -EBUSY;
-			for (i = 0; i < K10A_COUNT; i++)
-				if (i != d->pending && i != d->front)
-					break;
-			if (i == K10A_COUNT)
-				return -EAGAIN;
-			item.slot = d->acquired = i;
-			item.ticket = ++d->ticket;
-			d->acquired_count++;
-		}
-		if (copy_to_user(arg, &item, sizeof(item))) {
-			guard(spinlock_irqsave)(&d->lock);
-			if (d->ticket == item.ticket)
-				d->acquired = NO_SLOT;
-			return -EFAULT;
-		}
-		return 0;
-	}
-	if (cmd != K10A_SUBMIT && cmd != K10A_DISCARD)
-		return -ENOTTY;
-	if (copy_from_user(&item, arg, sizeof(item)))
-		return -EFAULT;
-	/* Complete write-combined stores before making this buffer visible. */
-	wmb();
-	guard(spinlock_irqsave)(&d->lock);
-	if (item.slot >= K10A_COUNT || d->acquired != item.slot || d->ticket != item.ticket ||
-	    d->front == item.slot || d->pending == item.slot)
-		return -EINVAL;
-	d->acquired = NO_SLOT;
-	if (cmd == K10A_DISCARD)
-		return 0;
-	if (!arm(d))
-		return -EIO;
-	if (d->pending != NO_SLOT)
-		d->replaced++;
-	d->pending = item.slot;
-	d->queued++;
-	return 0;
+	return -ENOTTY;
 }
 
 static const struct file_operations present_ops = {
 	.owner = THIS_MODULE,
 	.open = present_open,
-	.release = present_close,
-	.mmap = present_map,
 	.unlocked_ioctl = present_ioctl,
 	.compat_ioctl = compat_ptr_ioctl,
 };
-
-/* Check the actual OVL data path before exposing any page to Android.
- * Each page has four horizontal stripes, split into left and right. Only
- * count matches against the 24 fixed shades. Never export any pixel values
- * or sample the OVL data bus outside this pre-compositor test.
- */
-static u32 test_index(u32 slot, u32 phase, u32 stripe, u32 pipe)
-{
-	u32 first = slot == NO_SLOT ? 0 : (slot + phase) % 3 * 8;
-
-	return first + stripe * 2 + pipe;
-}
-
-static int paint(struct display *d, u32 slot)
-{
-	u32 j, side, x, y;
-	u32 span = slot == NO_SLOT ? 200 : 600;
-	u32 *row;
-
-	if (d->front == slot || d->qualified)
-		return -EBUSY;
-	row = kmalloc(K10A_STRIDE, GFP_KERNEL);
-	if (!row)
-		return -ENOMEM;
-	for (j = 0; j < K10A_HEIGHT / span; j++) {
-		for (x = 0; x < K10A_STRIDE / 4; x++)
-			row[x] = k10a_test_color(test_index(slot, d->phase, j, x >= K10A_WIDTH / 2));
-		for (y = j * span; y < (j + 1) * span; y++)
-			memcpy_toio(d->area[slot] + y * K10A_STRIDE, row, K10A_STRIDE);
-	}
-	kfree(row);
-	wmb();
-	for (j = 0; j < K10A_HEIGHT / span; j++)
-		for (side = 0; side < 2; side++) {
-			u32 offset = (j * span + span / 2) * K10A_STRIDE + side * HALF;
-
-			if (readl(d->area[slot] + offset) !=
-			    k10a_test_color(test_index(slot, d->phase, j, side)))
-				return -EIO;
-			if (slot == NO_SLOT)
-				d->reference_points++;
-			else
-				d->base_ok++;
-		}
-	return 0;
-}
-
-static int boot_page(struct display *d, u32 slot)
-{
-	u32 seq;
-
-	scoped_guard(spinlock_irqsave, &d->lock) {
-		if (!arm(d) || d->qualified || slot > NO_SLOT)
-			return -EIO;
-		if (d->front == slot) {
-			d->pending = NO_SLOT;
-			return 0;
-		}
-		d->to_primary = slot == NO_SLOT;
-		d->pending = slot;
-	}
-	if (!wait_event_timeout(d->wait, READ_ONCE(d->front) == slot || READ_ONCE(d->stopped),
-				msecs_to_jiffies(110)) || READ_ONCE(d->stopped))
-		return -ETIMEDOUT;
-	seq = READ_ONCE(d->pulse.sequence);
-	return wait_event_timeout(d->wait, READ_ONCE(d->pulse.sequence) - seq >= 2,
-				  msecs_to_jiffies(85)) ? 0 : -ETIMEDOUT;
-}
-
-/* First measure the handed-off LK page. Compare the entire 24-bit OVL bus
- * against that reference on both passes. A single 8-bit component is not
- * evidence for the channel order of the remaining bits.
- */
-static void observe_primary(struct display *d, u32 pixel, u32 index)
-{
-	u32 color = k10a_test_color(index);
-	u32 offsets = 0;
-	int bit, c;
-
-	if (!(d->reference & BIT(index)))
-		d->sample[index] = pixel;
-	d->reference |= BIT(index);
-	d->calib_variation |= d->sample[index] ^ pixel;
-	d->calibration++;
-	for (bit = 0; bit <= 16; ++bit)
-		for (c = 0; c < 24; c += 8)
-			if (((pixel >> bit) & 0xff) == ((color >> c) & 0xff))
-				offsets |= BIT(bit);
-	d->shifts &= offsets;
-}
-
-static int check_output(struct display *d, u32 slot)
-{
-	u32 seq = READ_ONCE(d->pulse.sequence);
-	ktime_t deadline = ktime_add_ms(ktime_get(), 95);
-	u32 span = slot == NO_SLOT ? 200 : 600;
-	int side;
-
-	if (!geometry(d) || d->front != slot)
-		return -EIO;
-	/* Bit 20 selects the working register read port, independently of
-	 * the programmed shadow values. Do not change shadow bypass.
-	 */
-	for (side = 0; side < 2; ++side) {
-		void __iomem *ovl = d->ovl[side];
-		u32 old = readl(ovl + 0xc);
-
-		if (old != 1)
-			return -ENODEV;
-		writel(old | BIT(20), ovl + 0xc);
-		if (readl(ovl + ADDRESS) == pages[slot] + side * HALF)
-			d->work[slot] |= BIT(side);
-		writel(old, ovl + 0xc);
-		readl(ovl + 0xc);
-	}
-	do {
-		if (!live(d) || READ_ONCE(d->stopped))
-			return -EIO;
-		for (side = 0; side < 2; ++side) {
-			u32 line = readl(d->rd[side] + LINE_IN);
-			u32 flags = readl(d->ovl[side] + 0x24c);
-			u32 shade = (flags >> 4) & 0xffffff;
-			u32 stripe = line / span;
-			u32 index;
-
-			if (!(flags & BIT(29)) || line >= K10A_HEIGHT ||
-			    line % span < span / 3 || line % span > 2 * span / 3)
-				continue;
-			index = test_index(slot, d->phase, stripe, side);
-			if (slot == NO_SLOT) {
-				observe_primary(d, shade, index);
-				continue;
-			}
-			d->readout++;
-			d->seen[d->phase] |= BIT(index);
-			d->variance |= d->sample[index] ^ shade;
-			if (shade == d->sample[index]) {
-				d->known++;
-				d->check[slot][side] |= BIT(stripe);
-			} else if (!shade) {
-				d->dark++;
-			} else if (shade == d->sample[index ^ 1]) {
-				d->wrong++;
-			} else {
-				d->other++;
-			}
-		}
-		usleep_range(65, 120);
-	} while (READ_ONCE(d->pulse.sequence) - seq < 4 && ktime_before(ktime_get(), deadline));
-	return d->work[slot] == 3 ? 0 : -ENODATA;
-}
-
-static int exercise_pages(struct display *d)
-{
-	int i, first = 0;
-
-	for (i = 0; i < K10A_COUNT; ++i) {
-		int rc = paint(d, i);
-
-		if (rc)
-			return rc;
-	}
-	for (i = 0; i < K10A_COUNT; ++i) {
-		int rc = boot_page(d, i);
-
-		if (rc) {
-			first = rc;
-			break;
-		}
-		rc = check_output(d, i);
-		if (rc && !first)
-			first = rc;
-	}
-	if (boot_page(d, NO_SLOT) || !matches(d, NO_SLOT))
-		return -EIO;
-	return first;
-}
-
-static int calibrate(struct display *d)
-{
-	void *saved;
-	int rc;
-
-	/* Keep the boot logo intact. Change the reference page only when
-	 * another buffer is being read. No Android client can open the device.
-	 */
-	saved = vzalloc(K10A_BYTES);
-	if (!saved)
-		return -ENOMEM;
-	memcpy_fromio(saved, d->area[NO_SLOT], K10A_BYTES);
-	rc = paint(d, 0);
-	if (!rc)
-		rc = boot_page(d, 0);
-	if (!rc)
-		rc = paint(d, NO_SLOT);
-	if (!rc)
-		rc = boot_page(d, NO_SLOT);
-	if (!rc)
-		rc = check_output(d, NO_SLOT);
-	if (d->front == NO_SLOT && boot_page(d, 0))
-		rc = -ETIMEDOUT;
-	memcpy_toio(d->area[NO_SLOT], saved, K10A_BYTES);
-	wmb();
-	memzero_explicit(saved, K10A_BYTES);
-	vfree(saved);
-	if (boot_page(d, NO_SLOT) || !matches(d, NO_SLOT))
-		return -EIO;
-	d->primary_restored = 1;
-	return rc ?: (d->reference == GENMASK(23, 0) && !d->calib_variation ? 0 : -ENODATA);
-}
-
-static int validate_pages(struct display *d)
-{
-	int i, j, rc;
-
-	d->shifts = GENMASK(16, 0);
-	rc = calibrate(d);
-	if (rc)
-		goto done;
-	for (d->phase = 0; d->phase < 2; ++d->phase) {
-		rc = exercise_pages(d);
-		if (rc)
-			goto done;
-	}
-	d->common = d->seen[0] & d->seen[1];
-	for (i = 0; i < 24; ++i) {
-		if (!(d->common & BIT(i)))
-			continue;
-		for (j = 0; j < i; ++j)
-			if ((d->common & BIT(j)) &&
-			    !((d->sample[i] ^ d->sample[j]) & ~d->variance))
-				break;
-		if (j == i)
-			d->levels++;
-	}
-	rc = d->levels == 24 && d->known == d->readout && !d->variance &&
-	     d->base_ok == 56 && d->reference_points == 24 ? 0 : -EILSEQ;
-done:
-	memzero_explicit(d->sample, sizeof(d->sample));
-	return rc;
-}
 
 /* The CSOT K10A panel uses the same D-PHY 834 Mb/s setting and the same
  * VSA, VBP, VFP, HSA and HBP for these three modes. Keep the handed-off
@@ -871,12 +509,8 @@ static ssize_t stats_show(struct device *dev, struct device_attribute *attr, cha
 	int n, i;
 
 	guard(spinlock_irqsave)(&d->lock);
-	n = sysfs_emit(buf, "available=%d stopped=%d active=%d writer=%d front=%u pending=%u acquired=%u\n",
-		       d->available, d->stopped, d->active, atomic_read(&d->writer),
-		       d->front, d->pending, d->acquired);
-	n += sysfs_emit_at(buf, n, "count=%u queued=%u replaced=%u flips=%u skipped=%u verified=%u bad=%u failures=%u deadline_ns=%llu\n",
-			   d->acquired_count, d->queued, d->replaced, d->flipped, d->skipped,
-			   d->verified, d->bad, d->failures, d->max_delay);
+	n = sysfs_emit(buf, "available=%d stopped=%d active=%d fixed_primary=1 verified=%u bad=%u failures=%u\n",
+		       d->available, d->stopped, d->active, d->verified, d->bad, d->failures);
 	n += sysfs_emit_at(buf, n, "irq=%u starts=%u waits=%u expired=%u fast=%u stale=%u gaps=%u intervals=%u sum_ns=%llu min_ns=%llu max_ns=%llu period_ns=%u\n",
 			   d->pulse.sequence, d->starts, d->waits, d->expired, d->fast, d->stale,
 			   d->gaps, d->intervals, d->dt_sum, d->dt_min, d->dt_max,
@@ -889,16 +523,6 @@ static ssize_t stats_show(struct device *dev, struct device_attribute *attr, cha
 	n += sysfs_emit_at(buf, n, "target_hz=%u active_hz=%u measured_ns=%u commands=%u rollbacks=%u mode_result=%d\n",
 			   d->target_hz, d->active_hz, d->measured_ns, d->commands, d->rollbacks,
 			   d->mode_result);
-	n += sysfs_emit_at(buf, n, "qualified=%u test=%d memory=%u work=%x,%x,%x bands=%x,%x/%x,%x/%x,%x readout=%u known=%u wrong=%u dark=%u other=%u\n",
-			   d->qualified, d->test_result, d->base_ok, d->work[0], d->work[1], d->work[2],
-			   d->check[0][0], d->check[0][1], d->check[1][0], d->check[1][1],
-			   d->check[2][0], d->check[2][1], d->readout, d->known, d->wrong,
-			   d->dark, d->other);
-	n += sysfs_emit_at(buf, n, "passes=%u both=%x distinct=%u varied_bits=%x component_offsets=%x\n",
-			   d->phase, d->common, d->levels, d->variance, d->shifts);
-	n += sysfs_emit_at(buf, n, "reference=%x samples=%u reference_points=%u variance=%x restored=%u\n",
-			   d->reference, d->calibration, d->reference_points,
-			   d->calib_variation, d->primary_restored);
 	n += sysfs_emit_at(buf, n, "timing_ready=%u upper=%u lower=%u timeouts=%u\n",
 			   d->ready, d->windows[0], d->windows[1], d->window_timeouts);
 	if (!live(d))
@@ -916,7 +540,7 @@ static ssize_t stats_show(struct device *dev, struct device_attribute *attr, cha
 				   readl(o + 0x44) & 0xffff,
 				   readl(d->larb[i] + 0x398) & 0xff01,
 				   readl(d->rd[i] + 0x10), readl(d->rd[i] + 4) & 0x18,
-				   readl(o + 8) & 0x2224, matches(d, d->front));
+				   readl(o + 8) & 0x2224, matches(d));
 	}
 	return n;
 }
@@ -938,15 +562,12 @@ static int present_probe(struct platform_device *pdev)
 	const struct k10a_mode *mode = NULL;
 	int ret, i;
 
-	BUILD_BUG_ON(POOL + 2 * K10A_BYTES != PRIMARY);
-	BUILD_BUG_ON(4 * K10A_BYTES > 0x27e0000);
 	if (PAGE_SIZE != 4096 || d->dev || !of_machine_is_compatible("mediatek,MT6893") ||
-	    !of_property_read_bool(of_root, "xiaomi,chopin-swapchain") ||
+	    !of_property_read_bool(of_root, "xiaomi,chopin-fixed-scanout") ||
 	    !of_property_read_bool(of_root, "xiaomi,chopin-bootfb") ||
 	    !of_property_read_bool(of_root, "xiaomi,chopin-corner-left") ||
 	    !of_property_read_bool(of_root, "xiaomi,chopin-corner-right"))
 		return -ENODEV;
-	d->front = d->pending = d->acquired = NO_SLOT;
 	d->target_hz = 60;
 	of_property_read_u32(dev->of_node, "xiaomi,k10a-hz", &d->target_hz);
 	for (i = 0; i < ARRAY_SIZE(panel_modes); ++i)
@@ -987,18 +608,6 @@ static int present_probe(struct platform_device *pdev)
 	d->original_inten = readl(d->rd[0]);
 	if (d->original_inten & ~0x3f)
 		return -ENODEV;
-	d->area[NO_SLOT] = devm_ioremap_wc(dev, PRIMARY, K10A_BYTES);
-	if (!d->area[NO_SLOT])
-		return -ENOMEM;
-	for (i = 0; i < K10A_COUNT; i++) {
-		void __iomem *p = devm_ioremap_wc(dev, pages[i], K10A_BYTES);
-
-		if (!p)
-			return -ENOMEM;
-		d->area[i] = p;
-		memset_io(p, 0, K10A_BYTES);
-	}
-	wmb();
 	ret = devm_request_irq(dev, d->irq, frame_end, IRQF_NO_THREAD | IRQF_NO_AUTOEN,
 			       "chopin-vblank", d);
 	if (ret)
@@ -1021,19 +630,12 @@ static int present_probe(struct platform_device *pdev)
 	quiesce(d);
 	enable_irq(d->irq);
 	d->available = true;
-	d->mode_result = measure_timing(d, &panel_modes[0]);
-	d->test_result = d->mode_result ?: validate_pages(d);
-	if (!d->test_result && mode != &panel_modes[0])
-		d->mode_result = select_timing(d, mode);
-	d->qualified = !d->test_result && d->active_hz && !d->stopped;
-	d->ready = d->active_hz && !d->stopped && d->front == NO_SLOT &&
-		   locked_timing(d, d->old_hfp == 1440 && d->active_hz == mode->hz ?
-				    mode->hfp : d->old_hfp);
-	dev_info(dev, "K10A output qualified=%d rc=%d memory=%u match=%u/%u\n",
-		 d->qualified, d->test_result, d->base_ok, d->known, d->readout);
+	d->mode_result = select_timing(d, mode);
+	d->ready = d->active_hz && !d->stopped &&
+		   locked_timing(d, d->active_hz == mode->hz ? mode->hfp : d->old_hfp);
 	dev_info(dev, "K10A requested=%u measured_ns=%u active=%u commands=%u result=%d\n",
 		 d->target_hz, d->measured_ns, d->active_hz, d->commands, d->mode_result);
-	dev_info(dev, "K10A three buffers ready, primary retained\n");
+	dev_info(dev, "K10A fixed primary, dual RDMA timings\n");
 	return 0;
 fail_chrdev:
 	unregister_chrdev(d->major, "chopin-present");
@@ -1078,4 +680,4 @@ static int __init present_init(void)
 }
 module_init(present_init);
 MODULE_LICENSE("GPL");
-MODULE_DESCRIPTION("K10A LK split display scanout and RDMA timestamps");
+MODULE_DESCRIPTION("K10A fixed scanout, panel rates and RDMA timestamps");

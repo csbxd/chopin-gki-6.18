@@ -10,22 +10,7 @@
 #define K10A_STRIDE 4352u
 #define K10A_BYTES (K10A_HEIGHT * K10A_STRIDE)
 #define K10A_COUNT 3u
-#define K10A_VERSION 1u
-
-/* Dim startup pattern. Each of the three channels has 24 distinct values. */
-static inline __u32 k10a_test_color(__u32 id)
-{
-	__u32 red = 20 + id * 2;
-	__u32 green = 24 + 2 * ((id * 13) % 24);
-	__u32 blue = 28 + 2 * ((id * 17 + 7) % 24);
-
-	return 0xff000000u | (red << 16) | (green << 8) | blue;
-}
-
-struct k10a_buffer {
-	__u32 slot;
-	__u32 ticket;
-};
+#define K10A_VERSION 2u
 
 struct k10a_pulse {
 	__aligned_u64 monotonic_ns;
@@ -48,9 +33,6 @@ struct k10a_window {
 };
 
 #define K10A_CAPS	_IOR('F', 0x76, struct k10a_caps)
-#define K10A_ACQUIRE	_IOR('F', 0x77, struct k10a_buffer)
-#define K10A_SUBMIT	_IOW('F', 0x78, struct k10a_buffer)
-#define K10A_DISCARD	_IOW('F', 0x79, struct k10a_buffer)
 #define K10A_VSYNC	_IOR('F', 0x7a, struct k10a_pulse)
 #define K10A_WINDOW	_IOWR('F', 0x7b, struct k10a_window)
 
