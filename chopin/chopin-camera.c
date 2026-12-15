@@ -68,6 +68,9 @@ struct cam {
 	struct gpio_desc *reset[ARRAY_SIZE(sensors)], *macro;
 	struct pinctrl *pins;
 	struct pinctrl_state *standby, *mck[ARRAY_SIZE(sensors)];
+	struct pinctrl_state *mck8[2];
+	bool request8[2];
+	u32 applied8;
 	struct regmap *top;
 	void __iomem *pll;
 	struct device *dev;
@@ -419,6 +422,13 @@ static int sensor_cycle(struct attempt *a, struct id_result *r)
 	return sensor_release(a, r) ?: rc;
 }
 
+static struct pinctrl_state *select_clock_pin(struct cam *cam, unsigned int i)
+{
+	if (i < ARRAY_SIZE(cam->request8) && cam->request8[i])
+		return cam->mck8[i];
+	return cam->mck[i];
+}
+
 static int identify_slot(struct cam *cam, int i)
 {
 	struct attempt a = { .cam = cam };
@@ -439,7 +449,7 @@ static int identify_slot(struct cam *cam, int i)
 	r->tests++;
 	r->id = r->step = r->cleanup = 0;
 	a.sensor = &sensors[i];
-	a.mck = cam->mck[i];
+	a.mck = select_clock_pin(cam, i);
 	a.reset = cam->reset[i];
 	a.rail = find_client(cam, "xiaomi,regulators", a.sensor->wl);
 	a.chip = find_client(cam, "xiaomi,sensors", i);
@@ -531,6 +541,11 @@ static int cam_probe(struct platform_device *pdev)
 			return dev_err_probe(dev, PTR_ERR(cam->mck[i]), "mclk %d\n", i);
 	}
 	cam->macro = devm_gpiod_get(dev, "macro-enable", GPIOD_ASIS);
+	for (i = 0; i < ARRAY_SIZE(cam->mck8); i++) {
+		cam->mck8[i] = pinctrl_lookup_state(cam->pins, i ? "front8" : "main8");
+		if (IS_ERR(cam->mck8[i]))
+			return dev_err_probe(dev, PTR_ERR(cam->mck8[i]), "8 mA mclk %d\n", i);
+	}
 	if (IS_ERR(cam->macro))
 		return PTR_ERR(cam->macro);
 	platform_set_drvdata(pdev, cam);

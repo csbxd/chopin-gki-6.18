@@ -31,7 +31,7 @@ typedef uint64_t u64;
 struct file {void *private_data;};
 struct miscdevice {int dummy;};
 struct id_result {u32 tests, result, cleanup, id;};
-struct cam {struct id_result sample[4]; u32 top; int lock;};
+struct cam {struct id_result sample[4]; u32 top; int lock; bool request8[2];};
 struct sensor {u32 id;};
 static const struct sensor sensors[]={{0x6442},{0x1641},{0x02e0},{0x0355}};
 static bool permitted=true;
@@ -137,6 +137,9 @@ int main(void) {
   assert(!kd_ioctl(&f,KD_FEATURE,(uintptr_t)&query));
   pair[0]=2;assert(kd_ioctl(&f,KD_FEATURE,(uintptr_t)&query)==-ERANGE);
   r.visible=3;
+  query.slot=0;pair[0]=3;
+  assert(!kd_ioctl(&f,KD_FEATURE,(uintptr_t)&query)&&c.request8[0]&&!c.request8[1]);
+  pair[0]=1;assert(!kd_ioctl(&f,KD_FEATURE,(uintptr_t)&query)&&!c.request8[0]);
   q.slot=UINT32_MAX;
   assert(kd_ioctl(&f,KD_FEATURE,(uintptr_t)&q)==-ENODEV);
   q.slot=0;

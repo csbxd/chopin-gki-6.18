@@ -39,6 +39,12 @@
 	camera_wide_mck: chopin-cam3-mck {
 		pins { pinmux = <0x9701>; drive-strength = <4>; };
 	};
+	camera_main_mck8: chopin-cam0-mck8 {
+		pins { pinmux = <0x9501>; drive-strength = <8>; };
+	};
+	camera_front_mck8: chopin-cam1-mck8 {
+		pins { pinmux = <0x8901>; drive-strength = <8>; };
+	};
 };
 
 &i2c2 {
@@ -116,11 +122,13 @@
 		xiaomi,regulators = <&camera_ldo1 &camera_ldo2>;
 		reset-gpios = <&pio 145 1>, <&pio 131 1>, <&pio 130 1>, <&pio 144 1>;
 		macro-enable-gpios = <&pio 147 0>;
-		pinctrl-names = "standby", "main", "front", "macro", "wide";
+		pinctrl-names = "standby", "main", "front", "macro", "wide", "main8", "front8";
 		pinctrl-0 = <&camera_standby>;
 		pinctrl-1 = <&camera_main_mck>;
 		pinctrl-2 = <&camera_front_mck>;
 		pinctrl-3 = <&camera_macro_mck>;
 		pinctrl-4 = <&camera_wide_mck>;
+		pinctrl-5 = <&camera_main_mck8>;
+		pinctrl-6 = <&camera_front_mck8>;
 	};
 };

@@ -462,12 +462,14 @@ static int ov_begin(struct receiver *r, struct file *file, u32 slot)
 	a->sensor = &sensors[slot];
 	a->rail = find_client(cam, "xiaomi,regulators", a->sensor->wl);
 	a->chip = find_client(cam, "xiaomi,sensors", slot);
-	a->mck = cam->mck[slot];
+	a->mck = select_clock_pin(cam, slot);
 	a->reset = cam->reset[slot];
 	a->retain = true;
 	if (a->rail && a->chip)
 		rc = sensor_cycle(a, &check);
 	if (!rc) {
+		if (cam->request8[slot])
+			cam->applied8++;
 		a->cal = find_client(cam, "xiaomi,calibration", slot);
 		rc = a->cal && a->cal->addr == 0x51 ? ov_startup(r, slot) : -ENXIO;
 	}
@@ -635,9 +637,11 @@ static int sensor_query(struct receiver *r, const struct camera_feature *q)
 		if (copy_from_user(&drive, args, sizeof(drive)))
 			return -EFAULT;
 		r->drive_mask |= BIT(drive < 31 ? drive : 31);
-		/* The K10A pin states use ISP_DRIVING_4MA (enum value 1). */
-		if (drive != 1)
+		/* Stock code selects the requested pin state on next power-up. */
+		if (drive != 1 && (drive != 3 || q->slot >= 2))
 			return -ERANGE;
+		if (q->slot < 2)
+			r->cam->request8[q->slot] = drive == 3;
 		r->drives++;
 		return 0;
 	}
@@ -918,7 +922,7 @@ static int cal_fetch(struct calibration_port *port, u8 *dst, u16 len, u16 off)
 	struct cam *cam = port->rx->cam;
 	unsigned int i = port->index;
 	struct attempt a = {
-		.cam = cam, .sensor = &sensors[i], .mck = cam->mck[i],
+		.cam = cam, .sensor = &sensors[i], .mck = select_clock_pin(cam, i),
 		.reset = cam->reset[i], .cal_data = dst, .cal_size = len, .cal_offset = off,
 	};
 	struct id_result check = {};
@@ -1019,9 +1023,9 @@ static ssize_t receiver_show(struct device *dev, struct device_attribute *attr, 
 			   r->visible, r->rate_queries, r->unknown_cmd);
 	n += sysfs_emit_at(buf, n, "scalars=%u crops=%u vc2_absent=%u drives=%u failed_queries=%u\n",
 			   r->scalars, r->crops, r->vc2_absent, r->drives, r->failed_queries);
-	n += sysfs_emit_at(buf, n, "vc_queries=%u gain_queries=%u failed_feature=%u query_error=%d drive_mask=%u\n",
+	n += sysfs_emit_at(buf, n, "vc_queries=%u gain_queries=%u failed_feature=%u query_error=%d drive_mask=%u applied8=%u\n",
 			   r->vc_queries, r->gain_queries, r->failed_feature, r->query_error,
-			   r->drive_mask);
+			   r->drive_mask, cam->applied8);
 	n += sysfs_emit_at(buf, n, "cal_users=%u cal_opens=%u cal_reads=%u cal_bytes=%u cal_errors=%u cal_last=%d\n",
 			   r->cal_users, r->cal_opens, r->cal_reads, r->cal_bytes, r->cal_errors, r->cal_last);
 	n += sysfs_emit_at(buf, n, "init_calls=%u held=%u slot=%u init_status=%d last_write=%u standby=%u pdc=%u down=%u\n",

@@ -107,6 +107,9 @@ static void one(int failure,int good) {
  struct i2c_client rail={.addr=40},chip={.addr=s->addr};
  struct i2c_client cal={.addr=addresses[slot]};
  struct cam c={.io=&io,.pll=pll,.top=&top,.pins=&pin,.standby=&idle,.macro=&pins[4]};
+ c.mck[slot]=&mck;
+ assert(select_clock_pin(&c,slot)==&mck);
+ if(slot<2){c.request8[slot]=true;c.mck8[slot]=&idle;assert(select_clock_pin(&c,slot)==&idle);}
  struct attempt a={.cam=&c,.sensor=s,.rail=&rail,.chip=&chip,.reset=&pins[slot],.mck=&mck};
  struct id_result r={0};u8 saved[16];
  u8 data[13]={};

@@ -72,6 +72,11 @@ def verify_camera(tree,live,get,require):
                         'reset pin mismatch')
             require(get(t,f'/pinctrl/camera_pins_cam{i}_mclk_4ma/pins_cmd_dat','pinmux','u')==
                     str((mck<<8)+1),'MCLK pin mismatch')
+            if i<2:
+                for ma in (4,8):
+                    group=f'/pinctrl/camera_pins_cam{i}_mclk_{ma}ma/pins_cmd_dat'
+                    require(get(t,group,'pinmux','u')==str((mck<<8)+1) and
+                            get(t,group,'drive-strength','u')==str(ma//2-1),'stock MCLK drive')
         require(get(t,'/pinctrl/cam2@3/pins_cmd_dat','pinmux','x')=='9300',
                 'unexpected macro power pin')
     wrap=ph(tree,'/imp_iic_wrap_s@11d05000')
@@ -97,11 +102,16 @@ def verify_camera(tree,live,get,require):
     links=[]
     cal_links=[]
     resets=[]
-    require(get(tree,key,'pinctrl-names').split()==['standby']+[s[1] for s in SENSORS],
+    require(get(tree,key,'pinctrl-names').split()==['standby']+[s[1] for s in SENSORS]+['main8','front8'],
             'camera pin state names')
     for i,(_,state,bus,_,addr,rst,mck,*_) in enumerate(SENSORS):
         path=f'/i2c{bus}@{BUSES[bus][0]}/i2c-bus/sensor@{addr:x}'
         pins=f'/pinctrl/chopin-cam{i}-mck'
+        require(get(tree,pins+'/pins','drive-strength','u')=='4','MCLK default drive')
+        if i<2:
+            require(get(tree,pins+'8/pins','pinmux','u')==str((mck<<8)+1) and
+                    get(tree,pins+'8/pins','drive-strength','u')=='8' and
+                    get(tree,key,f'pinctrl-{i+5}','u')==ph(tree,pins+'8'),'MCLK 8 mA drive')
         require(get(tree,path,'reg','x')==f'{addr:x}' and
                 get(tree,pins+'/pins','pinmux','u')==str((mck<<8)+1) and
                 get(tree,key,f'pinctrl-{i+1}','u')==ph(tree,pins) and
