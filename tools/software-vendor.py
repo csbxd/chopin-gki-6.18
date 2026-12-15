@@ -20,6 +20,10 @@ present="--present" in opts
 if present and (not mapper4 or b'K10A physical VSync' not in hwc.read_bytes() or
                 b'K10A timed primary ready' not in (dest.parent/'linear/gralloc.default.so').read_bytes()):
     raise SystemExit("K10A present requires the matching HWC, mapper and framebuffer transport")
+if "--async-primary" in opts and (
+        not present or b"K10A async present" not in hwc.read_bytes() or
+        b"K10ACopy" not in (dest.parent/"linear/gralloc.default.so").read_bytes()):
+    raise SystemExit("mismatched frame fence components")
 if pan and not {"--native-udc","--vm-session","--defer-missing-media"} <= opts:
     raise SystemExit("G77 build requires the modular ROM profile")
 egl_src=dest.parent/"egl" if pan else dest.parents[1]/"softpipe/egl"

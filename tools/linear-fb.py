@@ -14,6 +14,9 @@ dma_heap = '--dma-heap' in sys.argv[3:]
 cached = '--cached' in sys.argv[3:]
 mapper4 = '--mapper4' in sys.argv[3:]
 present = '--present' in sys.argv[3:]
+fenced = '--async-primary' in sys.argv[3:]
+if fenced and not present:
+    raise SystemExit('the async adapter needs K10A display timing')
 if present and not mapper4:
     raise SystemExit('--present requires the Gralloc4 transport')
 if mapper4 and not cached:
@@ -95,6 +98,11 @@ static int release_yuv(gralloc_module_t const* mod, buffer_handle_t h) {
                     '.unlock = release_yuv,\n        .lock_ycbcr = describe_yuv,')
     if gr.count('.lock_ycbcr = describe_yuv,') != 1:
         raise SystemExit('unknown gralloc0 interface')
+    if fenced:
+        pos = gr.index('struct private_module_t HAL_MODULE_INFO_SYM = {')
+        gr = gr[:pos] + 'extern int k10aPerform(const gralloc_module_t*, int, ...);\n' + gr[pos:]
+        gr = gr.replace('.unlock = release_yuv,',
+                        '.unlock = release_yuv,\n        .perform = k10aPerform,')
 (out/'gralloc.cpp').write_text(gr)
 fb = (src/'framebuffer.cpp').read_text()
 a = fb.index('    if (hnd->flags & private_handle_t::PRIV_FLAGS_FRAMEBUFFER)')
@@ -224,6 +232,9 @@ if mapper4:
 if present:
     pos = fb.index('static int fb_post(')
     fb = fb[:pos] + '#include "scanout.inc"\n\n' + fb[pos:]
+    if fenced:
+        fb = fb.replace('#include "scanout.inc"',
+                        '#include "scanout.inc"\n#include "frame-queue.inc"')
     pos = fb.index('    float fps  = refreshRate')
     fb = fb[:pos] + '''    if (info.xres == 1080 && info.yres == 2400 &&
         finfo.line_length == 4352 && info.red.offset == 16) {

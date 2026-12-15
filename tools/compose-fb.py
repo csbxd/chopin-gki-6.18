@@ -11,6 +11,9 @@ import sys
 
 commands, out = map(lambda s: Path(s).resolve(), sys.argv[1:3])
 present = '--present' in sys.argv[3:]
+fenced = '--async-primary' in sys.argv[3:]
+if fenced and not present:
+    raise SystemExit('the async adapter needs K10A display timing')
 cc, link, strip = map(shlex.split, commands.read_text().splitlines())
 hdr = Path('composer-passthrough/2.1/HwcLoader.h')
 folder = Path('hardware/interfaces/graphics/composer/2.1/utils/passthrough/include')
@@ -104,6 +107,60 @@ if present:
 
 ''' + impl[end:]
     impl = impl.replace('        if (fire) {', '        if (fire && mStarted && mCallbackEnabled) {')
+    if fenced:
+        include='hwc2onfbadapter/HWC2OnFbAdapter.h'
+        original=(path/'include'/include).read_text()
+        header='#include <android-base/unique_fd.h>\n'+original
+        header=header.replace('void setBuffer(buffer_handle_t buffer);',
+                              'void setBuffer(buffer_handle_t buffer, int acquire);')
+        header=header.replace('bool postBuffer();','bool postBuffer(int* present);')
+        header=header.replace('buffer_handle_t mBuffer{nullptr};', '''buffer_handle_t mBuffer{nullptr};
+    android::base::unique_fd mChopinAcquire;
+    bool mChopinFences = false;''')
+        (out/include).parent.mkdir(parents=True,exist_ok=True)
+        (out/include).write_text(header)
+        cc.insert(cc.index('-I'+str(path/'include')), '-I'+str(out))
+        impl=impl.replace('#include "chopin-present.h"',
+                          '#include "chopin-present.h"\n#include "graphics/hwc-wire.h"')
+        a=impl.index('    if (acquireFence >= 0)',impl.index('int32_t setClientTargetHook('))
+        b=impl.index('    auto& adapter = ',a)
+        impl=impl[:a]+'''    android::base::unique_fd acquire(acquireFence);
+''' + impl[b:]
+        impl=impl.replace('    adapter.setBuffer(target);',
+                          '    adapter.setBuffer(target, acquire.release());')
+        impl=impl.replace('    adapter.postBuffer();\n    *outPresentFence = -1;',
+                          '''    *outPresentFence = -1;
+    if (!adapter.postBuffer(outPresentFence)) return HWC2_ERROR_NO_RESOURCES;''')
+        impl=impl.replace('    mFbInfo.name = "fbdev";','''    auto* module = reinterpret_cast<const gralloc_module_t*>(fbDevice->common.module);
+    mChopinFences = module && module->perform && !module->perform(module, K10A_HAS_FENCES);
+    ALOGI("K10A async present=%d", mChopinFences);
+    mFbInfo.name = "fbdev";''')
+        impl=impl.replace('void HWC2OnFbAdapter::setBuffer(buffer_handle_t buffer) {',
+                          '''void HWC2OnFbAdapter::setBuffer(buffer_handle_t buffer, int acquire) {
+    mChopinAcquire.reset(acquire);''')
+        a=impl.index('bool HWC2OnFbAdapter::postBuffer() {')
+        b=impl.index('void HWC2OnFbAdapter::setVsyncCallback',a)
+        impl=impl[:a]+'''bool HWC2OnFbAdapter::postBuffer(int* present) {
+    android::base::unique_fd acquire(mChopinAcquire.release());
+    if (!mBuffer) return true;
+    if (mChopinFences) {
+        auto* module = reinterpret_cast<const gralloc_module_t*>(mFbDevice->common.module);
+        K10AClient job{mBuffer, acquire.get(), -1};
+        int err = module->perform(module, K10A_POST_CLIENT, &job);
+        if (err || job.present < 0) {
+            ALOGE("K10A enqueue error=%d", err);
+            return false;
+        }
+        *present = job.present;
+        return true;
+    }
+    if (acquire.ok() && sync_wait(acquire.get(), 1500)) return false;
+    return !mFbDevice->post(mFbDevice, mBuffer);
+}
+
+''' + impl[b:]
+        if 'adapter.postBuffer();' in impl or 'mChopinFences =' not in impl:
+            raise SystemExit('unexpected HWC adapter source')
     (out/'HWC2OnFbAdapter.cpp').write_text(impl)
     compile_adapter = list(cc)
     compile_adapter[-1] = str(out/'HWC2OnFbAdapter.cpp')
