@@ -102,7 +102,8 @@ static u32 readl(void *p) {
 }
 static void writel(u32 v, void *p) {
 	if (p == rsc_regs + 0x00 / 4) {
-		if (v == 1 && !reset_hang)
+		/* Match hardware: bit 1 (SW_RST_ST) latches high when reset completes. */
+		if (!reset_hang)
 			v |= 2;
 	}
 	*(u32 *)p = v;

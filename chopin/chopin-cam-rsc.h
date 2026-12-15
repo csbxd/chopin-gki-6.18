@@ -114,14 +114,19 @@ static int rsc_hw_reset(struct rsc_client *c)
 
 	writel(0x1, c->regs + 0x00);
 	rc = readl_poll_timeout(c->regs + 0x00, val, (val & 0x2) == 0x2, 5, 5000);
-	if (rc)
+	if (rc) {
+		c->last_sta = val;
 		return rc;
+	}
 	writel(0x11, c->regs + 0x00);
 	writel(0x10, c->regs + 0x00);
 	writel(0x0, c->regs + 0x00);
 	writel(0x0, c->regs + 0x04);
-	if ((readl(c->regs + 0x00) & 0x13) || (readl(c->regs + 0x04) & 1))
+	val = readl(c->regs + 0x00);
+	if ((val & 0x11) || (readl(c->regs + 0x04) & 1)) {
+		c->last_sta = val;
 		return -EIO;
+	}
 	c->resets++;
 	return 0;
 }
@@ -410,6 +415,8 @@ static int rsc_do_enque(struct rsc_client *c, void __user *data)
 	if (copy_from_user(frames, u64_to_user_ptr(req.configs),
 			   req.count * sizeof(frames[0])))
 		return -EFAULT;
+	c->last_ctrl = frames[0].ctrl;
+	c->last_size = frames[0].size;
 	for (i = 0; i < req.count; i++) {
 		rc = rsc_validate_frame(c, &frames[i]);
 		if (rc)
@@ -425,8 +432,6 @@ static int rsc_do_enque(struct rsc_client *c, void __user *data)
 	c->ring[c->wr_idx].state = RSC_SLOT_PENDING;
 	c->wr_idx = (c->wr_idx + 1) % RSC_RING_SIZE;
 	c->enques++;
-	c->last_ctrl = frames[0].ctrl;
-	c->last_size = frames[0].size;
 	if (!c->busy && c->ring[c->hw_idx].state == RSC_SLOT_PENDING) {
 		c->ring[c->hw_idx].state = RSC_SLOT_RUNNING;
 		c->active_frame = 0;
