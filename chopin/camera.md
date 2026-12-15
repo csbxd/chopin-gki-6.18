@@ -37,6 +37,16 @@
 
 仅启用主摄和前摄后，[原厂服务](../results/159-receiver.json)向 Android 注册 2 个普通设备，进程在检查期间保持稳定。供电和时钟已回收，手动启动的服务已停止。此配置未加载双摄标定所需的 APU，仍缺场景参数和相机数据通路。
 
+## Android 客户端
+
+[第 160 轮](../results/160-camera.json)用同一个临时 APK 在 B 和 A 上读取 Camera2 公布的静态特性。主摄最大 JPEG 和 YUV 均为 4624 × 3472，方向为 90 度。前摄均为 2304 × 1728，方向为 270 度。两者与 4.14 一致。B 上应用获取了 6 个 ID，和系统报告的 3 个普通设备是两个计数。
+
+应用尝试打开主摄，在收到 `onOpened` 的回调中立刻请求关闭。尚未创建图像输出，原厂进程就因缺少 IMEM 图像内存接口而中止。随后已停止服务。标定设备有 10 次打开，原厂请求传感器上电失败，实际标定读取为零。这个结果不能作为相机可用的证明。
+
+## 传感器初始化
+
+初始化序列从两颗 OV 驱动的固定版本提取。I²C 控制器只允许配套总线、地址和初始化表内的三字节写入，以及主摄的易失性 PDC 区域。校准 EEPROM 仅接受固定地址宽度的组合读取。驱动不会发送启动图像传输的命令。开关由相机服务的文件引用持有，正常关闭及服务退出都要释放时钟和各级电源。相机服务在新版本中仍默认关闭。
+
 以下测试在开发机上运行。传感器描述表的生成器校验[原厂输入文件摘要](../tools/camera-table-sources.json)，只取指定四个驱动的静态属性。运行前应以实际路径设置变量，并使用尚不存在的输出文件。
 
 ```sh
@@ -44,8 +54,13 @@ python3 test/camera-wiring.py "$STOCK_LIVE_DTB" "$MERGED_DTB"
 python3 test/camera-id.py
 python3 test/camera-domain.py
 python3 test/camera-abi.py
+python3 test/camera-bus.py
+python3 test/camera-standby.py
 python3 tools/camera-metadata.py "$VENDOR_IMGSENSOR" "$NEW_HEADER"
 cmp "$NEW_HEADER" chopin/chopin-sensor-info.h
+python3 tools/camera-standby.py "$VENDOR_IMGSENSOR" "$NEW_STANDBY"
+cmp "$NEW_STANDBY" chopin/chopin-sensor-standby.h
+tools/build-instrumentation.sh camera "$TEST_APK"
 ```
 
 实机日志只汇总枚举数量、错误码、时钟和供电读数。仓库不包含原厂相机二进制、镜头标定内容或用户图像。
