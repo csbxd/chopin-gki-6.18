@@ -70,6 +70,7 @@ def main():
     p.add_argument("--rtc", action="store_true", help="MT6359 alarm with short suspend watchdog")
     p.add_argument("--idle-wfi", action="store_true", help="arm64 WFI and per-CPU tick freeze")
     p.add_argument("--scanout-check", action="store_true", help="sample the LK dual display path")
+    p.add_argument("--present", action="store_true", help="use K10A scan-synchronous buffers")
     p.add_argument("--light-check", action="store_true", help="read K10A backlight status over I2C6")
     p.add_argument("--light-control", action="store_true",
                    help="offer bounded LM36273 LED control in a monitored Android trial")
@@ -207,6 +208,11 @@ def main():
     if a.scanout_check:
         require(a.idle_wfi and a.touch and a.bootfb and
                 b"xiaomi,chopin-scanout-check" in drivers, "need a supervised K10A scanout build")
+    require(a.present == (b"xiaomi,chopin-k10a-present\0" in drivers), "display DT/module mismatch")
+    if a.present:
+        require(a.scanout_check and a.first_stage_modules and a.links and
+                a.display_bus == "observe" and a.corner_patterns and
+                b"xiaomi,chopin-swapchain" in raw, "need the K10A fixed framebuffer reservation")
     if a.idle_wfi:
         require(a.rtc and b"xiaomi,retain-usb2-s2idle" in drivers and
                 b"xiaomi,chopin-idle-wfi" in drivers and
@@ -358,6 +364,10 @@ def main():
                 scan = Path(td) / "scan.dtbo"
                 run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", scan, board / "scan.dtso")
                 overlays.append(scan)
+            if a.present:
+                swap = Path(td) / "present.dtbo"
+                run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", swap, board / "present.dtso")
+                overlays.append(swap)
             if a.idle_wfi:
                 idle = Path(td) / "idle.dtbo"
                 run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", idle, board / "idle.dtso")
@@ -627,6 +637,14 @@ def main():
         if a.scanout_check:
             require("xiaomi,chopin-scanout-check" in run("fdtget", "-p", merged, "/").split(),
                     "scanout flag missing")
+            if a.present:
+                require("xiaomi,chopin-swapchain" in run("fdtget","-p",merged,"/").split() and
+                        get(merged,"/chopin-present","compatible") == "xiaomi,chopin-k10a-present" and
+                        get(merged,"/chopin-present","interrupts","x") == "0 ff 4" and
+                        get(merged,"/chopin-present","interrupt-parent","x") ==
+                        get(merged,"/interrupt-controller","phandle","x") and
+                        all(get(t,"/disp_rdma@14003000","interrupts","x") == "0 ff 4"
+                            for t in (live,merged)), "unverified RDMA0 interrupt")
             for tree in (live, merged):
                 for node in ("sleep@10006000", "infracfg_ao@10001000", "dispsys_config@14116000",
                              "disp_ovl@14001000", "disp_ovl@14101000",

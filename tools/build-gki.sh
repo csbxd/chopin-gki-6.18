@@ -105,6 +105,10 @@ if [[ ${CHOPIN_PMU:-0} == 1 && ${CHOPIN_ST21:-0} != 1 ]]; then
   echo "PMU observer needs the MT8192-class IIC module and clock" >&2
   exit 1
 fi
+if [[ ${CHOPIN_PRESENT:-0} == 1 && ( ${CHOPIN_DIRECT:-0} != 1 || ${CHOPIN_GUESTS:-0} != layout ) ]]; then
+  echo "K10A present needs the modular direct framebuffer ROM" >&2
+  exit 1
+fi
 if [[ ${CHOPIN_HF:-0} == 1 && ${CHOPIN_SCP:-0} != 1 ]]; then
   echo "The Android sensor interface needs SCP support" >&2
   exit 1

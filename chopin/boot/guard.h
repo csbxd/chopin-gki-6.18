@@ -76,13 +76,14 @@ static inline bool no_containers(const char *text)
 static inline bool scan_valid(const char *text)
 {
     const char *prefix="power=1 isolated=0 pins=3 gates=15 ";
-    const char *left=strstr(text,"left=7,1,4352,");
-    const char *right=strstr(text,"right=7,1,4352,");
-    int l,lt,r,rt;
+    const char *left=strstr(text,"left=7,");
+    const char *right=strstr(text,"right=7,");
+    int a,b,l,lt,r,rt;
     return !strncmp(text,prefix,strlen(prefix)) &&
         strstr(text,"height=2400 samples=100 ") && strstr(text,"corners owned=1 verified=1") &&
-        left && right && sscanf(left,"left=7,1,4352,%d,%d",&l,&lt)==2 &&
-        sscanf(right,"right=7,1,4352,%d,%d",&r,&rt)==2 &&
+        left && right && sscanf(left,"left=7,%d,4352,%d,%d",&a,&l,&lt)==3 &&
+        sscanf(right,"right=7,%d,4352,%d,%d",&b,&r,&rt)==3 &&
+        a==b && (a==1 || (a>=4 && a<=6)) &&
         l>=50 && l<=100 && r>=50 && r<=100 && lt>0 && rt>0;
 }
 #endif

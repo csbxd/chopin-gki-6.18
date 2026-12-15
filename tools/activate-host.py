@@ -40,8 +40,9 @@ def scan():
     require(first.startswith('power=1 isolated=0 pins=3 gates=15 ') and
             'height=2400 samples=100' in first and 'corners owned=1 verified=1' in output,
             'display handoff not verified')
-    halves = re.findall(r'(?:left|right)=7,1,4352,(\d+),(\d+)', first)
-    require(len(halves)==2 and all(int(m)>=50 and int(n)>0 for m,n in halves),
+    halves = re.findall(r'(?:left|right)=7,([1456]),4352,(\d+),(\d+)', first)
+    require(len(halves)==2 and halves[0][0] == halves[1][0] and
+            all(50<=int(m)<=100 and int(n)>0 for _,m,n in halves),
             'display not scanning')
 
 def watchdog():
