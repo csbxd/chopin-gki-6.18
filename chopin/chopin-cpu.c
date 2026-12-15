@@ -222,14 +222,15 @@ static struct cpufreq_frequency_table boot_table[] = {
 	{ .frequency = CPUFREQ_TABLE_END },
 };
 
-/* Use the higher of the two stock EEM requirements at the next
- * matching or faster operating point, plus at least four steps.
- * For this measured 26G26G unit only. No global voltage offset.
+/* Meet both stock EEM requirements at the matching or faster operating
+ * point. Leave extra headroom below the factory top selector. For this
+ * measured 26G26G unit only. No global voltage offset.
  */
 static struct cpufreq_frequency_table big_table[] = {
 	OPP(730, 104), OPP(902, 104), OPP(1046, 104), OPP(1162, 104),
 	OPP(1451, 108), OPP(1624, 111), OPP(1740, 113),
 	OPP(1855, 118), OPP(1985, 124), OPP(2200, 134),
+	OPP(2354, 139), OPP(2507, 142), OPP(2600, 142),
 	{ .frequency = CPUFREQ_TABLE_END },
 };
 
@@ -492,10 +493,12 @@ static void cool_big(struct work_struct *work)
 		cap = min(cap, 1740000U);
 	else if (peak >= 68000 || cell >= 430 || (prev <= 1985000 && peak >= 66000))
 		cap = min(cap, 1985000U);
+	else if (peak >= 65000 || (prev <= 2354000 && peak >= 63000))
+		cap = min(cap, 2354000U);
 	mutex_unlock(&v->lock);
 	if (cap != prev && freq_qos_update_request(&v->qos, cap) >= 0)
 		WRITE_ONCE(v->cap, cap);
-	queue_delayed_work(system_freezable_wq, &v->cooling, msecs_to_jiffies(200));
+	queue_delayed_work(system_freezable_wq, &v->cooling, msecs_to_jiffies(100));
 }
 
 static int policy_init(struct cpufreq_policy *p)
@@ -621,7 +624,7 @@ static ssize_t policy_store(struct device *dev, struct device_attribute *attr,
 		if (v->errors || v->fault || !v->tested || !v->constraint ||
 		    v->max_selector < 113 || v->stopping)
 			return -EAGAIN;
-		v->ceiling = 2200000;
+		v->ceiling = 2600000;
 		return count;
 	}
 	if (v->registered)
@@ -633,10 +636,16 @@ static ssize_t policy_store(struct device *dev, struct device_attribute *attr,
 		ret = check_supply_control(v);
 		return ret ? ret : count;
 	}
-	if (!sysfs_streq(buf, "start") && !(v->tested && sysfs_streq(buf, "balanced")))
+	if (sysfs_streq(buf, "performance") && !v->tested) {
+		ret = check_supply_control(v);
+		if (ret)
+			return ret;
+	}
+	if (!sysfs_streq(buf, "start") && !(v->tested && (sysfs_streq(buf, "balanced") ||
+							sysfs_streq(buf, "performance"))))
 		return -EINVAL;
-	v->tracked = sysfs_streq(buf, "balanced");
-	v->ceiling = v->tracked ? 1740000 : 1162000;
+	v->tracked = !sysfs_streq(buf, "start");
+	v->ceiling = !v->tracked ? 1162000 : sysfs_streq(buf, "performance") ? 2600000 : 1740000;
 	v->driver = (struct cpufreq_driver){
 		.name = "chopin",
 		.flags = CPUFREQ_HAVE_GOVERNOR_PER_POLICY | CPUFREQ_CONST_LOOPS,
