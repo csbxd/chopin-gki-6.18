@@ -1,0 +1,173 @@
+{
+  "reference_4_14": {
+    "characteristics": [
+      {
+        "facing": "back",
+        "jpeg": "4624x3472",
+        "yuv": "4624x3472",
+        "orientation": 90
+      },
+      {
+        "facing": "front",
+        "jpeg": "2304x1728",
+        "yuv": "2304x1728",
+        "orientation": 270
+      },
+      {
+        "facing": "back",
+        "jpeg": "1600x1200",
+        "yuv": "1600x1200",
+        "orientation": 90
+      },
+      {
+        "facing": "back",
+        "jpeg": "3280x2464",
+        "yuv": "3280x2464",
+        "orientation": 90
+      },
+      {
+        "facing": "back",
+        "jpeg": "4624x3472",
+        "yuv": "4624x3472",
+        "orientation": 90
+      },
+      {
+        "facing": "back",
+        "jpeg": "4624x3472",
+        "yuv": "4624x3472",
+        "orientation": 90
+      }
+    ],
+    "result": "listed"
+  },
+  "camera2": {
+    "characteristics": [
+      {
+        "facing": "back",
+        "jpeg": "4624x3472",
+        "yuv": "4624x3472",
+        "orientation": 90
+      },
+      {
+        "facing": "front",
+        "jpeg": "2304x1728",
+        "yuv": "2304x1728",
+        "orientation": 270
+      }
+    ],
+    "result": "listed"
+  },
+  "before": {
+    "running": true,
+    "devices": 2
+  },
+  "after": {
+    "running": true,
+    "devices": 2
+  },
+  "observed_hal_exit": false,
+  "before_queries": {
+    "power": 0,
+    "checked": 1,
+    "cycles": 10,
+    "stage": 0,
+    "status": 0,
+    "gates": "3ffff",
+    "armed": 1,
+    "sen_open": 9,
+    "kd_open": 14,
+    "active": "0,0",
+    "ranges": 18,
+    "clock": 24,
+    "maps": 18,
+    "region": 2,
+    "kb": 64,
+    "result": 0,
+    "sen_cmd": 40,
+    "kd_cmd": 15,
+    "feature": 3081,
+    "selections": 2,
+    "metadata": 2,
+    "slots": 3,
+    "rate_queries": 9,
+    "unknown": 0,
+    "scalars": 160,
+    "crops": 44,
+    "vc2_absent": 40,
+    "drives": 8,
+    "failed_queries": 2,
+    "vc_queries": 40,
+    "gain_queries": 0,
+    "failed_feature": 3123,
+    "query_error": -34,
+    "cal_users": 0,
+    "cal_opens": 8,
+    "cal_reads": 0,
+    "cal_bytes": 0,
+    "cal_errors": 0,
+    "cal_last": 0,
+    "init_calls": 24,
+    "held": 0,
+    "slot": 1,
+    "init_status": -95,
+    "last_write": 1,
+    "standby": 0,
+    "pdc": 0,
+    "down": 24,
+    "unsupported": {}
+  },
+  "after_queries": {
+    "power": 0,
+    "checked": 1,
+    "cycles": 10,
+    "stage": 0,
+    "status": 0,
+    "gates": "3ffff",
+    "armed": 0,
+    "sen_open": 9,
+    "kd_open": 14,
+    "active": "0,0",
+    "ranges": 18,
+    "clock": 24,
+    "maps": 18,
+    "region": 2,
+    "kb": 64,
+    "result": 0,
+    "sen_cmd": 40,
+    "kd_cmd": 15,
+    "feature": 3081,
+    "selections": 2,
+    "metadata": 2,
+    "slots": 0,
+    "rate_queries": 9,
+    "unknown": 0,
+    "scalars": 160,
+    "crops": 44,
+    "vc2_absent": 40,
+    "drives": 8,
+    "failed_queries": 2,
+    "vc_queries": 40,
+    "gain_queries": 0,
+    "failed_feature": 3123,
+    "query_error": -34,
+    "cal_users": 0,
+    "cal_opens": 8,
+    "cal_reads": 0,
+    "cal_bytes": 0,
+    "cal_errors": 0,
+    "cal_last": 0,
+    "init_calls": 24,
+    "held": 0,
+    "slot": 1,
+    "init_status": -95,
+    "last_write": 1,
+    "standby": 0,
+    "pdc": 0,
+    "down": 24,
+    "unsupported": {}
+  },
+  "cam_released": true,
+  "display_running": true,
+  "frames_captured": 0,
+  "notes": "The I2C build directory lacked the shared standby table. Each of 24 attempts rejected the first initialization write with EOPNOTSUPP and released all sensor power. Calibration files opened but no read completed."
+}
