@@ -19,11 +19,17 @@ def verify(text):
         if a[0]>=b[0] or a[1]>b[1]:
             raise ValueError('non-monotonic transitions')
     rows={}
-    for domain in ['L','B']:
+    maxima={'L':targets[-1],'B':targets[-1],'LL':(2000000,818750),'CCI':(1700000,850000)}
+    for domain,top in maxima.items():
         data=text.split('/proc/cpufreq/MT_CPU_DVFS_'+domain+'\n',1)[1].split('/proc/cpufreq/',1)[0]
         pairs=[(int(f),int(v)*10) for f,v in re.findall(r'^\s*\d+\s+\((\d+), (\d+)\)',data,re.M)]
-        if len(pairs)!=16 or len(set(f for f,_ in pairs))!=16 or max(pairs)!=targets[-1]:
+        if len(pairs)!=16 or len(set(f for f,_ in pairs))!=16 or max(pairs)!=top:
             raise ValueError('unknown 26G26G calibration')
+        if domain in ('LL','CCI'):
+            run=int(re.search(r'^#define SP_RUN (\d+)$',source,re.M)[1])*6250
+            if run!=900000 or any(v+50000>run for _,v in pairs):
+                raise ValueError('SP handoff does not cover both stock domains')
+            continue
         rows[domain]=sorted(pairs)
     result=[]
     for f,uv in targets:

@@ -28,6 +28,8 @@
 #define CLK_DIV GENMASK(21, 17)
 #define CLK_SRC GENMASK(10, 9)
 #define PMIF_STATE GENMASK(3, 1)
+#define SP_HANDOFF 160
+#define SP_RUN 144
 
 struct cluster_clock {
 	const char *name;
@@ -57,6 +59,7 @@ struct cpu_view {
 	struct cpufreq_driver driver;
 	struct regulator *sram;
 	unsigned int power_steps, max_selector, rail_checks;
+	unsigned int sp_selector;
 	bool tested, tracked, constraint;
 	struct freq_qos_request qos;
 	struct delayed_work cooling;
@@ -209,8 +212,9 @@ static ssize_t supplies_show(struct device *dev, struct device_attribute *attr, 
 }
 static struct device_attribute dev_attr_supplies = __ATTR(supplies, 0400, supplies_show, NULL);
 
-/* The A55 and CCI share the SP regulator. Keep both SP selectors at
- * handoff, above the measured B-slot 819/850 mV maximum requirements.
+/* The A55 and CCI share the SP regulator. A 900 mV operating point
+ * maintains 100 mV to the unchanged SRAM2 and at least 50 mV over
+ * this unit's 818.75/850 mV A55 and CCI requirements.
  */
 static struct cpufreq_frequency_table little_table[] = {
 	{ .frequency = 500000 }, { .frequency = 750000 },
@@ -266,7 +270,7 @@ static int feedback(struct cpu_view *v, struct chopin_rails *actual)
 	return 0;
 }
 
-/* Exactly one write target, the PP VBUCK1 selector. No access to
+/* Only the PP VBUCK1 selector on this slave. No access to
  * enable, mode, unlock, or standby registers. Ext-long, one byte.
  */
 static int set_core(struct cpu_view *v, unsigned int sel)
@@ -345,7 +349,7 @@ static u32 domain_rate(struct cpu_view *v, int id)
 	return DIV_ROUND_CLOSEST(rate_khz(pll, mux), 1000) * 1000;
 }
 
-static int check_sp(struct cpu_view *v)
+static int read_sp(struct cpu_view *v, unsigned int expected)
 {
 	struct sram_state s;
 	u8 sel, val, enabled;
@@ -356,12 +360,53 @@ static int check_sp(struct cpu_view *v)
 	    read_buck(v, MT6315_SP, MT6315_VBUCK3_DBG0, &val) ||
 	    read_buck(v, MT6315_SP, MT6315_VBUCK3_DBG4, &enabled))
 		return -EIO;
-	return sel == 160 && val == sel && (enabled & 1) ? 0 : -ERANGE;
+	return sel == expected && val == sel && (enabled & 1) ? 0 : -ERANGE;
+}
+
+/* Only change SP VBUCK3 with the DSU at its boot rate. No LLC/CPU
+ * consumer ever needs to wait for a voltage transition in steady state.
+ * Changes are two 50 mV steps between fixed points with readback.
+ */
+static int select_sp(struct cpu_view *v, unsigned int target)
+{
+	u32 status;
+	int rc;
+
+	lockdep_assert_held(&v->lock);
+	if ((target != SP_RUN && target != SP_HANDOFF) || v->fault ||
+	    domain_rate(v, 5) != 800000 || domain_rate(v, 0) != 1791000)
+		return -EINVAL;
+	if (v->sp_selector != SP_RUN && v->sp_selector != SP_HANDOFF)
+		return -EIO;
+	while (target != v->sp_selector) {
+		unsigned int step = target < v->sp_selector ? v->sp_selector - MAX_MOVE :
+							    v->sp_selector + MAX_MOVE;
+
+		if (step < SP_RUN || step > SP_HANDOFF || read_sp(v, v->sp_selector) ||
+		    FIELD_GET(PMIF_STATE, readl(v->pmif + 0xca8)))
+			goto fault;
+		writel(step, v->pmif + 0xc84);
+		writel(3U << 30 | BIT(29) | MT6315_SP << 24 | MT6315_BUCK_TOP_ELR4,
+		       v->pmif + 0xc80);
+		udelay(5);
+		rc = readl_poll_timeout(v->pmif + 0xca8, status,
+					!FIELD_GET(PMIF_STATE, status), 5, 1000);
+		if (rc)
+			goto fault;
+		usleep_range(60, 90);
+		if (read_sp(v, step))
+			goto fault;
+		v->sp_selector = step;
+	}
+	return 0;
+fault:
+	v->fault = true;
+	return -EIO;
 }
 
 /* The A55 domain and DSU have independent single PLLs and the same
- * glitch-free 26 MHz intermediate as the four A78 PLLs. Never touch
- * the SP voltage controls or change the divider in MCUCFG.
+ * glitch-free 26 MHz intermediate as the four A78 PLLs. No voltage or
+ * MCUCFG divider changes in this path.
  */
 static int retune_sp(struct cpu_view *v, unsigned int id, unsigned int khz)
 {
@@ -386,7 +431,7 @@ static int retune_sp(struct cpu_view *v, unsigned int id, unsigned int khz)
 		return -EIO;
 	if (old == khz)
 		return 0;
-	if (khz > old && (v->fault || v->errors || check_sp(v)))
+	if (khz > old && (v->fault || v->errors || read_sp(v, v->sp_selector)))
 		return -ERANGE;
 	post = khz >= 1625000 ? 0 : khz < 750000 || (id == 5 && khz == 800000) ? 2 : 1;
 	pcw = div_u64((u64)khz << (14 + post), 26000);
@@ -652,7 +697,7 @@ static int initial_check(struct cpu_view *v)
 			return -ENODEV;
 	if (feedback(v, &r) || r.cpu != CPU_BOOT || r.sram != CPU_BOOT + SRAM_MARGIN)
 		return -ERANGE;
-	return check_sp(v);
+	return read_sp(v, SP_HANDOFF);
 }
 
 static ssize_t policy_show(struct device *dev, struct device_attribute *attr, char *buf)
@@ -660,10 +705,10 @@ static ssize_t policy_show(struct device *dev, struct device_attribute *attr, ch
 	struct cpu_view *v = dev_get_drvdata(dev);
 
 	guard(mutex)(&v->lock);
-	return sysfs_emit(buf, "registered=%u changes=%u errors=%u fault=%u tested=%u tracked=%u steps=%u checks=%u max_sel=%u cap=%u ceiling=%u peak=%d cell=%d\n",
+	return sysfs_emit(buf, "registered=%u changes=%u errors=%u fault=%u tested=%u tracked=%u steps=%u checks=%u max_sel=%u cap=%u ceiling=%u peak=%d cell=%d sp_uV=%u\n",
 			  READ_ONCE(v->registered), v->transitions, v->errors, v->fault,
 			  v->tested, v->tracked, v->power_steps, v->rail_checks, v->max_selector,
-			  READ_ONCE(v->cap), v->ceiling, v->peak, v->cell);
+			  READ_ONCE(v->cap), v->ceiling, v->peak, v->cell, v->sp_selector * CPU_UV_STEP);
 }
 
 static int check_supply_control(struct cpu_view *v)
@@ -725,9 +770,14 @@ static ssize_t policy_store(struct device *dev, struct device_attribute *attr,
 	v->ceiling = !v->tracked ? 1162000 : sysfs_streq(buf, "performance") ? 2600000 : 1740000;
 	if (v->tracked) {
 		guard(mutex)(&v->lock);
-		ret = retune_sp(v, 5, 1700000);
+		ret = select_sp(v, SP_RUN);
 		if (ret)
 			return ret;
+		ret = retune_sp(v, 5, 1700000);
+		if (ret) {
+			select_sp(v, SP_HANDOFF);
+			return ret;
+		}
 	}
 	v->driver = (struct cpufreq_driver){
 		.name = "chopin",
@@ -743,8 +793,11 @@ static ssize_t policy_store(struct device *dev, struct device_attribute *attr,
 	ret = cpufreq_register_driver(&v->driver);
 	if (ret) {
 		guard(mutex)(&v->lock);
-		if (v->tracked)
+		if (v->tracked) {
+			retune_sp(v, 0, 1791000);
 			retune_sp(v, 5, 800000);
+			select_sp(v, SP_HANDOFF);
+		}
 		return ret;
 	}
 	WRITE_ONCE(v->registered, true);
@@ -764,6 +817,7 @@ static void chopin_cpu_stop(struct platform_device *pdev)
 		if (v->tracked) {
 			retune_sp(v, 0, 1791000);
 			retune_sp(v, 5, 800000);
+			select_sp(v, SP_HANDOFF);
 		}
 	}
 }
@@ -806,6 +860,7 @@ static int observe_cpu(struct platform_device *pdev)
 		return -ENOMEM;
 	mutex_init(&v->lock);
 	mutex_init(&v->register_lock);
+	v->sp_selector = SP_HANDOFF;
 	INIT_DELAYED_WORK(&v->cooling, cool_big);
 	v->sram = devm_regulator_get_optional(dev, "sram");
 	if (IS_ERR(v->sram))
