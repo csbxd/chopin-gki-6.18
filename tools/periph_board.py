@@ -119,6 +119,8 @@ def verify_goodix(tree, live, get, require):
                 int(get(t,vfp,'regulator-min-microvolt','u'))<=3300000<=
                 int(get(t,vfp,'regulator-max-microvolt','u')) and
                 get(t,'/fingerprint','interrupts','u')=='15 1 15 0' and
+                get(t,'/pinctrl/state_eint_init/pins_cmd_dat','pinmux','x')=='f00' and
+                get(t,'/pinctrl/state_eint_init/pins_cmd_dat','bias-pull-up','u')=='102' and
                 get(t,'/pinctrl/state_reset_high/pins_cmd_dat','pinmux','x')=='e00' and
                 get(t,'/pinctrl/state_reset_low/pins_cmd_dat','pinmux','x')=='e00' and
                 get(t,'/pinctrl/state_spi_cs/pins_cmd_dat','pinmux','x')=='9d01',
@@ -133,5 +135,7 @@ def verify_goodix(tree, live, get, require):
             get(tree,ctl,'interrupt-parent','u')==gpio and
             get(tree,ctl,'interrupts','u')=='15 1 15 0' and
             get(tree,ctl,'reset-gpios','u')==f'{gpio} 14 1' and
+            get(tree,'/pinctrl/chopin-fp-pins/interrupt-pin','pinmux','x')=='f00' and
+            get(tree,'/pinctrl/chopin-fp-pins/interrupt-pin','bias-pull-up','u')=='102' and
             get(tree,'/pinctrl/chopin-fp-pins/pins','pinmux','x')=='9c01 9d01 9e01 9f01',
             'unexpected side fingerprint controls')

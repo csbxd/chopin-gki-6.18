@@ -14,7 +14,7 @@
 		interrupt-pin {
 			pinmux = <0x0f00>;
 			input-enable;
-			bias-pull-up;
+			bias-pull-up = <102>;
 			input-schmitt-enable;
 		};
 	};

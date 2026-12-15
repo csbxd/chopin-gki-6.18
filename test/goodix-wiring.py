@@ -1,4 +1,4 @@
-"""Check the K10A merged VFP wiring against a private live DTB and seven mismatches."""
+"""Check the K10A merged VFP wiring against a private live DTB and eight mismatches."""
 from pathlib import Path
 import argparse
 import shutil
@@ -39,6 +39,7 @@ with TemporaryDirectory() as scratch:
         (fp,'reg','67'),(fp,'interrupts','20 1 20 0'),(fp,'reset-gpios','2 15 0'),
         (fp,'clocks','60 7'),('/spi1@11010000','status','okay'),
         ('/mt6360_ldo_dts/ldo1','regulator-name','VMC'),
+        ('/pinctrl/chopin-fp-pins/interrupt-pin','bias-pull-up','1'),
         ('/spi1@11010000/fingerprint@0','vfp-supply','0')]:
         trial=shutil.copyfile(combined,tmp/'invalid.dtb')
         kind='u' if value[0].isdigit() else 's'
@@ -48,4 +49,4 @@ with TemporaryDirectory() as scratch:
         except ValueError:
             continue
         raise ValueError('accepted bad wiring for '+key)
-print('Live fingerprint wiring accepted, seven mismatches rejected')
+print('Live fingerprint wiring accepted, eight mismatches rejected')
