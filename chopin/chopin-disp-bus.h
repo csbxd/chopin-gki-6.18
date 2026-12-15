@@ -11,9 +11,16 @@
 static inline bool chopin_disp_mm_blocked(u32 req, u32 ack)
 {
 	u32 shared = req & 0x3f;
+	u32 raw = (req >> 18) & 0x3f;
 
 	if (shared == 0x15 || shared == 0x3f)
 		req &= ~3U;
+	/* RAWB shares bits 20/21 with DIS. Isolate A, B, C in that
+	 * order and release C, B, A. Both A bits must already be set.
+	 * Reject a standalone B request and all unrelated DIS requests.
+	 */
+	if (raw == 7 || raw == 15 || raw == 31 || raw == 63)
+		req &= ~0x00300000U;
 	return (req & CHOPIN_DISP_MM_MASK) ||
 		(ack & CHOPIN_DISP_MM_MASK) == CHOPIN_DISP_MM_MASK;
 }

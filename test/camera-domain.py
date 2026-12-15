@@ -29,6 +29,7 @@ struct receiver {
   struct cam *cam;
   void *spm, *infra, *cg;
   bool domain_owned, gate_owned, proven;
+  u32 owned_raw, raw_isolation;
   u32 cycles, stage, cam_gates;
   int domain_err;
 };
@@ -109,6 +110,13 @@ int main(void) {
   assert(!chopin_disp_mm_blocked(0,0x55554815));
   assert(!chopin_disp_mm_blocked(0x3f,0x5555483f));
   assert(!chopin_disp_mm_blocked(0x15,0x55554815));
+  for(u32 raw=0;raw<64;raw++) {
+    bool safe=!(raw&12) || raw==7 || raw==15 || raw==31 || raw==63;
+    assert(chopin_disp_mm_blocked(raw<<18,0)==!safe);
+    assert(chopin_disp_mm_blocked((raw<<18)|63,0)==!safe);
+    assert(chopin_disp_mm_blocked((raw<<18)|BIT(6),0));
+    assert(chopin_disp_mm_blocked((raw<<18)|63,disp1|disp2));
+  }
   for(u32 x=0; x<64; x++) {
     assert(chopin_disp_mm_blocked(x,0) == ((x&3) && x!=21 && x!=63));
     assert(chopin_disp_mm_blocked(x,disp1|disp2));

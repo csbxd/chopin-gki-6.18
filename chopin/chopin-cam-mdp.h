@@ -50,11 +50,13 @@ static u32 tvd_rate_khz(struct cam *cam)
 static bool mdp_powered(struct receiver *r)
 {
 	u32 mux;
+	u32 isol = READ_ONCE(r->raw_isolation);
 
-	return domain_is(r, CAM_PARENTS | CAM_MAIN | CAM_RAW, CAM_PARENTS | CAM_MAIN) &&
+	return domain_is(r, CAM_PARENTS | CAM_MAIN | CAM_RAW,
+			 CAM_PARENTS | CAM_MAIN | READ_ONCE(r->owned_raw)) &&
 	       (readl(r->spm + 0x34c) & 0x111f) == 0xd &&
 	       !(readl(r->infra + 0x220) & (BIT(10) | BIT(23))) &&
-	       !(readl(r->infra + 0x2d0) & 0xf0cc03fc) &&
+	       (readl(r->infra + 0x2d0) & 0xf0fc03fc) == isol &&
 	       !(readl(r->infra + 0xdc8) & 0xbd7) &&
 	       !(readl(r->infra + 0xbb4) & BIT(20)) &&
 	       !regmap_read(r->cam->top, 0x20, &mux) && (mux >> 8 & 0x8f) == 8 &&

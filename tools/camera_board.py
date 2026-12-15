@@ -154,6 +154,26 @@ def verify_memory(tree, live, get, require):
                 get(t,disp,'interrupts','u')=='0 300 4' and
                 ph(t,larb) not in get(t,disp,'mediatek,larbs','u').split(),
                 'display uses selected camera port')
+        for index,unit in enumerate('abc'):
+            base=0x1a030000+index*0x20000
+            n=index+1
+            outer=f'/cam{n}@{base:x}'
+            inner=f'/cam{n}_inner@{base+0x8000:x}'
+            gate=f'/camsys_raw{unit}@{base+0x1f000:x}'
+            require(get(t,outer,'reg','x')==f'0 {base:x} 0 8000' and
+                    get(t,outer,'compatible')==f'mediatek,cam{n}' and
+                    get(t,outer,'interrupts','u')==f'0 {318+index} 4' and
+                    get(t,inner,'reg','x')==f'0 {base+0x8000:x} 0 8000' and
+                    get(t,inner,'compatible')==f'mediatek,cam{n}_inner' and
+                    get(t,gate,'reg','x')==f'0 {base+0x1f000:x} 0 1000' and
+                    get(t,gate,'compatible')==f'mediatek,camsys_raw{unit} syscon',
+                    'unrecognized RAW ISP island '+unit)
+        for i,irq in enumerate([323,324,325,326,327,328,332,333]):
+            addr=0x1a090000+i*0x1000
+            node=f'/camsv{i+1}@{addr:x}'
+            require(get(t,node,'compatible')==f'mediatek,camsv{i+1}' and
+                    get(t,node,'reg','x')==f'0 {addr:x} 0 1000' and
+                    get(t,node,'interrupts','u')==f'0 {irq} 4','camera video node mismatch')
     for key in ('mediatek,larbs','clocks','clock-names','cell-index'):
         fmt='s' if key=='clock-names' else 'u'
         require(get(tree,disp,key,fmt)==get(live,disp,key,fmt),'display resource modified')

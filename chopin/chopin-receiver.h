@@ -82,6 +82,8 @@ struct receiver {
 	struct cam *cam;
 	struct cam_heap *heap;
 	struct cam_mdp *mdp;
+	struct cam_raw *raw;
+	u32 owned_raw, raw_isolation;
 	struct miscdevice sen, kd;
 	void __iomem *spm, *infra, *cg;
 	bool armed;
@@ -277,6 +279,7 @@ static bool camera_uid(void)
 
 #include "chopin-cam-mdp.h"
 #include "chopin-cam-heap.h"
+#include "chopin-cam-raw.h"
 
 static int sen_open(struct inode *inode, struct file *file)
 {
@@ -1162,6 +1165,9 @@ static int receiver_register(struct cam *cam)
 	if (!r->spm || !r->infra || !r->cg)
 		return -ENOMEM;
 	rc = mdp_setup(r);
+	if (rc)
+		return rc;
+	rc = raw_setup(r);
 	if (rc)
 		return rc;
 	r->sen = (struct miscdevice){ .minor = MISC_DYNAMIC_MINOR, .name = "seninf",
