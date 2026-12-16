@@ -83,9 +83,37 @@ def stage_audio(common):
     patch=ROOT/'patches/chopin-audio.patch'
     try:
         for name,text in collect(archive).items():
-            if name == SOUND+'mt6893-mt6359.c' and os.getenv('CHOPIN_MIC') == '1':
-                from mic_board import REFERENCE, with_capture
-                text=with_capture(text, (common/REFERENCE).read_text())
+            if name == SOUND+'mt6893-mt6359.c':
+                marker = '\t\t\t\t"could not enable AFE route %s: %d\\n",\n\t\t\t\tname, ret);\n\t}\n}'
+                if marker not in text:
+                    raise ValueError('missing mt6893_afe_route_work tail')
+                amp_init = (
+                    '\t\t\t\t"could not enable AFE route %s: %d\\n",\n\t\t\t\tname, ret);\n\t}\n'
+                    '\t/* Match 4.14 /vendor/etc/audio_device.xml CS35L41 speaker gains (17/16 dB) and 4ms soft ramp. */\n'
+                    '\t{\n'
+                    '\t\tstatic const struct { const char *name; int val; bool is_enum; } amp_cfg[] = {\n'
+                    '\t\t\t{ "Right Analog PCM Volume", 17, false },\n'
+                    '\t\t\t{ "Left Analog PCM Volume", 16, false },\n'
+                    '\t\t\t{ "Right PCM Soft Ramp", 4, true },\n'
+                    '\t\t\t{ "Left PCM Soft Ramp", 4, true },\n'
+                    '\t\t};\n'
+                    '\t\tfor (i = 0; i < ARRAY_SIZE(amp_cfg); i++) {\n'
+                    '\t\t\tkctl = snd_soc_card_get_kcontrol(mt6893_afe_route_card, amp_cfg[i].name);\n'
+                    '\t\t\tif (!kctl)\n'
+                    '\t\t\t\tcontinue;\n'
+                    '\t\t\tmemset(&ucontrol, 0, sizeof(ucontrol));\n'
+                    '\t\t\tif (amp_cfg[i].is_enum)\n'
+                    '\t\t\t\tucontrol.value.enumerated.item[0] = amp_cfg[i].val;\n'
+                    '\t\t\telse\n'
+                    '\t\t\t\tucontrol.value.integer.value[0] = amp_cfg[i].val;\n'
+                    '\t\t\tkctl->put(kctl, &ucontrol);\n'
+                    '\t\t}\n'
+                    '\t}\n}'
+                )
+                text = text.replace(marker, amp_init, 1)
+                if os.getenv('CHOPIN_MIC') == '1':
+                    from mic_board import REFERENCE, with_capture
+                    text=with_capture(text, (common/REFERENCE).read_text())
             path=common/name
             with path.open('x') as out:
                 created.append(path)

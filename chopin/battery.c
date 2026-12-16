@@ -508,14 +508,14 @@ static int chopin_light_set(struct led_classdev *led, enum led_brightness value)
 	u16 old, actual;
 	int ret;
 
-	if (value > 1266)
+	if (value > 2047)
 		return -EINVAL;
 	guard(mutex)(&l->lock);
 	ret = clk_prepare_enable(l->clk);
 	if (ret)
 		return ret;
 	ret = chopin_light_read(l, &old);
-	if (ret || old > 1266) {
+	if (ret || old > 2047) {
 		ret = ret ?: -ERANGE;
 		goto out;
 	}
@@ -620,7 +620,7 @@ static int chopin_bl_probe(struct platform_device *pdev)
 	mutex_init(&l->lock);
 	l->applied = 1266;
 	l->led.name = "lcd-backlight";
-	l->led.max_brightness = 1266;
+	l->led.max_brightness = 2047;
 	l->led.brightness = l->applied;
 	l->led.brightness_set_blocking = chopin_light_set;
 	l->led.brightness_get = chopin_light_get;

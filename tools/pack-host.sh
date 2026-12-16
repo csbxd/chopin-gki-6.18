@@ -42,7 +42,7 @@ if [[ -e "$dist/chopin-session.ko" ]]; then
     if [[ -n "${CHOPIN_CCU_FW:-}" ]]; then modules+=(--ccu "$CHOPIN_CCU_FW"); fi
     if [[ -e "$dist/chopin-cpu.ko" ]]; then args+=(--cpu-observe); fi
     if [[ -e "$dist/chopin-present.ko" ]]; then
-        args+=(--present --display-hz "${CHOPIN_DISPLAY_HZ:-60}")
+        args+=(--present --display-hz "${CHOPIN_DISPLAY_HZ:-120}")
     fi
     if [[ ${LOAD_TORCH:-0} == 1 ]]; then args+=(--torch); fi
     if [[ -e "$dist/chopin-aw8697.ko" ]]; then

@@ -373,14 +373,16 @@ static int hf_start(struct scp_k10a *s)
 	return ret;
 }
 
-static int hf_command_send(struct scp_k10a *s, int index, u8 mode, u32 rate, u32 latency)
+static int hf_command_send(struct scp_k10a *s, int index, u8 mode, u32 rate, u32 latency,
+			   const u8 *extra, u8 extra_len)
 {
-	u8 msg[K10A_PACKET_BYTES];
+	u8 msg[K10A_PACKET_BYTES + 48];
+	size_t msg_len = K10A_PACKET_BYTES;
 	ktime_t end, begin;
 	u32 prior;
 	int ret, attempt;
 
-	if (s->hf->stopped || !s->hf->started || s->hf->irq_faults)
+	if (s->hf->stopped || !s->hf->started || s->hf->irq_faults || extra_len > 48)
 		return -ENODEV;
 	s->hf->commands++;
 	ret = hub_awake(s, true);
@@ -398,6 +400,15 @@ static int hf_command_send(struct scp_k10a *s, int index, u8 mode, u32 rate, u32
 		msg[27] = 2; /* FIFO flush */
 		k10a_le32(msg + 30, k10a_crc(msg, 30));
 	}
+	if (mode == 3) {
+		/* CONFIG_CMD_CFG_DATA (3): forward bounded factory calibration data */
+		msg[9] = 20 + extra_len;
+		msg[27] = 3;
+		if (extra_len)
+			memcpy(msg + 30, extra, extra_len);
+		k10a_le32(msg + 30 + extra_len, k10a_crc(msg, 30 + extra_len));
+		msg_len = K10A_PACKET_BYTES + extra_len;
+	}
 	/* Keep the same sequence for the entire transaction. Concurrent
 	 * flushes must never be replayed as another flush operation.
 	 */
@@ -414,7 +425,7 @@ static int hf_command_send(struct scp_k10a *s, int index, u8 mode, u32 rate, u32
 			}
 			s->hf->retries++;
 		}
-		ret = hub_tx(s, 1, msg, sizeof(msg));
+		ret = hub_tx(s, 1, msg, msg_len);
 		if (ret)
 			continue;
 		end = ktime_add_ms(ktime_get(), 160);
@@ -471,7 +482,7 @@ static int hf_apply(struct scp_k10a *s, int index)
 		latency = 0;
 	if (rate == old && latency == hf->latency[index])
 		return 0;
-	ret = hf_command_send(s, index, rate ? 1 : 0, rate ?: old, latency);
+	ret = hf_command_send(s, index, rate ? 1 : 0, rate ?: old, latency, NULL, 0);
 	if (!ret) {
 		hf->rate[index] = rate;
 		hf->latency[index] = latency;
@@ -577,10 +588,14 @@ static ssize_t hf_write(struct file *file, const char __user *buf, size_t n, lof
 		if (!r->rate[i] || r->flush[i] == U16_MAX)
 			return -EINVAL;
 		r->flush[i]++;
-		ret = hf_command_send(s, i, 2, s->hf->rate[i], 0);
+		ret = hf_command_send(s, i, 2, s->hf->rate[i], 0, NULL, 0);
 		if (ret && r->flush[i])
 			r->flush[i]--;
 		return ret;
+	case 4: /* HF_MANAGER_SENSOR_CONFIG_CALI */
+		if (!hf_physical(cmd.type) || !cmd.length || cmd.length > sizeof(cmd.data))
+			return -EINVAL;
+		return hf_command_send(s, i, 3, 0, 0, cmd.data, cmd.length);
 	case 1: /* enable or batch */
 		period = get_unaligned_le64(cmd.data);
 		if (cmd.type == 17)
