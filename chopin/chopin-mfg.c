@@ -149,12 +149,13 @@ static void mfg_program_initial_posdiv(struct chopin_mfg *m)
 	u32 next;
 
 	/* Called BEFORE powering MFG MTCMOS islands, so reprogramming MFGPLL
-	 * from boot 350 MHz (/8) to 390 MHz (/4) cannot glitch any GPU bus.
+	 * from boot 350 MHz (/8) to 836 MHz (/4, stock max) cannot glitch any
+	 * GPU bus and gives immediate full stock performance from boot while
+	 * devfreq scales down to 390 MHz when idle.
 	 */
-	if (FIELD_GET(PLL_POS, con1) == mfg_opps[0].posdiv)
-		return;
+	pcw = div_u64((u64)mfg_opps[ARRAY_SIZE(mfg_opps) - 1].freq_khz << (14 + 2), 26000);
 	next = (con1 & ~(PLL_PCW | PLL_POS | PLL_CHG)) |
-	       FIELD_PREP(PLL_POS, mfg_opps[0].posdiv) | FIELD_PREP(PLL_PCW, pcw);
+	       FIELD_PREP(PLL_POS, 2) | FIELD_PREP(PLL_PCW, pcw);
 	writel(next, con1_reg);
 	writel(next | PLL_CHG, con1_reg);
 	udelay(30);

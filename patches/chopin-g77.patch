@@ -2,7 +2,39 @@ diff --git a/drivers/gpu/drm/panfrost/panfrost_devfreq.c b/drivers/gpu/drm/panfr
 index 0000000..1111111 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_devfreq.c
 +++ b/drivers/gpu/drm/panfrost/panfrost_devfreq.c
-@@ -136,12 +136,14 @@ int panfrost_devfreq_init(struct panfrost_device *pfdev)
+@@ -8,7 +8,9 @@
+ #include <linux/platform_device.h>
+ #include <linux/pm_opp.h>
++#include <linux/pm_runtime.h>
+
+ #include "panfrost_device.h"
+ #include "panfrost_devfreq.h"
++#include "panfrost_job.h"
+
+ static void panfrost_devfreq_update_utilization(struct panfrost_devfreq *pfdevfreq)
+@@ -37,6 +39,21 @@ static int panfrost_devfreq_target(struct device *dev, unsigned long *freq,
+ 		return PTR_ERR(opp);
+ 	dev_pm_opp_put(opp);
+
++	/* On MT6893 Mali-G77, changing MFGPLL while the GPU is awake/running
++	 * MMU flushes triggers an asynchronous AXI SError. Record the desired
++	 * rate and commit it immediately if the GPU is runtime-suspended, or
++	 * on the next runtime_suspend/resume boundary when the GPU is quiesced.
++	 */
++	if (of_device_is_compatible(dev->of_node, "mediatek,mt6893-mali")) {
++		pfdev->pfdevfreq.pending_frequency = *freq;
++		if (!pm_runtime_suspended(dev))
++			return 0;
++		err = dev_pm_opp_set_rate(dev, *freq);
++		if (!err)
++			pfdev->pfdevfreq.current_frequency = *freq;
++		return err;
++	}
++
+ 	err = dev_pm_opp_set_rate(dev, *freq);
+ 	if (!err)
+ 		pfdev->pfdevfreq.current_frequency = *freq;
+@@ -136,12 +153,14 @@ int panfrost_devfreq_init(struct panfrost_device *pfdev)
  	if (ret)
  		return ret;
 
@@ -24,11 +56,31 @@ index 0000000..1111111 100644
 +			}
  		}
  	}
+diff --git a/drivers/gpu/drm/panfrost/panfrost_devfreq.h b/drivers/gpu/drm/panfrost/panfrost_devfreq.h
+index 0000000..1111111 100644
+--- a/drivers/gpu/drm/panfrost/panfrost_devfreq.h
++++ b/drivers/gpu/drm/panfrost/panfrost_devfreq.h
+@@ -20,6 +20,7 @@ struct panfrost_devfreq {
+ 	bool opp_of_table_added;
+
+ 	unsigned long current_frequency;
++	unsigned long pending_frequency;
+ 	unsigned long fast_rate;
+
+ 	ktime_t busy_time;
 diff --git a/drivers/gpu/drm/panfrost/panfrost_device.c b/drivers/gpu/drm/panfrost/panfrost_device.c
 index 04bec27..cc47263 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_device.c
 +++ b/drivers/gpu/drm/panfrost/panfrost_device.c
-@@ -263,4 +263,10 @@ int panfrost_device_init(struct panfrost_device *pfdev)
+@@ -6,6 +6,7 @@
+ #include <linux/reset.h>
+ #include <linux/platform_device.h>
+ #include <linux/pm_domain.h>
++#include <linux/pm_opp.h>
+ #include <linux/pm_runtime.h>
+ #include <linux/regulator/consumer.h>
+
+@@ -263,4 +264,10 @@ int panfrost_device_init(struct panfrost_device *pfdev)
  		goto out_mmu;
 
 +	/* On this JM implementation the first job otherwise stalls until
@@ -39,6 +91,36 @@ index 04bec27..cc47263 100644
 +
  	err = panfrost_perfcnt_init(pfdev);
  	if (err)
+@@ -429,6 +436,14 @@ static int panfrost_device_runtime_resume(struct device *dev)
+ 		}
+ 	}
+
++	if (of_device_is_compatible(dev->of_node, "mediatek,mt6893-mali") &&
++	    pfdev->pfdevfreq.pending_frequency &&
++	    pfdev->pfdevfreq.pending_frequency != pfdev->pfdevfreq.current_frequency) {
++		if (!dev_pm_opp_set_rate(dev, pfdev->pfdevfreq.pending_frequency))
++			pfdev->pfdevfreq.current_frequency =
++				pfdev->pfdevfreq.pending_frequency;
++	}
++
+ 	panfrost_device_reset(pfdev);
+ 	panfrost_devfreq_resume(pfdev);
+
+@@ -455,6 +470,14 @@ static int panfrost_device_runtime_suspend(struct device *dev)
+ 	panfrost_gpu_suspend_irq(pfdev);
+ 	panfrost_gpu_power_off(pfdev);
+
++	if (of_device_is_compatible(dev->of_node, "mediatek,mt6893-mali") &&
++	    pfdev->pfdevfreq.pending_frequency &&
++	    pfdev->pfdevfreq.pending_frequency != pfdev->pfdevfreq.current_frequency) {
++		if (!dev_pm_opp_set_rate(dev, pfdev->pfdevfreq.pending_frequency))
++			pfdev->pfdevfreq.current_frequency =
++				pfdev->pfdevfreq.pending_frequency;
++	}
++
+ 	if (pfdev->comp->pm_features & BIT(GPU_PM_RT)) {
+ 		if (pfdev->bus_clock)
+ 			clk_disable(pfdev->bus_clock);
 diff --git a/drivers/gpu/drm/panfrost/panfrost_device.h b/drivers/gpu/drm/panfrost/panfrost_device.h
 index 077525a..739be05 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_device.h
