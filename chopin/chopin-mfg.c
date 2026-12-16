@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * MT6893 MFG power-domain handoff and full 33-OPP DVFS clock provider for
- * Mali-G77 MC9 on chopin (350 MHz @ 550 mV .. 836 MHz @ 662.5 mV,
- * vsram_others = 750 mV), matching stock 4.14 gpufreq_opp_dump.
+ * MT6893 MFG power-domain handoff and glitchless FHCTL 33-OPP DVFS clock
+ * provider for Mali-G77 MC9 on chopin (350 MHz..836 MHz, vsram_others=750 mV,
+ * 7_vbuck1 retained at 750 mV), matching stock 4.14 gpufreq_opp_dump.
+ *
+ * Uses MT6893/MT8192 FHCTL hardware frequency hopping (0x1000ce00, fh_id=6,
+ * fhx_offset=0xb4) so MFGPLL ramps smoothly without switching mfg_sel or
+ * stopping the GPU clock during active Panfrost jobs.
  */
 #include <linux/bitfield.h>
 #include <linux/clk-provider.h>
@@ -31,22 +35,28 @@
 #define PLL_POS		GENMASK(26, 24)
 #define PLL_CHG		BIT(31)
 
-#define TOPCK_BASE	0x10000000
-#define TOPCK_SIZE	0x1000
-#define CLK_CFG_UPDATE	0x004
-#define CLK_CFG_5	0x060
-#define CLK_CFG_5_SET	0x064
-#define CLK_CFG_5_CLR	0x068
-#define MFG_SEL_SHIFT	8
-#define MFG_SEL_MASK	GENMASK(9, 8)
-#define MFG_UPD_BIT	BIT(21)
-
-#define MFG_VSRAM_UV	750000
-#define MFG_VMAX_UV	900000
+/* MT6893/MT8192 FHCTL_PLLFH_V2 block at 0x1000ce00, FH_MFGPLL = 6, off = 0xb4 */
+#define FHCTL_BASE	0x1000ce00
+#define FHCTL_SIZE	0x200
+#define FHCTL_HP_EN	0x000
+#define FHCTL_CLK_CON	0x008
+#define FHCTL_RST_CON	0x00c
+#define FHCTL_SLOPE0	0x010
+#define FHCTL_SLOPE1	0x014
+#define FH_MFG_ID	6
+#define FH_MFG_BASE	0x0b4
+#define FH_CFG		(FH_MFG_BASE + 0x00)
+#define FH_DDS		(FH_MFG_BASE + 0x08)
+#define FH_DVFS		(FH_MFG_BASE + 0x0c)
+#define FH_MON		(FH_MFG_BASE + 0x10)
+#define FH_SLOPE_VAL	0x06003c97
+#define FH_SFSTRX_EN	BIT(2)
+#define FH_FHCTLX_EN	BIT(0)
+#define FH_TGL_ORG	BIT(31)
+#define FH_DVFS_TRI	BIT(31)
 
 struct mfg_opp {
 	u32 freq_khz;
-	u32 vgpu_uv;
 	u8 posdiv; /* register encoding: 2 = /4, 3 = /8 */
 };
 
@@ -54,17 +64,15 @@ struct mfg_opp {
  * Keep VCO strictly in [1804, 3448] MHz (posdiv=3 /8 for <=431 MHz, posdiv=2 /4 for >=451 MHz).
  */
 static const struct mfg_opp mfg_opps[] = {
-	{ 350000, 550000, 3 }, { 370000, 556250, 3 }, { 390000, 556250, 3 },
-	{ 410000, 562500, 3 }, { 431000, 568750, 3 }, { 451000, 575000, 2 },
-	{ 471000, 575000, 2 }, { 492000, 581250, 2 }, { 512000, 581250, 2 },
-	{ 532000, 587500, 2 }, { 553000, 587500, 2 }, { 573000, 593750, 2 },
-	{ 593000, 593750, 2 }, { 614000, 600000, 2 }, { 634000, 600000, 2 },
-	{ 654000, 606250, 2 }, { 675000, 606250, 2 }, { 685000, 612500, 2 },
-	{ 695000, 618750, 2 }, { 705000, 625000, 2 }, { 715000, 625000, 2 },
-	{ 725000, 631250, 2 }, { 735000, 631250, 2 }, { 745000, 631250, 2 },
-	{ 755000, 637500, 2 }, { 765000, 643750, 2 }, { 775000, 643750, 2 },
-	{ 785000, 650000, 2 }, { 795000, 650000, 2 }, { 805000, 650000, 2 },
-	{ 815000, 656250, 2 }, { 825000, 662500, 2 }, { 836000, 662500, 2 },
+	{ 350000, 3 }, { 370000, 3 }, { 390000, 3 }, { 410000, 3 },
+	{ 431000, 3 }, { 451000, 2 }, { 471000, 2 }, { 492000, 2 },
+	{ 512000, 2 }, { 532000, 2 }, { 553000, 2 }, { 573000, 2 },
+	{ 593000, 2 }, { 614000, 2 }, { 634000, 2 }, { 654000, 2 },
+	{ 675000, 2 }, { 685000, 2 }, { 695000, 2 }, { 705000, 2 },
+	{ 715000, 2 }, { 725000, 2 }, { 735000, 2 }, { 745000, 2 },
+	{ 755000, 2 }, { 765000, 2 }, { 775000, 2 }, { 785000, 2 },
+	{ 795000, 2 }, { 805000, 2 }, { 815000, 2 }, { 825000, 2 },
+	{ 836000, 2 },
 };
 
 struct chopin_mfg {
@@ -72,11 +80,10 @@ struct chopin_mfg {
 	struct device *dev;
 	struct mutex lock;
 	void __iomem *apmixed;
-	void __iomem *topck;
+	void __iomem *fhctl;
 	struct regulator *sram;
 	struct regulator *gpu;
 	u32 cur_khz;
-	u32 cur_vgpu_uv;
 	u32 transitions;
 	u32 errors;
 };
@@ -106,16 +113,56 @@ static u32 mfg_read_khz(struct chopin_mfg *m)
 	return DIV_ROUND_CLOSEST_ULL(((u64)pcw * 26000ULL) >> (14 + post), 1000) * 1000;
 }
 
-static int mfg_switch_mux(struct chopin_mfg *m, u32 parent)
+static void mfg_fhctl_init(struct chopin_mfg *m)
 {
-	u32 val;
+	u32 bit = BIT(FH_MFG_ID);
 
-	writel(MFG_SEL_MASK, m->topck + CLK_CFG_5_CLR);
-	if (parent)
-		writel((parent << MFG_SEL_SHIFT) & MFG_SEL_MASK, m->topck + CLK_CFG_5_SET);
-	writel(MFG_UPD_BIT, m->topck + CLK_CFG_UPDATE);
-	return readl_poll_timeout_atomic(m->topck + CLK_CFG_UPDATE, val,
-					 !(val & MFG_UPD_BIT), 2, 1000);
+	writel(readl(m->fhctl + FHCTL_CLK_CON) | bit, m->fhctl + FHCTL_CLK_CON);
+	writel(readl(m->fhctl + FHCTL_RST_CON) & ~bit, m->fhctl + FHCTL_RST_CON);
+	writel(readl(m->fhctl + FHCTL_RST_CON) | bit, m->fhctl + FHCTL_RST_CON);
+	writel(0, m->fhctl + FH_CFG);
+	writel(0, m->fhctl + FH_DDS);
+	writel(0, m->fhctl + FH_DVFS);
+	writel(FH_SLOPE_VAL, m->fhctl + FHCTL_SLOPE0);
+	writel(FH_SLOPE_VAL, m->fhctl + FHCTL_SLOPE1);
+}
+
+static int mfg_fhctl_hop(struct chopin_mfg *m, u32 new_dds, u8 new_posdiv)
+{
+	void __iomem *con1_reg = m->apmixed + MFGPLL_CON1;
+	u32 cur_con1 = readl(con1_reg);
+	u8 cur_posdiv = FIELD_GET(PLL_POS, cur_con1);
+	u32 mon_dds = 0, tmp;
+	int ret;
+
+	/* Increase postdiv BEFORE hopping (keeps output <= max during ramp). */
+	if (new_posdiv > cur_posdiv) {
+		tmp = (cur_con1 & ~PLL_POS) | FIELD_PREP(PLL_POS, new_posdiv);
+		writel(tmp, con1_reg);
+		cur_con1 = tmp;
+	}
+
+	/* Hardware frequency hopping flow (mirrors drivers/clk/mediatek/clk-fhctl.c). */
+	writel((cur_con1 & PLL_PCW) | FH_TGL_ORG, m->fhctl + FH_DDS);
+	writel(readl(m->fhctl + FH_CFG) | FH_SFSTRX_EN | FH_FHCTLX_EN, m->fhctl + FH_CFG);
+	writel(FH_SLOPE_VAL, m->fhctl + FHCTL_SLOPE0);
+	writel(FH_SLOPE_VAL, m->fhctl + FHCTL_SLOPE1);
+	writel(readl(m->fhctl + FHCTL_HP_EN) | BIT(FH_MFG_ID), m->fhctl + FHCTL_HP_EN);
+	writel(new_dds | FH_DVFS_TRI, m->fhctl + FH_DVFS);
+
+	ret = readl_poll_timeout_atomic(m->fhctl + FH_MON, mon_dds,
+					(mon_dds & PLL_PCW) == new_dds, 10, 2000);
+
+	tmp = (readl(con1_reg) & ~PLL_PCW) | (readl(m->fhctl + FH_MON) & PLL_PCW) | PLL_CHG;
+	writel(tmp, con1_reg);
+	writel(readl(m->fhctl + FHCTL_HP_EN) & ~BIT(FH_MFG_ID), m->fhctl + FHCTL_HP_EN);
+
+	/* Decrease postdiv AFTER hopping finishes. */
+	if (!ret && new_posdiv < cur_posdiv) {
+		tmp = (readl(con1_reg) & ~PLL_POS) | FIELD_PREP(PLL_POS, new_posdiv);
+		writel(tmp, con1_reg);
+	}
+	return ret;
 }
 
 static unsigned long chopin_mfg_recalc_rate(struct clk_hw *hw, unsigned long parent_rate)
@@ -137,44 +184,20 @@ static int chopin_mfg_set_rate(struct clk_hw *hw, unsigned long rate,
 {
 	struct chopin_mfg *m = container_of(hw, struct chopin_mfg, hw);
 	const struct mfg_opp *opp = mfg_find_opp(rate);
-	u32 saved, next, pcw, actual;
-	unsigned long flags;
+	u32 pcw, actual;
 	int ret;
 
 	guard(mutex)(&m->lock);
 	if (opp->freq_khz == m->cur_khz)
 		return 0;
 
-	/* On MT6893, VGPU is MT6315 7_vbuck1 (retained at 750 mV by bootloader,
-	 * above stock 836 MHz max 662.5 mV) and VSRAM_GPU is vsram_others
-	 * (750 mV). MT6359P buck_vgpu11 feeds VCORE/EMI and must never be scaled.
-	 */
 	pcw = div_u64((u64)opp->freq_khz << (14 + opp->posdiv), 26000);
-	saved = readl(m->apmixed + MFGPLL_CON1);
-	next = (saved & ~(PLL_PCW | PLL_POS | PLL_CHG)) |
-	       FIELD_PREP(PLL_POS, opp->posdiv) | FIELD_PREP(PLL_PCW, pcw);
-
-	/* Glitchless hop: bypass mfg_sel to clk26m while MFGPLL relocks. */
-	local_irq_save(flags);
-	ret = mfg_switch_mux(m, 0);
-	if (!ret) {
-		writel(next, m->apmixed + MFGPLL_CON1);
-		writel(next | PLL_CHG, m->apmixed + MFGPLL_CON1);
-		udelay(40);
-		if ((readl(m->apmixed + MFGPLL_CON1) ^ next) & (PLL_PCW | PLL_POS)) {
-			writel(saved & ~PLL_CHG, m->apmixed + MFGPLL_CON1);
-			writel(saved | PLL_CHG, m->apmixed + MFGPLL_CON1);
-			udelay(40);
-			ret = -EIO;
-		}
-	}
-	if (mfg_switch_mux(m, 1))
-		ret = -EIO;
-	local_irq_restore(flags);
-
+	ret = mfg_fhctl_hop(m, pcw, opp->posdiv);
 	actual = mfg_read_khz(m);
 	if (ret || actual != opp->freq_khz) {
 		m->errors++;
+		dev_warn_ratelimited(m->dev, "MFGPLL hop req=%u got=%u ret=%d\n",
+				     opp->freq_khz, actual, ret);
 		return ret ?: -EIO;
 	}
 	m->cur_khz = actual;
@@ -191,13 +214,10 @@ static const struct clk_ops chopin_mfg_ops = {
 static ssize_t status_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
 	struct chopin_mfg *m = dev_get_drvdata(dev);
-	u32 sel;
 
 	guard(mutex)(&m->lock);
-	sel = FIELD_GET(MFG_SEL_MASK, readl(m->topck + CLK_CFG_5));
-	return sysfs_emit(buf, "freq_khz=%u vgpu_uv=%u vsram_uv=%u sel=%u transitions=%u errors=%u\n",
-			  mfg_read_khz(m), m->cur_vgpu_uv, MFG_VSRAM_UV,
-			  sel, m->transitions, m->errors);
+	return sysfs_emit(buf, "freq_khz=%u mode=fhctl transitions=%u errors=%u\n",
+			  mfg_read_khz(m), m->transitions, m->errors);
 }
 static DEVICE_ATTR_RO(status);
 static struct attribute *mfg_attrs[] = { &dev_attr_status.attr, NULL };
@@ -243,8 +263,8 @@ static int chopin_mfg_setup(struct platform_device *pdev)
 	m->dev = dev;
 	mutex_init(&m->lock);
 	m->apmixed = devm_ioremap(dev, APMIXED_BASE, APMIXED_SIZE);
-	m->topck = devm_ioremap(dev, TOPCK_BASE, TOPCK_SIZE);
-	if (!m->apmixed || !m->topck)
+	m->fhctl = devm_ioremap(dev, FHCTL_BASE, FHCTL_SIZE);
+	if (!m->apmixed || !m->fhctl)
 		return -ENOMEM;
 
 	m->sram = devm_regulator_get(dev, "sram");
@@ -291,16 +311,15 @@ static int chopin_mfg_setup(struct platform_device *pdev)
 	writel(readl(base + 0x24) | BIT(0), base + 0x24);
 	readl(base + 0x24);
 
+	mfg_fhctl_init(m);
 	m->cur_khz = mfg_read_khz(m) ?: 350000;
-	ret = regulator_get_voltage(m->gpu);
-	m->cur_vgpu_uv = ret > 0 ? ret : 750000;
 	m->hw.init = &init;
 	ret = devm_clk_hw_register(dev, &m->hw);
 	if (ret)
 		return ret;
-	dev_info(dev, "MFG DVFS ready (%u kHz..%u kHz, initial=%u kHz vgpu=%u uV)\n",
+	dev_info(dev, "MFG FHCTL DVFS ready (%u..%u kHz, initial=%u kHz)\n",
 		 mfg_opps[0].freq_khz, mfg_opps[ARRAY_SIZE(mfg_opps) - 1].freq_khz,
-		 m->cur_khz, m->cur_vgpu_uv);
+		 m->cur_khz);
 	return devm_of_clk_add_hw_provider(dev, of_clk_hw_simple_get, &m->hw);
 }
 
@@ -320,5 +339,5 @@ static struct platform_driver mfg_driver = {
 	},
 };
 builtin_platform_driver(mfg_driver);
-MODULE_DESCRIPTION("Chopin MT6893 MFG DVFS clock provider (350..836 MHz)");
+MODULE_DESCRIPTION("Chopin MT6893 MFG FHCTL DVFS clock provider (350..836 MHz)");
 MODULE_LICENSE("GPL");
