@@ -1,0 +1,55 @@
+{
+  "early_drivers": {
+    "1f002000": "mtk-smi-common",
+    "1f003000": "mtk-smi-larb",
+    "1f004000": "mtk-smi-larb",
+    "1f027000": "mtk-iommu",
+    "1a001000": "mtk-smi-larb",
+    "1a00f000": "mtk-smi-larb",
+    "1a011000": "mtk-smi-larb",
+    "1411a000": "mtk-iommu",
+    "1411f000": "mtk-smi-common",
+    "1a002000": "mtk-smi-larb",
+    "1a010000": "mtk-smi-larb",
+    "1502e000": "mtk-smi-larb",
+    "1582e000": "mtk-smi-larb",
+    "1b00f000": "mtk-smi-larb"
+  },
+  "final_drivers": {
+    "1f002000": "mtk-smi-common",
+    "1f003000": "mtk-smi-larb",
+    "1f004000": "mtk-smi-larb",
+    "1f027000": "mtk-iommu",
+    "1a001000": "mtk-smi-larb",
+    "1a00f000": "mtk-smi-larb",
+    "1a011000": "mtk-smi-larb",
+    "1411a000": "mtk-iommu",
+    "1411f000": "mtk-smi-common",
+    "1a002000": "mtk-smi-larb",
+    "1a010000": "mtk-smi-larb",
+    "1502e000": "mtk-smi-larb",
+    "1582e000": "mtk-smi-larb",
+    "1b00f000": "mtk-smi-larb"
+  },
+  "all_early_suspended": true,
+  "all_final_suspended": true,
+  "memory_final": {
+    "inspected": 1,
+    "bound": 1,
+    "verified": 1,
+    "live": 0,
+    "refs": 0,
+    "stage": 14,
+    "result": 0
+  },
+  "display_final": {
+    "available": 1,
+    "stopped": 0,
+    "active": 0,
+    "fixed_primary": 1,
+    "verified": 4099,
+    "bad": 0,
+    "failures": 0
+  },
+  "notes": "8-scenario single-PID (PID 5268) camera verification on build 114 adding /dev/camera-mfb (MSS/MSF hardware + LARB9 MFB ports 18..25), MSFDL/MSSDL direct-link in /dev/mtk_mdp (CMDQ_SYNC_TOKEN_MSF/MSS 666/665, aligned 0xfffffff0 CQ/TDRI masks, MSF 0x900..0xcc0 DMA bounds), OV64B40 PDAF block info (CPU PDAF path), and /proc/ged orphan + heap-cycle DMA-BUF reclaim (256 MiB / 128 records + live mode). Same camerahalserver PID completed all 8 sequential scenarios with zero restarts: front 1920x1080x6 YUV (30.0 FPS), front 2304x1728 JPEG (253,504 B, valid=1), back 640x480x12 YUV (29.9 FPS), back 1920x1080x6 YUV (35.9 FPS), back 4624x3472 16MP JPEG #1 (2,744,630 B, valid=1), front 640x480x6 YUV via DSDN+MSS+MSFDL (36.0 FPS), back 4624x3472 16MP JPEG #2 (2,759,620 B, valid=1), and front 2304x1728 JPEG #2 (263,675 B, valid=1). Hardware totals: 24/24 MSS frames on /dev/camera-mfb (errors=0), 148/148 MDP/DIP/MSFDL jobs with 614 hardware GCE-M EOFs (rejected=0, aborted=0), 26/26 RSC frames, 4 MAINAF inits/32 moves/4 parks to 512, 8 flashlight opens/72 ioctls/fled_en=00, 68/68 /proc/ged writes (errors=0), 9/9 CCU boots (238 IPCs, errors=0), 0 IOVA denials, 0 unknown ISP ioctls, all 14 SMI/MMU devices suspended, power=0, fault=0, taint=0, and 0 display failures across 4,099 verified frames."
+}
