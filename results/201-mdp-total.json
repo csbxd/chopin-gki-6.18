@@ -1,0 +1,55 @@
+{
+  "early_drivers": {
+    "1f002000": "mtk-smi-common",
+    "1f003000": "mtk-smi-larb",
+    "1f004000": "mtk-smi-larb",
+    "1f027000": "mtk-iommu",
+    "1a001000": "mtk-smi-larb",
+    "1a00f000": "mtk-smi-larb",
+    "1a011000": "mtk-smi-larb",
+    "1411a000": "mtk-iommu",
+    "1411f000": "mtk-smi-common",
+    "1a002000": "mtk-smi-larb",
+    "1a010000": "mtk-smi-larb",
+    "1502e000": "mtk-smi-larb",
+    "1582e000": "mtk-smi-larb",
+    "1b00f000": "mtk-smi-larb"
+  },
+  "final_drivers": {
+    "1f002000": "mtk-smi-common",
+    "1f003000": "mtk-smi-larb",
+    "1f004000": "mtk-smi-larb",
+    "1f027000": "mtk-iommu",
+    "1a001000": "mtk-smi-larb",
+    "1a00f000": "mtk-smi-larb",
+    "1a011000": "mtk-smi-larb",
+    "1411a000": "mtk-iommu",
+    "1411f000": "mtk-smi-common",
+    "1a002000": "mtk-smi-larb",
+    "1a010000": "mtk-smi-larb",
+    "1502e000": "mtk-smi-larb",
+    "1582e000": "mtk-smi-larb",
+    "1b00f000": "mtk-smi-larb"
+  },
+  "all_early_suspended": true,
+  "all_final_suspended": true,
+  "memory_final": {
+    "inspected": 1,
+    "bound": 1,
+    "verified": 1,
+    "live": 0,
+    "refs": 0,
+    "stage": 14,
+    "result": 0
+  },
+  "display_final": {
+    "available": 1,
+    "stopped": 0,
+    "active": 0,
+    "fixed_primary": 1,
+    "verified": 3717,
+    "bad": 0,
+    "failures": 0
+  },
+  "notes": "Full quad-camera (4 physical sensors + 2 logical bokeh/SAT = 6 Camera2 devices) verification on build 117 with ZERO debug workaround properties. Added GC02M1 2MP macro (I2C8 @ 0x37, 8-bit paged registers) and IMX355 8MP ultrawide (I2C8 @ 0x1a, 16-bit registers + 5 mode tables), plus honest zero-device /dev/apusys capability handshake node (APUSYS_IOCTL_HANDSHAKE reporting dev_support=0, mem_support=APUSYS_MEM_DMA) so libapusys/NeuronRuntime/ArcSoft/AFAssist/AI3A gracefully fall back to CPU without aborting. Single camerahalserver PID 9113 enumerated all 6 cameras and completed all 8 YUV + full-res JPEG captures across all 4 physical sensors with zero restarts: cam0 OV64B40 (640x480x6 29.8 FPS + 4624x3472 3,032,305B JPEG), cam1 OV16A1Q (640x480x6 DSDN+MSS+MSFDL 36.0 FPS + 2304x1728 250,651B JPEG), cam2 GC02M1 (640x480x6 35.7 FPS + 1600x1200 371,401B JPEG), and cam3 IMX355 (640x480x6 36.0 FPS + 3280x2464 365,429B JPEG). Totals: 4/4 EEPROMs (65,536B), 18/18 /dev/apusys handshakes, 36/36 MSS frames, 158/158 MDP/DIP/MSFDL jobs (568 HW EOFs, rejected=0), 20/20 RSC frames, 2 MAINAF inits/18 moves/2 parks to 512, 14 flashlight opens/111 ioctls/fled_en=00, 56/56 /proc/ged writes (errors=0), 9/9 CCU boots (218 IPCs), all 14 SMI/MMU suspended, power=0, fault=0, taint=0, dmesg_warn=0, display verified=3717 bad=0 failures=0."
+}

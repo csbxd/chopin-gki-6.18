@@ -1,0 +1,160 @@
+{
+  "build": 117,
+  "mode": "tiles",
+  "single_hal_pid": true,
+  "hal_pid": 9113,
+  "workaround_props_set": false,
+  "camera_devices_enumerated": 6,
+  "physical_sensors_identified": {
+    "slot0_main_ov64b40": "0x6442",
+    "slot1_front_ov16a1q": "0x1641",
+    "slot2_macro_gc02m1": "0x02e0",
+    "slot3_wide_imx355": "0x0355"
+  },
+  "scenarios": {
+    "cam0_main_yuv_640x480_6": {
+      "id": "0",
+      "sensor": "ov64b40sunny",
+      "format": "YUV_420_888",
+      "width": 640,
+      "height": 480,
+      "frames": 6,
+      "min_luma_bins": 8,
+      "min_luma_range": 255,
+      "first_to_last_us": 201201,
+      "result": "frame_and_closed"
+    },
+    "cam0_main_jpeg_16mp": {
+      "id": "0",
+      "sensor": "ov64b40sunny",
+      "format": "JPEG",
+      "width": 4624,
+      "height": 3472,
+      "bytes": 3032305,
+      "markers_valid": true,
+      "result": "frame_and_closed"
+    },
+    "cam1_front_yuv_640x480_6": {
+      "id": "1",
+      "sensor": "ov16a1qofilm",
+      "format": "YUV_420_888",
+      "width": 640,
+      "height": 480,
+      "frames": 6,
+      "min_luma_bins": 14,
+      "min_luma_range": 255,
+      "first_to_last_us": 166680,
+      "result": "frame_and_closed"
+    },
+    "cam1_front_jpeg_4mp": {
+      "id": "1",
+      "sensor": "ov16a1qofilm",
+      "format": "JPEG",
+      "width": 2304,
+      "height": 1728,
+      "bytes": 250651,
+      "markers_valid": true,
+      "result": "frame_and_closed"
+    },
+    "cam2_macro_yuv_640x480_6": {
+      "id": "2",
+      "sensor": "gc02m1sunny",
+      "format": "YUV_420_888",
+      "width": 640,
+      "height": 480,
+      "frames": 6,
+      "min_luma_bins": 16,
+      "min_luma_range": 255,
+      "first_to_last_us": 168158,
+      "result": "frame_and_closed"
+    },
+    "cam2_macro_jpeg_2mp": {
+      "id": "2",
+      "sensor": "gc02m1sunny",
+      "format": "JPEG",
+      "width": 1600,
+      "height": 1200,
+      "bytes": 371401,
+      "markers_valid": true,
+      "result": "frame_and_closed"
+    },
+    "cam3_wide_yuv_640x480_6": {
+      "id": "3",
+      "sensor": "imx355sunny",
+      "format": "YUV_420_888",
+      "width": 640,
+      "height": 480,
+      "frames": 6,
+      "min_luma_bins": 5,
+      "min_luma_range": 254,
+      "first_to_last_us": 166648,
+      "result": "frame_and_closed"
+    },
+    "cam3_wide_jpeg_8mp": {
+      "id": "3",
+      "sensor": "imx355sunny",
+      "format": "JPEG",
+      "width": 3280,
+      "height": 2464,
+      "bytes": 365429,
+      "markers_valid": true,
+      "result": "frame_and_closed"
+    }
+  },
+  "apusys": {
+    "opens": 18,
+    "handshakes": 18,
+    "denied": 18
+  },
+  "mfb": {
+    "mss_enq": 36,
+    "mss_deq": 36,
+    "mss_wait": 36,
+    "mss_tiles": 36,
+    "mss_to": 0,
+    "errors": 0
+  },
+  "mdp_run": {
+    "attempts": 158,
+    "started": 158,
+    "eof": 568,
+    "rejected": 0,
+    "aborted": 0,
+    "consumed": 158
+  },
+  "rsc": {
+    "enques": 20,
+    "deques": 20,
+    "frames": 20,
+    "done": 20,
+    "timeouts": 0,
+    "errors": 0
+  },
+  "mainaf": {
+    "opens": 2,
+    "inits": 2,
+    "moves": 18,
+    "parks": 2,
+    "pos": 512,
+    "errors": 0
+  },
+  "flashlight": {
+    "flash_opens": 14,
+    "flash_users": 0,
+    "flash_ioctls": 111,
+    "fled_en": "00",
+    "fled_status": "00"
+  },
+  "ged_meta": {
+    "opens": 1,
+    "reads": 56,
+    "writes": 56,
+    "errors": 0
+  },
+  "iova": {
+    "iova_peak": 289,
+    "peak_kib": 306312,
+    "denied": 0,
+    "mapped": 0
+  }
+}

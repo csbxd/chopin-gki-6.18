@@ -1,0 +1,35 @@
+{
+  "build": 117,
+  "isp_irq": {
+    "isp_irq": "7ff",
+    "checked": "1",
+    "stage": "0",
+    "last": "0",
+    "idle_mask": "7ff",
+    "enabled_mask": "0",
+    "active": "0",
+    "events": "21",
+    "empty": "0"
+  },
+  "isp_run": {
+    "isp_run": "0",
+    "reset_mask": "7ff",
+    "resets": "105",
+    "closed": "7ff",
+    "cg": "0",
+    "votes": "0",
+    "changes": "34",
+    "maps": "238"
+  },
+  "isp_client": {
+    "isp_client": "83",
+    "failed": "0",
+    "node": "0",
+    "last": "0",
+    "blocked": "0",
+    "votes": "8",
+    "mhz": "624",
+    "times": "2343",
+    "qos": "44"
+  }
+}
