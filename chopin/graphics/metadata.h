@@ -103,7 +103,7 @@ inline Error encode(const Wire& w, const Layout& l, const Mutable& m, const Type
         common::Rect crop{};
         crop.right = d.width;
         crop.bottom = d.height;
-        status = encodeCrop(std::vector<common::Rect>(l.chromaStride ? 3 : 1, crop), &bytes);
+        status = encodeCrop(std::vector<common::Rect>(semiPlanar(l) ? 2 : l.chromaStride ? 3 : 1, crop), &bytes);
     } else if (t == MetadataType_Dataspace) {
         status = encodeDataspace(common::Dataspace(__atomic_load_n(&m.dataspace, __ATOMIC_ACQUIRE)), &bytes);
     } else if (t == MetadataType_BlendMode) {

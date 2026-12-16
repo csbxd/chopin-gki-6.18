@@ -33,3 +33,41 @@
 +   if (!valid) {
        __android_log_write(ANDROID_LOG_WARN, "ChopinEGL", "invalid linear buffer or size");
        return NULL;
+--- a/src/util/u_gralloc/u_gralloc_internal.c
++++ b/src/util/u_gralloc/u_gralloc_internal.c
+@@ -35,11 +35,14 @@
+    /* Native format, YCrCb, Chroma step, DRI image FourCC */
+    {HAL_PIXEL_FORMAT_YCbCr_420_888, YCbCr, 2, DRM_FORMAT_NV12},
++   {HAL_PIXEL_FORMAT_YCbCr_420_888, YCrCb, 2, DRM_FORMAT_NV21},
+    {HAL_PIXEL_FORMAT_YCbCr_420_888, YCbCr, 1, DRM_FORMAT_YUV420},
+    {HAL_PIXEL_FORMAT_YCbCr_420_888, YCrCb, 1, DRM_FORMAT_YVU420},
+    {HAL_PIXEL_FORMAT_YV12, YCrCb, 1, DRM_FORMAT_YVU420},
++   {HAL_PIXEL_FORMAT_YCrCb_420_SP, YCrCb, 2, DRM_FORMAT_NV21},
+    /* HACK: See droid_create_image_from_prime_fds() and
+     * https://issuetracker.google.com/32077885. */
+    {HAL_PIXEL_FORMAT_IMPLEMENTATION_DEFINED, YCbCr, 2, DRM_FORMAT_NV12},
++   {HAL_PIXEL_FORMAT_IMPLEMENTATION_DEFINED, YCrCb, 2, DRM_FORMAT_NV21},
+    {HAL_PIXEL_FORMAT_IMPLEMENTATION_DEFINED, YCbCr, 1, DRM_FORMAT_YUV420},
+    {HAL_PIXEL_FORMAT_IMPLEMENTATION_DEFINED, YCrCb, 1, DRM_FORMAT_YVU420},
+    {HAL_PIXEL_FORMAT_IMPLEMENTATION_DEFINED, YCrCb, 1, DRM_FORMAT_AYUV},
+--- a/src/util/u_gralloc/u_gralloc_fallback.c
++++ b/src/util/u_gralloc/u_gralloc_fallback.c
+@@ -83,16 +83,8 @@
+     * the single-fd case cannot happen.  So handle eithe single
+     * fd or fd-per-plane case:
+     */
+-   if (num_fds == 1) {
+-      out->fds[1] = out->fds[0] = fds[0];
+-      if (out->num_planes == 3)
+-         out->fds[2] = fds[0];
+-   } else {
+-      assert(num_fds == out->num_planes);
+-      out->fds[0] = fds[0];
+-      out->fds[1] = fds[1];
+-      out->fds[2] = fds[2];
+-   }
++   for (int i = 0; i < out->num_planes; i++)
++      out->fds[i] = i < num_fds ? fds[i] : fds[0];
+
+    return 0;
+ }

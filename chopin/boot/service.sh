@@ -29,6 +29,9 @@ if [ -w "$cam/receiver" ] && grep -q '^armed=0 ' "$cam/receiver"; then
         for step in ispcheck imagecheck dipcheck rsccheck linkcheck ccumem ccuload ccuboot live; do
             echo "$step" >"$cam/receiver" || exit 1
         done &&
+        setprop vendor.debug.af.assist.ai.enable 0 &&
+        setprop vendor.debug.af_ai_mdla.enable 0 &&
+        setprop vendor.debug.pd.vpu.enable 0 &&
         setprop ctl.start camerahalserver &&
         echo 'camera live armed'
     ) || echo 'camera live init skipped'

@@ -97,6 +97,11 @@ void test(Allocator& alloc, Mapper& a, Mapper& b, uint32_t w, uint32_t h, uint32
             MUST(v[1].offsetInBytes == l.vOffset && v[2].offsetInBytes == l.uOffset);
         }
     }).isOk());
+    MUST(b.get(consumer, g4::MetadataType_Crop, [&](Error e, const Bytes& data) {
+        std::vector<common::Rect> crops;
+        MUST(e == Error::NONE && !g4::decodeCrop(data, &crops));
+        MUST(crops.size() == (semiPlanar(l) ? 2 : l.chromaStride ? 3 : 1));
+    }).isOk());
     MUST(b.getReservedRegion(consumer, [](Error e, void* mem, uint64_t len) {
         MUST(e == Error::NONE && len == 128 && static_cast<uint8_t*>(mem)[127] == 0x54);
     }).isOk());

@@ -244,7 +244,10 @@ static int cam_heap_alloc(struct cam_heap_client *c, void __user *arg)
 	if (!a.length || a.length > SZ_64M || a.length > local_cap - c->local_bytes ||
 	    a.align > PAGE_SIZE || (a.align && !is_power_of_2(a.align)))
 		return -EINVAL;
-	if (!a.heaps || (a.heaps & ~allowed_heaps) || (a.flags & ~7U))
+	/* Android C2AllocatorIon probes/allocates with U32_MAX mask and BIT(16) cache hint. */
+	if (a.heaps == U32_MAX)
+		a.heaps = BIT(0);
+	if (!a.heaps || (a.heaps & ~allowed_heaps) || (a.flags & ~(7U | BIT(16))))
 		return -EOPNOTSUPP;
 	heap = dma_heap_find(a.flags & 1 ? "system" : "system-uncached");
 	if (!heap)

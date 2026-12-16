@@ -129,7 +129,11 @@ int main(void){
  assert(!cam_heap_open(NULL,&app) && h.clients==1);
  struct cam_ion_alloc app_a={.length=4096,.heaps=BIT(12)};
  assert(call(app,CI_ALLOC,app_a)==-EOPNOTSUPP);
- app_a.heaps=BIT(0);
+ app_a.heaps=U32_MAX; app_a.flags=BIT(16)|3;
+ assert(!call(app,CI_ALLOC,app_a) && !call(app,CI_FREE,app_a.handle));
+ app_a.flags=BIT(17);
+ assert(call(app,CI_ALLOC,app_a)==-EOPNOTSUPP);
+ app_a.heaps=BIT(0); app_a.flags=0;
  assert(!call(app,CI_ALLOC,app_a) && !call(app,CI_FREE,app_a.handle));
  struct cam_ion_custom app_c={.type=1,.data=0};
  assert(call(app,CI_CUSTOM,app_c)==-EACCES);
