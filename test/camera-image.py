@@ -37,14 +37,14 @@ static void write_image(u32 val,void *addr){
    }
    if(!(val&12)&&(b.stage<60||b.stage+1!=stall)){
     spm[0x16c/4]&=~p->bit;spm[0x170/4]&=~p->bit;
-    image_cg[i][0]=0xff;
+    image_cg[i][0]=0x1ff;
    }
    if(stall!=b.stage)val=(val&~CAM_SRAM_ACK)|((val&CAM_SRAM)<<4);
    *word=val;
    display_ok();return;
   }
   if(addr==p->cg+4||addr==p->cg+8){
-   u32 allow=i==2?IPE_GATES:IMAGE_GATES;
+   u32 allow=image_gate_mask(i);
    u32 keep=i==2?(BIT(1)|BIT(2)):1;
    assert(!(val&~allow) && (r.owned_img&p->bit));
    if(stall==b.stage)return;
@@ -79,7 +79,7 @@ static void begin_trial(void){
  memset(engine,0,sizeof(engine));
  for(int i=0;i<3;i++){
   spm[0x330/4+i]=0x1112;
-  image_cg[i][0]=0xff;
+  image_cg[i][0]=0x1ff;
   b.unit[i]=(struct isp_island){
    .pwr=spm+0x330/4+i,.bit=BIT(12+i),.cg=image_cg[i],.core=engine[i],
    .first=BIT(i==2?16:i?14:8),.second=BIT(i==2?17:i?15:9)
@@ -94,7 +94,7 @@ static void begin_trial(void){
 static void end_trial(void){
  display_ok();
  assert(!r.owned_img&&!b.active&&display_bus_ready(&m)&&!cam.fault);
- for(int i=0;i<3;i++)assert(spm[0x330/4+i]==0x1112&&image_cg[i][0]==0xff);
+ for(int i=0;i<3;i++)assert(spm[0x330/4+i]==0x1112&&image_cg[i][0]==0x1ff);
  assert(!raw_session_stop(&s));restored();
 }
 int main(void){

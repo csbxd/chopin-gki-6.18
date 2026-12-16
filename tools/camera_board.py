@@ -198,6 +198,14 @@ def verify_memory(tree, live, get, require):
                 get(t,'/rsc@1b003000','reg','x')=='0 1b003000 0 1000' and
                 get(t,'/rsc@1b003000','compatible')=='mediatek,rsc' and
                 get(t,'/rsc@1b003000','interrupts','u')=='0 358 4','IPE RSC register resources')
+        require(get(t,'/mss@15012000','reg','x')=='0 15012000 0 1000' and
+                get(t,'/mss@15012000','compatible')=='mediatek,mss' and
+                get(t,'/mss@15012000','interrupts','u')=='0 349 4' and
+                get(t,'/msf@15010000','reg','x')=='0 15010000 0 1000' and
+                get(t,'/msf@15010000','compatible')=='mediatek,msf' and
+                get(t,'/msf@15010000','interrupts','u')=='0 346 4' and
+                get(t,'/msf@15010000','clock-names')=='MFB_CG_IMG1_LARB9 MFB_CG_IMG1_MSS MFB_CG_IMG1_MFB',
+                'IMGSYS1 MFB MSS/MSF register resources')
         for i in range(2):
             addr=f'1411{8+i}000'
             scan=f'/smi_larb{i}@{addr}'
@@ -274,7 +282,7 @@ def verify_memory(tree, live, get, require):
     for child,suffix,ports in [
             ('mdp-even-dma','mdp-even',[64,65,66,67]),
             ('mdp-odd-dma','mdp-odd',[96,97,98,99]),
-            ('dip-a-dma','dip-a',range(288,303)),('dip-b-dma','dip-b',range(352,367)),
+            ('dip-a-dma','dip-a',list(range(288,303))+list(range(306,314))),('dip-b-dma','dip-b',range(352,367)),
             ('ipe-rsc-dma','ipe-rsc',[644,645]),
             ('camera-dma','port416',range(416,425)),
             ('camsv-dma','camsv',range(448,452)),('raw-b-dma','raw-b',range(544,561)),

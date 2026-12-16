@@ -36,7 +36,7 @@ static int cam_memory_endpoint(int port)
 		return 3;
 	if (port >= 448 && port <= 451)
 		return 4;
-	if (port >= 288 && port <= 302)
+	if ((port >= 288 && port <= 302) || (port >= 306 && port <= 313))
 		return 5;
 	if (port >= 352 && port <= 366)
 		return 6;

@@ -177,7 +177,8 @@ int main(void){
  io.port=425;assert(call(g,CI_CUSTOM,opt)==-EOPNOTSUPP && !pinned);
  int nports=0;
  for(int j=-10;j<1024;j++)nports+=cam_memory_endpoint(j)>=0;
- assert(nports==98&&cam_memory_endpoint(426)<0&&cam_memory_endpoint(452)<0);
+ assert(nports==106&&cam_memory_endpoint(426)<0&&cam_memory_endpoint(452)<0);
+ assert(cam_memory_endpoint(306)==5&&cam_memory_endpoint(313)==5&&cam_memory_endpoint(305)<0&&cam_memory_endpoint(314)<0);
  assert(cam_memory_endpoint(644)==9&&cam_memory_endpoint(645)==9&&cam_memory_endpoint(643)<0);
  struct platform_device post={.dev=9}, ipe={.dev=20};
  io.port=288;

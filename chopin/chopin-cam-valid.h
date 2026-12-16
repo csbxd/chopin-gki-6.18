@@ -40,6 +40,8 @@ static bool mdp_is_dma_addr_reg(u16 engine, u16 offset)
 	if (engine >= 17 && engine <= 20)
 		return offset == 0x028 || offset == 0xf00 || offset == 0xf04 ||
 		       offset == 0xf08 || (offset >= 0xf34 && offset <= 0xf3c);
+	if (engine == 32)
+		return offset == 0x7c0 || offset == 0x804;
 	if (engine == 35 || engine == 39)
 		return true;
 	if (engine == 36 || engine == 40)
@@ -195,6 +197,15 @@ static int mdp_validate_write(struct cam_heap *h, const struct mdp_op *op,
 		} else if (off == 0x07c && (val & mask & 1)) {
 			return mdp_check_wrot_trigger(h, w);
 		}
+		return 0;
+	}
+
+	/* MSFDL CQ / TDRI base addresses */
+	if (eng == 32 && (off == 0x7c0 || off == 0x804)) {
+		if (mask != U32_MAX)
+			return -ERANGE;
+		if (val && !preview_span(h, val, 0, 16))
+			return -ERANGE;
 		return 0;
 	}
 

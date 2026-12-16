@@ -20,6 +20,7 @@ typedef uint32_t u32;
 typedef uint64_t u64;
 #include "chopin-sensor-info.h"
 #define BIT(n) (1U<<(n))
+#define BUILD_BUG_ON(x) _Static_assert(!(x), #x)
 #define U32_MAX UINT32_MAX
 #define ARRAY_SIZE(a) (sizeof(a)/sizeof(*(a)))
 #define __user
@@ -86,7 +87,6 @@ struct inode;
 struct cam_mdp {bool test_ok,pm_on;};
 struct cam_raw {bool routes_ok;u32 endpoints;int error;};
 struct vm_area_struct {unsigned long vm_flags,vm_pgoff,vm_start,vm_end,vm_page_prot;};
-#define BUILD_BUG_ON(c) _Static_assert(!(c),"shape")
 #define NSEC_PER_SEC 1000000000ULL
 #define mult_frac(x,n,d) (((x)/(d))*(n)+(((x)%(d))*(n))/(d))
 static u64 ktime_get_mono_fast_ns(void){return 5000000000ULL;}

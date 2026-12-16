@@ -55,6 +55,7 @@ struct isp_rates {
 #define KD_GAIN		3006
 #define KD_SET_FPS	3079
 #define KD_SET_HDR	3080
+#define KD_PDAF_INFO	3086
 #define KD_PDAF_CAP	3089
 #define KD_SET_PDAF	3093
 #define KD_HDR_CAP	3098
@@ -112,6 +113,7 @@ struct receiver {
 	struct image_bus *images;
 	struct dip_client *dip;
 	struct rsc_client *rsc;
+	struct mfb_client *mfb;
 	struct main_af *af;
 	struct mdp_discovery *discovery;
 	struct preview_link *link;
@@ -798,6 +800,46 @@ static int sensor_query(struct receiver *r, const struct camera_feature *q)
 		r->scalars++;
 		return 0;
 	}
+	if (q->number == KD_PDAF_INFO && !q->slot) {
+		struct sensor_pd_block_info {
+			u32 offset_x, offset_y, pitch_x, pitch_y, pair_num, sub_w, sub_h;
+			u32 pos_l[16][2], pos_r[16][2];
+			u32 mirror_flip, blk_x, blk_y, le_first;
+			u32 crop[20][2];
+		};
+		static const struct sensor_pd_block_info pd_info[2] = {
+			{
+				.offset_x = 40, .offset_y = 16, .pitch_x = 16, .pitch_y = 16,
+				.pair_num = 8, .sub_w = 8, .sub_h = 4,
+				.blk_x = 284, .blk_y = 215, .mirror_flip = 0,
+				.pos_l = { { 47, 18 }, { 55, 18 }, { 43, 22 }, { 51, 22 },
+					   { 47, 26 }, { 55, 26 }, { 43, 30 }, { 51, 30 } },
+				.pos_r = { { 46, 18 }, { 54, 18 }, { 42, 22 }, { 50, 22 },
+					   { 46, 26 }, { 54, 26 }, { 42, 30 }, { 50, 30 } },
+			},
+			{
+				.offset_x = 40, .offset_y = 4, .pitch_x = 16, .pitch_y = 16,
+				.pair_num = 8, .sub_w = 8, .sub_h = 4,
+				.blk_x = 284, .blk_y = 162, .mirror_flip = 0,
+				.pos_l = { { 47, 6 }, { 55, 6 }, { 43, 10 }, { 51, 10 },
+					   { 47, 14 }, { 55, 14 }, { 43, 18 }, { 51, 18 } },
+				.pos_r = { { 46, 6 }, { 54, 6 }, { 42, 10 }, { 50, 10 },
+					   { 46, 14 }, { 54, 14 }, { 42, 18 }, { 50, 18 } },
+			},
+		};
+		const struct sensor_pd_block_info *src;
+
+		BUILD_BUG_ON(sizeof(pd_info[0]) != 460);
+		if (pair[0] >= ARRAY_SIZE(sensor_modes[0]) || !pair[1])
+			return -EINVAL;
+		if (!(BIT(pair[0]) & 0x4b7))
+			return 0;
+		src = (pair[0] == 2 || pair[0] == 7) ? &pd_info[1] : &pd_info[0];
+		if (copy_to_user(u64_to_user_ptr(pair[1]), src, sizeof(*src)))
+			return -EFAULT;
+		r->scalars++;
+		return 0;
+	}
 	if (q->number == KD_BINNING && !q->slot) {
 		if (pair[1] >= ARRAY_SIZE(sensor_modes[0]))
 			return -EINVAL;
@@ -950,6 +992,7 @@ static long kd_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	case KD_GET_TEMP:
 	case KD_EXP_OFFSET:
 	case KD_FRAME_CTRL:
+	case KD_PDAF_INFO:
 	case KD_PDAF_CAP:
 	case KD_HDR_CAP:
 	case KD_AWB_REQ:
@@ -1201,6 +1244,7 @@ static void receiver_drop(void *data);
 #include "chopin-cam-rsc.h"
 #include "chopin-cam-af.h"
 #include "chopin-cam-link.h"
+#include "chopin-cam-mfb.h"
 #include "chopin-cam-meta.h"
 #include "chopin-cam-ccu.h"
 #include "chopin-ccu-loader.h"
@@ -1259,6 +1303,7 @@ static ssize_t receiver_show(struct device *dev, struct device_attribute *attr, 
 	n += image_stats(r, buf, n);
 	n += dip_stats(r, buf, n);
 	n += rsc_stats(r, buf, n);
+	n += mfb_stats(r, buf, n);
 	n += af_stats(r, buf, n);
 	n += mdp_info_stats(r, buf, n);
 	n += preview_stats(r, buf, n);
@@ -1300,7 +1345,7 @@ static ssize_t receiver_store(struct device *dev, struct device_attribute *attr,
 	guard(mutex)(&cam->lock);
 	if (r->sen_users || r->kd_users || r->cal_users || r->isp_users || r->ge_users ||
 	    (r->dip && r->dip->users) || (r->rsc && r->rsc->users) ||
-	    (r->af && r->af->users) ||
+	    (r->mfb && r->mfb->users) || (r->af && r->af->users) ||
 	    (r->provider && r->provider->users) || (r->discovery && r->discovery->users))
 		return -EBUSY;
 	if (sysfs_streq(buf, "power") && !r->armed && !r->proven && !cam->fault) {
@@ -1329,6 +1374,11 @@ static ssize_t receiver_store(struct device *dev, struct device_attribute *attr,
 		}
 		if (r->rsc && READ_ONCE(r->rsc->enabled)) {
 			rc = rsc_quiesce(r->rsc);
+			if (rc)
+				return rc;
+		}
+		if (r->mfb && READ_ONCE(r->mfb->enabled)) {
+			rc = mfb_quiesce(r->mfb);
 			if (rc)
 				return rc;
 		}
@@ -1465,6 +1515,8 @@ static ssize_t receiver_store(struct device *dev, struct device_attribute *attr,
 			r->dip->enabled = pipeline;
 			if (r->rsc)
 				WRITE_ONCE(r->rsc->enabled, execute);
+			if (r->mfb)
+				WRITE_ONCE(r->mfb->enabled, execute);
 			r->provider->active = controller;
 			r->chart = chart;
 			r->live = live;
@@ -1575,6 +1627,9 @@ static int receiver_register(struct cam *cam)
 		if (rc)
 			return rc;
 		rc = preview_setup(r);
+		if (rc)
+			return rc;
+		rc = mfb_setup(r);
 		if (rc)
 			return rc;
 		rc = cam_ge_setup(r);

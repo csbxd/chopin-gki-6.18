@@ -6,6 +6,7 @@
 #define CHOPIN_CAM_IMAGE_H
 #define IMAGE_DOMAINS (BIT(12) | BIT(13) | BIT(14))
 #define IMAGE_GATES (BIT(0) | BIT(2))
+#define IMAGE1_GATES (BIT(0) | BIT(2) | BIT(6) | BIT(8))
 #define IPE_GATES (BIT(1) | BIT(2) | BIT(5))
 
 struct image_bus {
@@ -23,12 +24,16 @@ struct image_bus {
 
 static inline u32 image_gate_mask(int index)
 {
-	return index == 2 ? IPE_GATES : IMAGE_GATES;
+	if (index == 2)
+		return IPE_GATES;
+	return index == 0 ? IMAGE1_GATES : IMAGE_GATES;
 }
 
 static inline u32 image_close_gate(int index)
 {
-	return index == 2 ? BIT(5) : BIT(2);
+	if (index == 2)
+		return BIT(5);
+	return index == 0 ? (BIT(2) | BIT(6) | BIT(8)) : BIT(2);
 }
 
 static inline u32 image_busy_reg(const struct isp_island *p, int index)
@@ -264,6 +269,13 @@ static int image_attach(struct image_bus *b, int i, bool test)
 		if ((readl(b->larb[i] + 0x380 + 4 * port) & 0xff01) != 0xaa01)
 			return -EIO;
 		b->ports++;
+	}
+	if (i == 0) {
+		for (port = 18; port <= 25; port++) {
+			if ((readl(b->larb[0] + 0x380 + 4 * port) & 0xff01) != 0xaa01)
+				return -EIO;
+			b->ports++;
+		}
 	}
 	return test ? mdp_test_for(m, &pdev->dev) : 0;
 }
