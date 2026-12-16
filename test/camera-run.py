@@ -42,6 +42,9 @@ static void writel(u32 value,void *p){
   if(fault!=2)events[33]=1;
   if(fault!=3)events[291]=1;
   nend++;
+ }else if(p==engines[32]+0x7cc/4&&value==1){
+  events[54]=1;
+  nend++;
  }
  *(u32*)p=value;
 }
@@ -126,6 +129,27 @@ int main(void) {
   };
   assert(!preview_run(&l,&f,odd,ARRAY_SIZE(odd)));
   assert(!l.on&&m.presented==1&&m.executed==7&&slot_data[0]==0xcafebabe&&engines[14][0x010/4]==0xcafebabe);
+  cases++;
+ }
+ /* 4. MSFDL: ACQUIRE(666), MSF_START (0x7cc), WAIT(91 -> HW 54), CLEAR(666). */
+ {
+  struct preview_link l={.gce=gce};
+  struct mdp_discovery m={};
+  struct mdp_file f={.m=&m};
+  for(int i=0;i<MDP_UNIT_COUNT;i++)l.unit[i]=engines[i];
+  fault=0;nstart=nend=0;memset(events,0,sizeof(events));gce[0x60/4]=99;
+  events[54]=1;events[666]=1; /* stale HW 54 cleared; SW 666 never touched in GCE */
+  struct mdp_op msfdl[]={
+   {.op=7,.offset=666},
+   {.op=0,.engine=32,.offset=0x7c0,.value=0x50000000,.mask=0xfffffff0U},
+   {.op=0,.engine=32,.offset=0x804,.value=0x50000100,.mask=0xfffffff0U},
+   {.op=0,.engine=32,.offset=0x7cc,.value=1,.mask=1},
+   {.op=3,.offset=91},
+   {.op=0,.engine=32,.offset=0x7c8,.value=1,.mask=1},
+   {.op=5,.offset=666},
+  };
+  assert(!preview_run(&l,&f,msfdl,ARRAY_SIZE(msfdl)));
+  assert(!l.on&&nend==1&&m.presented==1&&m.executed==7&&events[666]==1&&gce[0x60/4]==99);
   cases++;
  }
  (void)mdp_info_open;(void)mdp_info_ioctl;(void)mdp_info_release;

@@ -156,8 +156,50 @@ int main(void){
  struct mdp_op bad_rd={.op=1,.engine=17,.offset=0x0d0,.value=0x00010000};
  assert(mdp_validate_job(&f,&job,&bad_rd,&stop)==-EINVAL);
 
+ /* 5. MSFDL (eng 32) & MSSDL (eng 33) direct-link validation + security checks. */
+ struct mdp_op msfdl[]={
+  {.op=7,.offset=666},                                               /* ACQUIRE MSF */
+  {.op=0,.engine=32,.offset=0x900,.value=0,.mask=U32_MAX},           /* unused DMA = 0 */
+  {.op=0,.engine=32,.offset=0xa00,.value=0x50000000,.mask=U32_MAX},  /* active DMA base */
+  {.op=0,.engine=32,.offset=0x7c0,.value=0x50000000,.mask=0xfffffff0U}, /* CQ base */
+  {.op=0,.engine=32,.offset=0x804,.value=0x50000100,.mask=0xfffffff0U}, /* TDRI base */
+  {.op=0,.engine=32,.offset=0x7cc,.value=1,.mask=1},                 /* MSF start */
+  {.op=3,.offset=91},                                                /* WAIT MSF_EOF (54) */
+  {.op=0,.engine=32,.offset=0x7c8,.value=1,.mask=1},                 /* MSF W1C */
+  {.op=5,.offset=666},                                               /* CLEAR MSF */
+  {.op=7,.offset=665},                                               /* ACQUIRE MSS */
+  {.op=0,.engine=33,.offset=0x500,.value=0x50000000,.mask=U32_MAX},  /* MSS CQ base */
+  {.op=0,.engine=33,.offset=0x804,.value=0x50000200,.mask=U32_MAX},  /* MSS TDRI base */
+  {.op=0,.engine=33,.offset=0x50c,.value=1,.mask=1},                 /* MSS start */
+  {.op=5,.offset=665},                                               /* CLEAR MSS */
+ };
+ job=(struct mdp_submit){.count=ARRAY_SIZE(msfdl),.flags=0x11110440110ULL};
+ assert(!mdp_validate_job(&f,&job,msfdl,&stop)&&!stop);
+
+ /* 5a. MSF/MSS start without valid CQ base must fail. */
+ struct mdp_op no_msf_cq={.op=0,.engine=32,.offset=0x7cc,.value=1,.mask=1};
+ job=(struct mdp_submit){.count=1,.flags=1ULL<<40};
+ assert(mdp_validate_job(&f,&job,&no_msf_cq,&stop)==-ERANGE);
+ struct mdp_op no_mss_cq={.op=0,.engine=33,.offset=0x50c,.value=1,.mask=1};
+ assert(mdp_validate_job(&f,&job,&no_mss_cq,&stop)==-ERANGE);
+ /* 5b. Partial mask hiding high address bits on MSF 0x7c0/0x804/0xa00 must fail. */
+ struct mdp_op bad_msf_mask={.op=0,.engine=32,.offset=0x7c0,.value=0x50000000,.mask=0x0ffffff0U};
+ assert(mdp_validate_job(&f,&job,&bad_msf_mask,&stop)==-ERANGE);
+ struct mdp_op bad_msf_dma={.op=0,.engine=32,.offset=0xa00,.value=0xdead0000,.mask=U32_MAX};
+ assert(mdp_validate_job(&f,&job,&bad_msf_dma,&stop)==-ERANGE);
+ struct mdp_op bad_msf_wfr={.op=9,.engine=32,.offset=0xa00,.value=(18U<<16)|0x0d0};
+ assert(mdp_validate_job(&f,&job,&bad_msf_wfr,&stop)==-EPROTO);
+ /* 5c. Disallowed sync tokens (VENC 645, USER 649, display 18) must fail. */
+ int bad_toks[]={18,645,649,700};
+ for(int i=0;i<4;i++){
+  struct mdp_op bad_acq={.op=7,.offset=bad_toks[i]};
+  assert(mdp_validate_job(&f,&job,&bad_acq,&stop)==-EPROTO);
+  struct mdp_op bad_clr={.op=5,.offset=bad_toks[i]};
+  assert(mdp_validate_job(&f,&job,&bad_clr,&stop)==-EPROTO);
+ }
+
  (void)mdp_info_open;(void)mdp_info_ioctl;(void)mdp_info_release;(void)checksum;
- puts("Generalized MDP/DIP validation: even/odd lanes, DIP_A/B, readback and all security guards passed");
+ puts("Generalized MDP/DIP validation: even/odd lanes, DIP_A/B, MSFDL/MSSDL, readback and all security guards passed");
 }
 '''
 runpy.run_path(str(root/'test/camera-domain.py'))['run'](code)

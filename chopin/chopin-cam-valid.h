@@ -41,7 +41,11 @@ static bool mdp_is_dma_addr_reg(u16 engine, u16 offset)
 		return offset == 0x028 || offset == 0xf00 || offset == 0xf04 ||
 		       offset == 0xf08 || (offset >= 0xf34 && offset <= 0xf3c);
 	if (engine == 32)
-		return offset == 0x7c0 || offset == 0x804;
+		return offset == 0x7c0 || offset == 0x804 ||
+		       (offset >= 0x900 && offset <= 0xcc0 && !(offset & 0x3f));
+	if (engine == 33)
+		return offset == 0x500 || offset == 0x804 ||
+		       (offset >= 0x900 && offset <= 0xcc0 && !(offset & 0x3f));
 	if (engine == 35 || engine == 39)
 		return true;
 	if (engine == 36 || engine == 40)
@@ -53,7 +57,7 @@ static bool mdp_is_dma_addr_reg(u16 engine, u16 offset)
 
 static bool mdp_write_reg_allowed(u16 engine, u16 offset)
 {
-	if (engine >= MDP_UNIT_COUNT || engine == 33 || offset >= 0x1000 || (offset & 3))
+	if (engine >= MDP_UNIT_COUNT || offset >= 0x1000 || (offset & 3))
 		return false;
 	switch (engine) {
 	case 0: /* MMSYS_CONFIG: routing & direct-link relay only, never CG/reset */
@@ -112,7 +116,7 @@ static int mdp_check_wrot_trigger(struct cam_heap *h, const struct mdp_wrot_stat
 static int mdp_validate_write(struct cam_heap *h, const struct mdp_op *op,
 			      struct mdp_rdma_state rdma[4],
 			      struct mdp_wrot_state wrot[4],
-			      u32 dip_cq_ok[2])
+			      u32 dip_cq_ok[2], u32 *mfb_cq_ok)
 {
 	u16 eng = op->engine, off = op->offset;
 	u32 val = op->value, mask = op->mask;
@@ -200,12 +204,32 @@ static int mdp_validate_write(struct cam_heap *h, const struct mdp_op *op,
 		return 0;
 	}
 
-	/* MSFDL CQ / TDRI base addresses */
-	if (eng == 32 && (off == 0x7c0 || off == 0x804)) {
-		if (mask != U32_MAX)
-			return -ERANGE;
-		if (val && !preview_span(h, val, 0, 16))
-			return -ERANGE;
+	/* MSFDL (eng 32) / MSSDL (eng 33) CQ, TDRI, DMA base addresses and triggers */
+	if (eng == 32 || eng == 33) {
+		u32 cq_off = eng == 32 ? 0x7c0 : 0x500;
+		u32 start_off = eng == 32 ? 0x7cc : 0x50c;
+		u32 bit = BIT(eng - 32);
+
+		if (mdp_is_dma_addr_reg(eng, off)) {
+			u32 addr = val & mask;
+			u32 need = (off == cq_off || off == 0x804) ? 32 : 16;
+
+			if ((mask & 0xfffffff0U) != 0xfffffff0U)
+				return -ERANGE;
+			if (addr) {
+				if (!preview_span(h, addr, 0, need))
+					return -ERANGE;
+				if (off == cq_off)
+					*mfb_cq_ok |= bit;
+			} else if (off == cq_off) {
+				*mfb_cq_ok &= ~bit;
+			}
+			return 0;
+		}
+		if (off == start_off && (val & mask & 1)) {
+			if (!(*mfb_cq_ok & bit))
+				return -ERANGE;
+		}
 		return 0;
 	}
 
@@ -267,6 +291,7 @@ static int mdp_validate_job(struct mdp_file *f, const struct mdp_submit *s,
 	struct mdp_rdma_state rdma[4] = {};
 	struct mdp_wrot_state wrot[4] = {};
 	u32 dip_cq_ok[2] = {};
+	u32 mfb_cq_ok = 0;
 	u32 i;
 	int rc;
 
@@ -281,26 +306,35 @@ static int mdp_validate_job(struct mdp_file *f, const struct mdp_submit *s,
 		*rejected = i + 1;
 		switch (op->op) {
 		case 0: /* WRITE */
-			rc = mdp_validate_write(h, op, rdma, wrot, dip_cq_ok);
+			rc = mdp_validate_write(h, op, rdma, wrot, dip_cq_ok, &mfb_cq_ok);
 			if (rc)
 				return rc;
 			break;
 		case 1: /* READ -> private readback slot */
-			if (op->engine >= MDP_UNIT_COUNT || op->engine == 33 ||
+			if (op->engine >= MDP_UNIT_COUNT ||
 			    op->offset >= 0x1000 || (op->offset & 3))
 				return -EPROTO;
 			if (!mdp_slot_ptr(f, op->value, NULL))
 				return -EINVAL;
 			break;
 		case 2: /* POLL */
-			if (op->engine >= MDP_UNIT_COUNT || op->engine == 33 ||
+			if (op->engine >= MDP_UNIT_COUNT ||
 			    op->offset >= 0x1000 || (op->offset & 3))
 				return -EPROTO;
 			break;
 		case 3: /* WAIT */
 		case 4: /* WAIT_NO_CLEAR */
-		case 5: /* CLEAR */
 			if (!mdp_event_allowed(op->offset))
+				return -EPROTO;
+			break;
+		case 5: /* CLEAR */
+			if (!mdp_event_allowed(op->offset) &&
+			    !mdp_sync_token_allowed(op->offset))
+				return -EPROTO;
+			break;
+		case 6: /* SET */
+		case 7: /* ACQUIRE */
+			if (!mdp_sync_token_allowed(op->offset))
 				return -EPROTO;
 			break;
 		case 9: { /* WRITE_FROM_REG */
@@ -310,7 +344,7 @@ static int mdp_validate_job(struct mdp_file *f, const struct mdp_submit *s,
 			if (!mdp_write_reg_allowed(op->engine, op->offset) ||
 			    mdp_is_dma_addr_reg(op->engine, op->offset))
 				return -EPROTO;
-			if (src_eng >= MDP_UNIT_COUNT || src_eng == 33 ||
+			if (src_eng >= MDP_UNIT_COUNT ||
 			    src_off >= 0x1000 || (src_off & 3))
 				return -EPROTO;
 			break;

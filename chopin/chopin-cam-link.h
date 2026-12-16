@@ -40,6 +40,11 @@ static bool mdp_event_allowed(u32 id)
 	return event >= 0 && event < 512;
 }
 
+static inline bool mdp_sync_token_allowed(u32 id)
+{
+	return id == 665 || id == 666;
+}
+
 static inline bool mdp_event_is_eof(u32 id)
 {
 	return (id >= 33 && id <= 36) || (id >= 43 && id <= 61) ||

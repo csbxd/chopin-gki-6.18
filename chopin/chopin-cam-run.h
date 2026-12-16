@@ -72,8 +72,13 @@ static int preview_exec_op(struct preview_link *l, struct mdp_file *f,
 			m->presented++;
 		return rc;
 	case 5: /* CLEAR */
+		if (mdp_sync_token_allowed(op->offset))
+			return 0;
 		m->event = op->offset;
 		return preview_token(l, op->offset, false, true);
+	case 6: /* SET */
+	case 7: /* ACQUIRE */
+		return mdp_sync_token_allowed(op->offset) ? 0 : -EINVAL;
 	case 9: { /* WRITE_FROM_REG */
 		u16 src_off = op->value & 0xffff;
 		u16 src_eng = op->value >> 16;
@@ -163,7 +168,9 @@ static int preview_submit(struct mdp_file *f, const struct mdp_submit *s,
 	struct receiver *r = m->r;
 	struct preview_link *l = r->link;
 	struct mdp_submit __user *u = data;
+	bool hold_mss = false, hold_msf = false;
 	u64 id;
+	u32 k;
 	int i, rc;
 
 	if (!r->execute || (!r->chart && !r->live) || !l || !l->verified || l->on || m->aborted ||
@@ -180,7 +187,27 @@ static int preview_submit(struct mdp_file *f, const struct mdp_submit *s,
 			break;
 	if (i == ARRAY_SIZE(f->completed))
 		return -EAGAIN;
+	for (k = 0; k < s->count; k++) {
+		u8 op = ops[k].op;
+
+		if ((!op && ops[k].engine == 32) ||
+		    (op >= 5 && op <= 7 && ops[k].offset == 666))
+			hold_msf = true;
+		if ((!op && ops[k].engine == 33) ||
+		    (op >= 5 && op <= 7 && ops[k].offset == 665))
+			hold_mss = true;
+	}
+	if ((hold_mss || hold_msf) && !mfb_powered(r))
+		return -EHOSTDOWN;
+	if (hold_mss && r->mfb)
+		mutex_lock(&r->mfb->mss_lock);
+	if (hold_msf && r->mfb)
+		mutex_lock(&r->mfb->msf_lock);
 	rc = preview_run(l, f, ops, s->count);
+	if (hold_msf && r->mfb)
+		mutex_unlock(&r->mfb->msf_lock);
+	if (hold_mss && r->mfb)
+		mutex_unlock(&r->mfb->mss_lock);
 	if (rc)
 		return rc;
 	id = ++m->sequence;
