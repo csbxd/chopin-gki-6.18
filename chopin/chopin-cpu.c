@@ -449,7 +449,7 @@ static int retune_sp(struct cpu_view *v, unsigned int id, unsigned int khz)
 		return 0;
 	if (khz > old && (v->fault || v->errors || read_sp(v, v->sp_selector)))
 		return -ERANGE;
-	post = khz >= 1525000 ? 0 : khz < 750000 || (id == 5 && khz == 800000) ? 2 : 1;
+	post = khz >= 1625000 ? 0 : khz < 850000 || (id == 5 && khz == 800000) ? 2 : 1;
 	pcw = div_u64((u64)khz << (14 + post), 26000);
 	pll = v->pll + cluster[id].pll;
 	mux = v->mux + cluster[id].div;
@@ -525,7 +525,7 @@ static int retune_group(struct cpu_view *v, int grp, unsigned int khz)
 	struct cpufreq_frequency_table *opp, *table;
 	int first = grp ? 4 : 1, last = grp ? 4 : 3;
 	u32 before[5], after[5];
-	u32 post = khz < 750000 ? 2 : khz < 1537000 ? 1 : 0;
+	u32 post = khz < 850000 ? 2 : khz < 1624000 ? 1 : 0;
 	u32 pcw = div_u64((u64)khz << (14 + post), 26000);
 	u32 old = domain_rate(v, first);
 	unsigned int target_sel = CPU_BOOT, rail_sel;

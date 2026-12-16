@@ -50,10 +50,12 @@ struct mfg_opp {
 	u8 posdiv; /* register encoding: 2 = /4, 3 = /8 */
 };
 
-/* Exact stock 4.14 MT6893/MT6891Z segment_id=1 GPU OPP table (33 steps). */
+/* Exact stock 4.14 MT6893/MT6891Z segment_id=1 GPU OPP table (33 steps).
+ * Keep VCO strictly in [1804, 3448] MHz (posdiv=3 /8 for <=431 MHz, posdiv=2 /4 for >=451 MHz).
+ */
 static const struct mfg_opp mfg_opps[] = {
-	{ 350000, 550000, 3 }, { 370000, 556250, 3 }, { 390000, 556250, 2 },
-	{ 410000, 562500, 2 }, { 431000, 568750, 2 }, { 451000, 575000, 2 },
+	{ 350000, 550000, 3 }, { 370000, 556250, 3 }, { 390000, 556250, 3 },
+	{ 410000, 562500, 3 }, { 431000, 568750, 3 }, { 451000, 575000, 2 },
 	{ 471000, 575000, 2 }, { 492000, 581250, 2 }, { 512000, 581250, 2 },
 	{ 532000, 587500, 2 }, { 553000, 587500, 2 }, { 573000, 593750, 2 },
 	{ 593000, 593750, 2 }, { 614000, 600000, 2 }, { 634000, 600000, 2 },
@@ -158,11 +160,11 @@ static int chopin_mfg_set_rate(struct clk_hw *hw, unsigned long rate,
 	if (!ret) {
 		writel(next, m->apmixed + MFGPLL_CON1);
 		writel(next | PLL_CHG, m->apmixed + MFGPLL_CON1);
-		udelay(25);
+		udelay(40);
 		if ((readl(m->apmixed + MFGPLL_CON1) ^ next) & (PLL_PCW | PLL_POS)) {
 			writel(saved & ~PLL_CHG, m->apmixed + MFGPLL_CON1);
 			writel(saved | PLL_CHG, m->apmixed + MFGPLL_CON1);
-			udelay(25);
+			udelay(40);
 			ret = -EIO;
 		}
 	}

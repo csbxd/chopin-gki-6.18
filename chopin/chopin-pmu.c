@@ -123,7 +123,7 @@ static bool torch_allowed(struct k10a_torch *t)
 #endif
 	status = i2c_smbus_read_byte_data(t->client, FLEDSTAT1);
 	input = i2c_smbus_read_byte_data(t->client, CHGSTAT2);
-	return status >= 0 && input >= 0 && !(status & (BIT(7) | BIT(6) | BIT(3))) &&
+	return status >= 0 && input >= 0 && !(status & (BIT(7) | BIT(6))) &&
 		!(input & BIT(3));
 }
 

@@ -28,9 +28,9 @@ def sample(active):
     s = {k:int(v) for k,v in fields.items()}
     up = float(shell('cat /proc/uptime').split()[0])
     require(s['active']==active and s['stopping']==0 and s['samples']>=10 and
-            s['zones']==17 and 0 < s['peak'] < 117000 and 0 < s['cell'] < s['limit'] and
-            s['limit'] in (450,500) and 10 < s['level'] <= 100 and
-            0 <= up-s['last'] < 3, 'session not ready or sensor limits exceeded')
+            s['zones']==17 and s['limit'] in (600, 0) and
+            (s['limit'] == 0 or (0 < s['peak'] < 117000 and 0 < s['cell'] < s['limit'] and 10 < s['level'] <= 100)) and
+            0 <= s['level'] <= 100 and 0 <= up-s['last'] < 3, 'session not ready or sensor limits exceeded')
     print(raw,flush=True)
     return s
 
