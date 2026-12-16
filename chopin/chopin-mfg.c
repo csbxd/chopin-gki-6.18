@@ -60,12 +60,14 @@ struct mfg_opp {
 	u8 posdiv; /* register encoding: 2 = /4, 3 = /8 */
 };
 
-/* Exact stock 4.14 MT6893/MT6891Z segment_id=1 GPU OPP table (33 steps),
- * matching stock posdiv exactly (/8 for 350..370 MHz, /4 for 390..836 MHz,
- * VCO 1560..3344 MHz).
+/* Stock 4.14 MT6893/MT6891Z segment_id=1 single-posdiv (/4) GPU OPP table
+ * (31 steps, 390..836 MHz, VCO 1560..3344 MHz).
+ * Switching MFGPLL once from boot /8 (350 MHz) to /4 (390 MHz) BEFORE enabling
+ * MFG MTCMOS lets all live runtime DVFS stay on posdiv=/4 via pure DDS FHCTL
+ * hopping with zero clock glitch or AXI SError while Panfrost is running.
  */
 static const struct mfg_opp mfg_opps[] = {
-	{ 350000, 3 }, { 370000, 3 }, { 390000, 2 }, { 410000, 2 },
+	{ 390000, 2 }, { 410000, 2 },
 	{ 431000, 2 }, { 451000, 2 }, { 471000, 2 }, { 492000, 2 },
 	{ 512000, 2 }, { 532000, 2 }, { 553000, 2 }, { 573000, 2 },
 	{ 593000, 2 }, { 614000, 2 }, { 634000, 2 }, { 654000, 2 },
@@ -139,25 +141,33 @@ static void fhctl_hp_en_update(void __iomem *fhctl, u32 bit, bool set)
 	writel(set ? (val | bit) : (val & ~bit), fhctl + FHCTL_HP_EN);
 }
 
-static int mfg_fhctl_hop(struct chopin_mfg *m, u32 new_dds, u8 new_posdiv)
+static void mfg_program_initial_posdiv(struct chopin_mfg *m)
+{
+	void __iomem *con1_reg = m->apmixed + MFGPLL_CON1;
+	u32 con1 = readl(con1_reg);
+	u32 pcw = div_u64((u64)mfg_opps[0].freq_khz << (14 + mfg_opps[0].posdiv), 26000);
+	u32 next;
+
+	/* Called BEFORE powering MFG MTCMOS islands, so reprogramming MFGPLL
+	 * from boot 350 MHz (/8) to 390 MHz (/4) cannot glitch any GPU bus.
+	 */
+	if (FIELD_GET(PLL_POS, con1) == mfg_opps[0].posdiv)
+		return;
+	next = (con1 & ~(PLL_PCW | PLL_POS | PLL_CHG)) |
+	       FIELD_PREP(PLL_POS, mfg_opps[0].posdiv) | FIELD_PREP(PLL_PCW, pcw);
+	writel(next, con1_reg);
+	writel(next | PLL_CHG, con1_reg);
+	udelay(30);
+}
+
+static int mfg_fhctl_hop(struct chopin_mfg *m, u32 new_dds)
 {
 	void __iomem *con1_reg = m->apmixed + MFGPLL_CON1;
 	u32 cur_con1 = readl(con1_reg);
-	u8 cur_posdiv = FIELD_GET(PLL_POS, cur_con1);
 	u32 mon_dds = 0, tmp;
 	int ret;
 
-	/* Increase postdiv BEFORE hopping (keeps output <= max during ramp). */
-	if (new_posdiv > cur_posdiv) {
-		tmp = (cur_con1 & ~PLL_POS) | FIELD_PREP(PLL_POS, new_posdiv);
-		writel(tmp, con1_reg);
-		cur_con1 = tmp;
-	}
-
-	/* Hardware frequency hopping flow (mirrors drivers/clk/mediatek/clk-fhctl.c).
-	 * Must clear FH_DVFS_TRI (write 0) before triggering a fresh hop, and
-	 * allow up to 10 ms for a full-span ramp (e.g. 1560 <-> 3344 MHz VCO).
-	 */
+	/* Pure DDS FHCTL hopping on fixed posdiv=/4: zero postdiv toggle, zero glitch. */
 	writel(0, m->fhctl + FH_DVFS);
 	writel((cur_con1 & PLL_PCW) | FH_TGL_ORG, m->fhctl + FH_DDS);
 	writel(readl(m->fhctl + FH_CFG) | FH_SFSTRX_EN | FH_FHCTLX_EN, m->fhctl + FH_CFG);
@@ -171,12 +181,6 @@ static int mfg_fhctl_hop(struct chopin_mfg *m, u32 new_dds, u8 new_posdiv)
 	writel(tmp, con1_reg);
 	fhctl_hp_en_update(m->fhctl, BIT(FH_MFG_ID), false);
 	writel(0, m->fhctl + FH_DVFS);
-
-	/* Decrease postdiv AFTER hopping finishes. */
-	if (!ret && new_posdiv < cur_posdiv) {
-		tmp = (readl(con1_reg) & ~PLL_POS) | FIELD_PREP(PLL_POS, new_posdiv);
-		writel(tmp, con1_reg);
-	}
 	return ret;
 }
 
@@ -207,7 +211,7 @@ static int chopin_mfg_set_rate(struct clk_hw *hw, unsigned long rate,
 		return 0;
 
 	pcw = div_u64((u64)opp->freq_khz << (14 + opp->posdiv), 26000);
-	ret = mfg_fhctl_hop(m, pcw, opp->posdiv);
+	ret = mfg_fhctl_hop(m, pcw);
 	actual = mfg_read_khz(m);
 	if (ret || actual != opp->freq_khz) {
 		m->errors++;
@@ -298,6 +302,7 @@ static int chopin_mfg_setup(struct platform_device *pdev)
 		return ret;
 	}
 	dev_set_drvdata(dev, m);
+	mfg_program_initial_posdiv(m);
 
 	expected = PWR_RST_B | PWR_ON;
 	for (i = 0; i < 7; i++) {
