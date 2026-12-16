@@ -140,61 +140,43 @@ static int chopin_mfg_set_rate(struct clk_hw *hw, unsigned long rate,
 	int ret;
 
 	guard(mutex)(&m->lock);
-	if (opp->freq_khz == m->cur_khz && opp->vgpu_uv == m->cur_vgpu_uv)
+	if (opp->freq_khz == m->cur_khz)
 		return 0;
 
-	/* Raise vgpu11 before raising MFGPLL frequency. */
-	if (opp->vgpu_uv > m->cur_vgpu_uv) {
-		ret = regulator_set_voltage(m->gpu, opp->vgpu_uv, MFG_VMAX_UV);
-		if (ret) {
-			m->errors++;
-			return ret;
-		}
-		usleep_range(40, 60);
-		m->cur_vgpu_uv = opp->vgpu_uv;
-	}
+	/* On MT6893, VGPU is MT6315 7_vbuck1 (retained at 750 mV by bootloader,
+	 * above stock 836 MHz max 662.5 mV) and VSRAM_GPU is vsram_others
+	 * (750 mV). MT6359P buck_vgpu11 feeds VCORE/EMI and must never be scaled.
+	 */
+	pcw = div_u64((u64)opp->freq_khz << (14 + opp->posdiv), 26000);
+	saved = readl(m->apmixed + MFGPLL_CON1);
+	next = (saved & ~(PLL_PCW | PLL_POS | PLL_CHG)) |
+	       FIELD_PREP(PLL_POS, opp->posdiv) | FIELD_PREP(PLL_PCW, pcw);
 
-	if (opp->freq_khz != m->cur_khz) {
-		pcw = div_u64((u64)opp->freq_khz << (14 + opp->posdiv), 26000);
-		saved = readl(m->apmixed + MFGPLL_CON1);
-		next = (saved & ~(PLL_PCW | PLL_POS | PLL_CHG)) |
-		       FIELD_PREP(PLL_POS, opp->posdiv) | FIELD_PREP(PLL_PCW, pcw);
-
-		/* Glitchless hop: bypass mfg_sel to clk26m while MFGPLL relocks. */
-		local_irq_save(flags);
-		ret = mfg_switch_mux(m, 0);
-		if (!ret) {
-			writel(next, m->apmixed + MFGPLL_CON1);
-			writel(next | PLL_CHG, m->apmixed + MFGPLL_CON1);
+	/* Glitchless hop: bypass mfg_sel to clk26m while MFGPLL relocks. */
+	local_irq_save(flags);
+	ret = mfg_switch_mux(m, 0);
+	if (!ret) {
+		writel(next, m->apmixed + MFGPLL_CON1);
+		writel(next | PLL_CHG, m->apmixed + MFGPLL_CON1);
+		udelay(25);
+		if ((readl(m->apmixed + MFGPLL_CON1) ^ next) & (PLL_PCW | PLL_POS)) {
+			writel(saved & ~PLL_CHG, m->apmixed + MFGPLL_CON1);
+			writel(saved | PLL_CHG, m->apmixed + MFGPLL_CON1);
 			udelay(25);
-			if ((readl(m->apmixed + MFGPLL_CON1) ^ next) & (PLL_PCW | PLL_POS)) {
-				writel(saved & ~PLL_CHG, m->apmixed + MFGPLL_CON1);
-				writel(saved | PLL_CHG, m->apmixed + MFGPLL_CON1);
-				udelay(25);
-				ret = -EIO;
-			}
-		}
-		if (mfg_switch_mux(m, 1))
 			ret = -EIO;
-		local_irq_restore(flags);
-
-		actual = mfg_read_khz(m);
-		if (ret || actual != opp->freq_khz) {
-			m->errors++;
-			return ret ?: -EIO;
 		}
-		m->cur_khz = actual;
-		m->transitions++;
 	}
+	if (mfg_switch_mux(m, 1))
+		ret = -EIO;
+	local_irq_restore(flags);
 
-	/* Lower vgpu11 only after frequency is already committed. */
-	if (opp->vgpu_uv < m->cur_vgpu_uv) {
-		ret = regulator_set_voltage(m->gpu, opp->vgpu_uv, MFG_VMAX_UV);
-		if (!ret)
-			m->cur_vgpu_uv = opp->vgpu_uv;
-		else
-			m->errors++;
+	actual = mfg_read_khz(m);
+	if (ret || actual != opp->freq_khz) {
+		m->errors++;
+		return ret ?: -EIO;
 	}
+	m->cur_khz = actual;
+	m->transitions++;
 	return 0;
 }
 
@@ -270,9 +252,6 @@ static int chopin_mfg_setup(struct platform_device *pdev)
 	if (IS_ERR(m->gpu))
 		return dev_err_probe(dev, PTR_ERR(m->gpu), "MFG rail\n");
 
-	ret = regulator_set_voltage(m->sram, MFG_VSRAM_UV, MFG_VMAX_UV);
-	if (ret)
-		return dev_err_probe(dev, ret, "set vsram_others\n");
 	ret = regulator_enable(m->sram);
 	if (ret)
 		return ret;
