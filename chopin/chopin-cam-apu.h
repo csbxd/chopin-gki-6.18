@@ -54,6 +54,10 @@ static long apu_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	hs.magic = APUSYS_MAGIC_NUMBER;
 	hs.cmd_ver = 1;
 	hs.type = APUSYS_HANDSHAKE_BEGIN;
+	/* Advertise APUSYS_MEM_DMA so libapusys constructs a non-null dmaAllocator
+	 * whose alloc() returns nullptr cleanly on -ENODEV instead of null-deref.
+	 */
+	hs.mem_support = BIT(1);
 	if (copy_to_user((void __user *)arg, &hs, sizeof(hs)))
 		return -EFAULT;
 	WRITE_ONCE(a->handshakes, READ_ONCE(a->handshakes) + 1);

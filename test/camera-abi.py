@@ -319,7 +319,8 @@ int main(void) {
   bytes=16;pair[1]=0;assert(kd_ioctl(&f,KD_FEATURE,(uintptr_t)&query)==-EFAULT);
   query.number=KD_DRIVE;bytes=4;pair[0]=1;
   assert(!kd_ioctl(&f,KD_FEATURE,(uintptr_t)&query));
-  pair[0]=2;assert(kd_ioctl(&f,KD_FEATURE,(uintptr_t)&query)==-ERANGE);
+  pair[0]=4;assert(!kd_ioctl(&f,KD_FEATURE,(uintptr_t)&query));
+  pair[0]=5;assert(kd_ioctl(&f,KD_FEATURE,(uintptr_t)&query)==-ERANGE);
   r.visible=3;
   query.slot=0;pair[0]=3;
   assert(!kd_ioctl(&f,KD_FEATURE,(uintptr_t)&query)&&c.request8[0]&&!c.request8[1]);
