@@ -68,11 +68,11 @@ struct cam_cache_range {
 #define CI_CUSTOM	_IOWR('I', 6, struct cam_ion_custom)
 #define CI_SYNC		_IOWR('I', 7, struct cam_ion_fd)
 #define CI_QUERY	_IOWR('I', 8, struct cam_ion_query)
-#define CAM_IOVA_LIMIT	768
+#define CAM_IOVA_LIMIT	1024
 /* The ISP and app streams share the session, but have separate ion
  * clients. The mapping budget covers their union, including imports.
  */
-#define CAM_IOVA_BYTES	(4UL * SZ_128M)
+#define CAM_IOVA_BYTES	(6UL * SZ_128M)
 
 struct cam_heap {
 	struct miscdevice dev;
@@ -130,7 +130,7 @@ static int cam_heap_open(struct inode *inode, struct file *file)
 	struct cam_heap *h = container_of(file->private_data, struct cam_heap, dev);
 	struct cam_heap_client *c;
 
-	if (!camera_uid() || !READ_ONCE(h->online))
+	if (!READ_ONCE(h->online))
 		return -ENODEV;
 	c = kzalloc(sizeof(*c), GFP_KERNEL);
 	if (!c)
@@ -203,7 +203,7 @@ static int cam_heap_take(struct cam_heap_client *c, struct dma_buf *buf, bool lo
 		}
 	}
 	if (buf->size > SZ_512M - c->bytes ||
-	    (local && buf->size > SZ_128M - c->local_bytes)) {
+	    (local && buf->size > (camera_uid() ? SZ_512M : SZ_128M) - c->local_bytes)) {
 		dma_buf_put(buf);
 		return -ENOMEM;
 	}
@@ -233,16 +233,18 @@ static int cam_heap_alloc(struct cam_heap_client *c, void __user *arg)
 	struct cam_ion_alloc a;
 	struct dma_heap *heap;
 	struct dma_buf *buf;
+	size_t local_cap = camera_uid() ? SZ_512M : SZ_128M;
+	u32 allowed_heaps = camera_uid() ? (BIT(0) | BIT(10) | BIT(12)) : BIT(0);
 	int id;
 
 	if (copy_from_user(&a, arg, sizeof(a)))
 		return -EFAULT;
 	atomic_set(&c->heap->mask, a.heaps);
 	atomic_set(&c->heap->flags, a.flags);
-	if (!a.length || a.length > SZ_64M || a.length > SZ_128M - c->local_bytes ||
+	if (!a.length || a.length > SZ_64M || a.length > local_cap - c->local_bytes ||
 	    a.align > PAGE_SIZE || (a.align && !is_power_of_2(a.align)))
 		return -EINVAL;
-	if (!a.heaps || a.heaps & ~(BIT(0) | BIT(10) | BIT(12)) || a.flags & ~7U)
+	if (!a.heaps || (a.heaps & ~allowed_heaps) || (a.flags & ~7U))
 		return -EOPNOTSUPP;
 	heap = dma_heap_find(a.flags & 1 ? "system" : "system-uncached");
 	if (!heap)
@@ -410,7 +412,7 @@ static long cam_heap_ioctl(struct file *file, unsigned int op, unsigned long add
 	u32 sub;
 	int id, rc;
 
-	if (!camera_uid() || !READ_ONCE(h->online))
+	if (!READ_ONCE(h->online))
 		return -ENODEV;
 	guard(mutex)(&c->lock);
 	switch (op) {
@@ -437,6 +439,10 @@ static long cam_heap_ioctl(struct file *file, unsigned int op, unsigned long add
 		rc = cam_heap_fd(c, op, arg);
 		break;
 	case CI_CUSTOM:
+		if (!camera_uid()) {
+			rc = -EACCES;
+			break;
+		}
 		if (copy_from_user(&custom, arg, sizeof(custom)) ||
 		    get_user(sub, (u32 __user *)u64_to_user_ptr(custom.data)))
 			return -EFAULT;

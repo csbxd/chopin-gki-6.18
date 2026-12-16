@@ -18,3 +18,18 @@ if grep -q '^registered=0 ' "$policy"; then
 fi
 cat "$policy"
 grep -q '^registered=1 .*errors=0 fault=0 tested=1 tracked=1 ' "$policy"
+cam=/sys/devices/platform/chopin-camera-id
+if [ -w "$cam/receiver" ] && grep -q '^armed=0 ' "$cam/receiver"; then
+    (
+        echo power >"$cam/receiver" &&
+        echo inspect >"$cam/memory" &&
+        echo test >"$cam/memory" &&
+        echo test >"$cam/raw" &&
+        echo routes >"$cam/raw" &&
+        for step in ispcheck imagecheck dipcheck rsccheck linkcheck ccumem ccuload ccuboot live; do
+            echo "$step" >"$cam/receiver" || exit 1
+        done &&
+        setprop ctl.start camerahalserver &&
+        echo 'camera live armed'
+    ) || echo 'camera live init skipped'
+fi

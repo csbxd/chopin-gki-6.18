@@ -123,9 +123,18 @@ int main(void){
  struct cam_mdp mdp={.test_ok=true,.pm_on=true};
  struct cam_iova_item list[CAM_IOVA_LIMIT]={};
  h.map_list=list;
- struct file f={&h.dev},g={&h.dev};
+ struct file f={&h.dev},g={&h.dev},app={&h.dev};
  assert(cam_heap_open(NULL,&f)==-ENODEV);h.online=true;
- assert(cam_heap_open(NULL,&f)==-ENODEV);authorized=true;
+ /* Non-camera app (e.g. MediaCodec C2AllocatorIon) can use system heap but never CI_CUSTOM */
+ assert(!cam_heap_open(NULL,&app) && h.clients==1);
+ struct cam_ion_alloc app_a={.length=4096,.heaps=BIT(12)};
+ assert(call(app,CI_ALLOC,app_a)==-EOPNOTSUPP);
+ app_a.heaps=BIT(0);
+ assert(!call(app,CI_ALLOC,app_a) && !call(app,CI_FREE,app_a.handle));
+ struct cam_ion_custom app_c={.type=1,.data=0};
+ assert(call(app,CI_CUSTOM,app_c)==-EACCES);
+ assert(!cam_heap_close(NULL,&app) && !h.clients);
+ authorized=true;
  assert(!cam_heap_open(NULL,&f) && !cam_heap_open(NULL,&g) && h.clients==2);
  struct cam_ion_query q={};
  assert(!call(f,CI_QUERY,q) && q.count==3);
@@ -223,8 +232,8 @@ int main(void){
  for(int i=0;i<512;i++)assert(!call(g,CI_ALLOC,a));
  assert(call(g,CI_ALLOC,a)==-ENOSPC && in_use==512);
  a.length=SZ_64M;a.flags=1;
- assert(!call(f,CI_ALLOC,a)&&!call(f,CI_ALLOC,a));
- assert(call(f,CI_ALLOC,a)<0 && in_use==514);
+ for(int i=0;i<8;i++)assert(!call(f,CI_ALLOC,a));
+ assert(call(f,CI_ALLOC,a)<0 && in_use==520);
  u32 sub[5]={8,0,0,0,321};
  struct cam_ion_custom extra={.type=1,.data=(uintptr_t)sub};
  assert(call(f,CI_CUSTOM,extra)==-EOPNOTSUPP && (h.mm_ops&BIT(8)) && h.last_port==321);
