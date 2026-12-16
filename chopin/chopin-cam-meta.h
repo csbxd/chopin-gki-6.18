@@ -30,13 +30,50 @@ struct cam_ge_record {
 struct cam_ge_client {
 	struct receiver *r;
 	struct mutex lock;
-	struct cam_ge_record records[64];
+	struct cam_ge_record records[128];
 	size_t bytes;
 	u32 count;
 };
 
 #define CAM_GE_READ	_IOWR('g', 101, struct cam_ge_package)
 #define CAM_GE_WRITE	_IOWR('g', 102, struct cam_ge_package)
+
+static bool cam_ge_in_heap(struct receiver *r, const struct dma_buf *buf)
+{
+	struct cam_heap *h;
+	u32 i;
+
+	if (!r || !r->heap)
+		return false;
+	h = r->heap;
+	guard(mutex)(&h->map_lock);
+	for (i = 0; i < h->map_count; ++i)
+		if (!h->map_list[i].region && h->map_list[i].buf == buf)
+			return true;
+	return false;
+}
+
+static void cam_ge_reclaim_locked(struct cam_ge_client *c)
+{
+	u32 i = 0;
+
+	while (i < c->count) {
+		struct dma_buf *old = c->records[i].buf;
+		long refs = (old && old->file) ? file_count(old->file) : 0;
+
+		if (refs == 1 || (refs == 2 && (!c->r || READ_ONCE(c->r->ge_users) <= 1) &&
+				  cam_ge_in_heap(c->r, old))) {
+			c->bytes -= old->size;
+			dma_buf_put(old);
+			c->count--;
+			if (i < c->count)
+				c->records[i] = c->records[c->count];
+			memset(&c->records[c->count], 0, sizeof(c->records[0]));
+		} else {
+			i++;
+		}
+	}
+}
 
 static int cam_ge_access(struct cam_ge_client *c, unsigned int cmd,
 			 const struct cam_ge_package *p)
@@ -71,6 +108,8 @@ static int cam_ge_access(struct cam_ge_client *c, unsigned int cmd,
 		return -EOPNOTSUPP;
 	}
 	scoped_guard(mutex, &c->lock) {
+		if (write)
+			cam_ge_reclaim_locked(c);
 		for (i = 0; i < c->count; ++i)
 			if (c->records[i].buf == buf)
 				break;
@@ -78,7 +117,7 @@ static int cam_ge_access(struct cam_ge_client *c, unsigned int cmd,
 			if (i < c->count)
 				memcpy(reply.values, c->records[i].values, sizeof(values));
 		} else if (i == c->count && (i == ARRAY_SIZE(c->records) ||
-					     buf->size > SZ_128M - c->bytes)) {
+					     buf->size > SZ_256M - c->bytes)) {
 			rc = -ENOSPC;
 		} else {
 			if (i == c->count) {
@@ -104,7 +143,7 @@ static int cam_ge_open(struct inode *inode, struct file *file)
 	if (!camera_uid() && !capable(CAP_SYS_ADMIN))
 		return -EACCES;
 	guard(mutex)(&r->cam->lock);
-	if ((!r->armed || !r->chart) && !capable(CAP_SYS_ADMIN))
+	if ((!r->armed || (!r->chart && !r->live)) && !capable(CAP_SYS_ADMIN))
 		return -EHOSTDOWN;
 	if (r->ge_users >= 4)
 		return -EMFILE;
