@@ -1,0 +1,52 @@
+{
+  "build": 120,
+  "brightness": {
+    "max_brightness": 2047,
+    "verified_max_write": 2047,
+    "auto_brightness_enabled": true,
+    "screen_brightness_setting": 55,
+    "hw_brightness_under_room_light": 441
+  },
+  "ambient_light_sensor": {
+    "sensor": "BU27030",
+    "type": 5,
+    "config_cali_supported": true,
+    "measured_lux_618": 72.0,
+    "measured_lux_414_baseline": 72.0
+  },
+  "speaker_audio": {
+    "right_analog_pcm_volume": 17,
+    "left_analog_pcm_volume": 16,
+    "right_digital_pcm_volume": 817,
+    "left_digital_pcm_volume": 817,
+    "right_pcm_soft_ramp": "4ms",
+    "left_pcm_soft_ramp": "4ms",
+    "matches_414_audio_device_xml": true
+  },
+  "display_and_performance": {
+    "target_hz": 120,
+    "active_hz": 120,
+    "measured_period_ns": 8235115,
+    "cpufreq_registered": true,
+    "policy0_khz": [
+      500000,
+      2000000
+    ],
+    "policy4_khz": [
+      730000,
+      2600000
+    ],
+    "cpufreq_governor": "schedutil",
+    "mygoolapk_home_feed": {
+      "total_frames": 884,
+      "janky_frames": 31,
+      "jank_percent": 3.51,
+      "p50_ms": 9,
+      "p90_ms": 11,
+      "p95_ms": 14,
+      "p99_ms": 28,
+      "band_timeouts": 0,
+      "display_failures": 0
+    }
+  }
+}
