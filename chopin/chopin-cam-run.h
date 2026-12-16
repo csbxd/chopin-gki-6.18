@@ -174,7 +174,7 @@ static int preview_submit(struct mdp_file *f, const struct mdp_submit *s,
 	int i, rc;
 
 	if (!r->execute || (!r->chart && !r->live) || !l || !l->verified || l->on || m->aborted ||
-	    !r->held || r->held_slot > 1 || !r->stream_on ||
+	    !r->held || r->held_slot >= ARRAY_SIZE(sensors) || !r->stream_on ||
 	    !isp_ready(r) || !dip_live(r->dip) || !r->provider->running)
 		return -EHOSTDOWN;
 	m->attempts++;

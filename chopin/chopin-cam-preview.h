@@ -50,18 +50,49 @@ static int ov_exposure(struct receiver *r, u32 value)
 
 	if (!minimum)
 		return -EINVAL;
-	if (slot) {
+	if (slot == 2) {
+		exposure = clamp_t(u32, value, 4, 0x3fff - 16);
+		lines = min_t(u32, max_t(u32, exposure + 16, minimum), 0x3fff);
+		rc = ov_field(r, 0xfe, 0x00);
+		if (!rc)
+			rc = ov_field(r, 0x41, (lines >> 8) & 0x3f);
+		if (!rc)
+			rc = ov_field(r, 0x42, lines & 0xff);
+		if (!rc)
+			rc = ov_field(r, 0x03, (exposure >> 8) & 0x3f);
+		if (!rc)
+			rc = ov_field(r, 0x04, exposure & 0xff);
+	} else if (slot == 3) {
+		exposure = clamp_t(u32, value, 20, 0xffff - 10);
+		lines = min_t(u32, max_t(u32, exposure + 10, minimum), 0xffff);
+		rc = ov_field(r, 0x0104, 0x01);
+		if (!rc)
+			rc = ov_field(r, 0x3060, 0x00);
+		if (!rc)
+			rc = ov_field(r, 0x0340, lines >> 8);
+		if (!rc)
+			rc = ov_field(r, 0x0341, lines & 0xff);
+		if (!rc)
+			rc = ov_field(r, 0x0202, exposure >> 8);
+		if (!rc)
+			rc = ov_field(r, 0x0203, exposure & 0xff);
+		if (!rc)
+			rc = ov_field(r, 0x0104, 0x00);
+	} else if (slot == 1) {
 		exposure = clamp_t(u32, value, 8, 0x7fe1);
 		lines = (max_t(u32, exposure + 8, minimum) + 1) & ~1U;
 		if (exposure > 0x2000)
 			lines = lines - exposure + 0x2000;
+		rc = ov_group(r, lines, 0);
+		if (!rc)
+			rc = ov_group(r, lines, exposure);
 	} else {
 		exposure = clamp_t(u32, value, 8, 0xffffe9 - 24) & ~1U;
 		lines = max_t(u32, exposure + 24, minimum) & ~1U;
+		rc = ov_group(r, lines, 0);
+		if (!rc)
+			rc = ov_group(r, lines, exposure);
 	}
-	rc = ov_group(r, lines, 0);
-	if (!rc)
-		rc = ov_group(r, lines, exposure);
 	if (!rc) {
 		r->frame_lines = lines;
 		r->exposures++;
@@ -71,20 +102,55 @@ static int ov_exposure(struct receiver *r, u32 value)
 
 static int ov_gain(struct receiver *r, u32 value)
 {
-	u32 gain = clamp_t(u32, value, 64, r->held_slot ? 1024 : 992);
-	u32 analog = min_t(u32, gain, 992) * 4;
-	u32 digital = gain > 992 ? ((gain * 1024 / 992) << 6) : 0x10000;
+	u32 slot = r->held_slot;
 	int rc;
 
-	rc = ov_field(r, 0x3508, analog >> 8);
-	if (!rc)
-		rc = ov_field(r, 0x3509, analog);
-	if (!rc)
-		rc = ov_field(r, 0x350a, digital >> 16);
-	if (!rc)
-		rc = ov_field(r, 0x350b, digital >> 8);
-	if (!rc)
-		rc = ov_field(r, 0x350c, digital);
+	if (slot == 2) {
+		static const u16 agc[16] = {
+			1024, 1536, 2035, 2519, 3165, 3626, 4147, 4593,
+			5095, 5697, 6270, 6714, 7210, 7686, 8214, 10337,
+		};
+		u32 reg_gain = clamp_t(u32, value << 4, 1024, 12 * 1024);
+		u32 dgain;
+		int idx;
+
+		for (idx = ARRAY_SIZE(agc) - 1; idx > 0; idx--)
+			if (reg_gain >= agc[idx])
+				break;
+		dgain = (reg_gain * 1024U) / agc[idx];
+		rc = ov_field(r, 0xfe, 0x00);
+		if (!rc)
+			rc = ov_field(r, 0xb6, idx);
+		if (!rc)
+			rc = ov_field(r, 0xb1, (dgain >> 8) & 0x1f);
+		if (!rc)
+			rc = ov_field(r, 0xb2, dgain & 0xff);
+	} else if (slot == 3) {
+		u32 gain = clamp_t(u32, value, 64, 1024);
+		u32 reg_gain = 1024U - (1024U * 64U) / gain;
+
+		rc = ov_field(r, 0x0104, 0x01);
+		if (!rc)
+			rc = ov_field(r, 0x0204, (reg_gain >> 8) & 0xff);
+		if (!rc)
+			rc = ov_field(r, 0x0205, reg_gain & 0xff);
+		if (!rc)
+			rc = ov_field(r, 0x0104, 0x00);
+	} else {
+		u32 gain = clamp_t(u32, value, 64, slot ? 1024 : 992);
+		u32 analog = min_t(u32, gain, 992) * 4;
+		u32 digital = gain > 992 ? ((gain * 1024 / 992) << 6) : 0x10000;
+
+		rc = ov_field(r, 0x3508, analog >> 8);
+		if (!rc)
+			rc = ov_field(r, 0x3509, analog);
+		if (!rc)
+			rc = ov_field(r, 0x350a, digital >> 16);
+		if (!rc)
+			rc = ov_field(r, 0x350b, digital >> 8);
+		if (!rc)
+			rc = ov_field(r, 0x350c, digital);
+	}
 	if (!rc)
 		r->gains++;
 	return rc;
@@ -97,7 +163,7 @@ static bool ov_stream_allowed(const struct receiver *r)
 
 static u32 ov_pattern_word(const struct receiver *r, u32 slot)
 {
-	return r->chart ? ov_chart_words[slot] : (ov_chart_words[slot] & ~0xffU);
+	return r->chart ? ov_chart_words[slot] : ov_live_words[slot];
 }
 
 static int ov_set_control(struct receiver *r, struct file *file, const struct camera_feature *q)
@@ -107,7 +173,7 @@ static int ov_set_control(struct receiver *r, struct file *file, const struct ca
 
 	r->last_control = q->number;
 	if (!r->held || !ov_stream_allowed(r) || r->owner != file || q->slot != r->held_slot ||
-	    q->slot > 1 || r->cam->fault || !sen_live(r))
+	    q->slot >= ARRAY_SIZE(ov_modes) || r->cam->fault || !sen_live(r))
 		return r->output_error = -EACCES;
 	if (q->number == KD_SET_PDAF) {
 		u16 mode;
@@ -154,11 +220,14 @@ static int ov_check(struct receiver *r, u32 step, u16 reg, u8 value)
 static int ov_stream_bit(struct receiver *r, bool on)
 {
 	struct attempt *a = r->held;
-	u8 bytes[] = { 0x01, 0x00, on };
+	bool gc = r->held_slot == 2;
+	u8 bytes[3];
+	u16 reg = gc ? 0x3e : 0x0100;
+	u8 want = gc ? (on ? 0x90 : 0x00) : on;
 	struct i2c_msg transfer;
 	int rc;
 
-	if (!a || !a->chip || r->held_slot > 1)
+	if (!a || !a->chip || r->held_slot >= ARRAY_SIZE(ov_modes))
 		return -ENODEV;
 	if (on && (!ov_stream_allowed(r) || !r->mode_set || !r->isp_enabled || r->cam->fault ||
 		   !r->raw || r->raw->endpoints != 15 || !r->mdp->pm_on || !sen_live(r)))
@@ -166,14 +235,31 @@ static int ov_stream_bit(struct receiver *r, bool on)
 	if (on) {
 		u32 chart = ov_pattern_word(r, r->held_slot);
 
-		rc = ov_check(r, 6, chart >> 8, (u8)chart);
+		if (gc) {
+			rc = ov_field(r, 0xfe, 0x01);
+			if (!rc)
+				rc = ov_check(r, 6, chart >> 8, (u8)chart);
+			if (!rc)
+				rc = ov_field(r, 0xfe, 0x00);
+		} else {
+			rc = ov_check(r, 6, chart >> 8, (u8)chart);
+		}
 		if (rc)
 			return rc;
 		usleep_range(5000, 5500);
 	} else if (r->streaming) {
 		isp_stop_input(r);
 	}
-	transfer = (struct i2c_msg){ .addr = a->chip->addr, .len = 3, .buf = bytes };
+	if (gc) {
+		bytes[0] = 0x3e;
+		bytes[1] = want;
+		transfer = (struct i2c_msg){ .addr = a->chip->addr, .len = 2, .buf = bytes };
+	} else {
+		bytes[0] = 0x01;
+		bytes[1] = 0x00;
+		bytes[2] = want;
+		transfer = (struct i2c_msg){ .addr = a->chip->addr, .len = 3, .buf = bytes };
+	}
 	rc = i2c_transfer(a->chip->adapter, &transfer, 1);
 	if (rc != 1) {
 		r->output_step = 7;
@@ -181,7 +267,7 @@ static int ov_stream_bit(struct receiver *r, bool on)
 	}
 	r->streaming = on;
 	usleep_range(5000, 5500);
-	rc = ov_check(r, 8, 0x0100, on);
+	rc = ov_check(r, 8, reg, want);
 	if (!rc) {
 		if (on)
 			r->stream_on++;
@@ -207,10 +293,11 @@ static int ov_set_mode(struct receiver *r, u32 slot, u32 mode)
 	const struct ov_table *table;
 	struct attempt *a = r->held;
 	u8 expect[8] = {};
-	u32 seen = 0;
+	u32 seen = 0, pat;
 	int i, rc;
 
-	if (slot > 1 || mode >= ARRAY_SIZE(ov_modes[slot]) || !ov_modes[slot][mode].regs)
+	if (slot >= ARRAY_SIZE(ov_modes) || mode >= ARRAY_SIZE(ov_modes[slot]) ||
+	    !ov_modes[slot][mode].regs)
 		return -EINVAL;
 	if (!r->armed || !a || r->held_slot != slot || !ov_stream_allowed(r) ||
 	    !r->isp_enabled || !r->domain_owned || r->cam->fault || !sen_live(r))
@@ -220,6 +307,33 @@ static int ov_set_mode(struct receiver *r, u32 slot, u32 mode)
 	if (r->mode_set && mode == r->scenario[slot])
 		return 0;
 	r->mode_set = false;
+	pat = ov_pattern_word(r, slot);
+	if (slot == 2) {
+		rc = ov_field(r, 0xfe, 0x00);
+		if (!rc)
+			rc = ov_check(r, 1, 0x3e, 0);
+		if (!rc)
+			rc = ov_field(r, 0xfe, 0x01);
+		if (!rc)
+			rc = ov_setting(a, pat);
+		if (rc) {
+			r->output_step = 4;
+			return rc;
+		}
+		usleep_range(1000, 1500);
+		rc = ov_check(r, 5, pat >> 8, (u8)pat);
+		if (!rc)
+			rc = ov_field(r, 0xfe, 0x00);
+		if (rc)
+			return rc;
+		r->scenario[slot] = mode;
+		r->frame_lines = 1276;
+		r->width = 1600;
+		r->height = 1200;
+		r->mode_set = true;
+		r->mode_writes++;
+		return 0;
+	}
 	table = &ov_modes[slot][mode];
 	rc = ov_check(r, 1, 0x0100, 0);
 	if (rc)
@@ -234,34 +348,48 @@ static int ov_set_mode(struct receiver *r, u32 slot, u32 mode)
 			r->output_reg = reg;
 			return rc;
 		}
-		if (reg >= 0x3808 && reg <= 0x380f) {
+		if (slot == 3) {
+			if (reg == 0x034c || reg == 0x034d || reg == 0x034e || reg == 0x034f) {
+				expect[reg - 0x034c] = item;
+				seen |= BIT(reg - 0x034c);
+			} else if (reg == 0x0340 || reg == 0x0341) {
+				expect[4 + (reg - 0x0340)] = item;
+				seen |= BIT(4 + (reg - 0x0340));
+			}
+		} else if (reg >= 0x3808 && reg <= 0x380f) {
 			expect[reg - 0x3808] = item;
 			seen |= BIT(reg - 0x3808);
 		}
 	}
-	if (seen != 255)
+	if (seen != (slot == 3 ? 0x3fU : 255U))
 		return -EINVAL;
 	usleep_range(5000, 5500);
-	for (i = 0; i < ARRAY_SIZE(expect); ++i) {
-		rc = ov_check(r, 3, 0x3808 + i, expect[i]);
-		if (rc)
-			return rc;
-	}
-	{
-		u32 pat = ov_pattern_word(r, slot);
+	if (slot == 3) {
+		static const u16 imx_check[6] = { 0x034c, 0x034d, 0x034e, 0x034f, 0x0340, 0x0341 };
 
-		rc = ov_setting(a, pat);
-		if (rc) {
-			r->output_step = 4;
-			return rc;
+		for (i = 0; i < ARRAY_SIZE(imx_check); ++i) {
+			rc = ov_check(r, 3, imx_check[i], expect[i]);
+			if (rc)
+				return rc;
 		}
-		usleep_range(1000, 1500);
-		rc = ov_check(r, 5, pat >> 8, (u8)pat);
-		if (rc)
-			return rc;
+	} else {
+		for (i = 0; i < ARRAY_SIZE(expect); ++i) {
+			rc = ov_check(r, 3, 0x3808 + i, expect[i]);
+			if (rc)
+				return rc;
+		}
 	}
+	rc = ov_setting(a, pat);
+	if (rc) {
+		r->output_step = 4;
+		return rc;
+	}
+	usleep_range(1000, 1500);
+	rc = ov_check(r, 5, pat >> 8, (u8)pat);
+	if (rc)
+		return rc;
 	r->scenario[slot] = mode;
-	r->frame_lines = (expect[6] << 8) | expect[7];
+	r->frame_lines = slot == 3 ? ((expect[4] << 8) | expect[5]) : ((expect[6] << 8) | expect[7]);
 	r->width = (expect[0] << 8) | expect[1];
 	r->height = (expect[2] << 8) | expect[3];
 	r->mode_set = true;
@@ -276,7 +404,7 @@ static int ov_control(struct receiver *r, struct file *file, void __user *data)
 
 	if (copy_from_user(&req, data, sizeof(req)))
 		return -EFAULT;
-	if (req.slot > 1 || !(r->visible & BIT(req.slot)) || !r->held ||
+	if (req.slot >= ARRAY_SIZE(ov_modes) || !(r->visible & BIT(req.slot)) || !r->held ||
 	    r->held_slot != req.slot || r->owner != file)
 		return -EACCES;
 	r->controls++;
@@ -290,7 +418,7 @@ static int ov_change_stream(struct receiver *r, struct file *file, u32 slot, boo
 {
 	int rc = 0;
 
-	if (slot > 1 || !r->held || r->held_slot != slot || r->owner != file)
+	if (slot >= ARRAY_SIZE(ov_modes) || !r->held || r->held_slot != slot || r->owner != file)
 		return -EACCES;
 	if (on && !ov_stream_allowed(r))
 		return -EOPNOTSUPP;

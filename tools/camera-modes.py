@@ -43,6 +43,27 @@ for model,expected in [
         for i in range(0,count,8):
             data.append('\t'+', '.join('0x%04x%02x'%item for item in regs[i:i+8])+',')
         data.append('};')
+
+# IMX355 mode tables (5 non-empty modes, 52 writes each)
+imx_c = args.imgsensor/'src/common/v1_1/imx355sunny_mipi_raw/imx355sunnymipiraw_Sensor.c'
+if hashlib.sha256(imx_c.read_bytes()).hexdigest() != manifest[str(imx_c.relative_to(args.imgsensor))]:
+    raise ValueError('wrong imx355 sensor revision')
+imx_cfg = imx_c.read_text()
+for name in ('preview', 'capture', 'normal_video', 'custom1', 'custom2'):
+    field = 'imx355sunny_' + name
+    text, = re.findall(r'\b' + field + r'_setting\[\]\s*=\s*\{(.*?)\};', imx_cfg, flags=re.S)
+    text = re.sub(r'//.*|/\*.*?\*/', '', text, flags=re.S)
+    words = [int(x.strip(), 0) for x in text.split(',') if x.strip()]
+    regs = list(zip(words[::2], words[1::2], strict=True))
+    if len(regs) != 52 or not all(0x0100 < r <= 0xffff and r != 0x0601 and 0 <= v < 256 for r, v in regs):
+        raise ValueError('forbidden imx355 mode register or wrong count ' + field)
+    if not all(reg in dict(regs) for reg in (0x0340, 0x0341, 0x034c, 0x034d, 0x034e, 0x034f)):
+        raise ValueError('incomplete imx355 output timing ' + field)
+    data.append('static const u32 mode_' + field + '[] = {')
+    for i in range(0, len(regs), 8):
+        data.append('\t' + ', '.join('0x%04x%02x' % item for item in regs[i:i+8]) + ',')
+    data.append('};')
+
 data.append('#endif')
 result='\n'.join(data)+'\n'
 if args.check:
@@ -51,4 +72,4 @@ if args.check:
 else:
     with args.output.open('x') as output:
         output.write(result)
-print('11 paired OmniVision tables, no stream-on or pattern writes')
+print('16 K10A sensor mode tables (OV64B40, OV16A1Q, IMX355), no stream-on or pattern writes')

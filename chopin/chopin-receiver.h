@@ -125,7 +125,7 @@ struct receiver {
 	struct miscdevice isp;
 	bool isp_enabled;
 	bool chart, live, mode_set, streaming, execute;
-	u32 controls, mode_writes, scenario[2], fps[2], width, height;
+	u32 controls, mode_writes, scenario[ARRAY_SIZE(sensors)], fps[ARRAY_SIZE(sensors)], width, height;
 	u32 stream_on, stream_off, view_on, view_off, view_fail;
 	u32 exposures, gains, frame_lines, last_control;
 	u32 pdaf_calls, pdaf_mode, output_step, output_reg, expected, observed;
@@ -373,21 +373,31 @@ static int af_park_hw(struct main_af *af);
 
 static int ov_setting(struct attempt *a, u32 word)
 {
+	bool one = a->sensor->addr == 0x37;
 	u8 data[] = { word >> 16, word >> 8, word };
-	struct i2c_msg msg = { .addr = a->chip->addr, .len = 3, .buf = data };
+	struct i2c_msg msg = {
+		.addr = a->chip->addr,
+		.len = one ? 2 : 3,
+		.buf = data + one,
+	};
 	int rc;
 
-	if (word >> 8 == 0x0100)
+	if (one) {
+		if ((word >> 8) == 0x3e && (word & 0xff))
+			return -EINVAL;
+	} else if (word >> 8 == 0x0100) {
 		return -EINVAL;
+	}
 	rc = i2c_transfer(a->chip->adapter, &msg, 1);
 	return rc == 1 ? 0 : rc < 0 ? rc : -EIO;
 }
 
 static int ov_read(struct attempt *a, u16 reg, u8 *result)
 {
+	bool one = a->sensor->addr == 0x37;
 	u8 addr[] = { reg >> 8, reg }, read = 0;
 	struct i2c_msg req[] = {
-		{ .addr = a->chip->addr, .len = 2, .buf = addr },
+		{ .addr = a->chip->addr, .len = one ? 1 : 2, .buf = addr + one },
 		{ .addr = a->chip->addr, .len = 1, .flags = I2C_M_RD, .buf = &read },
 	};
 	int rc = i2c_transfer(a->chip->adapter, req, ARRAY_SIZE(req));
@@ -442,12 +452,31 @@ static int ov_pdc(struct attempt *a)
 
 static int ov_startup(struct receiver *r, unsigned int slot)
 {
-	const u32 *table = slot ? init_ov16a1qofilm : init_ov64b40sunny;
-	int count = slot ? ARRAY_SIZE(init_ov16a1qofilm) : ARRAY_SIZE(init_ov64b40sunny);
+	const u32 *table;
 	u8 expected[8] = {};
 	u32 seen = 0;
-	int i, rc;
+	int i, count, rc;
 
+	switch (slot) {
+	case 0:
+		table = init_ov64b40sunny;
+		count = ARRAY_SIZE(init_ov64b40sunny);
+		break;
+	case 1:
+		table = init_ov16a1qofilm;
+		count = ARRAY_SIZE(init_ov16a1qofilm);
+		break;
+	case 2:
+		table = init_gc02m1sunny;
+		count = ARRAY_SIZE(init_gc02m1sunny);
+		break;
+	case 3:
+		table = init_imx355sunny;
+		count = ARRAY_SIZE(init_imx355sunny);
+		break;
+	default:
+		return -EINVAL;
+	}
 	for (i = 0; i < count; ++i) {
 		u16 reg = table[i] >> 8;
 
@@ -455,14 +484,14 @@ static int ov_startup(struct receiver *r, unsigned int slot)
 		rc = ov_setting(r->held, table[i]);
 		if (rc)
 			return rc;
-		if (reg == 0x0103)
+		if (slot < 2 && reg == 0x0103)
 			usleep_range(5000, 5500);
-		if (reg >= 0x3808 && reg <= 0x380f) {
+		if (slot < 2 && reg >= 0x3808 && reg <= 0x380f) {
 			expected[reg - 0x3808] = table[i];
 			seen |= BIT(reg - 0x3808);
 		}
 	}
-	if (seen != 255)
+	if (slot < 2 && seen != 255)
 		return -EINVAL;
 	if (!slot) {
 		rc = ov_pdc(r->held);
@@ -471,9 +500,14 @@ static int ov_startup(struct receiver *r, unsigned int slot)
 		r->pdc_ok++;
 	}
 	usleep_range(10000, 10500);
-	rc = ov_verify(r->held, 0x0100, 0);
-	for (i = 0; !rc && i < ARRAY_SIZE(expected); i++)
-		rc = ov_verify(r->held, 0x3808 + i, expected[i]);
+	if (slot == 2) {
+		rc = ov_verify(r->held, 0x3e, 0);
+	} else {
+		rc = ov_verify(r->held, 0x0100, 0);
+		if (slot < 2)
+			for (i = 0; !rc && i < ARRAY_SIZE(expected); i++)
+				rc = ov_verify(r->held, 0x3808 + i, expected[i]);
+	}
 	if (!rc)
 		r->standby_ok++;
 	return rc;
@@ -514,14 +548,18 @@ static int ov_end(struct receiver *r)
 
 static int ov_begin(struct receiver *r, struct file *file, u32 slot)
 {
+	static const u8 cal_addrs[ARRAY_SIZE(sensors)] = { 0x51, 0x51, 0x52, 0x50 };
 	struct cam *cam = r->cam;
 	struct id_result check = {};
-	struct id_result *s = &cam->sample[slot];
+	struct id_result *s;
 	struct attempt *a;
 	int rc = -ENXIO;
 
 	lockdep_assert_held(&cam->lock);
-	if (slot > 1 || cam->fault || !s->tests || s->result || s->id != sensors[slot].id)
+	if (slot >= ARRAY_SIZE(sensors) || cam->fault)
+		return -ENODEV;
+	s = &cam->sample[slot];
+	if (!s->tests || s->result || s->id != sensors[slot].id)
 		return -ENODEV;
 	if (!r->domain_owned || !r->sen_users || !sen_live(r))
 		return -EHOSTDOWN;
@@ -548,10 +586,10 @@ static int ov_begin(struct receiver *r, struct file *file, u32 slot)
 	if (a->rail && a->chip)
 		rc = sensor_cycle(a, &check);
 	if (!rc) {
-		if (cam->request8[slot])
+		if (slot < 2 && cam->request8[slot])
 			cam->applied8++;
 		a->cal = find_client(cam, "xiaomi,calibration", slot);
-		rc = a->cal && a->cal->addr == 0x51 ? ov_startup(r, slot) : -ENXIO;
+		rc = a->cal && a->cal->addr == cal_addrs[slot] ? ov_startup(r, slot) : -ENXIO;
 	}
 	if (rc)
 		ov_end(r);
@@ -758,8 +796,9 @@ static int sensor_query(struct receiver *r, const struct camera_feature *q)
 		r->scalars++;
 		return 0;
 	}
-	if (q->slot < 2 && (q->number == KD_CUR_PERIOD || q->number == KD_CUR_CLOCK ||
-			    q->number == KD_AE_FRAMES || q->number == KD_SET_FPS)) {
+	if (q->slot < ARRAY_SIZE(sensors) &&
+	    (q->number == KD_CUR_PERIOD || q->number == KD_CUR_CLOCK ||
+	     q->number == KD_AE_FRAMES || q->number == KD_SET_FPS)) {
 		if (size < 4)
 			return -EMSGSIZE;
 		mode = &sensor_modes[q->slot][r->scenario[q->slot]];
@@ -790,8 +829,9 @@ static int sensor_query(struct receiver *r, const struct camera_feature *q)
 		r->scalars++;
 		return 0;
 	}
-	if (q->number == KD_FRAME_CTRL && q->slot < 2) {
-		u64 result[3] = { pair[0], 1, q->slot ? 8 : 24 };
+	if (q->number == KD_FRAME_CTRL && q->slot < ARRAY_SIZE(sensors)) {
+		static const u64 margins[ARRAY_SIZE(sensors)] = { 24, 8, 16, 10 };
+		u64 result[3] = { pair[0], 1, margins[q->slot] };
 
 		if (size < sizeof(result))
 			return -EMSGSIZE;
@@ -880,22 +920,13 @@ static int sensor_query(struct receiver *r, const struct camera_feature *q)
 	switch (q->number) {
 	case KD_HDR_CAP:
 	case KD_AWB_REQ:
-		/* Neither of the two qualified OV modes enables sensor HDR
-		 * or asks the AP to write AWB gains.
-		 */
-		if (q->slot > 1)
-			return -EOPNOTSUPP;
 		value = 0;
 		break;
 	case KD_PDAF_CAP:
-		if (q->slot > 1)
-			return -EOPNOTSUPP;
 		value = !q->slot && !!(BIT(pair[0]) & 0x4b7);
 		break;
 	case KD_EXP_OFFSET:
-		if (q->slot > 1)
-			return -EOPNOTSUPP;
-		value = q->slot ? 6160000U : 6150000U;
+		value = q->slot == 1 ? 6160000U : 6150000U;
 		break;
 	case KD_FPS:
 		value = mode->fps10;
@@ -1510,7 +1541,7 @@ static ssize_t receiver_store(struct device *dev, struct device_attribute *attr,
 					rc = image_stop(r->images) ?: rc;
 				return cam->fault ? rc : raw_session_stop(r->raw) ?: rc;
 			}
-			r->visible = BIT(0) | BIT(1);
+			r->visible = execute ? GENMASK(3, 0) : (BIT(0) | BIT(1));
 			r->isp_enabled = true;
 			r->dip->enabled = pipeline;
 			if (r->rsc)

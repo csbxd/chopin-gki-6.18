@@ -34,6 +34,45 @@ for model, expected in [('ov64b40sunny',1805), ('ov16a1qofilm',553)]:
         data.append('\t'+', '.join('0x%04x%02x'%item for item in regs[j:j+8])+',')
     data.append('};')
     print(model,len(regs),'register writes')
+
+# GC02M1 (8-bit register address + 8-bit value, macro slot 2)
+gc_dir = args.imgsensor/'src/common/v1_1/gc02m1sunny_mipi_raw'
+gc_h = gc_dir/'gc02m1sunnymipi_Sensor.h'
+gc_c = gc_dir/'gc02m1sunnymipi_Sensor.c'
+if (hashlib.sha256(gc_h.read_bytes()).hexdigest() != manifest[str(gc_h.relative_to(args.imgsensor))] or
+    hashlib.sha256(gc_c.read_bytes()).hexdigest() != manifest[str(gc_c.relative_to(args.imgsensor))]):
+    raise ValueError('unrecognized gc02m1 hardware revision')
+mirror = re.search(r'#define\s+GC02M1SUNNY_MIRROR\s+(0x[0-9a-fA-F]+|\d+)', gc_h.read_text()).group(1)
+gc_tbl = gc_c.read_text().split('addr_data_pair_init_gc02m1sunny[] = {')[1].split('};')[0]
+gc_tbl = re.sub(r'//.*|/\*.*?\*/', '', gc_tbl, flags=re.S).replace('GC02M1SUNNY_MIRROR', mirror)
+gc_nums = [int(x.strip(), 0) for x in gc_tbl.split(',') if x.strip()]
+gc_regs = list(zip(gc_nums[::2], gc_nums[1::2], strict=True))
+if len(gc_regs) != 200 or gc_regs[-2:] != [(0xfe, 0x00), (0x3e, 0x00)]:
+    raise ValueError('unexpected gc02m1 standby sequence')
+if not all(0 <= r <= 0xff and 0 <= v <= 0xff and (r != 0x3e or v == 0) for r, v in gc_regs):
+    raise ValueError('unexpected gc02m1 streaming or invalid setting')
+data.append('static const u32 init_gc02m1sunny[] = {')
+for j in range(0, len(gc_regs), 8):
+    data.append('\t' + ', '.join('0x%02x%02x' % item for item in gc_regs[j:j+8]) + ',')
+data.append('};')
+print('gc02m1sunny', len(gc_regs), 'register writes')
+
+# IMX355 (16-bit register address + 8-bit value, wide slot 3)
+imx_c = args.imgsensor/'src/common/v1_1/imx355sunny_mipi_raw/imx355sunnymipiraw_Sensor.c'
+if hashlib.sha256(imx_c.read_bytes()).hexdigest() != manifest[str(imx_c.relative_to(args.imgsensor))]:
+    raise ValueError('unrecognized imx355 hardware revision')
+imx_tbl = imx_c.read_text().split('imx355sunny_init_setting[] = {')[1].split('};')[0]
+imx_tbl = re.sub(r'//.*|/\*.*?\*/', '', imx_tbl, flags=re.S)
+imx_nums = [int(x.strip(), 0) for x in imx_tbl.split(',') if x.strip()]
+imx_regs = list(zip(imx_nums[::2], imx_nums[1::2], strict=True))
+if len(imx_regs) != 37 or not all(0x0100 < r <= 0xffff and 0 <= v <= 0xff for r, v in imx_regs):
+    raise ValueError('unexpected imx355 standby sequence')
+data.append('static const u32 init_imx355sunny[] = {')
+for j in range(0, len(imx_regs), 8):
+    data.append('\t' + ', '.join('0x%04x%02x' % item for item in imx_regs[j:j+8]) + ',')
+data.append('};')
+print('imx355sunny', len(imx_regs), 'register writes')
+
 data.append('#endif')
 with args.output.open('x') as dest:
     dest.write('\n'.join(data)+'\n')

@@ -233,10 +233,11 @@ public final class Check extends Activity {
                 String side = direction == CameraCharacteristics.LENS_FACING_BACK ? "back" :
                               direction == CameraCharacteristics.LENS_FACING_FRONT ? "front" : "other";
                 StreamConfigurationMap map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
-                Log.i(TAG, "facing=" + side + " jpeg=" + biggest(map, ImageFormat.JPEG) +
+                Log.i(TAG, "id=" + id + " facing=" + side + " jpeg=" + biggest(map, ImageFormat.JPEG) +
                      " yuv=" + biggest(map, ImageFormat.YUV_420_888) + " angle=" +
                      c.get(CameraCharacteristics.SENSOR_ORIENTATION));
-                if (side.equals(target) && !side.equals("other")) pick = id;
+                if (id.equals(target)) pick = id;
+                else if (pick == null && side.equals(target) && !side.equals("other")) pick = id;
             }
             if (target == null) { finishTest("listed"); return; }
             if (pick == null) { finishTest("absent"); return; }

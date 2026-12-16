@@ -139,6 +139,34 @@ int main(void){
    assert(txbuf[2]==addr[2]);
   }
  }
+ /* I2C8 @ 0x37 (GC02M1 8-bit macro) */
+ test(8,0x37,0x3e00,2,0,1,0,1); /* standby */
+ test(8,0x37,0x3e90,2,0,1,0,0); /* stream-on blocked without pattern readback */
+ test(8,0x37,0x8c11,2,0,1,0,1); /* chart pattern */
+ test(8,0x37,0x8c10,2,0,1,0,1); /* live pattern */
+ test(8,0x37,0x8c42,2,0,1,0,0); /* arbitrary pattern blocked */
+ pattern=0x11;test(8,0x37,0x8c00,1,1,2,I2C_M_RD,1);pattern=0;
+ test(8,0x37,0xfe00,2,0,1,0,1); /* page-0 switch preserves pattern latch */
+ test(8,0x37,0x3e90,2,0,1,0,1); /* stream-on allowed once */
+ test(8,0x37,0x3e90,2,0,1,0,0); /* latch consumed */
+ for(size_t j=0;j<ARRAY_SIZE(init_gc02m1sunny);j++)
+  test(8,0x37,init_gc02m1sunny[j],2,0,1,0,1);
+ /* I2C8 @ 0x1a (IMX355 16-bit wide) */
+ addr[2]=1;test(8,0x1a,0x0100,3,0,1,0,0); /* stream-on blocked without pattern readback */
+ addr[2]=2;test(8,0x1a,0x0601,3,0,1,0,1); /* chart pattern */
+ pattern=2;test(8,0x1a,0x0601,2,1,2,I2C_M_RD,1);pattern=0;
+ addr[2]=1;test(8,0x1a,0x0100,3,0,1,0,1); /* stream-on allowed once */
+ test(8,0x1a,0x0100,3,0,1,0,0); /* latch consumed */
+ addr[2]=0;test(8,0x1a,0x0100,3,0,1,0,1); /* standby */
+ for(size_t j=0;j<ARRAY_SIZE(init_imx355sunny);j++){
+  addr[2]=init_imx355sunny[j];test(8,0x1a,init_imx355sunny[j]>>8,3,0,1,0,1);
+ }
+ for(int k=0;k<8;k++){
+  const struct ov_table *table=&ov_modes[3][k];
+  for(size_t j=0;j<table->count;j++){
+   addr[2]=table->regs[j];test(8,0x1a,table->regs[j]>>8,3,0,1,0,1);
+  }
+ }
  failure=1;test(2,0x51,0,2,4,2,I2C_M_RD,1);
  failure=0;iic.camera=false;
  test(4,0x51,0,2,4,2,I2C_M_RD,0);
