@@ -147,16 +147,16 @@ int main(void)
 	assert(chopin_irtx_ioctl(&f, IRTX_IOC_SET_DUTY_CYCLE, (unsigned long)&val) == -EINVAL);
 	assert(chopin_irtx_ioctl(&f, _IO('R', 99), 0) == -ENOTTY);
 
-	/* Bad write lengths rejected */
-	u32 payload[5] = { 0xaaaaaaaa, 0x55555555, 0x11111111, 0x00000000, 228 };
+	/* Valid 5-word (4 bitstream + trailing total_us=1000) @ 38kHz -> period=228 (0xe3+1) */
+	u32 payload[5] = { 0xaaaaaaaa, 0x55555555, 0x11111111, 0x00000000, 1000 };
 	assert(chopin_irtx_write(&f, (const char *)payload, 4, NULL) == -EINVAL);
 	assert(chopin_irtx_write(&f, (const char *)payload, 9, NULL) == -EINVAL);
 
-	/* Valid 5-word (4 bitstream + period=228) write matches 4.14 hardware register dump */
 	assert(chopin_irtx_write(&f, (const char *)payload, sizeof(payload), NULL) == sizeof(payload));
 	assert(pwm_regs[PWM1_CON / 4] == 0x7e20);
 	assert(pwm_regs[PWM1_HDURATION / 4] == 227);
 	assert(pwm_regs[PWM1_LDURATION / 4] == 227);
+	assert(ir.last_period == 228 && ir.last_words == 4);
 	assert(pwm_regs[PWM1_BUF0_BASE_ADDR / 4] == 0xf3cd5000U);
 	assert(pwm_regs[PWM1_BUF_BASE_ADDR2 / 4] == 0);
 	assert(pwm_regs[PWM1_BUF0_SIZE / 4] == 3);
@@ -172,6 +172,7 @@ int main(void)
 	assert(!(pwm_regs[PWM_ENABLE / 4] & 1) && pc.active == 0);
 	assert(!hclk.on && !main_clk.on && !pwm1.on);
 	assert(ir.timeouts == 1 && ir.errors == 1);
+	(void)chopin_irtx_fops;
 	puts("chopin-irtx ABI, PWM1 MEM-mode registers, IRQ completion, and LED-idle cleanup passed");
 	return 0;
 }

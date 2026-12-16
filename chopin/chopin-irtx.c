@@ -167,11 +167,14 @@ static ssize_t chopin_irtx_write(struct file *file, const char __user *buf,
 		ir->errors++;
 		return -EFAULT;
 	}
-	period = kbuf[words - 1];
-	if (period < 2 || period > 0xffff)
-		period = DIV_ROUND_CLOSEST(IRTX_CLK_HZ, ir->carrier_freq * 3U);
+	/* consumerir.common.so appends a trailing total-duration (us) word and
+	 * encodes 3 bits per carrier cycle (1/3 duty cycle) at 26 MHz PWM clock.
+	 */
+	period = DIV_ROUND_CLOSEST(IRTX_CLK_HZ, ir->carrier_freq * 3U);
 	if (period < 2)
 		period = 2;
+	if (period > 0xffff)
+		period = 0xffff;
 	/* Ensure DMA visibility before starting hardware MEM-mode fetch. */
 	wmb();
 
