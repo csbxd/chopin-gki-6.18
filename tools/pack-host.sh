@@ -45,6 +45,7 @@ if [[ -e "$dist/chopin-session.ko" ]]; then
         args+=(--present --display-hz "${CHOPIN_DISPLAY_HZ:-120}")
     fi
     if [[ ${LOAD_TORCH:-0} == 1 ]]; then args+=(--torch); fi
+    if [[ ${CHOPIN_UNSAFE_NO_THERMAL_LIMIT:-0} == 1 ]]; then args+=(--unsafe-no-thermal-limit); fi
     if [[ -e "$dist/chopin-aw8697.ko" ]]; then
         args+=(--haptic)
         modules+=(--waves "${CHOPIN_AW_FW:?provide the matching private aw8697_haptic.bin}")

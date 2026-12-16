@@ -85,6 +85,8 @@ def stage_board(common):
             target.write((source.parent / "bootfb.c").read_bytes())
         with fw_make.open('a') as target:
             print(f"\nobj-$(CONFIG_COMMON_CLK_CHOPIN) += chopin-bootfb.o\n{obj} += chopin-session.o", file=target)
+            if os.getenv("CHOPIN_UNSAFE_NO_THERMAL_LIMIT") == "1":
+                print("CFLAGS_chopin-session.o += -DCHOPIN_UNSAFE_NO_THERMAL_LIMIT=1", file=target)
         if os.getenv("VARIANT") in ("chopin", "trial"):
             with bridge.open('xb') as target:
                 staged = True

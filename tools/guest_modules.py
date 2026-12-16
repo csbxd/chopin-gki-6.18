@@ -207,6 +207,9 @@ def stage_rom(common,enabled):
                 print(f'\nobj-m += {output.stem}.o',file=f)
                 if output.stem=='chopin-scp' and os.getenv('CHOPIN_HF')=='1':
                     print('CFLAGS_chopin-scp.o += -DCHOPIN_HF=1',file=f)
+                if (output.stem in ('chopin-cpu','chopin-pmu') and
+                        os.getenv('CHOPIN_UNSAFE_NO_THERMAL_LIMIT')=='1'):
+                    print(f'CFLAGS_{output.stem}.o += -DCHOPIN_UNSAFE_NO_THERMAL_LIMIT=1',file=f)
         yield
     finally:
         for path,data in saved.items():

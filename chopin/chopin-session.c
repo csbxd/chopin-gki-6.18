@@ -20,6 +20,14 @@
 
 #define SESSION_BOOT_LIMIT 150
 #define SESSION_MIN_LEVEL 10
+/* Match stock 4.14 mtktsbattery-sysrst (60.0 C) by default; when built with
+ * CHOPIN_UNSAFE_NO_THERMAL_LIMIT=1, software thermal limits are disabled.
+ */
+#ifdef CHOPIN_UNSAFE_NO_THERMAL_LIMIT
+#define SESSION_CELL_LIMIT 0
+#else
+#define SESSION_CELL_LIMIT 600
+#endif
 
 static const char * const host_zones[] = {
 	"lvts-vpu0", "lvts-vpu1", "lvts-gpu0", "lvts-gpu1", "lvts-infra",
@@ -51,8 +59,8 @@ static int host_supply(struct power_supply *s, enum power_supply_property p)
 
 static int host_read(struct host_sample *s)
 {
-	struct power_supply *battery, *usb;
-	int i, val, state, online, present, rc;
+	struct power_supply *battery;
+	int i, val, rc;
 	bool retried = false;
 
 	battery = power_supply_get_by_name("battery");
@@ -60,27 +68,26 @@ static int host_read(struct host_sample *s)
 		return -ENODEV;
 	s->cell = host_supply(battery, POWER_SUPPLY_PROP_TEMP);
 	s->level = host_supply(battery, POWER_SUPPLY_PROP_CAPACITY);
-	state = host_supply(battery, POWER_SUPPLY_PROP_STATUS);
 	power_supply_put(battery);
 	if (s->cell <= 0 || s->level < 0 || s->level > 100)
 		return -ENODATA;
 
-	usb = power_supply_get_by_name("usb");
-	online = host_supply(usb, POWER_SUPPLY_PROP_ONLINE);
-	present = host_supply(usb, POWER_SUPPLY_PROP_PRESENT);
-	if (usb)
-		power_supply_put(usb);
-	s->limit = (!online && !present && state == POWER_SUPPLY_STATUS_DISCHARGING)
-		   ? 500 : 450;
+	s->limit = SESSION_CELL_LIMIT;
+#ifndef CHOPIN_UNSAFE_NO_THERMAL_LIMIT
 	if (s->cell >= s->limit || s->level <= SESSION_MIN_LEVEL)
 		return -ERANGE;
+#endif
 	for (i = 0; i < ARRAY_SIZE(host_zones); i++) {
 		struct thermal_zone_device *tz = thermal_zone_get_zone_by_name(host_zones[i]);
 
 		if (IS_ERR(tz)) {
 			pr_err_ratelimited("chopin guard lookup %s: %ld\n",
 					   host_zones[i], PTR_ERR(tz));
+#ifdef CHOPIN_UNSAFE_NO_THERMAL_LIMIT
+			continue;
+#else
 			return -ENODATA;
+#endif
 		}
 		/* The MT6893 LVTS driver polls the measurement-valid bit for
 		 * 4 ms. Only a transient read error may get one fresh conversion
@@ -99,7 +106,11 @@ static int host_read(struct host_sample *s)
 		if (rc || val <= 0) {
 			pr_err_ratelimited("chopin guard invalid %s: rc=%d value=%d\n",
 					   host_zones[i], rc, rc ? 0 : val);
+#ifdef CHOPIN_UNSAFE_NO_THERMAL_LIMIT
+			continue;
+#else
 			return -ENODATA;
+#endif
 		}
 		/* The thermal core owns the device-tree critical trips. A valid
 		 * hot sample is telemetry, not a request to reboot this slot.

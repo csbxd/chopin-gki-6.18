@@ -60,8 +60,9 @@ struct cpu_view {
 	struct regulator *sram;
 	unsigned int power_steps, max_selector, rail_checks;
 	unsigned int sp_selector;
-	bool tested, tracked, constraint;
-	struct freq_qos_request qos;
+	unsigned int req_sel[2];
+	bool tested, tracked, constraint[2], cooling_armed;
+	struct freq_qos_request qos[2];
 	struct delayed_work cooling;
 	unsigned int cap, ceiling;
 	int peak, cell;
@@ -216,12 +217,17 @@ static struct device_attribute dev_attr_supplies = __ATTR(supplies, 0400, suppli
  * maintains 100 mV to the unchanged SRAM2 and at least 50 mV over
  * this unit's 818.75/850 mV A55 and CCI requirements.
  */
+/* Full stock 4.14 16-OPP A55 table (500..2000 MHz). */
 static struct cpufreq_frequency_table little_table[] = {
-	{ .frequency = 500000 }, { .frequency = 750000 },
-	{ .frequency = 1000000 }, { .frequency = 1250000 },
-	{ .frequency = 1450000 }, { .frequency = 1625000 },
-	{ .frequency = 1791000 }, { .frequency = 1800000 },
-	{ .frequency = 2000000 }, { .frequency = CPUFREQ_TABLE_END },
+	{ .frequency = 500000 }, { .frequency = 600000 },
+	{ .frequency = 675000 }, { .frequency = 750000 },
+	{ .frequency = 850000 }, { .frequency = 925000 },
+	{ .frequency = 1000000 }, { .frequency = 1075000 },
+	{ .frequency = 1250000 }, { .frequency = 1350000 },
+	{ .frequency = 1450000 }, { .frequency = 1525000 },
+	{ .frequency = 1625000 }, { .frequency = 1725000 },
+	{ .frequency = 1800000 }, { .frequency = 2000000 },
+	{ .frequency = CPUFREQ_TABLE_END },
 };
 
 static struct cpufreq_frequency_table fixed_little[] = {
@@ -234,15 +240,23 @@ static struct cpufreq_frequency_table boot_table[] = {
 	{ .frequency = CPUFREQ_TABLE_END },
 };
 
-/* Meet both stock EEM requirements at the matching or faster operating
- * point. Leave extra headroom below the factory top selector. For this
- * measured 26G26G unit only. No global voltage offset.
+/* Full stock 4.14 16-OPP tables for policy4 (CPU4..6) and policy7 (CPU7).
+ * Selectors meet or exceed stock EEM voltages while respecting CPU_BOOT=104
+ * (650 mV) and VSRAM_PROC1 margin invariants.
  */
 static struct cpufreq_frequency_table big_table[] = {
-	OPP(730, 104), OPP(902, 104), OPP(1046, 104), OPP(1162, 104),
-	OPP(1451, 108), OPP(1624, 111), OPP(1740, 113),
-	OPP(1855, 118), OPP(1985, 124), OPP(2200, 134),
-	OPP(2354, 139), OPP(2507, 142), OPP(2600, 142),
+	OPP(437, 104), OPP(700, 104), OPP(902, 104), OPP(1046, 104),
+	OPP(1162, 104), OPP(1335, 104), OPP(1451, 108), OPP(1537, 110),
+	OPP(1624, 111), OPP(1740, 113), OPP(1855, 118), OPP(1985, 124),
+	OPP(2200, 134), OPP(2354, 139), OPP(2507, 142), OPP(2600, 142),
+	{ .frequency = CPUFREQ_TABLE_END },
+};
+
+static struct cpufreq_frequency_table prime_table[] = {
+	OPP(659, 104), OPP(921, 104), OPP(1108, 104), OPP(1258, 104),
+	OPP(1370, 104), OPP(1482, 108), OPP(1632, 111), OPP(1745, 113),
+	OPP(1820, 116), OPP(1938, 122), OPP(2032, 126), OPP(2127, 130),
+	OPP(2292, 136), OPP(2410, 140), OPP(2529, 142), OPP(2600, 142),
 	{ .frequency = CPUFREQ_TABLE_END },
 };
 
@@ -418,11 +432,13 @@ static int retune_sp(struct cpu_view *v, unsigned int id, unsigned int khz)
 
 	lockdep_assert_held(&v->lock);
 	if (id == 0) {
-		cpufreq_for_each_entry(opp, little_table)
-			if (opp->frequency == khz)
-				break;
-		if (opp->frequency == CPUFREQ_TABLE_END)
-			return -EINVAL;
+		if (khz != 1791000) {
+			cpufreq_for_each_entry(opp, little_table)
+				if (opp->frequency == khz)
+					break;
+			if (opp->frequency == CPUFREQ_TABLE_END)
+				return -EINVAL;
+		}
 	} else if (id != 5 || (khz != 800000 && khz != 1700000)) {
 		return -EINVAL;
 	}
@@ -433,7 +449,7 @@ static int retune_sp(struct cpu_view *v, unsigned int id, unsigned int khz)
 		return 0;
 	if (khz > old && (v->fault || v->errors || read_sp(v, v->sp_selector)))
 		return -ERANGE;
-	post = khz >= 1625000 ? 0 : khz < 750000 || (id == 5 && khz == 800000) ? 2 : 1;
+	post = khz >= 1525000 ? 0 : khz < 750000 || (id == 5 && khz == 800000) ? 2 : 1;
 	pcw = div_u64((u64)khz << (14 + post), 26000);
 	pll = v->pll + cluster[id].pll;
 	mux = v->mux + cluster[id].div;
@@ -469,13 +485,14 @@ static int retune_sp(struct cpu_view *v, unsigned int id, unsigned int khz)
 
 /* Follow the MCUCFG mux and ARMPLL PCW update order. Keep unrelated
  * CON1 and divider bits intact. Never retune a PLL still in use.
+ * grp 0 = CPU4..6 (cluster 1..3), grp 1 = CPU7 (cluster 4).
  */
-static bool big_parent(struct cpu_view *v, u32 source)
+static bool group_parent(struct cpu_view *v, int first, int last, u32 source)
 {
 	int i;
 	bool ok = true;
 
-	for (i = 1; i <= 4; i++) {
+	for (i = first; i <= last; i++) {
 		void __iomem *mux = v->mux + cluster[i].div;
 		u32 val = readl(mux);
 
@@ -486,39 +503,46 @@ static bool big_parent(struct cpu_view *v, u32 source)
 	return ok;
 }
 
-static bool big_program(struct cpu_view *v, const u32 *words)
+static bool group_program(struct cpu_view *v, int first, int last, const u32 *words)
 {
 	int i;
 
-	for (i = 1; i <= 4; i++) {
+	for (i = first; i <= last; i++) {
 		void __iomem *pll = v->pll + cluster[i].pll;
 
 		writel(words[i] & ~BIT(31), pll);
 		writel(words[i] | BIT(31), pll);
 	}
 	udelay(20);
-	for (i = 1; i <= 4; i++)
+	for (i = first; i <= last; i++)
 		if ((words[i] ^ readl(v->pll + cluster[i].pll)) & (PLL_PCW | PLL_POS))
 			return false;
 	return true;
 }
 
-static int retune_big(struct cpu_view *v, unsigned int khz)
+static int retune_group(struct cpu_view *v, int grp, unsigned int khz)
 {
-	struct cpufreq_frequency_table *opp, *table = v->tracked ? big_table : boot_table;
-	u32 before[5], after[5], post = khz == 730000 ? 2 : khz < 1624000 ? 1 : 0;
+	struct cpufreq_frequency_table *opp, *table;
+	int first = grp ? 4 : 1, last = grp ? 4 : 3;
+	u32 before[5], after[5];
+	u32 post = khz < 750000 ? 2 : khz < 1537000 ? 1 : 0;
 	u32 pcw = div_u64((u64)khz << (14 + post), 26000);
-	u32 old = domain_rate(v, 1);
+	u32 old = domain_rate(v, first);
+	unsigned int target_sel = CPU_BOOT, rail_sel;
 	int i, ret;
 	unsigned long flags;
 	bool ok;
 
-	cpufreq_for_each_entry(opp, table)
-		if (opp->frequency == khz)
-			break;
-	if (opp->frequency == CPUFREQ_TABLE_END)
-		return -EINVAL;
-	for (i = 1; i <= 4; i++) {
+	table = !v->tracked ? boot_table : grp ? prime_table : big_table;
+	if (khz != 730000) {
+		cpufreq_for_each_entry(opp, table)
+			if (opp->frequency == khz)
+				break;
+		if (opp->frequency == CPUFREQ_TABLE_END)
+			return -EINVAL;
+		target_sel = opp->driver_data;
+	}
+	for (i = first; i <= last; i++) {
 		if (!old || domain_rate(v, i) != old)
 			return -EIO;
 		before[i] = readl(v->pll + cluster[i].pll);
@@ -527,33 +551,36 @@ static int retune_big(struct cpu_view *v, unsigned int khz)
 	}
 	if (khz == old)
 		return 0;
+	rail_sel = max(target_sel, v->req_sel[grp ^ 1]);
 	if (khz > old) {
-		ret = track_power(v, opp->driver_data);
+		ret = track_power(v, rail_sel);
 		if (ret)
 			return ret;
 	}
 	/* 26 MHz is independent of all CPU supply and PLL settings. */
 	local_irq_save(flags);
-	ok = big_parent(v, 0);
-	if (ok && !big_program(v, after)) {
-		big_program(v, before);
+	ok = group_parent(v, first, last, 0);
+	if (ok && !group_program(v, first, last, after)) {
+		group_program(v, first, last, before);
 		ok = false;
 	}
-	if (!big_parent(v, 1))
+	if (!group_parent(v, first, last, 1))
 		ok = false;
 	local_irq_restore(flags);
-	for (i = 1; i <= 4; i++)
+	for (i = first; i <= last; i++)
 		if (domain_rate(v, i) != khz)
 			ok = false;
 	if (!ok) {
 		v->errors++;
 		return -EIO;
 	}
+	v->req_sel[grp] = target_sel;
 	v->transitions++;
 	/* The clock is already committed. Report it accurately even if the
 	 * following voltage reduction fails. Block all further increases.
 	 */
-	if (khz < old && v->tracked && !v->fault && track_power(v, opp->driver_data))
+	if (khz < old && v->tracked && !v->fault &&
+	    track_power(v, max(v->req_sel[0], v->req_sel[1])))
 		v->errors++;
 	return 0;
 }
@@ -563,7 +590,7 @@ static unsigned int policy_get(unsigned int cpu)
 	struct cpu_view *v = cpufreq_get_driver_data();
 
 	guard(mutex)(&v->lock);
-	return domain_rate(v, cpu < 4 ? 0 : 1);
+	return domain_rate(v, cpu < 4 ? 0 : cpu < 7 ? 1 : 4);
 }
 
 static int sample_heat(int *peak, int *cell)
@@ -604,7 +631,7 @@ static void cool_big(struct work_struct *work)
 {
 	struct cpu_view *v = container_of(to_delayed_work(work), struct cpu_view, cooling);
 	unsigned int cap, prev;
-	int peak, cell, ret;
+	int peak, cell, ret, g;
 
 	ret = sample_heat(&peak, &cell);
 	mutex_lock(&v->lock);
@@ -616,34 +643,63 @@ static void cool_big(struct work_struct *work)
 	v->cell = cell;
 	prev = READ_ONCE(v->cap);
 	cap = v->ceiling;
+#ifdef CHOPIN_UNSAFE_NO_THERMAL_LIMIT
+	if (v->fault || v->errors)
+		cap = 730000;
+#else
 	if (ret || v->fault || v->errors || peak >= 100000 || (prev == 730000 && peak >= 90000))
 		cap = 730000;
+#endif
 	mutex_unlock(&v->lock);
-	if (cap != prev && freq_qos_update_request(&v->qos, cap) >= 0)
-		WRITE_ONCE(v->cap, cap);
+	if (cap != prev) {
+		bool ok = true;
+
+		for (g = 0; g < 2; g++)
+			if (v->constraint[g] && freq_qos_update_request(&v->qos[g], cap) < 0)
+				ok = false;
+		if (ok)
+			WRITE_ONCE(v->cap, cap);
+	}
 	queue_delayed_work(system_freezable_wq, &v->cooling, msecs_to_jiffies(100));
 }
 
 static int policy_init(struct cpufreq_policy *p)
 {
 	struct cpu_view *v = cpufreq_get_driver_data();
-	int base = p->cpu < 4 ? 0 : 4, i, ret;
+	int first, last, grp = -1, i, ret;
 
 	if (p->cpu >= 8)
 		return -EINVAL;
-	for (i = base; i < base + 4; i++)
+	if (p->cpu < 4) {
+		first = 0;
+		last = 3;
+		p->freq_table = v->tracked ? little_table : fixed_little;
+		p->cpuinfo.transition_latency = 100000;
+		p->transition_delay_us = 5000;
+	} else if (p->cpu < 7) {
+		first = 4;
+		last = 6;
+		grp = 0;
+		p->freq_table = v->tracked ? big_table : boot_table;
+		p->cpuinfo.transition_latency = v->tracked ? 1500000 : 100000;
+		p->transition_delay_us = v->tracked ? 4800 : 5000;
+	} else {
+		first = 7;
+		last = 7;
+		grp = 1;
+		p->freq_table = v->tracked ? prime_table : boot_table;
+		p->cpuinfo.transition_latency = v->tracked ? 1500000 : 100000;
+		p->transition_delay_us = v->tracked ? 4800 : 5000;
+	}
+	for (i = first; i <= last; i++)
 		cpumask_set_cpu(i, p->cpus);
 	p->driver_data = v;
-	p->freq_table = base ? (v->tracked ? big_table : boot_table) :
-				(v->tracked ? little_table : fixed_little);
-	p->cpuinfo.transition_latency = v->tracked && base ? 1500000 : 100000;
-	p->transition_delay_us = v->tracked && base ? 4800 : 5000;
-	if (base && v->tracked) {
+	if (grp >= 0 && v->tracked) {
 		v->cap = 1162000;
-		ret = freq_qos_add_request(&p->constraints, &v->qos, FREQ_QOS_MAX, v->cap);
+		ret = freq_qos_add_request(&p->constraints, &v->qos[grp], FREQ_QOS_MAX, v->cap);
 		if (ret < 0)
 			return ret;
-		v->constraint = true;
+		v->constraint[grp] = true;
 	}
 	return 0;
 }
@@ -652,18 +708,24 @@ static void policy_ready(struct cpufreq_policy *p)
 {
 	struct cpu_view *v = p->driver_data;
 
-	if (p->cpu >= 4 && v->constraint)
+	if (p->cpu >= 4 && (v->constraint[0] || v->constraint[1]) && !v->cooling_armed) {
+		v->cooling_armed = true;
 		queue_delayed_work(system_freezable_wq, &v->cooling, 0);
+	}
 }
 
 static void policy_exit(struct cpufreq_policy *p)
 {
 	struct cpu_view *v = p->driver_data;
+	int grp = p->cpu < 4 ? -1 : p->cpu < 7 ? 0 : 1;
 
-	if (p->cpu >= 4 && v->constraint) {
-		cancel_delayed_work_sync(&v->cooling);
-		freq_qos_remove_request(&v->qos);
-		v->constraint = false;
+	if (grp >= 0 && v->constraint[grp]) {
+		if (v->cooling_armed) {
+			cancel_delayed_work_sync(&v->cooling);
+			v->cooling_armed = false;
+		}
+		freq_qos_remove_request(&v->qos[grp]);
+		v->constraint[grp] = false;
 	}
 }
 
@@ -680,7 +742,7 @@ static int policy_target(struct cpufreq_policy *p, unsigned int index)
 	}
 	if ((v->stopping || v->errors || v->fault) && rate > 730000)
 		return -EIO;
-	return retune_big(v, rate);
+	return retune_group(v, p->cpu < 7 ? 0 : 1, rate);
 }
 
 static int initial_check(struct cpu_view *v)
@@ -715,8 +777,12 @@ static int check_supply_control(struct cpu_view *v)
 {
 	int peak, cell, rc;
 
+#ifndef CHOPIN_UNSAFE_NO_THERMAL_LIMIT
 	if (sample_heat(&peak, &cell) || peak >= 100000)
 		return -EAGAIN;
+#else
+	(void)sample_heat(&peak, &cell);
+#endif
 	guard(mutex)(&v->lock);
 	if (!v->sram || regulator_get_voltage(v->sram) != 750000)
 		return -ENODEV;
@@ -743,7 +809,8 @@ static ssize_t policy_store(struct device *dev, struct device_attribute *attr,
 	guard(mutex)(&v->register_lock);
 	if (v->registered && v->tracked && sysfs_streq(buf, "normal")) {
 		guard(mutex)(&v->lock);
-		if (v->errors || v->fault || !v->tested || !v->constraint ||
+		if (v->errors || v->fault || !v->tested ||
+		    !(v->constraint[0] && v->constraint[1]) ||
 		    v->max_selector < 113 || v->stopping)
 			return -EAGAIN;
 		v->ceiling = 2600000;
@@ -813,7 +880,8 @@ static void chopin_cpu_stop(struct platform_device *pdev)
 	guard(mutex)(&v->lock);
 	v->stopping = true;
 	if (v->registered) {
-		retune_big(v, 730000);
+		retune_group(v, 0, 730000);
+		retune_group(v, 1, 730000);
 		if (v->tracked) {
 			retune_sp(v, 0, 1791000);
 			retune_sp(v, 5, 800000);
@@ -861,6 +929,8 @@ static int observe_cpu(struct platform_device *pdev)
 	mutex_init(&v->lock);
 	mutex_init(&v->register_lock);
 	v->sp_selector = SP_HANDOFF;
+	v->req_sel[0] = CPU_BOOT;
+	v->req_sel[1] = CPU_BOOT;
 	INIT_DELAYED_WORK(&v->cooling, cool_big);
 	v->sram = devm_regulator_get_optional(dev, "sram");
 	if (IS_ERR(v->sram))

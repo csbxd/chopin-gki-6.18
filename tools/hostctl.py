@@ -288,8 +288,9 @@ def stop():
 def admit():
     require(not shell('pidof crosvm || true') and
             not json.loads(shell(f'{DS} show --json'))['running'], 'stop guests before switching')
-    require(0<int(shell('cat /sys/class/power_supply/battery/temp'))<450 and
-            int(shell('cat /sys/class/power_supply/battery/capacity'))>45,'temperature or charge gate')
+    if os.getenv('CHOPIN_UNSAFE_NO_THERMAL_LIMIT') != '1':
+        require(0<int(shell('cat /sys/class/power_supply/battery/temp'))<600 and
+                int(shell('cat /sys/class/power_supply/battery/capacity'))>15,'temperature or charge gate')
 
 
 def enter(image,control,capture):

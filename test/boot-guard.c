@@ -50,8 +50,8 @@ int main(void)
     strstr(bad,"verified=1")[9]='0';
     assert(!scan_valid(bad));
     unsigned count;
-    int good[]={0,0,10,23,17,84664,449,450,11,84665,449};
-    int reject[]={1,1,9,22,16,117000,450,451,10,71000,400};
+    int good[]={0,0,10,23,17,84664,599,600,11,84665,599};
+    int reject[]={1,1,9,22,16,117000,600,601,10,71000,400};
     for (int test=-1;test<11;test++) {
         char buffer[512];
         int x[11];
@@ -69,5 +69,9 @@ int main(void)
             assert(!ready_sample(buffer,25,0,&count));
         }
     }
+    /* CHOPIN_UNSAFE_NO_THERMAL_LIMIT=1 mode reports limit=0 */
+    assert(ready_sample("active=0 stopping=0 samples=10 last=23 zones=17 "
+                        "peak=125000 cell=650 limit=0 level=5 max_chip=125000 max_cell=650\n",
+                        25,0,&count));
     puts("boot guard: six phases, 1536 bit errors and 1344 changed layouts, screen and sensor gates passed");
 }

@@ -97,8 +97,10 @@ def main():
     p.add_argument("--goodix", action="store_true", help="K10A side fingerprint controls for the original vendor HAL")
     p.add_argument("--camera-id", action="store_true", help="K10A camera sensor identity and power test")
     p.add_argument("--camera-memory", action="store_true", help="MT6893 camera DMA through both M4Us")
-    p.add_argument("--torch", action="store_true", help="enable the guarded low-current FLED1 torch")
+    p.add_argument("--torch", action="store_true", help="enable MT6360 dual-channel torch and flash strobe")
     p.add_argument("--hf", action="store_true", help="activate the Android sensor interface")
+    p.add_argument("--unsafe-no-thermal-limit", action="store_true",
+                   help="DANGEROUS: omit LVTS critical shutdown trips in DTB")
     a = p.parse_args()
     require(not a.rpmb_readonly or a.mitee, "read-only profile requires MiTEE")
     require(not a.trial_watchdog or a.mitee, "watchdog experiment requires the trial profile")
@@ -424,7 +426,8 @@ def main():
                 overlays.append(keys)
             if a.lvts:
                 thermal = Path(td) / "thermal.dtso"
-                thermal.write_text(chopin_thermal.overlay(rom_trips=a.cpu_observe))
+                thermal.write_text(chopin_thermal.overlay(rom_trips=a.cpu_observe,
+                                                          no_thermal_limit=a.unsafe_no_thermal_limit))
                 out = thermal.with_suffix(".dtbo")
                 run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", out, thermal)
                 overlays.append(out)
@@ -836,7 +839,8 @@ def main():
                 require("wakeup-source" in run("fdtget", "-p", tree, key_node + "/power-key").split(),
                         "wakeup source")
         if a.lvts:
-            chopin_thermal.verify(merged, get, require,rom_trips=a.cpu_observe)
+            chopin_thermal.verify(merged, get, require, rom_trips=a.cpu_observe,
+                                  no_thermal_limit=a.unsafe_no_thermal_limit)
         if a.bootfb:
             require("xiaomi,chopin-bootfb" in run("fdtget","-p",merged,"/").split(),
                     "overlay did not survive DTBO")

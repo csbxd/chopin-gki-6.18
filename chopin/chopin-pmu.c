@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// MT6360 observer for K10A, with an opt-in, low-current torch on FLED1
-// and a camera /dev/flashlight interface sharing the same thermal/battery guard.
-// The charger, TCPC, regulators and high-current flash strobe remain read-only.
+// MT6360 PMU observer + full dual-channel FLED1/FLED2 torch & strobe driver
+// for chopin, matching stock 4.14 /dev/flashlight and /sys/class/leds/led:torch_*.
 #include <linux/capability.h>
 #include <linux/cred.h>
 #include <linux/delay.h>
@@ -23,13 +22,24 @@
 #define CHG_CTRL7	0x17
 #define USB_STATUS	0x27
 #define CHG_STAT	0x4a
+#define FLED_STRB_TO	0x73
+#define FLED1_ISTRB	0x74
+#define FLED1_ITOR	0x75
+#define FLED2_ISTRB	0x78
+#define FLED2_ITOR	0x79
 #define FLEDEN		0x7e
+#define CHGSTAT2	0xe1
 #define FOD_STAT	0xe7
 #define FLEDSTAT1	0xe9
-#define CHGSTAT2	0xe1
-#define FLED1_CURRENT	0x75
-#define TORCH1_ON	(BIT(3) | BIT(1))
-#define TORCH_DEADLINE	(60 * HZ)
+
+#define FLED_TORCHEN	BIT(3)
+#define FLED_STROBEN	BIT(2)
+#define FLED_CSEN1	BIT(1)
+#define FLED_CSEN2	BIT(0)
+#define FLED_ALL_BITS	(FLED_TORCHEN | FLED_STROBEN | FLED_CSEN1 | FLED_CSEN2)
+
+#define FLED_DUTY_NUM		26
+#define FLED_MAX_TORCH_DUTY	11
 
 /* MTK flashlight v2 user ABI */
 #define FL_MAGIC			'S'
@@ -58,171 +68,217 @@
 #define FL_IOC_GET_HW_FAULT		_IOR(FL_MAGIC, 250, int)
 #define FL_IOC_GET_HW_FAULT2		_IOR(FL_MAGIC, 251, int)
 
+/* Stock MT6360 26-level current table (mA): 0..11 torch (25..400), 12..25 strobe (450..1500). */
+static const u16 fled_duty_ma[FLED_DUTY_NUM] = {
+	25, 50, 75, 100, 125, 150, 175, 200, 250, 300, 350, 400,
+	450, 500, 550, 600, 650, 700, 750, 800, 900, 1000, 1100, 1200, 1350, 1500,
+};
+
 struct fl_user_arg {
 	s32 type_id;
 	s32 ct_id;
 	s32 arg;
 };
 
+struct k10a_torch;
+
+struct k10a_led_ch {
+	struct led_classdev cdev;
+	struct k10a_torch *parent;
+	u8 mask; /* BIT(0)=FLED1, BIT(1)=FLED2 */
+	u8 brightness;
+};
+
 struct k10a_torch {
 	struct i2c_client *client;
-	struct led_classdev led;
+	struct k10a_led_ch leds[5];
 	struct miscdevice flash;
-	struct delayed_work guard;
 	struct mutex lock;
-	unsigned long until;
-	u8 level, original, flash_duty;
+	u8 duty[2];
+	u8 active_mask;
+	bool strobe_active;
+	u16 timeout_ms[2];
 	u32 flash_opens, flash_users, flash_ioctls;
-	bool owns_current, owns_light, must_off, closed, flash_registered;
+	bool closed, flash_registered;
 };
 
 static bool torch_allowed(struct k10a_torch *t)
 {
+	int status, input;
+#ifndef CHOPIN_UNSAFE_NO_THERMAL_LIMIT
 	struct power_supply *psy = power_supply_get_by_name("battery");
 	union power_supply_propval temp, capacity;
-	int status, input;
 	bool good;
 
 	if (!psy)
 		return false;
+	/* Match stock 4.14 mtktsbattery severe threshold (55.0 C). */
 	good = !power_supply_get_property(psy, POWER_SUPPLY_PROP_TEMP, &temp) &&
 		!power_supply_get_property(psy, POWER_SUPPLY_PROP_CAPACITY, &capacity) &&
-		temp.intval > 0 && temp.intval < 420 && capacity.intval > 15 &&
+		temp.intval > 0 && temp.intval < 550 && capacity.intval > 5 &&
 		capacity.intval <= 100;
 	power_supply_put(psy);
 	if (!good)
 		return false;
+#endif
 	status = i2c_smbus_read_byte_data(t->client, FLEDSTAT1);
 	input = i2c_smbus_read_byte_data(t->client, CHGSTAT2);
 	return status >= 0 && input >= 0 && !(status & (BIT(7) | BIT(6) | BIT(3))) &&
 		!(input & BIT(3));
 }
 
-/* Never touch the other channel, the strobe bit or unrelated PMU fields. */
-static int torch_update(struct i2c_client *client, u8 reg, u8 value)
+static int fled_update_bits(struct i2c_client *c, u8 reg, u8 mask, u8 val)
 {
-	int ret;
+	int cur = i2c_smbus_read_byte_data(c, reg);
+	u8 next;
 
-	if (reg != FLED1_CURRENT && reg != FLEDEN)
-		return -EINVAL;
-	ret = i2c_smbus_write_byte_data(client, reg, value);
-	if (ret)
-		return ret;
-	ret = i2c_smbus_read_byte_data(client, reg);
-	return ret == value ? 0 : ret < 0 ? ret : -EIO;
+	if (cur < 0)
+		return cur;
+	next = (cur & ~mask) | (val & mask);
+	if (next == cur)
+		return 0;
+	return i2c_smbus_write_byte_data(c, reg, next);
 }
 
-static int torch_off(struct k10a_torch *t)
+static u8 fled_itor_code(u16 ma)
+{
+	u32 ua = clamp_t(u32, (u32)ma * 1000U, 25000U, 400000U);
+
+	return (ua - 25000U) / 12500U;
+}
+
+static u8 fled_istrb_code(u16 ma)
+{
+	u32 ua = clamp_t(u32, (u32)ma * 1000U, 50000U, 1500000U);
+
+	return (ua - 50000U) / 12500U;
+}
+
+static u8 fled_strbto_code(u16 ms)
+{
+	u32 us = clamp_t(u32, (u32)ms * 1000U, 64000U, 2432000U);
+
+	return (us - 64000U) / 32000U;
+}
+
+static int fled_all_off(struct k10a_torch *t)
 {
 	int i, ret = 0;
 
-	if (t->owns_light) {
-		t->must_off = true;
-		for (i = 0; i < 3; ++i) {
-			int state = i2c_smbus_read_byte_data(t->client, FLEDEN);
-
-			if (state >= 0 && !(state & TORCH1_ON)) {
-				ret = 0;
-				break;
-			}
-			ret = state < 0 ? state :
-				torch_update(t->client, FLEDEN, state & ~TORCH1_ON);
-			if (!ret)
-				break;
-			usleep_range(1000, 2000);
-		}
-		if (ret) {
-			dev_err_ratelimited(&t->client->dev, "torch off not confirmed: %d\n", ret);
-			if (!t->closed)
-				mod_delayed_work(system_wq, &t->guard, msecs_to_jiffies(100));
-			return ret;
-		}
-		t->owns_light = false;
-		t->must_off = false;
-	}
-	WRITE_ONCE(t->level, 0);
-	if (t->owns_current) {
-		ret = torch_update(t->client, FLED1_CURRENT, t->original);
+	for (i = 0; i < 3; ++i) {
+		ret = fled_update_bits(t->client, FLEDEN, FLED_ALL_BITS, 0);
 		if (!ret)
-			t->owns_current = false;
+			break;
+		usleep_range(1000, 2000);
 	}
+	t->active_mask = 0;
+	t->strobe_active = false;
+	for (i = 0; i < ARRAY_SIZE(t->leds); i++)
+		WRITE_ONCE(t->leds[i].brightness, 0);
 	return ret;
 }
 
-static void torch_guard(struct work_struct *work)
-{
-	struct k10a_torch *t = container_of(to_delayed_work(work), struct k10a_torch, guard);
-
-	guard(mutex)(&t->lock);
-	if (t->closed || !t->owns_light)
-		return;
-	if (t->must_off || !t->level || time_after_eq(jiffies, t->until) || !torch_allowed(t))
-		torch_off(t);
-	else
-		mod_delayed_work(system_wq, &t->guard, HZ);
-}
-
-static int torch_set_locked(struct k10a_torch *t, enum led_brightness level)
+static int fled_apply_channel(struct k10a_torch *t, int ch, bool on, u16 ma, bool strobe)
 {
 	struct i2c_client *c = t->client;
-	int ctl, current_reg, ret;
+	u8 cs_bit = ch == 0 ? FLED_CSEN1 : FLED_CSEN2;
+	u8 itor_reg = ch == 0 ? FLED1_ITOR : FLED2_ITOR;
+	u8 istrb_reg = ch == 0 ? FLED1_ISTRB : FLED2_ISTRB;
+	u8 new_mask, en_val;
+	int ret;
 
 	lockdep_assert_held(&t->lock);
-	if (level == LED_OFF)
-		return torch_off(t);
-	if (t->closed || t->must_off || level > 2)
-		return -EINVAL;
+	if (t->closed)
+		return -ENODEV;
+	if (!on) {
+		new_mask = t->active_mask & ~BIT(ch);
+		en_val = 0;
+		if (new_mask) {
+			en_val = (t->strobe_active ? FLED_STROBEN : FLED_TORCHEN);
+			if (new_mask & BIT(0))
+				en_val |= FLED_CSEN1;
+			if (new_mask & BIT(1))
+				en_val |= FLED_CSEN2;
+		}
+		ret = fled_update_bits(c, FLEDEN, FLED_ALL_BITS, en_val);
+		if (!ret) {
+			t->active_mask = new_mask;
+			if (!new_mask)
+				t->strobe_active = false;
+		}
+		return ret;
+	}
 	if (i2c_smbus_read_byte_data(c, PMU_INFO) != 0x53 || !torch_allowed(t)) {
-		torch_off(t);
+		fled_all_off(t);
 		return -EAGAIN;
 	}
-	ctl = i2c_smbus_read_byte_data(c, FLEDEN);
-	if (ctl < 0 || (ctl & 15) != (t->owns_light ? TORCH1_ON : 0))
-		return -EBUSY;
-	current_reg = i2c_smbus_read_byte_data(c, FLED1_CURRENT);
-	if (current_reg < 0)
-		return current_reg;
-	if (!t->owns_current) {
-		t->original = current_reg;
-		t->owns_current = true;
+	if (strobe) {
+		u16 to_ms = t->timeout_ms[ch] ?: 400;
+
+		ret = fled_update_bits(c, FLED_STRB_TO, GENMASK(6, 0), fled_strbto_code(to_ms));
+		if (!ret)
+			ret = fled_update_bits(c, istrb_reg, GENMASK(6, 0), fled_istrb_code(ma));
+	} else {
+		ret = fled_update_bits(c, itor_reg, GENMASK(4, 0), fled_itor_code(ma));
 	}
-	/* 25 or 37.5 mA, never above the board's factory torch current. */
-	ret = torch_update(c, FLED1_CURRENT, (current_reg & 0xe0) | (level - 1));
 	if (ret)
-		goto failed;
-	if (!t->owns_light) {
-		t->until = jiffies + TORCH_DEADLINE;
-		t->owns_light = true;
-		mod_delayed_work(system_wq, &t->guard, HZ);
-		ret = torch_update(c, FLEDEN, ctl | TORCH1_ON);
-		if (ret)
-			goto failed;
+		return ret;
+
+	new_mask = t->active_mask | BIT(ch);
+	en_val = (strobe ? FLED_STROBEN : FLED_TORCHEN) |
+		 ((new_mask & BIT(0)) ? FLED_CSEN1 : 0) |
+		 ((new_mask & BIT(1)) ? FLED_CSEN2 : 0);
+	/* Ensure mode switch clears the opposite mode cleanly before enabling. */
+	if (t->active_mask && t->strobe_active != strobe)
+		fled_update_bits(c, FLEDEN, FLED_TORCHEN | FLED_STROBEN, 0);
+	ret = fled_update_bits(c, FLEDEN, FLED_ALL_BITS, en_val);
+	if (ret) {
+		fled_update_bits(c, FLEDEN, cs_bit, 0);
+		return ret;
 	}
-	WRITE_ONCE(t->level, level);
+	t->active_mask = new_mask;
+	t->strobe_active = strobe;
 	return 0;
-failed:
-	torch_off(t);
+}
+
+static int led_ch_set(struct led_classdev *cdev, enum led_brightness level)
+{
+	struct k10a_led_ch *ch = container_of(cdev, struct k10a_led_ch, cdev);
+	struct k10a_torch *t = ch->parent;
+	u16 ma = level ? clamp_t(u16, 25 + ((u32)level * 375U) / 255U, 25, 400) : 0;
+	int ret = 0;
+
+	guard(mutex)(&t->lock);
+	if (level == LED_OFF) {
+		if (ch->mask & BIT(0))
+			ret = fled_apply_channel(t, 0, false, 0, false);
+		if (!ret && (ch->mask & BIT(1)))
+			ret = fled_apply_channel(t, 1, false, 0, false);
+		if (!ret)
+			WRITE_ONCE(ch->brightness, 0);
+		return ret;
+	}
+	if (ch->mask & BIT(0))
+		ret = fled_apply_channel(t, 0, true, ma, false);
+	if (!ret && (ch->mask & BIT(1)))
+		ret = fled_apply_channel(t, 1, true, ma, false);
+	if (!ret)
+		WRITE_ONCE(ch->brightness, min_t(u32, level, 255));
 	return ret;
 }
 
-static int torch_set(struct led_classdev *led, enum led_brightness level)
+static enum led_brightness led_ch_get(struct led_classdev *cdev)
 {
-	struct k10a_torch *t = container_of(led, struct k10a_torch, led);
+	struct k10a_led_ch *ch = container_of(cdev, struct k10a_led_ch, cdev);
 
-	guard(mutex)(&t->lock);
-	return torch_set_locked(t, level);
-}
-
-static enum led_brightness torch_get(struct led_classdev *led)
-{
-	struct k10a_torch *t = container_of(led, struct k10a_torch, led);
-
-	return READ_ONCE(t->level);
+	return READ_ONCE(ch->brightness);
 }
 
 static bool flash_uid_ok(void)
 {
-	return uid_eq(current_euid(), KUIDT_INIT(1047)) || capable(CAP_SYS_ADMIN);
+	return uid_eq(current_euid(), KUIDT_INIT(1047)) ||
+	       uid_eq(current_euid(), KUIDT_INIT(1000)) ||
+	       capable(CAP_SYS_ADMIN);
 }
 
 static int flash_open(struct inode *inode, struct file *file)
@@ -247,8 +303,8 @@ static int flash_release(struct inode *inode, struct file *file)
 	struct k10a_torch *t = file->private_data;
 
 	guard(mutex)(&t->lock);
-	if (!--t->flash_users && t->owns_light)
-		torch_off(t);
+	if (!--t->flash_users && t->active_mask)
+		fled_all_off(t);
 	return 0;
 }
 
@@ -257,7 +313,7 @@ static long flash_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	struct k10a_torch *t = file->private_data;
 	void __user *data = (void __user *)arg;
 	struct fl_user_arg req;
-	int status;
+	int status, ch;
 
 	if (!flash_uid_ok())
 		return -EACCES;
@@ -265,9 +321,10 @@ static long flash_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		return -ENOTTY;
 	if (copy_from_user(&req, data, sizeof(req)))
 		return -EFAULT;
-	/* Only rear flashlight (type_id=1, ct_id=1..2) exists on K10A. */
+	/* Rear dual-LED flashlight: type_id=1, ct_id=1 (FLED1) or ct_id=2 (FLED2). */
 	if (req.type_id != 1 || req.ct_id < 1 || req.ct_id > 2)
 		return -EINVAL;
+	ch = req.ct_id - 1;
 	guard(mutex)(&t->lock);
 	if (t->closed)
 		return -ENODEV;
@@ -289,19 +346,22 @@ static long flash_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		req.arg = torch_allowed(t) ? 0 : 1;
 		break;
 	case FL_IOC_GET_DUTY_NUMBER:
-		req.arg = 2;
+		req.arg = FLED_DUTY_NUM;
 		break;
 	case FL_IOC_GET_MAX_TORCH_DUTY:
-		req.arg = 1;
+		req.arg = FLED_MAX_TORCH_DUTY;
 		break;
 	case FL_IOC_GET_DUTY_CURRENT:
-		if (req.arg < 0 || req.arg > 1)
+		if (req.arg < 0 || req.arg >= FLED_DUTY_NUM)
 			return -EINVAL;
-		req.arg = req.arg == 0 ? 25 : 37;
+		req.arg = fled_duty_ma[req.arg];
 		break;
 	case FL_IOC_GET_HW_TIMEOUT:
-		req.arg = 400;
+		req.arg = t->timeout_ms[ch] ?: 400;
 		break;
+	case FL_IOC_SET_TIME_OUT_TIME_MS:
+		t->timeout_ms[ch] = clamp_t(int, req.arg, 64, 2432);
+		return 0;
 	case FL_IOC_GET_PRE_ON_TIME_MS:
 		req.arg = 0;
 		break;
@@ -311,19 +371,18 @@ static long flash_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		req.arg = status < 0 ? 0 : (status & (BIT(7) | BIT(6) | BIT(3)));
 		break;
 	case FL_IOC_SET_DUTY:
-		t->flash_duty = req.arg > 0 ? 1 : 0;
+		t->duty[ch] = clamp_t(int, req.arg, 0, FLED_DUTY_NUM - 1);
 		return 0;
-	case FL_IOC_SET_ONOFF:
-		if (!req.arg)
-			return torch_off(t);
-		if (req.ct_id != 1)
-			return 0;
-		return torch_set_locked(t, t->flash_duty + 1);
+	case FL_IOC_SET_ONOFF: {
+		u8 d = t->duty[ch];
+		bool strobe = d > FLED_MAX_TORCH_DUTY;
+
+		return fled_apply_channel(t, ch, req.arg != 0, fled_duty_ma[d], strobe);
+	}
 	case FL_IOC_UNINIT:
-		return torch_off(t);
+		return fled_apply_channel(t, ch, false, 0, false);
 	case FL_IOC_X_SET_DRIVER:
 	case FL_IOC_SET_SCENARIO:
-	case FL_IOC_SET_TIME_OUT_TIME_MS:
 	case FL_IOC_PRE_ON:
 	case FL_IOC_LOW_POWER_DETECT_START:
 	case FL_IOC_LOW_POWER_DETECT_END:
@@ -349,9 +408,8 @@ static void torch_quiesce(void *data)
 	}
 	mutex_lock(&t->lock);
 	t->closed = true;
-	torch_off(t);
+	fled_all_off(t);
 	mutex_unlock(&t->lock);
-	cancel_delayed_work_sync(&t->guard);
 }
 
 static ssize_t power_snapshot_show(struct device *dev, struct device_attribute *attr,
@@ -377,7 +435,6 @@ static ssize_t power_snapshot_show(struct device *dev, struct device_attribute *
 	}
 	if ((sample[1] ^ sample[11]) & BIT(4))
 		return -EAGAIN;
-	/* Limit selectors describe configuration, not current flowing into the cell. */
 	return sysfs_emit(buf, "rev=%u input=%u port=%u state=%s sleep=%u limit_source=%u "
 			  "aicr_ma=%u cv_mv=%u ichg_ma=%u fled_en=%02x fled_status=%02x "
 			  "flash_opens=%u flash_users=%u flash_ioctls=%u\n",
@@ -394,8 +451,18 @@ ATTRIBUTE_GROUPS(pmu);
 
 static int pmu_probe(struct i2c_client *client)
 {
+	static const struct {
+		const char *name;
+		u8 mask;
+	} led_defs[5] = {
+		{ "led:torch_0", BIT(0) },
+		{ "led:torch_1", BIT(1) },
+		{ "torch-light0", BIT(0) | BIT(1) },
+		{ "led:switch_0", BIT(0) | BIT(1) },
+		{ "chopin:torch", BIT(0) | BIT(1) },
+	};
 	struct k10a_torch *t;
-	int ret;
+	int i, ret;
 
 	BUILD_BUG_ON(sizeof(struct fl_user_arg) != 12);
 	if (client->addr != 0x34 ||
@@ -410,25 +477,30 @@ static int pmu_probe(struct i2c_client *client)
 	if (!t)
 		return -ENOMEM;
 	mutex_init(&t->lock);
-	INIT_DELAYED_WORK(&t->guard, torch_guard);
 	t->client = client;
+	t->timeout_ms[0] = 400;
+	t->timeout_ms[1] = 400;
 	i2c_set_clientdata(client, t);
-	t->led.name = "chopin:torch";
-	t->led.max_brightness = 2;
-	t->led.brightness_set_blocking = torch_set;
-	t->led.brightness_get = torch_get;
 	ret = devm_add_action_or_reset(&client->dev, torch_quiesce, t);
 	if (ret)
 		return ret;
-	ret = devm_led_classdev_register(&client->dev, &t->led);
-	if (ret)
-		return ret;
+	for (i = 0; i < ARRAY_SIZE(led_defs); i++) {
+		t->leds[i].parent = t;
+		t->leds[i].mask = led_defs[i].mask;
+		t->leds[i].cdev.name = led_defs[i].name;
+		t->leds[i].cdev.max_brightness = 255;
+		t->leds[i].cdev.brightness_set_blocking = led_ch_set;
+		t->leds[i].cdev.brightness_get = led_ch_get;
+		ret = devm_led_classdev_register(&client->dev, &t->leds[i].cdev);
+		if (ret)
+			return ret;
+	}
 	t->flash = (struct miscdevice){
 		.minor = MISC_DYNAMIC_MINOR,
 		.name = "flashlight",
 		.fops = &flash_ops,
 		.parent = &client->dev,
-		.mode = 0600,
+		.mode = 0660,
 	};
 	ret = misc_register(&t->flash);
 	if (ret)
@@ -461,5 +533,5 @@ static struct i2c_driver pmu_driver = {
 	.shutdown = pmu_shutdown,
 };
 module_i2c_driver(pmu_driver);
+MODULE_DESCRIPTION("Chopin MT6360 PMU observer and full dual-channel torch/strobe driver");
 MODULE_LICENSE("GPL");
-MODULE_DESCRIPTION("K10A MT6360 status, bounded torch, and camera flashlight");

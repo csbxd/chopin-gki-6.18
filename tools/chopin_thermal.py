@@ -29,7 +29,7 @@ DOMAINS = {
     'mcu': ('11278000', 170, 'big0 big1 big2 big3 little0 little1 little2 little3'.split()),
 }
 
-def overlay(*, rom_trips=False):
+def overlay(*, rom_trips=False, no_thermal_limit=False):
     # The paired B image uses mtktscpu-sysrst at 117 C, and reports
     # cpu_adaptive_0 from 57 C at a 200 ms interval. Its adaptive power
     # controller is not part of the ACK. Do not fake a cooling device.
@@ -52,6 +52,12 @@ def overlay(*, rom_trips=False):
     lines.append('    thermal-zones {')
     for domain, (_, _, sensors) in DOMAINS.items():
         for index, name in enumerate(sensors):
+            crit_block = '' if no_thermal_limit else f'''
+                critical {{
+                    temperature = <{critical}>;
+                    hysteresis = <5000>;
+                    type = "critical";
+                }};'''
             lines.append(f'''        lvts-{name} {{
             polling-delay = <{poll}>;
             polling-delay-passive = <{min(poll,250)}>;
@@ -61,17 +67,12 @@ def overlay(*, rom_trips=False):
                     temperature = <{notice}>;
                     hysteresis = <2000>;
                     type = "passive";
-                }};
-                critical {{
-                    temperature = <{critical}>;
-                    hysteresis = <5000>;
-                    type = "critical";
-                }};
+                }};{crit_block}
             }};
         }};''')
     return '\n'.join(lines + ['    };', '};', ''])
 
-def verify(tree, get, require, *, rom_trips=False):
+def verify(tree, get, require, *, rom_trips=False, no_thermal_limit=False):
     for domain, (address, irq, sensors) in DOMAINS.items():
         path = '/lvts@' + address
         require(get(tree, path, 'compatible') == 'mediatek,mt6893-lvts-' + domain, path)
@@ -83,9 +84,10 @@ def verify(tree, get, require, *, rom_trips=False):
         for index, name in enumerate(sensors):
             zone = '/thermal-zones/lvts-' + name
             require(get(tree, zone, 'thermal-sensors', 'u') == f'{phandle} {index}', name)
-            trip = zone + '/trips/critical'
-            require(get(tree, trip, 'temperature', 'u') == ('117000' if rom_trips else '90000') and
-                    get(tree, trip, 'type') == 'critical', name + ' trip')
+            if not no_thermal_limit:
+                trip = zone + '/trips/critical'
+                require(get(tree, trip, 'temperature', 'u') == ('117000' if rom_trips else '90000') and
+                        get(tree, trip, 'type') == 'critical', name + ' trip')
             if rom_trips:
                 require(get(tree,zone+'/trips/monitor','temperature','u')=='57000' and
                         get(tree,zone,'polling-delay','u')=='200','CPU monitor mismatch')

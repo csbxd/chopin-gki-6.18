@@ -12,7 +12,7 @@ SOURCE=Path(__file__).resolve().parents[1]/'chopin/boot'
 PARTS=('boot','dtbo','vendor_boot','vbmeta','vbmeta_system','vbmeta_vendor')
 
 
-def build(archive,backup,ndk,out,version):
+def build(archive,backup,ndk,out,version,unsafe_no_thermal_limit=False):
     os.umask(0o077)
     sums={name:value for value,name in (line.split() for line in
           (backup/'SHA256SUMS').read_text().splitlines())}
@@ -33,9 +33,12 @@ def build(archive,backup,ndk,out,version):
     (out/'pair.h').write_text('static const struct partition pair[]={\n'+'\n'.join(rows)+'\n};\n')
     host='arm64' if platform.machine()=='aarch64' else 'x86_64'
     clang=ndk/'toolchains/llvm/prebuilt'/('linux-'+host)/'bin/aarch64-linux-android35-clang'
-    sp.run([clang,'-std=gnu11','-O2','-fstack-protector-strong','-D_FORTIFY_SOURCE=2',
+    cflags=['-std=gnu11','-O2','-fstack-protector-strong','-D_FORTIFY_SOURCE=2',
             '-Wall','-Wextra','-Werror','-fPIE','-pie','-Wl,-z,relro,-z,now,-z,noexecstack',
-            '-I',out,SOURCE/'handset.c','-lz','-o',out/'handset'],check=True)
+            '-I',out]
+    if unsafe_no_thermal_limit:
+        cflags.append('-DCHOPIN_UNSAFE_NO_THERMAL_LIMIT=1')
+    sp.run([clang,*cflags,SOURCE/'handset.c','-lz','-o',out/'handset'],check=True)
     prop=f"""id=chopin_session
 name=Chopin · Android 17 / 6.18 启动控制
 version={name.split('-')[0]}.{version}
@@ -59,6 +62,7 @@ if __name__=='__main__':
     for arg in ('archive','backup','ndk','out'):
         p.add_argument(arg,type=Path)
     p.add_argument('--version',type=int,default=1)
+    p.add_argument('--unsafe-no-thermal-limit',action='store_true')
     a=p.parse_args()
     require(0<a.version<2**31,'invalid version')
-    build(a.archive,a.backup,a.ndk,a.out,a.version)
+    build(a.archive,a.backup,a.ndk,a.out,a.version,a.unsafe_no_thermal_limit)

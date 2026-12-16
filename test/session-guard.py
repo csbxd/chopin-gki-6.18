@@ -70,13 +70,11 @@ static void expect(int result) {
 int main(void){
  missing=fail=-1;
  for(int i=0;i<17;i++) temp[i]=83999;
- values[0]=449;values[1]=11;values[2]=2;values[3]=1;values[4]=1;
- expect(0);values[0]=450;expect(-ERANGE);
- values[3]=0;expect(-ERANGE);values[4]=0;expect(0);
- values[0]=499;expect(0);values[0]=500;expect(-ERANGE);
- values[0]=460;values[2]=1;expect(-ERANGE);values[2]=2;
- for(fail=2;fail<5;fail++) expect(-ERANGE);
- fail=-1;no_usb=1;expect(-ERANGE);no_usb=0;
+ values[0]=599;values[1]=11;values[2]=1;values[3]=1;values[4]=1;
+ expect(0);values[0]=600;expect(-ERANGE);
+ values[0]=599;values[3]=0;values[4]=0;values[2]=2;expect(0);
+ values[0]=600;expect(-ERANGE);
+ values[0]=460;values[2]=1;expect(0);values[2]=2;
  values[0]=0;expect(-ENODATA);values[0]=300;
  values[1]=10;expect(-ERANGE);values[1]=50;
  no_battery=1;expect(-ENODEV);no_battery=0;
