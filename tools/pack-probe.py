@@ -465,6 +465,9 @@ def main():
                 pmu = Path(td) / "pmu.dtbo"
                 run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", pmu, board / "pmu.dtso")
                 overlays.append(pmu)
+                irtx = Path(td) / "irtx.dtbo"
+                run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", irtx, board / "irtx.dtso")
+                overlays.append(irtx)
             if a.goodix:
                 fp = Path(td) / "goodix.dtbo"
                 run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", fp, board / "goodix.dtso")

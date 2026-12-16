@@ -128,6 +128,9 @@ static const struct mtk_gate gates[] = {
 	GATE_MTK(11, "infra_ao_audio", NULL, &bank1, 25, &mtk_clk_gate_ops_setclr),
 	GATE_MTK(12, "infra_ao_audio26m", "clk26m", &bank2, 4, &mtk_clk_gate_ops_setclr),
 	CHOPIN_GATE(13, "chopin_spi1", 6),
+	GATE_MTK(14, "chopin_pwm_hclk", NULL, &bank0, 15, &mtk_clk_gate_ops_setclr),
+	GATE_MTK(15, "chopin_pwm1", NULL, &bank0, 16, &mtk_clk_gate_ops_setclr),
+	GATE_MTK(16, "chopin_pwm", NULL, &bank0, 21, &mtk_clk_gate_ops_setclr),
 #endif
 #endif
 };

@@ -266,7 +266,10 @@ static int ov_stream_bit(struct receiver *r, bool on)
 		return rc < 0 ? rc : -EIO;
 	}
 	r->streaming = on;
-	usleep_range(5000, 5500);
+	if (gc && !on)
+		usleep_range(35000, 36000);
+	else
+		usleep_range(5000, 5500);
 	rc = ov_check(r, 8, reg, want);
 	if (!rc) {
 		if (on)

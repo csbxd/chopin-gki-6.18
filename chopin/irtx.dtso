@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+/plugin/;
+
+/* K10A Infrared Blaster on MT6893 PWM1 (Channel 0 @ 0x11006000, GPIO135). */
+&{/pwm@11006000} { status = "reserved"; };
+&{/irtx_pwm} { status = "reserved"; };
+
+&pio {
+	chopin_irtx_idle: chopin-irtx-idle {
+		pins {
+			pinmux = <0x8700>;
+			bias-disable;
+			output-low;
+		};
+	};
+	chopin_irtx_active: chopin-irtx-active {
+		pins {
+			pinmux = <0x8701>;
+			bias-disable;
+		};
+	};
+};
+
+&{/} {
+	#address-cells = <2>;
+	#size-cells = <2>;
+	chopin-irtx@11006000 {
+		compatible = "xiaomi,chopin-irtx-pwm";
+		reg = <0 0x11006000 0 0x1000>;
+		interrupt-parent = <&gic>;
+		interrupts = <0 210 4>;
+		clocks = <&infracfg_ao 14>, <&infracfg_ao 15>, <&infracfg_ao 16>;
+		clock-names = "hclk", "pwm1", "main";
+		pinctrl-names = "default", "active";
+		pinctrl-0 = <&chopin_irtx_idle>;
+		pinctrl-1 = <&chopin_irtx_active>;
+		status = "okay";
+	};
+};
