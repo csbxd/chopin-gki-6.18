@@ -422,48 +422,17 @@ fault:
  * FHCTL hardware frequency hopping on the running cluster PLLs just like
  * stock 4.14, keeping the MCUCFG mux permanently on ARMPLL (src=1).
  */
-/* Program a CPU/CCI PLL via glitch-free 26 MHz intermediate mux.
- * Never hold local_irq_save across the 20 us PLL lock wait so sibling cores
- * in the same cluster cannot stall on an IPI or watchdog tick.
+/* Program a single CPU/CCI PLL via glitch-free 26 MHz intermediate mux with
+ * local_irq_save so the current thread cannot be preempted or take an IRQ
+ * while its own core's PLL is unlocked.
  */
-static int cpu_pll_program_mux(struct cpu_view *v, int id, u32 new_dds, u32 new_post)
-{
-	void __iomem *pll = v->pll + cluster[id].pll;
-	void __iomem *mux = v->mux + cluster[id].div;
-	u32 source = readl(mux), saved = readl(pll), next;
-	bool ok;
-
-	next = (saved & ~(PLL_PCW | PLL_POS | BIT(31))) |
-	       FIELD_PREP(PLL_POS, new_post) | FIELD_PREP(PLL_PCW, new_dds);
-	writel(source & ~CLK_SRC, mux);
-	ok = !(readl(mux) & CLK_SRC);
-	if (ok) {
-		writel(next, pll);
-		writel(next | BIT(31), pll);
-		udelay(20);
-		if ((readl(pll) ^ next) & (PLL_PCW | PLL_POS)) {
-			writel(saved & ~BIT(31), pll);
-			writel(saved | BIT(31), pll);
-			udelay(20);
-			ok = false;
-		}
-	}
-	writel(source, mux);
-	if ((readl(mux) ^ source) & CLK_SRC)
-		ok = false;
-	return ok ? 0 : -EIO;
-}
-
-static int cpu_fhctl_hop(struct cpu_view *v, int id, u32 new_dds, u32 new_post)
-{
-	return cpu_pll_program_mux(v, id, new_dds, new_post);
-}
-
 static int retune_sp(struct cpu_view *v, unsigned int id, unsigned int khz)
 {
 	struct cpufreq_frequency_table *opp;
-	u32 old, post, pcw;
-	int ret;
+	void __iomem *mux, *pll;
+	u32 old, saved, source, next, post, pcw;
+	unsigned long flags;
+	bool ok;
 
 	lockdep_assert_held(&v->lock);
 	if (id == 0) {
@@ -484,26 +453,85 @@ static int retune_sp(struct cpu_view *v, unsigned int id, unsigned int khz)
 		return 0;
 	if (khz > old && (v->fault || v->errors || read_sp(v, v->sp_selector)))
 		return -ERANGE;
-	post = khz >= 1625000 ? 0 : khz < 850000 || (id == 5 && khz == 800000) ? 2 : 1;
+	post = khz >= 1625000 ? 0 : khz < 750000 || (id == 5 && khz == 800000) ? 2 : 1;
 	pcw = div_u64((u64)khz << (14 + post), 26000);
-	ret = cpu_fhctl_hop(v, id, pcw, post);
-	if (ret || domain_rate(v, id) != khz) {
+	pll = v->pll + cluster[id].pll;
+	mux = v->mux + cluster[id].div;
+	source = readl(mux);
+	saved = readl(pll);
+	next = (saved & ~(PLL_PCW | PLL_POS | BIT(31))) |
+	       FIELD_PREP(PLL_POS, post) | FIELD_PREP(PLL_PCW, pcw);
+	local_irq_save(flags);
+	writel(source & ~CLK_SRC, mux);
+	ok = !(readl(mux) & CLK_SRC);
+	if (ok) {
+		writel(next, pll);
+		writel(next | BIT(31), pll);
+		udelay(20);
+		if ((readl(pll) ^ next) & (PLL_PCW | PLL_POS)) {
+			writel(saved & ~BIT(31), pll);
+			writel(saved | BIT(31), pll);
+			udelay(20);
+			ok = false;
+		}
+	}
+	writel(source, mux);
+	if ((readl(mux) ^ source) & CLK_SRC)
+		ok = false;
+	local_irq_restore(flags);
+	if (!ok || domain_rate(v, id) != khz) {
 		v->errors++;
-		return ret ?: -EIO;
+		return -EIO;
 	}
 	v->transitions++;
 	return 0;
+}
+
+static bool group_parent(struct cpu_view *v, int first, int last, u32 source)
+{
+	int i;
+	bool ok = true;
+
+	for (i = first; i <= last; i++) {
+		void __iomem *mux = v->mux + cluster[i].div;
+		u32 val = readl(mux);
+
+		writel((val & ~CLK_SRC) | FIELD_PREP(CLK_SRC, source), mux);
+		if (FIELD_GET(CLK_SRC, readl(mux)) != source)
+			ok = false;
+	}
+	return ok;
+}
+
+static bool group_program(struct cpu_view *v, int first, int last, const u32 *words)
+{
+	int i;
+
+	for (i = first; i <= last; i++) {
+		void __iomem *pll = v->pll + cluster[i].pll;
+
+		writel(words[i] & ~BIT(31), pll);
+		writel(words[i] | BIT(31), pll);
+	}
+	udelay(20);
+	for (i = first; i <= last; i++)
+		if ((words[i] ^ readl(v->pll + cluster[i].pll)) & (PLL_PCW | PLL_POS))
+			return false;
+	return true;
 }
 
 static int retune_group(struct cpu_view *v, int grp, unsigned int khz)
 {
 	struct cpufreq_frequency_table *opp, *table;
 	int first = grp ? 4 : 1, last = grp ? 4 : 3;
-	u32 post = khz < 850000 ? 2 : khz < 1624000 ? 1 : 0;
+	u32 before[5], after[5];
+	u32 post = khz < 750000 ? 2 : khz < 1624000 ? 1 : 0;
 	u32 pcw = div_u64((u64)khz << (14 + post), 26000);
 	u32 old = domain_rate(v, first);
 	unsigned int target_sel = CPU_BOOT, rail_sel;
 	int i, ret;
+	unsigned long flags;
+	bool ok;
 
 	table = !v->tracked ? boot_table : grp ? prime_table : big_table;
 	if (khz != 730000) {
@@ -517,6 +545,9 @@ static int retune_group(struct cpu_view *v, int grp, unsigned int khz)
 	for (i = first; i <= last; i++) {
 		if (!old || domain_rate(v, i) != old)
 			return -EIO;
+		before[i] = readl(v->pll + cluster[i].pll);
+		after[i] = (before[i] & ~(PLL_PCW | PLL_POS | BIT(31))) |
+			   FIELD_PREP(PLL_POS, post) | FIELD_PREP(PLL_PCW, pcw);
 	}
 	if (khz == old)
 		return 0;
@@ -526,12 +557,24 @@ static int retune_group(struct cpu_view *v, int grp, unsigned int khz)
 		if (ret)
 			return ret;
 	}
-	for (i = first; i <= last; i++) {
-		ret = cpu_fhctl_hop(v, i, pcw, post);
-		if (ret || domain_rate(v, i) != khz) {
-			v->errors++;
-			return ret ?: -EIO;
-		}
+	/* Switch all PLLs in this policy group to 26 MHz atomically under
+	 * local_irq_save, relock together, then switch back to ARMPLL.
+	 */
+	local_irq_save(flags);
+	ok = group_parent(v, first, last, 0);
+	if (ok && !group_program(v, first, last, after)) {
+		group_program(v, first, last, before);
+		ok = false;
+	}
+	if (!group_parent(v, first, last, 1))
+		ok = false;
+	local_irq_restore(flags);
+	for (i = first; i <= last; i++)
+		if (domain_rate(v, i) != khz)
+			ok = false;
+	if (!ok) {
+		v->errors++;
+		return -EIO;
 	}
 	v->req_sel[grp] = target_sel;
 	v->transitions++;
