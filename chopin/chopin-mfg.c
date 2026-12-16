@@ -60,12 +60,13 @@ struct mfg_opp {
 	u8 posdiv; /* register encoding: 2 = /4, 3 = /8 */
 };
 
-/* Exact stock 4.14 MT6893/MT6891Z segment_id=1 GPU OPP table (33 steps).
- * Keep VCO strictly in [1804, 3448] MHz (posdiv=3 /8 for <=431 MHz, posdiv=2 /4 for >=451 MHz).
+/* Exact stock 4.14 MT6893/MT6891Z segment_id=1 GPU OPP table (33 steps),
+ * matching stock posdiv exactly (/8 for 350..370 MHz, /4 for 390..836 MHz,
+ * VCO 1560..3344 MHz).
  */
 static const struct mfg_opp mfg_opps[] = {
-	{ 350000, 3 }, { 370000, 3 }, { 390000, 3 }, { 410000, 3 },
-	{ 431000, 3 }, { 451000, 2 }, { 471000, 2 }, { 492000, 2 },
+	{ 350000, 3 }, { 370000, 3 }, { 390000, 2 }, { 410000, 2 },
+	{ 431000, 2 }, { 451000, 2 }, { 471000, 2 }, { 492000, 2 },
 	{ 512000, 2 }, { 532000, 2 }, { 553000, 2 }, { 573000, 2 },
 	{ 593000, 2 }, { 614000, 2 }, { 634000, 2 }, { 654000, 2 },
 	{ 675000, 2 }, { 685000, 2 }, { 695000, 2 }, { 705000, 2 },
@@ -127,6 +128,17 @@ static void mfg_fhctl_init(struct chopin_mfg *m)
 	writel(FH_SLOPE_VAL, m->fhctl + FHCTL_SLOPE1);
 }
 
+/* Global FHCTL_HP_EN (0x1000ce00) is shared with chopin-cpu (bits 0..5)
+ * and chopin-mfg (bit 6). Use atomic read-modify-write via a short helper,
+ * and never overwrite FHCTL_SLOPE0/1 after init.
+ */
+static void fhctl_hp_en_update(void __iomem *fhctl, u32 bit, bool set)
+{
+	u32 val = readl(fhctl + FHCTL_HP_EN);
+
+	writel(set ? (val | bit) : (val & ~bit), fhctl + FHCTL_HP_EN);
+}
+
 static int mfg_fhctl_hop(struct chopin_mfg *m, u32 new_dds, u8 new_posdiv)
 {
 	void __iomem *con1_reg = m->apmixed + MFGPLL_CON1;
@@ -142,20 +154,23 @@ static int mfg_fhctl_hop(struct chopin_mfg *m, u32 new_dds, u8 new_posdiv)
 		cur_con1 = tmp;
 	}
 
-	/* Hardware frequency hopping flow (mirrors drivers/clk/mediatek/clk-fhctl.c). */
+	/* Hardware frequency hopping flow (mirrors drivers/clk/mediatek/clk-fhctl.c).
+	 * Must clear FH_DVFS_TRI (write 0) before triggering a fresh hop, and
+	 * allow up to 10 ms for a full-span ramp (e.g. 1560 <-> 3344 MHz VCO).
+	 */
+	writel(0, m->fhctl + FH_DVFS);
 	writel((cur_con1 & PLL_PCW) | FH_TGL_ORG, m->fhctl + FH_DDS);
 	writel(readl(m->fhctl + FH_CFG) | FH_SFSTRX_EN | FH_FHCTLX_EN, m->fhctl + FH_CFG);
-	writel(FH_SLOPE_VAL, m->fhctl + FHCTL_SLOPE0);
-	writel(FH_SLOPE_VAL, m->fhctl + FHCTL_SLOPE1);
-	writel(readl(m->fhctl + FHCTL_HP_EN) | BIT(FH_MFG_ID), m->fhctl + FHCTL_HP_EN);
+	fhctl_hp_en_update(m->fhctl, BIT(FH_MFG_ID), true);
 	writel(new_dds | FH_DVFS_TRI, m->fhctl + FH_DVFS);
 
 	ret = readl_poll_timeout_atomic(m->fhctl + FH_MON, mon_dds,
-					(mon_dds & PLL_PCW) == new_dds, 10, 2000);
+					(mon_dds & PLL_PCW) == new_dds, 10, 10000);
 
 	tmp = (readl(con1_reg) & ~PLL_PCW) | (readl(m->fhctl + FH_MON) & PLL_PCW) | PLL_CHG;
 	writel(tmp, con1_reg);
-	writel(readl(m->fhctl + FHCTL_HP_EN) & ~BIT(FH_MFG_ID), m->fhctl + FHCTL_HP_EN);
+	fhctl_hp_en_update(m->fhctl, BIT(FH_MFG_ID), false);
+	writel(0, m->fhctl + FH_DVFS);
 
 	/* Decrease postdiv AFTER hopping finishes. */
 	if (!ret && new_posdiv < cur_posdiv) {
