@@ -28,17 +28,19 @@ def check_camera_tables(dist):
     header = Path(__file__).resolve().parents[1] / 'chopin/chopin-sensor-standby.h'
     mode_text=header.with_name('chopin-sensor-modes.h').read_text()
     sections=re.findall(r'static const u32 mode_(\w+)\[\] = \{([^}]*)\}',mode_text)
-    check(len(sections)==11,'missing camera modes')
+    check(len(sections)==16,'missing camera modes')
     for label,section in sections:
         words=[int(x,16) for x in re.findall(r'0x[0-9a-f]{6}',section)]
-        check(len(words) >= 95 and all(w >> 8 != 0x100 for w in words),'bad mode '+label)
+        min_len = 52 if label.startswith('imx355') else 95
+        check(len(words) >= min_len and all(w >> 8 != 0x100 for w in words),'bad mode '+label)
         raw=struct.pack(f'<{len(words)}I',*words)
         for name in ('chopin-camera.ko','chopin-iic9.ko'):
             check(raw in (dist/name).read_bytes(),f'{name} lacks the {label} mode')
-    for model, count in [('ov64b40sunny',1805), ('ov16a1qofilm',553)]:
+    for model, count, digits in [('ov64b40sunny',1805,6), ('ov16a1qofilm',553,6),
+                                 ('gc02m1sunny',200,4), ('imx355sunny',37,6)]:
         section=header.read_text().split('init_'+model+'[] = {')[1].split('};')[0]
-        words=[int(item,16) for item in re.findall(r'0x[0-9a-f]{6}', section)]
-        check(len(words)==count, 'unexpected initialization sequence length')
+        words=[int(item,16) for item in re.findall(rf'0x[0-9a-f]{{{digits}}}', section)]
+        check(len(words)==count, f'unexpected initialization sequence length for {model}')
         raw=struct.pack(f'<{count}I', *words)
         for name in ('chopin-camera.ko','chopin-iic9.ko'):
             check(raw in (dist/name).read_bytes(), f'{name} lacks the {model} sequence')

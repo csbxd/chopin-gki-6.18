@@ -115,6 +115,7 @@ struct receiver {
 	struct rsc_client *rsc;
 	struct mfb_client *mfb;
 	struct main_af *af;
+	struct apu_stub *apu;
 	struct mdp_discovery *discovery;
 	struct preview_link *link;
 	u32 ge_users, ge_opens, ge_reads, ge_writes, ge_fail;
@@ -767,7 +768,7 @@ static int sensor_query(struct receiver *r, const struct camera_feature *q)
 			return -EFAULT;
 		r->drive_mask |= BIT(drive < 31 ? drive : 31);
 		/* Stock code selects the requested pin state on next power-up. */
-		if (drive != 1 && (drive != 3 || q->slot >= 2))
+		if (drive > 4)
 			return -ERANGE;
 		if (q->slot < 2)
 			r->cam->request8[q->slot] = drive == 3;
@@ -1276,6 +1277,7 @@ static void receiver_drop(void *data);
 #include "chopin-cam-af.h"
 #include "chopin-cam-link.h"
 #include "chopin-cam-mfb.h"
+#include "chopin-cam-apu.h"
 #include "chopin-cam-meta.h"
 #include "chopin-cam-ccu.h"
 #include "chopin-ccu-loader.h"
@@ -1336,6 +1338,7 @@ static ssize_t receiver_show(struct device *dev, struct device_attribute *attr, 
 	n += rsc_stats(r, buf, n);
 	n += mfb_stats(r, buf, n);
 	n += af_stats(r, buf, n);
+	n += apu_stats(r, buf, n);
 	n += mdp_info_stats(r, buf, n);
 	n += preview_stats(r, buf, n);
 	n += preview_result(r, buf, n);
@@ -1661,6 +1664,9 @@ static int receiver_register(struct cam *cam)
 		if (rc)
 			return rc;
 		rc = mfb_setup(r);
+		if (rc)
+			return rc;
+		rc = apu_setup(r);
 		if (rc)
 			return rc;
 		rc = cam_ge_setup(r);

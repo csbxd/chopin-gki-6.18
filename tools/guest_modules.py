@@ -171,7 +171,7 @@ def stage_rom(common,enabled):
                              'chopin-cam-dip.h','chopin-dip-settings.h','chopin-cam-queue.h',
                              'chopin-cam-cmdq.h','chopin-cmdq-data.h','chopin-cam-meta.h',
                              'chopin-cam-rsc.h','chopin-cam-af.h','chopin-cam-link.h',
-                             'chopin-cam-mfb.h',
+                             'chopin-cam-mfb.h','chopin-cam-apu.h',
                              'chopin-cam-order.h','chopin-cam-valid.h','chopin-cam-run.h',
                              'chopin-cam-ccu.h','chopin-ccu-loader.h','chopin-ccu-boot.h',
                              'chopin-ccu-hal.h','chopin-cam-preview.h','chopin-sensor-modes.h',
