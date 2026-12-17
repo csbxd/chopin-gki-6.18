@@ -45,6 +45,9 @@ BT_MODULES=(
     'drivers/misc/mediatek/btif/common/btif_drv.ko',
     PREFIX+'bt/mt66xx/btif/bt_drv_6893.ko',
 )
+GPS_MODULES=(
+    PREFIX+'gps/data_link/gps_drv_dl_v010.ko',
+)
 
 
 def inventory(original,layout=False,connectivity=False,rom=False):
@@ -73,6 +76,8 @@ def inventory(original,layout=False,connectivity=False,rom=False):
             drivers+=ROM_MODULES
             if os.getenv('CHOPIN_BT_TAR'):
                 drivers+=BT_MODULES
+            if os.getenv('CHOPIN_GPS_TAR'):
+                drivers+=GPS_MODULES
             if os.getenv('CHOPIN_AUDIO_TAR'):
                 drivers+=AUDIO_MODULES
             if os.getenv('CHOPIN_MIC')=='1':

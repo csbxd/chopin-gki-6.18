@@ -175,10 +175,12 @@ static void refresh_gauge(struct work_struct *work)
 static enum power_supply_property fg_properties[] = {
 	POWER_SUPPLY_PROP_PRESENT, POWER_SUPPLY_PROP_STATUS, POWER_SUPPLY_PROP_HEALTH,
 	POWER_SUPPLY_PROP_TECHNOLOGY, POWER_SUPPLY_PROP_CAPACITY,
-	POWER_SUPPLY_PROP_VOLTAGE_NOW, POWER_SUPPLY_PROP_CURRENT_NOW,
-	POWER_SUPPLY_PROP_CURRENT_AVG, POWER_SUPPLY_PROP_TEMP,
-	POWER_SUPPLY_PROP_CHARGE_COUNTER, POWER_SUPPLY_PROP_CHARGE_FULL,
-	POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN, POWER_SUPPLY_PROP_CYCLE_COUNT,
+	POWER_SUPPLY_PROP_CAPACITY_LEVEL,
+	POWER_SUPPLY_PROP_VOLTAGE_NOW, POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN,
+	POWER_SUPPLY_PROP_CURRENT_NOW, POWER_SUPPLY_PROP_CURRENT_AVG,
+	POWER_SUPPLY_PROP_TEMP, POWER_SUPPLY_PROP_CHARGE_COUNTER,
+	POWER_SUPPLY_PROP_CHARGE_FULL, POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN,
+	POWER_SUPPLY_PROP_CYCLE_COUNT,
 };
 
 static int gauge_get(struct power_supply *psy, enum power_supply_property prop,
@@ -186,6 +188,7 @@ static int gauge_get(struct power_supply *psy, enum power_supply_property prop,
 {
 	struct chopin_gauge *fg = power_supply_get_drvdata(psy);
 	u16 w[FG_COUNT];
+	int temp_deci;
 
 	mutex_lock(&fg->lock);
 	if (!fg->valid) {
@@ -195,6 +198,8 @@ static int gauge_get(struct power_supply *psy, enum power_supply_property prop,
 	memcpy(w, fg->words, sizeof(w));
 	mutex_unlock(&fg->lock);
 
+	temp_deci = (int)w[FG_TEMP] - 2730;
+
 	switch (prop) {
 	case POWER_SUPPLY_PROP_PRESENT:
 		val->intval = 1;
@@ -203,7 +208,29 @@ static int gauge_get(struct power_supply *psy, enum power_supply_property prop,
 		val->intval = POWER_SUPPLY_TECHNOLOGY_LIPO;
 		break;
 	case POWER_SUPPLY_PROP_HEALTH:
-		val->intval = POWER_SUPPLY_HEALTH_UNKNOWN;
+		if (temp_deci >= 600)
+			val->intval = POWER_SUPPLY_HEALTH_OVERHEAT;
+		else if (temp_deci <= 0)
+			val->intval = POWER_SUPPLY_HEALTH_COLD;
+		else if (w[FG_VOLT] >= 4600)
+			val->intval = POWER_SUPPLY_HEALTH_OVERVOLTAGE;
+		else
+			val->intval = POWER_SUPPLY_HEALTH_GOOD;
+		break;
+	case POWER_SUPPLY_PROP_CAPACITY_LEVEL:
+		if (w[FG_STATUS] & FG_FULL || w[FG_SOC] >= 100)
+			val->intval = POWER_SUPPLY_CAPACITY_LEVEL_FULL;
+		else if (w[FG_SOC] >= 80)
+			val->intval = POWER_SUPPLY_CAPACITY_LEVEL_HIGH;
+		else if (w[FG_SOC] >= 20)
+			val->intval = POWER_SUPPLY_CAPACITY_LEVEL_NORMAL;
+		else if (w[FG_SOC] >= 5)
+			val->intval = POWER_SUPPLY_CAPACITY_LEVEL_LOW;
+		else
+			val->intval = POWER_SUPPLY_CAPACITY_LEVEL_CRITICAL;
+		break;
+	case POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN:
+		val->intval = 4450000;
 		break;
 	case POWER_SUPPLY_PROP_STATUS:
 		if (w[FG_STATUS] & FG_FULL)
@@ -216,7 +243,7 @@ static int gauge_get(struct power_supply *psy, enum power_supply_property prop,
 			val->intval = POWER_SUPPLY_STATUS_NOT_CHARGING;
 		break;
 	case POWER_SUPPLY_PROP_TEMP:
-		val->intval = (int)w[FG_TEMP] - 2730;
+		val->intval = temp_deci;
 		break;
 	case POWER_SUPPLY_PROP_CAPACITY:
 		val->intval = w[FG_SOC];

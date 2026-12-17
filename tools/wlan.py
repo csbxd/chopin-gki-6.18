@@ -11,6 +11,7 @@ import tarfile
 REV = 'db705ec9e0791ddf3792f6dcd66daa8e9ae55f40'
 DIGEST = '45531ddc5822f08339f4357784cc6d2576e3c5de1e9e0d3efcb85cd982b74562'
 BT_DIGEST = '690a66ab34b1798f29ba465b15bba19ee08f315f5e3af3d12818f00e6de4b337'
+GPS_DIGEST = '8ba95a716ae7eabba092a8c40a4be0b966834e0bc22abd52c22429281ca57a5f'
 SUB = 'drivers/misc/mediatek'
 PARTS = [SUB + '/' + path for path in ('connectivity', 'clkbuf', 'include')]
 
@@ -70,6 +71,20 @@ def stage_wlan(common):
                     print('obj-$(CONFIG_MTK_BTIF) += mediatek/btif/',file=out)
                 subprocess.run(['git','apply',patch.with_name('chopin-bt.patch')],
                                cwd=common,check=True)
+            if gps:=os.getenv('CHOPIN_GPS_TAR'):
+                gpayload=Path(gps).read_bytes()
+                if hashlib.sha256(gpayload).hexdigest()!=GPS_DIGEST:
+                    raise ValueError('expected pinned MT6893 GPS data_link archive')
+                with tarfile.open(fileobj=io.BytesIO(gpayload),mode='r:') as gsrc:
+                    for item in gsrc:
+                        if item.isdir():
+                            continue
+                        if not item.isfile() or not item.name.startswith(SUB+'/connectivity/gps/'):
+                            raise ValueError('unexpected GPS archive path')
+                        gsrc.extract(item,common,filter='data')
+                conn_mk=common/SUB/'connectivity/Makefile'
+                with conn_mk.open('a') as out:
+                    print('obj-y += gps/data_link/',file=out)
         else:
             modules.write_bytes(saved[modules].replace(rfkill, b''))
         yield

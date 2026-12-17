@@ -8,7 +8,7 @@ import re
 import stat
 import struct
 import subprocess as sp
-from guest_modules import BOARD_MODULES, CONNECTION_MODULES, BT_MODULES, ST21_MODULES, MOTOR_MODULES
+from guest_modules import BOARD_MODULES, CONNECTION_MODULES, BT_MODULES, GPS_MODULES, ST21_MODULES, MOTOR_MODULES
 from audio_board import AUDIO_MODULES
 from guest_modules import SCP_MODULES, PMU_MODULES, PRESENT_MODULES, CPU_MODULES, GOODIX_MODULES
 from guest_modules import CAMERA_MODULES, CAMERA_IOMMU_MODULES
@@ -98,6 +98,9 @@ def modules(dist,gpu=False,audio=False):
         check('CONFIG_UHID=y' in config,'missing Android HID support')
         load.append('bluetooth.ko')
         load.extend(Path(path).name for path in BT_MODULES)
+    if (dist/'gps_drv_dl_v010.ko').is_file():
+        check('conninfra.ko' in load,'GPS data_link requires conninfra')
+        load.extend(Path(path).name for path in GPS_MODULES)
     if audio:
         check('CONFIG_SND_SOC_CS35L41_I2C=m' in config,'need the audio profile')
         if (dist/'snd-soc-mt6359.ko').is_file():

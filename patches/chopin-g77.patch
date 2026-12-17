@@ -34,7 +34,92 @@ index 0000000..1111111 100644
  	err = dev_pm_opp_set_rate(dev, *freq);
  	if (!err)
  		pfdev->pfdevfreq.current_frequency = *freq;
-@@ -136,12 +153,14 @@ int panfrost_devfreq_init(struct panfrost_device *pfdev)
+@@ -114,4 +131,84 @@ static int panfrost_read_speedbin(struct device *dev)
+ 	return devm_pm_opp_set_supported_hw(dev, &val, 1);
+ }
+ 
++static ssize_t dvfs_period_show(struct device *dev,
++				struct device_attribute *attr, char *buf)
++{
++	struct panfrost_device *pfdev = dev_get_drvdata(dev);
++
++	return sysfs_emit(buf, "%u\n",
++			  pfdev->pfdevfreq.devfreq ?
++			  pfdev->pfdevfreq.devfreq->profile->polling_ms : 100);
++}
++
++static ssize_t dvfs_period_store(struct device *dev,
++				 struct device_attribute *attr,
++				 const char *buf, size_t count)
++{
++	struct panfrost_device *pfdev = dev_get_drvdata(dev);
++	unsigned int ms;
++
++	if (kstrtouint(buf, 0, &ms))
++		return -EINVAL;
++	ms = clamp(ms, 10U, 1000U);
++	if (pfdev->pfdevfreq.devfreq)
++		WRITE_ONCE(pfdev->pfdevfreq.devfreq->profile->polling_ms, ms);
++	return count;
++}
++static DEVICE_ATTR_RW(dvfs_period);
++
++static ssize_t js_ctx_scheduling_mode_show(struct device *dev,
++					   struct device_attribute *attr, char *buf)
++{
++	struct panfrost_device *pfdev = dev_get_drvdata(dev);
++
++	return sysfs_emit(buf, "%u\n", READ_ONCE(pfdev->pfdevfreq.js_ctx_scheduling_mode));
++}
++
++static ssize_t js_ctx_scheduling_mode_store(struct device *dev,
++					    struct device_attribute *attr,
++					    const char *buf, size_t count)
++{
++	struct panfrost_device *pfdev = dev_get_drvdata(dev);
++	unsigned int val;
++
++	if (kstrtouint(buf, 0, &val) || val > 2)
++		return -EINVAL;
++	WRITE_ONCE(pfdev->pfdevfreq.js_ctx_scheduling_mode, val);
++	return count;
++}
++static DEVICE_ATTR_RW(js_ctx_scheduling_mode);
++
++static ssize_t js_scheduling_period_show(struct device *dev,
++					 struct device_attribute *attr, char *buf)
++{
++	struct panfrost_device *pfdev = dev_get_drvdata(dev);
++
++	return sysfs_emit(buf, "%u\n", READ_ONCE(pfdev->pfdevfreq.js_scheduling_period));
++}
++
++static ssize_t js_scheduling_period_store(struct device *dev,
++					  struct device_attribute *attr,
++					  const char *buf, size_t count)
++{
++	struct panfrost_device *pfdev = dev_get_drvdata(dev);
++	unsigned int val;
++
++	if (kstrtouint(buf, 0, &val) || val > 1000)
++		return -EINVAL;
++	WRITE_ONCE(pfdev->pfdevfreq.js_scheduling_period, val);
++	return count;
++}
++static DEVICE_ATTR_RW(js_scheduling_period);
++
++static struct attribute *panfrost_mt6893_hint_attrs[] = {
++	&dev_attr_dvfs_period.attr,
++	&dev_attr_js_ctx_scheduling_mode.attr,
++	&dev_attr_js_scheduling_period.attr,
++	NULL,
++};
++static const struct attribute_group panfrost_mt6893_hint_group = {
++	.attrs = panfrost_mt6893_hint_attrs,
++};
++
+ int panfrost_devfreq_init(struct panfrost_device *pfdev)
+@@ -136,12 +231,14 @@ int panfrost_devfreq_init(struct panfrost_device *pfdev)
  	if (ret)
  		return ret;
 
@@ -56,15 +141,31 @@ index 0000000..1111111 100644
 +			}
  		}
  	}
+@@ -217,6 +314,13 @@ int panfrost_devfreq_init(struct panfrost_device *pfdev)
+ 	else
+ 		pfdevfreq->cooling = cooling;
+ 
++	if (of_device_is_compatible(dev->of_node, "mediatek,mt6893-mali")) {
++		pfdevfreq->js_ctx_scheduling_mode = 0;
++		pfdevfreq->js_scheduling_period = 100;
++		if (devm_device_add_group(dev, &panfrost_mt6893_hint_group))
++			DRM_DEV_INFO(dev, "Failed to add Mali hint sysfs group\n");
++	}
++
+ 	return 0;
+ }
+ 
 diff --git a/drivers/gpu/drm/panfrost/panfrost_devfreq.h b/drivers/gpu/drm/panfrost/panfrost_devfreq.h
 index 0000000..1111111 100644
 --- a/drivers/gpu/drm/panfrost/panfrost_devfreq.h
 +++ b/drivers/gpu/drm/panfrost/panfrost_devfreq.h
-@@ -20,6 +20,7 @@ struct panfrost_devfreq {
+@@ -20,6 +20,9 @@ struct panfrost_devfreq {
  	bool opp_of_table_added;
 
  	unsigned long current_frequency;
 +	unsigned long pending_frequency;
++	unsigned int js_ctx_scheduling_mode;
++	unsigned int js_scheduling_period;
  	unsigned long fast_rate;
 
  	ktime_t busy_time;

@@ -7,17 +7,34 @@
 #include <linux/interrupt.h>
 #include "chopin-touch-frame.h"
 #include <linux/delay.h>
+#include <linux/miscdevice.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/mutex.h>
 #include <linux/spi/spi.h>
+#include <linux/uaccess.h>
+
+#define XMT_MODE_NUM		20
+#define XMT_MAX_BUF		256
+#define XMT_IOCTL_MAGIC		'T'
+#define XMT_IOC_SET_CUR_VALUE	_IO(XMT_IOCTL_MAGIC, 0)
+#define XMT_IOC_GET_CUR_VALUE	_IO(XMT_IOCTL_MAGIC, 1)
+#define XMT_IOC_GET_DEF_VALUE	_IO(XMT_IOCTL_MAGIC, 2)
+#define XMT_IOC_GET_MIN_VALUE	_IO(XMT_IOCTL_MAGIC, 3)
+#define XMT_IOC_GET_MAX_VALUE	_IO(XMT_IOCTL_MAGIC, 4)
+#define XMT_IOC_GET_MODE_VALUE	_IO(XMT_IOCTL_MAGIC, 5)
+#define XMT_IOC_RESET_MODE	_IO(XMT_IOCTL_MAGIC, 6)
+#define XMT_IOC_SET_LONG_VALUE	_IO(XMT_IOCTL_MAGIC, 7)
 
 struct chopin_touch {
 	struct spi_device *spi;
 	struct input_dev *input;
+	struct miscdevice xmt_misc;
 	struct mutex lock;
 	atomic_t startup_irqs;
 	unsigned int transactions, transfer_errors;
+	int touch_mode[XMT_MODE_NUM];
+	bool xmt_registered;
 	bool ready;
 	u8 tx[132] __aligned(4);
 	u8 rx[68] __aligned(4);
@@ -302,6 +319,70 @@ static struct attribute *chopin_ts_attrs[] = {
 };
 ATTRIBUTE_GROUPS(chopin_ts);
 
+static long xmt_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+{
+	struct chopin_touch *ts = container_of(file->private_data, struct chopin_touch, xmt_misc);
+	int __user *ubuf = (int __user *)arg;
+	int buf[6] = {};
+	int mode, ret = 0;
+
+	if (_IOC_TYPE(cmd) != XMT_IOCTL_MAGIC)
+		return -ENOTTY;
+	if (copy_from_user(buf, ubuf, sizeof(buf)))
+		return -EFAULT;
+	mode = buf[0];
+	if (mode < 0 || mode >= XMT_MODE_NUM)
+		return -EINVAL;
+	guard(mutex)(&ts->lock);
+	switch (cmd) {
+	case XMT_IOC_SET_CUR_VALUE:
+	case XMT_IOC_SET_LONG_VALUE:
+		ts->touch_mode[mode] = buf[1];
+		break;
+	case XMT_IOC_RESET_MODE:
+		ts->touch_mode[mode] = 0;
+		break;
+	case XMT_IOC_GET_CUR_VALUE:
+		buf[0] = ts->touch_mode[mode];
+		ret = copy_to_user(ubuf, buf, sizeof(int)) ? -EFAULT : 0;
+		break;
+	case XMT_IOC_GET_DEF_VALUE:
+	case XMT_IOC_GET_MIN_VALUE:
+		buf[0] = 0;
+		ret = copy_to_user(ubuf, buf, sizeof(int)) ? -EFAULT : 0;
+		break;
+	case XMT_IOC_GET_MAX_VALUE:
+		buf[0] = (mode == 8) ? 3 : (mode == 9 ? 240 : 1);
+		ret = copy_to_user(ubuf, buf, sizeof(int)) ? -EFAULT : 0;
+		break;
+	case XMT_IOC_GET_MODE_VALUE:
+		buf[0] = ts->touch_mode[mode];
+		buf[1] = 0;
+		buf[2] = 0;
+		buf[3] = (mode == 8) ? 3 : (mode == 9 ? 240 : 1);
+		ret = copy_to_user(ubuf, buf, 4 * sizeof(int)) ? -EFAULT : 0;
+		break;
+	default:
+		return -ENOTTY;
+	}
+	return ret;
+}
+
+static const struct file_operations xmt_fops = {
+	.owner = THIS_MODULE,
+	.unlocked_ioctl = xmt_ioctl,
+};
+
+static void xmt_unregister(void *data)
+{
+	struct chopin_touch *ts = data;
+
+	if (ts->xmt_registered) {
+		misc_deregister(&ts->xmt_misc);
+		ts->xmt_registered = false;
+	}
+}
+
 static int chopin_ts_probe(struct spi_device *spi)
 {
 	static const u8 hash[SHA256_DIGEST_SIZE] = {
@@ -389,6 +470,17 @@ release:
 	release_firmware(fw);
 	if (ret)
 		return dev_err_probe(dev, ret, "chopin-ts initialization failed\n");
+	ts->xmt_misc = (struct miscdevice){
+		.minor = MISC_DYNAMIC_MINOR,
+		.name = "xiaomi-touch",
+		.fops = &xmt_fops,
+		.parent = dev,
+		.mode = 0660,
+	};
+	if (!misc_register(&ts->xmt_misc)) {
+		ts->xmt_registered = true;
+		devm_add_action_or_reset(dev, xmt_unregister, ts);
+	}
 	smp_store_release(&ts->ready, true);
 	dev_info(dev, "chopin-ts ready slots=10 irq=%d\n", spi->irq);
 	return 0;

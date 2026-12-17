@@ -4,6 +4,7 @@
 #include <linux/capability.h>
 #include <linux/cred.h>
 #include <linux/delay.h>
+#include <linux/extcon-provider.h>
 #include <linux/i2c.h>
 #include <linux/ioctl.h>
 #include <linux/leds.h>
@@ -12,6 +13,7 @@
 #include <linux/of.h>
 #include <linux/power_supply.h>
 #include <linux/uaccess.h>
+#include <linux/usb/typec.h>
 #include <linux/workqueue.h>
 
 #define PMU_INFO	0x00
@@ -20,6 +22,7 @@
 #define CHG_CTRL3	0x13
 #define CHG_CTRL4	0x14
 #define CHG_CTRL7	0x17
+#define DEVICE_TYPE	0x22
 #define USB_STATUS	0x27
 #define CHG_STAT	0x4a
 #define FLED_STRB_TO	0x73
@@ -95,6 +98,17 @@ struct k10a_torch {
 	struct k10a_led_ch leds[5];
 	struct miscdevice flash;
 	struct mutex lock;
+	struct delayed_work chg_work;
+	struct power_supply *ac_psy;
+	struct typec_port *typec_port;
+	struct typec_partner *typec_partner;
+	struct extcon_dev *edev;
+	bool usb_attached;
+	bool ac_online;
+	u8 usb_port_type;
+	u16 chg_aicr_ma;
+	u16 chg_ichg_ma;
+	u16 chg_cv_mv;
 	u8 duty[2];
 	u8 active_mask;
 	bool strobe_active;
@@ -400,18 +414,207 @@ static const struct file_operations flash_ops = {
 	.unlocked_ioctl = flash_ioctl,
 };
 
+/* MT6360 charger active management + AC power_supply + Type-C/extcon reporting. */
+static const unsigned int chopin_extcon_cables[] = {
+	EXTCON_USB,
+	EXTCON_USB_HOST,
+	EXTCON_NONE,
+};
+
+static enum power_supply_property ac_props[] = {
+	POWER_SUPPLY_PROP_ONLINE,
+	POWER_SUPPLY_PROP_CURRENT_MAX,
+	POWER_SUPPLY_PROP_VOLTAGE_MAX,
+};
+
+static int ac_get_prop(struct power_supply *psy, enum power_supply_property psp,
+		       union power_supply_propval *val)
+{
+	struct k10a_torch *t = power_supply_get_drvdata(psy);
+
+	switch (psp) {
+	case POWER_SUPPLY_PROP_ONLINE:
+		val->intval = READ_ONCE(t->ac_online) ? 1 : 0;
+		return 0;
+	case POWER_SUPPLY_PROP_CURRENT_MAX:
+		val->intval = (int)READ_ONCE(t->chg_aicr_ma) * 1000;
+		return 0;
+	case POWER_SUPPLY_PROP_VOLTAGE_MAX:
+		val->intval = 5000000;
+		return 0;
+	default:
+		return -EINVAL;
+	}
+}
+
+static const struct power_supply_desc ac_desc = {
+	.name = "ac",
+	.type = POWER_SUPPLY_TYPE_MAINS,
+	.properties = ac_props,
+	.num_properties = ARRAY_SIZE(ac_props),
+	.get_property = ac_get_prop,
+};
+
+static void chg_sync_typec(struct k10a_torch *t, bool attached, u8 port)
+{
+	struct typec_partner_desc pdesc = {};
+
+	if (t->edev) {
+		extcon_set_state_sync(t->edev, EXTCON_USB, attached);
+		extcon_set_state_sync(t->edev, EXTCON_USB_HOST, false);
+	}
+	if (!t->typec_port)
+		return;
+	if (attached) {
+		typec_set_pwr_role(t->typec_port, TYPEC_SINK);
+		typec_set_data_role(t->typec_port, TYPEC_DEVICE);
+		typec_set_pwr_opmode(t->typec_port,
+				     (port == 4 || port == 5 || port == 6) ?
+				     TYPEC_PWR_MODE_3_0A : TYPEC_PWR_MODE_USB);
+		if (!t->typec_partner) {
+			pdesc.usb_pd = 0;
+			pdesc.accessory = TYPEC_ACCESSORY_NONE;
+			t->typec_partner = typec_register_partner(t->typec_port, &pdesc);
+			if (IS_ERR(t->typec_partner))
+				t->typec_partner = NULL;
+		}
+	} else {
+		if (t->typec_partner) {
+			typec_unregister_partner(t->typec_partner);
+			t->typec_partner = NULL;
+		}
+		typec_set_pwr_opmode(t->typec_port, TYPEC_PWR_MODE_USB);
+	}
+}
+
+/* Program MT6360 AICR / ICHG / CV cleanly based on detected BC1.2 port type
+ * (SDP=500mA, CDP=1500mA, DCP/Apple/Non-Std=2000mA, CV=4450mV matching BQ27Z561).
+ */
+static void chg_apply_policy(struct k10a_torch *t)
+{
+	struct i2c_client *c = t->client;
+	int fod, usb_st, batt_temp = 250;
+	u8 port, aicr_code, ichg_code, cv_code;
+	u16 target_aicr, target_ichg, target_cv = 4450;
+	bool attached, is_ac;
+#ifndef CHOPIN_UNSAFE_NO_THERMAL_LIMIT
+	struct power_supply *psy;
+	union power_supply_propval pv;
+#endif
+
+	fod = i2c_smbus_read_byte_data(c, FOD_STAT);
+	usb_st = i2c_smbus_read_byte_data(c, USB_STATUS);
+	if (fod < 0 || usb_st < 0)
+		return;
+	attached = !!(fod & BIT(4));
+	port = (usb_st >> 4) & 7;
+
+	/* MT6360 USB_STATUS[6:4]: 2=SDP, 3=Non-Std/CDP, 4=DCP, 5=CDP, 6=Apple/DCP */
+	switch (port) {
+	case 4: /* DCP */
+	case 6: /* Non-std / high-current adapter */
+		target_aicr = 2000;
+		target_ichg = 2400;
+		is_ac = attached;
+		break;
+	case 3: /* Non-std / CDP */
+	case 5: /* CDP */
+		target_aicr = 1500;
+		target_ichg = 1500;
+		is_ac = false;
+		break;
+	case 2: /* SDP (PC USB) */
+		target_aicr = 500;
+		target_ichg = 500;
+		is_ac = false;
+		break;
+	default:
+		target_aicr = 500;
+		target_ichg = 500;
+		is_ac = false;
+		break;
+	}
+
+#ifndef CHOPIN_UNSAFE_NO_THERMAL_LIMIT
+	psy = power_supply_get_by_name("battery");
+	if (psy) {
+		if (!power_supply_get_property(psy, POWER_SUPPLY_PROP_TEMP, &pv))
+			batt_temp = pv.intval;
+		power_supply_put(psy);
+	}
+	/* Stock JEITA taper above 45 C (500 mA / 4.20 V) and stop >= 55 C. */
+	if (batt_temp >= 550) {
+		target_ichg = 100;
+		target_aicr = 500;
+		target_cv = 4200;
+	} else if (batt_temp >= 450) {
+		target_aicr = min_t(u16, target_aicr, 1000);
+		target_ichg = min_t(u16, target_ichg, 1000);
+		target_cv = 4250;
+	}
+#else
+	(void)batt_temp;
+#endif
+
+	if (attached) {
+		/* Select AICR limit source = 2 (AICR register), disable ILIM_EN override. */
+		fled_update_bits(c, CHG_CTRL2, GENMASK(3, 2), 2 << 2);
+		aicr_code = (clamp_t(u16, target_aicr, 100, 3250) - 100) / 50;
+		ichg_code = (clamp_t(u16, target_ichg, 100, 5000) - 100) / 100;
+		cv_code = (clamp_t(u16, target_cv, 3900, 4450) - 3900) / 10;
+		fled_update_bits(c, CHG_CTRL3, GENMASK(7, 2) | BIT(0), aicr_code << 2);
+		fled_update_bits(c, CHG_CTRL4, GENMASK(7, 1), cv_code << 1);
+		fled_update_bits(c, CHG_CTRL7, GENMASK(7, 2), ichg_code << 2);
+	}
+
+	WRITE_ONCE(t->chg_aicr_ma, attached ? target_aicr : 0);
+	WRITE_ONCE(t->chg_ichg_ma, attached ? target_ichg : 0);
+	WRITE_ONCE(t->chg_cv_mv, target_cv);
+	if (attached != t->usb_attached || port != t->usb_port_type) {
+		t->usb_attached = attached;
+		t->usb_port_type = port;
+		chg_sync_typec(t, attached, port);
+	}
+	if (is_ac != READ_ONCE(t->ac_online)) {
+		WRITE_ONCE(t->ac_online, is_ac);
+		if (t->ac_psy)
+			power_supply_changed(t->ac_psy);
+	}
+}
+
+static void chg_poll_work(struct work_struct *work)
+{
+	struct k10a_torch *t = container_of(to_delayed_work(work), struct k10a_torch, chg_work);
+
+	mutex_lock(&t->lock);
+	if (!t->closed)
+		chg_apply_policy(t);
+	mutex_unlock(&t->lock);
+	if (!READ_ONCE(t->closed))
+		queue_delayed_work(system_freezable_wq, &t->chg_work, 3 * HZ);
+}
+
 static void torch_quiesce(void *data)
 {
 	struct k10a_torch *t = data;
 
-	if (t->flash_registered) {
-		misc_deregister(&t->flash);
-		t->flash_registered = false;
-	}
 	mutex_lock(&t->lock);
 	t->closed = true;
 	fled_all_off(t);
 	mutex_unlock(&t->lock);
+	cancel_delayed_work_sync(&t->chg_work);
+	if (t->typec_partner) {
+		typec_unregister_partner(t->typec_partner);
+		t->typec_partner = NULL;
+	}
+	if (t->typec_port) {
+		typec_unregister_port(t->typec_port);
+		t->typec_port = NULL;
+	}
+	if (t->flash_registered) {
+		misc_deregister(&t->flash);
+		t->flash_registered = false;
+	}
 }
 
 static ssize_t power_snapshot_show(struct device *dev, struct device_attribute *attr,
@@ -508,6 +711,38 @@ static int pmu_probe(struct i2c_client *client)
 	if (ret)
 		return ret;
 	t->flash_registered = true;
+
+	{
+		struct power_supply_config ac_cfg = { .drv_data = t };
+		struct typec_capability cap = {
+			.type = TYPEC_PORT_DRP,
+			.data = TYPEC_PORT_DRD,
+			.prefer_role = TYPEC_SINK,
+			.revision = 0x0120,
+			.pd_revision = 0x0300,
+			.driver_data = t,
+		};
+
+		t->ac_psy = devm_power_supply_register(&client->dev, &ac_desc, &ac_cfg);
+		if (IS_ERR(t->ac_psy)) {
+			dev_warn(&client->dev, "ac psy registration failed: %ld\n",
+				 PTR_ERR(t->ac_psy));
+			t->ac_psy = NULL;
+		}
+		t->edev = devm_extcon_dev_allocate(&client->dev, chopin_extcon_cables);
+		if (!IS_ERR(t->edev) && devm_extcon_dev_register(&client->dev, t->edev))
+			t->edev = NULL;
+		else if (IS_ERR(t->edev))
+			t->edev = NULL;
+		t->typec_port = typec_register_port(&client->dev, &cap);
+		if (IS_ERR(t->typec_port)) {
+			dev_warn(&client->dev, "typec port registration failed: %ld\n",
+				 PTR_ERR(t->typec_port));
+			t->typec_port = NULL;
+		}
+	}
+	INIT_DELAYED_WORK(&t->chg_work, chg_poll_work);
+	queue_delayed_work(system_freezable_wq, &t->chg_work, HZ);
 	return 0;
 }
 

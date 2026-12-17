@@ -1,0 +1,62 @@
+{
+  "boot_sha256": "0c73c473a20745adf21bb703ac7d875d7a6e2cd774d4aee4681eb6a45899b3ef",
+  "kernel_sha256": "689038a0303b8528267c859ce2c204db8feca60e42c3cb07550e57e57a8a1fa6",
+  "kernel": "6.18.67-android17-6-maybe-dirty-4k",
+  "boot_slot": "A",
+  "next_boot": "B",
+  "kmi_matched": 10049,
+  "first_stage_modules": 50,
+  "selinux": "Enforcing",
+  "kernel_taint": 0,
+  "gnss": {
+    "module": "gps_drv_dl_v010.ko",
+    "devices": ["/dev/gpsdl0", "/dev/gpsdl1", "/dev/gps_emi"],
+    "conninfra_poll_ver": "0x20010101",
+    "adie_chip_id": "0x6635",
+    "dual_band_l1_l5": true,
+    "mnld_start_success": true
+  },
+  "power_hal_compat": {
+    "ppm_nodes": [
+      "/proc/ppm/policy/cluster_0_min_freq",
+      "/proc/ppm/policy/cluster_0_max_freq",
+      "/proc/ppm/policy/cluster_1_min_freq",
+      "/proc/ppm/policy/cluster_1_max_freq",
+      "/proc/ppm/policy/cluster_2_min_freq",
+      "/proc/ppm/policy/cluster_2_max_freq"
+    ],
+    "perfmgr_ddr": "/proc/perfmgr/boost_ctrl/dram_ctrl/ddr",
+    "mali_hint_nodes": [
+      "/sys/devices/platform/13000000.mali/dvfs_period",
+      "/sys/devices/platform/13000000.mali/js_ctx_scheduling_mode",
+      "/sys/devices/platform/13000000.mali/js_scheduling_period"
+    ],
+    "freq_qos_boost_verified": true
+  },
+  "charger_typec_battery": {
+    "ac_psy": true,
+    "aicr_ma": 2000,
+    "ichg_ma": 2400,
+    "cv_mv": 4450,
+    "typec_port": "port0",
+    "extcon": "extcon0",
+    "battery_health": "Good",
+    "battery_capacity_level": "Full"
+  },
+  "xiaomi_touch": {
+    "device": "/dev/xiaomi-touch",
+    "selinux_label": "u:object_r:vendor_touchfeature_device:s0"
+  },
+  "regression": {
+    "camera_rear_photo_bytes": 3057409,
+    "isp_reset_failed": 0,
+    "mdp_rejected": 0,
+    "aw8697_boost_active_reg04": "0x42",
+    "aw8697_gain_reg39": "0x80",
+    "aw8697_play_reg46": "0x07",
+    "aw8697_faults": 0,
+    "new_tombstones": 0
+  },
+  "surfaceflinger": "GLES: Mesa, Mali-G77 MC9 (Panfrost), OpenGL ES 3.1 Mesa 26.1.0-devel",
+  "render_driver": "panfrost"
+}

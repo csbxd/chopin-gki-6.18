@@ -15,10 +15,13 @@
 #include <linux/platform_device.h>
 #include <linux/pm_qos.h>
 #include <linux/power_supply.h>
+#include <linux/proc_fs.h>
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
 #include <linux/regulator/mt6315-regulator.h>
+#include <linux/seq_file.h>
 #include <linux/thermal.h>
+#include <linux/uaccess.h>
 #include <linux/workqueue.h>
 
 #include "chopin-cpu-rails.h"
@@ -62,6 +65,14 @@ struct cpu_view {
 	unsigned int sp_selector;
 	bool tested, tracked, constraint;
 	struct freq_qos_request qos;
+	struct freq_qos_request ppm_min_req[2];
+	struct freq_qos_request ppm_max_req[2];
+	bool ppm_qos_active[2];
+	int ppm_min[3];
+	int ppm_max[3];
+	struct proc_dir_entry *ppm_dir;
+	struct proc_dir_entry *perfmgr_dir;
+	int dram_opp;
 	struct delayed_work cooling;
 	unsigned int cap, ceiling;
 	int peak, cell;
@@ -640,10 +651,198 @@ static void cool_big(struct work_struct *work)
 	queue_delayed_work(system_freezable_wq, &v->cooling, msecs_to_jiffies(100));
 }
 
+static struct cpu_view *chopin_cpu_singleton;
+
+static void ppm_apply_cluster(struct cpu_view *v, int cl)
+{
+	int pol = cl == 0 ? 0 : 1;
+	int min_khz, max_khz;
+
+	if (!v || !v->ppm_qos_active[pol])
+		return;
+	if (pol == 0) {
+		min_khz = v->ppm_min[0] > 0 ? v->ppm_min[0] : FREQ_QOS_MIN_DEFAULT_VALUE;
+		max_khz = v->ppm_max[0] > 0 ? v->ppm_max[0] : FREQ_QOS_MAX_DEFAULT_VALUE;
+	} else {
+		int m1 = v->ppm_min[1], m2 = v->ppm_min[2];
+		int x1 = v->ppm_max[1], x2 = v->ppm_max[2];
+
+		if (m1 > 0 && m2 > 0)
+			min_khz = max(m1, m2);
+		else if (m1 > 0)
+			min_khz = m1;
+		else if (m2 > 0)
+			min_khz = m2;
+		else
+			min_khz = FREQ_QOS_MIN_DEFAULT_VALUE;
+
+		if (x1 > 0 && x2 > 0)
+			max_khz = min(x1, x2);
+		else if (x1 > 0)
+			max_khz = x1;
+		else if (x2 > 0)
+			max_khz = x2;
+		else
+			max_khz = FREQ_QOS_MAX_DEFAULT_VALUE;
+	}
+	freq_qos_update_request(&v->ppm_min_req[pol], min_khz);
+	freq_qos_update_request(&v->ppm_max_req[pol], max_khz);
+}
+
+static int ppm_show(struct seq_file *m, void *priv)
+{
+	struct cpu_view *v = chopin_cpu_singleton;
+	unsigned long tag = (unsigned long)m->private;
+	int cl = tag & 3;
+	bool is_max = !!(tag & 4);
+	int val = v ? (is_max ? v->ppm_max[cl] : v->ppm_min[cl]) : -1;
+
+	seq_printf(m, "cluster %d %s_freq_limit = %d\n", cl, is_max ? "max" : "min", val);
+	return 0;
+}
+
+static int ppm_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, ppm_show, pde_data(inode));
+}
+
+static ssize_t ppm_write(struct file *file, const char __user *ubuf,
+			 size_t count, loff_t *ppos)
+{
+	struct cpu_view *v = chopin_cpu_singleton;
+	struct seq_file *m = file->private_data;
+	unsigned long tag = (unsigned long)m->private;
+	int cl = tag & 3;
+	bool is_max = !!(tag & 4);
+	char kbuf[32];
+	int val;
+
+	if (!v)
+		return -ENODEV;
+	if (!count || count >= sizeof(kbuf))
+		return -EINVAL;
+	if (copy_from_user(kbuf, ubuf, count))
+		return -EFAULT;
+	kbuf[count] = '\0';
+	if (kstrtoint(strim(kbuf), 0, &val))
+		return -EINVAL;
+	if (val < -1)
+		return -EINVAL;
+	mutex_lock(&v->register_lock);
+	if (is_max)
+		v->ppm_max[cl] = val;
+	else
+		v->ppm_min[cl] = val;
+	ppm_apply_cluster(v, cl);
+	mutex_unlock(&v->register_lock);
+	return count;
+}
+
+static const struct proc_ops ppm_proc_ops = {
+	.proc_open = ppm_open,
+	.proc_read = seq_read,
+	.proc_write = ppm_write,
+	.proc_lseek = seq_lseek,
+	.proc_release = single_release,
+};
+
+static int dram_show(struct seq_file *m, void *priv)
+{
+	struct cpu_view *v = chopin_cpu_singleton;
+
+	seq_printf(m, "%d\n", v ? READ_ONCE(v->dram_opp) : -1);
+	return 0;
+}
+
+static int dram_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, dram_show, NULL);
+}
+
+static ssize_t dram_write(struct file *file, const char __user *ubuf,
+			  size_t count, loff_t *ppos)
+{
+	struct cpu_view *v = chopin_cpu_singleton;
+	char kbuf[32];
+	int val;
+
+	if (!v)
+		return -ENODEV;
+	if (!count || count >= sizeof(kbuf))
+		return -EINVAL;
+	if (copy_from_user(kbuf, ubuf, count))
+		return -EFAULT;
+	kbuf[count] = '\0';
+	if (kstrtoint(strim(kbuf), 0, &val))
+		return -EINVAL;
+	WRITE_ONCE(v->dram_opp, val);
+	return count;
+}
+
+static const struct proc_ops dram_proc_ops = {
+	.proc_open = dram_open,
+	.proc_read = seq_read,
+	.proc_write = dram_write,
+	.proc_lseek = seq_lseek,
+	.proc_release = single_release,
+};
+
+static void ppm_proc_init(struct cpu_view *v)
+{
+	static const struct {
+		const char *name;
+		unsigned long tag;
+	} entries[] = {
+		{ "cluster_0_min_freq", 0 },
+		{ "cluster_0_max_freq", 4 },
+		{ "cluster_1_min_freq", 1 },
+		{ "cluster_1_max_freq", 5 },
+		{ "cluster_2_min_freq", 2 },
+		{ "cluster_2_max_freq", 6 },
+	};
+	struct proc_dir_entry *pol, *bc, *dc;
+	int i;
+
+	v->ppm_min[0] = v->ppm_min[1] = v->ppm_min[2] = -1;
+	v->ppm_max[0] = v->ppm_max[1] = v->ppm_max[2] = -1;
+	v->dram_opp = -1;
+	chopin_cpu_singleton = v;
+
+	v->ppm_dir = proc_mkdir("ppm", NULL);
+	if (v->ppm_dir) {
+		pol = proc_mkdir("policy", v->ppm_dir);
+		if (pol) {
+			for (i = 0; i < ARRAY_SIZE(entries); i++)
+				proc_create_data(entries[i].name, 0664, pol,
+						 &ppm_proc_ops, (void *)entries[i].tag);
+		}
+	}
+	v->perfmgr_dir = proc_mkdir("perfmgr", NULL);
+	if (v->perfmgr_dir) {
+		bc = proc_mkdir("boost_ctrl", v->perfmgr_dir);
+		dc = bc ? proc_mkdir("dram_ctrl", bc) : NULL;
+		if (dc)
+			proc_create_data("ddr", 0664, dc, &dram_proc_ops, NULL);
+	}
+}
+
+static void ppm_proc_exit(struct cpu_view *v)
+{
+	if (v->perfmgr_dir) {
+		remove_proc_subtree("perfmgr", NULL);
+		v->perfmgr_dir = NULL;
+	}
+	if (v->ppm_dir) {
+		remove_proc_subtree("ppm", NULL);
+		v->ppm_dir = NULL;
+	}
+	chopin_cpu_singleton = NULL;
+}
+
 static int policy_init(struct cpufreq_policy *p)
 {
 	struct cpu_view *v = cpufreq_get_driver_data();
-	int base = p->cpu < 4 ? 0 : 4, i, ret;
+	int base = p->cpu < 4 ? 0 : 4, pol = base ? 1 : 0, i, ret;
 
 	if (p->cpu >= 8)
 		return -EINVAL;
@@ -654,11 +853,27 @@ static int policy_init(struct cpufreq_policy *p)
 				(v->tracked ? little_table : fixed_little);
 	p->cpuinfo.transition_latency = v->tracked && base ? 1500000 : 100000;
 	p->transition_delay_us = v->tracked && base ? 4800 : 5000;
+	ret = freq_qos_add_request(&p->constraints, &v->ppm_min_req[pol],
+				   FREQ_QOS_MIN, FREQ_QOS_MIN_DEFAULT_VALUE);
+	if (ret < 0)
+		return ret;
+	ret = freq_qos_add_request(&p->constraints, &v->ppm_max_req[pol],
+				   FREQ_QOS_MAX, FREQ_QOS_MAX_DEFAULT_VALUE);
+	if (ret < 0) {
+		freq_qos_remove_request(&v->ppm_min_req[pol]);
+		return ret;
+	}
+	v->ppm_qos_active[pol] = true;
+	ppm_apply_cluster(v, pol);
 	if (base && v->tracked) {
 		v->cap = 1162000;
 		ret = freq_qos_add_request(&p->constraints, &v->qos, FREQ_QOS_MAX, v->cap);
-		if (ret < 0)
+		if (ret < 0) {
+			v->ppm_qos_active[pol] = false;
+			freq_qos_remove_request(&v->ppm_max_req[pol]);
+			freq_qos_remove_request(&v->ppm_min_req[pol]);
 			return ret;
+		}
 		v->constraint = true;
 	}
 	return 0;
@@ -675,11 +890,17 @@ static void policy_ready(struct cpufreq_policy *p)
 static void policy_exit(struct cpufreq_policy *p)
 {
 	struct cpu_view *v = p->driver_data;
+	int pol = p->cpu < 4 ? 0 : 1;
 
 	if (p->cpu >= 4 && v->constraint) {
 		cancel_delayed_work_sync(&v->cooling);
 		freq_qos_remove_request(&v->qos);
 		v->constraint = false;
+	}
+	if (v->ppm_qos_active[pol]) {
+		v->ppm_qos_active[pol] = false;
+		freq_qos_remove_request(&v->ppm_max_req[pol]);
+		freq_qos_remove_request(&v->ppm_min_req[pol]);
 	}
 }
 
@@ -849,6 +1070,7 @@ static void chopin_cpu_remove(struct platform_device *pdev)
 	chopin_cpu_stop(pdev);
 	if (v->registered)
 		cpufreq_unregister_driver(&v->driver);
+	ppm_proc_exit(v);
 }
 
 static struct attribute *cpu_attrs[] = {
@@ -913,6 +1135,7 @@ static int observe_cpu(struct platform_device *pdev)
 		v->initial[i] = rate_khz(readl(v->pll + cluster[i].pll),
 					 readl(v->mux + cluster[i].div));
 	platform_set_drvdata(pdev, v);
+	ppm_proc_init(v);
 	return devm_device_add_group(dev, &cpu_group);
 }
 
