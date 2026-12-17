@@ -112,3 +112,14 @@
 &{/vcu@16000000} {
 	status = "okay";
 };
+
+/* Reclaim stock MTK 848 MiB zmc-default / zone-movable-cma-memory static
+ * reservation that mainline 6.18 does not manage via MTK ZMC. */
+&{/reserved-memory} {
+	zmc-default {
+		status = "disabled";
+	};
+	zone-movable-cma-memory {
+		status = "disabled";
+	};
+};

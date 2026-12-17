@@ -879,7 +879,7 @@ def main():
         idle_option = "" if a.idle_wfi else " cpuidle.off=1"
         args[args.index("--cmdline")+1] += (
             " panic=4 printk.devkmsg=on loglevel=7" + idle_option +
-            " pd_ignore_unused clk_ignore_unused kvm-arm.mode=" + a.mode)
+            " pd_ignore_unused clk_ignore_unused slub_debug=- page_owner=off kvm-arm.mode=" + a.mode)
         if a.rom:
             # This partial vendor DT does not model every SRAM consumer. Leave
             # unused handoff enables as they were until a consumer takes over.

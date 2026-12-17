@@ -5,6 +5,39 @@ reset and attach only to an already running firmware wrapper.
 
 --- a/drivers/soc/mediatek/mtk-pmic-wrap.c
 +++ b/drivers/soc/mediatek/mtk-pmic-wrap.c
+@@ -1450,8 +1450,8 @@
+ 	int ret;
+ 	u32 val;
+
+-	ret = readx_poll_timeout(pwrap_is_fsm_idle, wrp, tmp, tmp,
+-				 PWRAP_POLL_DELAY_US, PWRAP_POLL_TIMEOUT_US);
++	ret = readx_poll_timeout_atomic(pwrap_is_fsm_idle, wrp, tmp, tmp,
++					1, PWRAP_POLL_TIMEOUT_US);
+ 	if (ret) {
+ 		pwrap_leave_fsm_vldclr(wrp);
+ 		return ret;
+@@ -1463,8 +1463,8 @@
+ 		val = (adr >> 1) << 16;
+ 	pwrap_writel(wrp, val, PWRAP_WACS2_CMD);
+
+-	ret = readx_poll_timeout(pwrap_is_fsm_vldclr, wrp, tmp, tmp,
+-				 PWRAP_POLL_DELAY_US, PWRAP_POLL_TIMEOUT_US);
++	ret = readx_poll_timeout_atomic(pwrap_is_fsm_vldclr, wrp, tmp, tmp,
++					1, PWRAP_POLL_TIMEOUT_US);
+ 	if (ret)
+ 		return ret;
+
+@@ -1521,8 +1521,8 @@
+ 	bool tmp;
+ 	int ret;
+
+-	ret = readx_poll_timeout(pwrap_is_fsm_idle, wrp, tmp, tmp,
+-				 PWRAP_POLL_DELAY_US, PWRAP_POLL_TIMEOUT_US);
++	ret = readx_poll_timeout_atomic(pwrap_is_fsm_idle, wrp, tmp, tmp,
++					1, PWRAP_POLL_TIMEOUT_US);
+ 	if (ret) {
+ 		pwrap_leave_fsm_vldclr(wrp);
+ 		return ret;
 @@ -2450,6 +2450,7 @@
  	{ .compatible = "mediatek,mt6779-pwrap", .data = &pwrap_mt6779 },
  	{ .compatible = "mediatek,mt6795-pwrap", .data = &pwrap_mt6795 },

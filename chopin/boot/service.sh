@@ -18,6 +18,10 @@ if grep -q '^registered=0 ' "$policy"; then
 fi
 cat "$policy"
 grep -q '^registered=1 .*errors=0 fault=0 tested=1 tracked=1 ' "$policy"
+if [ -w /sys/block/sdc/queue/scheduler ]; then
+    echo none >/sys/block/sdc/queue/scheduler 2>/dev/null || true
+    echo 256 >/sys/block/sdc/queue/read_ahead_kb 2>/dev/null || true
+fi
 cam=/sys/devices/platform/chopin-camera-id
 if [ -w "$cam/receiver" ] && grep -q '^armed=0 ' "$cam/receiver"; then
     (

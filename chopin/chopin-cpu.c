@@ -62,7 +62,7 @@ struct cpu_view {
 	struct cpufreq_driver driver;
 	struct regulator *sram;
 	unsigned int power_steps, max_selector, rail_checks;
-	unsigned int sp_selector;
+	unsigned int sp_selector, cur_sel;
 	bool tested, tracked, constraint;
 	struct freq_qos_request qos;
 	struct freq_qos_request ppm_min_req[2];
@@ -134,13 +134,13 @@ static int read_buck(struct cpu_view *v, u8 sid, u16 reg, u8 *value)
 	if (FIELD_GET(PMIF_STATE, readl(v->pmif + 0xca8)))
 		return -EBUSY;
 	writel(3U << 30 | (u32)sid << 24 | reg, v->pmif + 0xc80);
-	rc = readl_poll_timeout(v->pmif + 0xca8, st, FIELD_GET(PMIF_STATE, st) == 6,
-				 5, 10000);
+	rc = readl_poll_timeout_atomic(v->pmif + 0xca8, st, FIELD_GET(PMIF_STATE, st) == 6,
+				       1, 1000);
 	if (!rc) {
 		*value = readl(v->pmif + 0xc94) & 0xff;
 		writel(1, v->pmif + 0xca4);
-		rc = readl_poll_timeout(v->pmif + 0xca8, st, !FIELD_GET(PMIF_STATE, st),
-					 5, 10000);
+		rc = readl_poll_timeout_atomic(v->pmif + 0xca8, st, !FIELD_GET(PMIF_STATE, st),
+					       1, 1000);
 	}
 	if (rc)
 		v->fault = true;
@@ -298,9 +298,9 @@ static int set_core(struct cpu_view *v, unsigned int sel)
 		return -EINVAL;
 	writel(sel, v->pmif + 0xc84);
 	writel(3U << 30 | BIT(29) | MT6315_PP << 24 | MT6315_BUCK_TOP_ELR0, v->pmif + 0xc80);
-	udelay(5);
-	return readl_poll_timeout(v->pmif + 0xca8, status, !FIELD_GET(PMIF_STATE, status),
-				  5, 1000);
+	udelay(2);
+	return readl_poll_timeout_atomic(v->pmif + 0xca8, status, !FIELD_GET(PMIF_STATE, status),
+					 1, 1000);
 }
 
 /* No clock increase until both rails report the next stable level.
@@ -317,6 +317,7 @@ static int track_power(struct cpu_view *v, int target)
 	ret = feedback(v, &actual);
 	if (ret)
 		goto fault;
+	v->cur_sel = actual.cpu;
 	if (!v->tracked && (target != CPU_BOOT || actual.cpu != CPU_BOOT ||
 			    actual.sram != CPU_BOOT + SRAM_MARGIN))
 		return -ERANGE;
@@ -337,15 +338,17 @@ static int track_power(struct cpu_view *v, int target)
 		}
 		if (ret)
 			goto fault;
-		/* Each step is no larger than 50 mV. Allow settling in
-		 * both directions before comparing selector and monitor.
+		/* Each step is no larger than 50 mV. Busy-wait 40 us instead of
+		 * usleep_range() so sugov:4 never yields/re-enqueues an RT task
+		 * mid-transition (which triggers schedutil RT self-oscillation).
 		 */
-		usleep_range(35, 55);
+		udelay(40);
 		ret = feedback(v, &actual);
 		if (ret || next.cpu != actual.cpu || next.sram != actual.sram) {
 			ret = -EIO;
 			goto fault;
 		}
+		v->cur_sel = actual.cpu;
 		v->max_selector = max_t(unsigned int, v->max_selector, actual.cpu);
 		v->power_steps++;
 	}
@@ -404,9 +407,9 @@ static int select_sp(struct cpu_view *v, unsigned int target)
 		writel(step, v->pmif + 0xc84);
 		writel(3U << 30 | BIT(29) | MT6315_SP << 24 | MT6315_BUCK_TOP_ELR4,
 		       v->pmif + 0xc80);
-		udelay(5);
-		rc = readl_poll_timeout(v->pmif + 0xca8, status,
-					!FIELD_GET(PMIF_STATE, status), 5, 1000);
+		udelay(2);
+		rc = readl_poll_timeout_atomic(v->pmif + 0xca8, status,
+					       !FIELD_GET(PMIF_STATE, status), 1, 1000);
 		if (rc)
 			goto fault;
 		usleep_range(60, 90);
@@ -549,7 +552,7 @@ static int retune_big(struct cpu_view *v, unsigned int khz)
 	}
 	if (khz == old)
 		return 0;
-	if (khz > old) {
+	if (khz > old && target_sel != v->cur_sel) {
 		ret = track_power(v, target_sel);
 		if (ret)
 			return ret;
@@ -575,7 +578,8 @@ static int retune_big(struct cpu_view *v, unsigned int khz)
 	/* The clock is already committed. Report it accurately even if the
 	 * following voltage reduction fails. Block all further increases.
 	 */
-	if (khz < old && v->tracked && !v->fault && track_power(v, target_sel))
+	if (khz < old && target_sel != v->cur_sel && v->tracked && !v->fault &&
+	    track_power(v, target_sel))
 		v->errors++;
 	return 0;
 }
@@ -648,7 +652,8 @@ static void cool_big(struct work_struct *work)
 	mutex_unlock(&v->lock);
 	if (cap != prev && freq_qos_update_request(&v->qos, cap) >= 0)
 		WRITE_ONCE(v->cap, cap);
-	queue_delayed_work(system_freezable_wq, &v->cooling, msecs_to_jiffies(100));
+	queue_delayed_work(system_freezable_wq, &v->cooling,
+			   msecs_to_jiffies(peak >= 80000 ? 100 : 500));
 }
 
 static struct cpu_view *chopin_cpu_singleton;
@@ -851,8 +856,8 @@ static int policy_init(struct cpufreq_policy *p)
 	p->driver_data = v;
 	p->freq_table = base ? (v->tracked ? big_table : boot_table) :
 				(v->tracked ? little_table : fixed_little);
-	p->cpuinfo.transition_latency = v->tracked && base ? 1500000 : 100000;
-	p->transition_delay_us = v->tracked && base ? 4800 : 5000;
+	p->cpuinfo.transition_latency = v->tracked && base ? 500000 : 100000;
+	p->transition_delay_us = v->tracked && base ? 2000 : 1000;
 	ret = freq_qos_add_request(&p->constraints, &v->ppm_min_req[pol],
 				   FREQ_QOS_MIN, FREQ_QOS_MIN_DEFAULT_VALUE);
 	if (ret < 0)
