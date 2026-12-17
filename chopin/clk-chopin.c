@@ -101,6 +101,10 @@ static const struct mtk_gate_regs bank2 = {
 	.set_ofs = 0xa4, .clr_ofs = 0xa8, .sta_ofs = 0xac,
 };
 
+static const struct mtk_gate_regs bank3 = {
+	.set_ofs = 0xc0, .clr_ofs = 0xc4, .sta_ofs = 0xc8,
+};
+
 #if IS_ENABLED(CONFIG_MTK_BTIF)
 static const struct mtk_gate_regs apdma_bank = {
 	.set_ofs = 0xd0, .clr_ofs = 0xd4, .sta_ofs = 0xd8,
@@ -131,6 +135,21 @@ static const struct mtk_gate gates[] = {
 	GATE_MTK(14, "chopin_pwm_hclk", NULL, &bank0, 15, &mtk_clk_gate_ops_setclr),
 	GATE_MTK(15, "chopin_pwm1", NULL, &bank0, 16, &mtk_clk_gate_ops_setclr),
 	GATE_MTK(16, "chopin_pwm", NULL, &bank0, 21, &mtk_clk_gate_ops_setclr),
+	CHOPIN_GATE(17, "chopin_spi5", 26),
+	/* Modem MD1 CCIF & DPMAIF clock gates (MT6893 infracfg_ao). */
+	GATE_MTK(18, "chopin_dpmaif_main", NULL, &bank3, 26, &mtk_clk_gate_ops_setclr),
+	CHOPIN_GATE(19, "chopin_dpmaif_blk", 3),
+	GATE_MTK(20, "chopin_ccif_ap", NULL, &bank1, 23, &mtk_clk_gate_ops_setclr),
+	GATE_MTK(21, "chopin_ccif_md", NULL, &bank1, 26, &mtk_clk_gate_ops_setclr),
+	GATE_MTK(22, "chopin_ccif1_ap", NULL, &bank1, 12, &mtk_clk_gate_ops_setclr),
+	GATE_MTK(23, "chopin_ccif1_md", NULL, &bank1, 13, &mtk_clk_gate_ops_setclr),
+	GATE_MTK(24, "chopin_ccif2_ap", NULL, &bank3, 16, &mtk_clk_gate_ops_setclr),
+	GATE_MTK(25, "chopin_ccif2_md", NULL, &bank3, 17, &mtk_clk_gate_ops_setclr),
+	GATE_MTK(26, "chopin_ccif4_md", NULL, &bank3, 29, &mtk_clk_gate_ops_setclr),
+	GATE_MTK(27, "chopin_ccif5_md", NULL, &bank3, 10, &mtk_clk_gate_ops_setclr),
+	/* GCE (0x10228000) clock gates for VCU/VCodec CMDQ mailbox. */
+	GATE_MTK(28, "chopin_gce", NULL, &bank0, 8, &mtk_clk_gate_ops_setclr),
+	GATE_MTK(29, "chopin_gce_26m", NULL, &bank0, 27, &mtk_clk_gate_ops_setclr),
 #endif
 #endif
 };

@@ -12,6 +12,9 @@ REV = 'db705ec9e0791ddf3792f6dcd66daa8e9ae55f40'
 DIGEST = '45531ddc5822f08339f4357784cc6d2576e3c5de1e9e0d3efcb85cd982b74562'
 BT_DIGEST = '690a66ab34b1798f29ba465b15bba19ee08f315f5e3af3d12818f00e6de4b337'
 GPS_DIGEST = '8ba95a716ae7eabba092a8c40a4be0b966834e0bc22abd52c22429281ca57a5f'
+FM_DIGEST = '2080fb43968c471b955854bb33629ba9007af6726e9b408b727d4336f7e57a44'
+MODEM_DIGEST = '8f9f688a4aca9a4087c00472fbcc5fde6fb532d8a247fea74ed6af05d4c51156'
+VCODEC_DIGEST = 'dd16f948be4591259a6b7f859a7b3f8d7b78dcf6e84c0543e4d2979899f4ab7f'
 SUB = 'drivers/misc/mediatek'
 PARTS = [SUB + '/' + path for path in ('connectivity', 'clkbuf', 'include')]
 
@@ -85,6 +88,46 @@ def stage_wlan(common):
                 conn_mk=common/SUB/'connectivity/Makefile'
                 with conn_mk.open('a') as out:
                     print('obj-y += gps/data_link/',file=out)
+            if fm:=os.getenv('CHOPIN_FM_TAR'):
+                fpayload=Path(fm).read_bytes()
+                if hashlib.sha256(fpayload).hexdigest()!=FM_DIGEST:
+                    raise ValueError('expected pinned MT6635 FM archive')
+                with tarfile.open(fileobj=io.BytesIO(fpayload),mode='r:') as fsrc:
+                    for item in fsrc:
+                        if item.isdir():
+                            continue
+                        if not item.isfile() or not item.name.startswith(SUB+'/connectivity/fmradio/'):
+                            raise ValueError('unexpected FM archive path')
+                        fsrc.extract(item,common,filter='data')
+                conn_mk=common/SUB/'connectivity/Makefile'
+                with conn_mk.open('a') as out:
+                    print('obj-y += fmradio/',file=out)
+            if modem:=os.getenv('CHOPIN_MODEM_TAR'):
+                mpayload=Path(modem).read_bytes()
+                if hashlib.sha256(mpayload).hexdigest()!=MODEM_DIGEST:
+                    raise ValueError('expected pinned MT6893 modem archive')
+                with tarfile.open(fileobj=io.BytesIO(mpayload),mode='r:') as msrc:
+                    for item in msrc:
+                        if item.isdir():
+                            continue
+                        if not item.isfile() or not item.name.startswith(SUB+'/chopin_modem/'):
+                            raise ValueError('unexpected modem archive path')
+                        msrc.extract(item,common,filter='data')
+                with make.open('a') as out:
+                    print('obj-y += mediatek/chopin_modem/',file=out)
+            if vcodec:=os.getenv('CHOPIN_VCODEC_TAR'):
+                vpayload=Path(vcodec).read_bytes()
+                if hashlib.sha256(vpayload).hexdigest()!=VCODEC_DIGEST:
+                    raise ValueError('expected pinned MT6893 vcodec archive')
+                with tarfile.open(fileobj=io.BytesIO(vpayload),mode='r:') as vsrc:
+                    for item in vsrc:
+                        if item.isdir():
+                            continue
+                        if not item.isfile() or not item.name.startswith(SUB+'/chopin_vcodec/'):
+                            raise ValueError('unexpected vcodec archive path')
+                        vsrc.extract(item,common,filter='data')
+                with make.open('a') as out:
+                    print('obj-y += mediatek/chopin_vcodec/',file=out)
         else:
             modules.write_bytes(saved[modules].replace(rfkill, b''))
         yield

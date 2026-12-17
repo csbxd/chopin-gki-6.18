@@ -43,6 +43,8 @@
 #define XFER_ERR	(BIT(8) | BIT(5) | BIT(3) | BIT(2) | BIT(1))
 #define CTRL_WRRD	(BIT(5) | BIT(4) | BIT(3) | BIT(1))
 #define FG_ADDR		0x55
+#define XM350_ADDR	0x35
+#define BQ_SLAVE_ADDR	0x66
 #define FG_FULL		BIT(5)
 
 enum fg_field {
@@ -61,11 +63,25 @@ struct chopin_gauge {
 	void __iomem *base;
 	struct clk *clk;
 	struct power_supply *psy;
+	struct power_supply *bms_psy;
+	struct power_supply *xm350_psy;
+	struct power_supply *bq_slave_psy;
 	struct delayed_work refresh;
 	struct mutex lock;
 	u16 words[FG_COUNT];
 	u32 design_uah;
 	bool valid;
+	bool xm350_present;
+	u8 xm350_chgt;
+	u8 xm350_vin;
+	u8 xm350_ver;
+	bool bq_slave_present;
+	u8 bq_slave_part;
+	u8 bq_slave_ctrl;
+	int bq_slave_vbus_mv;
+	int bq_slave_ibus_ma;
+	int bq_slave_vbat_mv;
+	int bq_slave_tdie_dc;
 };
 
 static int chopin_fifo_prepare(void __iomem *b)
@@ -123,6 +139,76 @@ static int read_measurement(struct chopin_gauge *fg, enum fg_field field, u16 *w
 	return chopin_fifo_read(fg->dev, fg->base, FG_ADDR, fg_reg[field], true, word);
 }
 
+static int chopin_fifo_write8(struct device *dev, void __iomem *b, u8 addr, u8 reg, u8 val)
+{
+	u16 status;
+	int ret = chopin_fifo_prepare(b);
+
+	if (ret)
+		return ret;
+	writew(BIT(5) | BIT(3), b + CONTROL);
+	writew(addr << 1, b + SLAVE_ADDR);
+	writew(0x1ff, b + INTR_STAT);
+	writew(1, b + FIFO_CLR);
+	writew(2, b + TX_LEN);
+	writew(0, b + RX_LEN);
+	writew(1, b + TRANS_LEN);
+	writeb(reg, b + DATA_PORT);
+	writeb(val, b + DATA_PORT);
+	writew(1, b + START);
+	ret = readw_poll_timeout(b + INTR_STAT, status,
+				 status & (XFER_ERR | COMPLETE), 15, 30000);
+	if (ret || (status & XFER_ERR)) {
+		writew(1, b + SOFTRESET);
+		return ret ?: -EREMOTEIO;
+	}
+	writew(status, b + INTR_STAT);
+	return 0;
+}
+
+static int bq_slave_read_be16(struct chopin_gauge *fg, u8 reg, int *val)
+{
+	u16 hi = 0, lo = 0;
+	int ret;
+
+	ret = chopin_fifo_read(fg->dev, fg->base, BQ_SLAVE_ADDR, reg, false, &hi);
+	if (ret)
+		return ret;
+	ret = chopin_fifo_read(fg->dev, fg->base, BQ_SLAVE_ADDR, reg + 1, false, &lo);
+	if (ret)
+		return ret;
+	*val = ((hi & 0x7f) << 8) | (lo & 0xff);
+	if (hi & 0x80)
+		*val = -(*val);
+	return 0;
+}
+
+static void sample_i2c0_aux(struct chopin_gauge *fg)
+{
+	u16 v = 0;
+
+	if (fg->xm350_present) {
+		if (!chopin_fifo_read(fg->dev, fg->base, XM350_ADDR, 0x11, false, &v))
+			fg->xm350_chgt = v & 0xff;
+		if (!chopin_fifo_read(fg->dev, fg->base, XM350_ADDR, 0x12, false, &v))
+			fg->xm350_vin = v & 0xff;
+	}
+	if (fg->bq_slave_present) {
+		int raw = 0;
+
+		if (!chopin_fifo_read(fg->dev, fg->base, BQ_SLAVE_ADDR, 0x0c, false, &v))
+			fg->bq_slave_ctrl = v & 0xff;
+		if (!bq_slave_read_be16(fg, 0x18, &raw))
+			fg->bq_slave_vbus_mv = raw;
+		if (!bq_slave_read_be16(fg, 0x16, &raw))
+			fg->bq_slave_ibus_ma = raw;
+		if (!bq_slave_read_be16(fg, 0x1e, &raw))
+			fg->bq_slave_vbat_mv = raw;
+		if (!bq_slave_read_be16(fg, 0x26, &raw))
+			fg->bq_slave_tdie_dc = raw * 5;
+	}
+}
+
 static int sample_gauge(struct chopin_gauge *fg)
 {
 	u16 sample[FG_COUNT];
@@ -137,6 +223,8 @@ static int sample_gauge(struct chopin_gauge *fg)
 			break;
 		usleep_range(120, 250);
 	}
+	if (!ret)
+		sample_i2c0_aux(fg);
 	clk_disable_unprepare(fg->clk);
 	if (ret)
 		return ret;
@@ -283,6 +371,105 @@ static const struct power_supply_desc gauge_desc = {
 	.get_property = gauge_get,
 };
 
+static const struct power_supply_desc bms_desc = {
+	.name = "bms",
+	.type = POWER_SUPPLY_TYPE_BATTERY,
+	.properties = fg_properties,
+	.num_properties = ARRAY_SIZE(fg_properties),
+	.get_property = gauge_get,
+};
+
+static enum power_supply_property xm350_props[] = {
+	POWER_SUPPLY_PROP_PRESENT,
+	POWER_SUPPLY_PROP_ONLINE,
+	POWER_SUPPLY_PROP_VOLTAGE_NOW,
+	POWER_SUPPLY_PROP_STATUS,
+};
+
+static int xm350_get(struct power_supply *psy, enum power_supply_property prop,
+		     union power_supply_propval *val)
+{
+	struct chopin_gauge *fg = power_supply_get_drvdata(psy);
+
+	guard(mutex)(&fg->lock);
+	switch (prop) {
+	case POWER_SUPPLY_PROP_PRESENT:
+		val->intval = fg->xm350_present ? 1 : 0;
+		return 0;
+	case POWER_SUPPLY_PROP_ONLINE:
+		val->intval = (fg->xm350_vin > 30) ? 1 : 0;
+		return 0;
+	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
+		val->intval = (int)fg->xm350_vin * 100000; /* 100mV -> uV */
+		return 0;
+	case POWER_SUPPLY_PROP_STATUS:
+		val->intval = fg->xm350_chgt;
+		return 0;
+	default:
+		return -EINVAL;
+	}
+}
+
+static const struct power_supply_desc xm350_desc = {
+	.name = "Charger_Identify",
+	.type = POWER_SUPPLY_TYPE_UNKNOWN,
+	.properties = xm350_props,
+	.num_properties = ARRAY_SIZE(xm350_props),
+	.get_property = xm350_get,
+};
+
+static enum power_supply_property bq_slave_props[] = {
+	POWER_SUPPLY_PROP_PRESENT,
+	POWER_SUPPLY_PROP_ONLINE,
+	POWER_SUPPLY_PROP_STATUS,
+	POWER_SUPPLY_PROP_VOLTAGE_NOW,
+	POWER_SUPPLY_PROP_CURRENT_NOW,
+	POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE,
+	POWER_SUPPLY_PROP_TEMP,
+};
+
+static int bq_slave_get(struct power_supply *psy, enum power_supply_property prop,
+			union power_supply_propval *val)
+{
+	struct chopin_gauge *fg = power_supply_get_drvdata(psy);
+
+	guard(mutex)(&fg->lock);
+	switch (prop) {
+	case POWER_SUPPLY_PROP_PRESENT:
+		val->intval = fg->bq_slave_present ? 1 : 0;
+		return 0;
+	case POWER_SUPPLY_PROP_ONLINE:
+		val->intval = !!(fg->bq_slave_ctrl & BIT(7));
+		return 0;
+	case POWER_SUPPLY_PROP_STATUS:
+		val->intval = (fg->bq_slave_ctrl & BIT(7)) ? POWER_SUPPLY_STATUS_CHARGING :
+							     POWER_SUPPLY_STATUS_NOT_CHARGING;
+		return 0;
+	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
+		val->intval = fg->bq_slave_vbus_mv * 1000;
+		return 0;
+	case POWER_SUPPLY_PROP_CURRENT_NOW:
+		val->intval = fg->bq_slave_ibus_ma * 1000;
+		return 0;
+	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE:
+		val->intval = fg->bq_slave_vbat_mv * 1000;
+		return 0;
+	case POWER_SUPPLY_PROP_TEMP:
+		val->intval = fg->bq_slave_tdie_dc;
+		return 0;
+	default:
+		return -EINVAL;
+	}
+}
+
+static const struct power_supply_desc bq_slave_desc = {
+	.name = "bq2597x-slave",
+	.type = POWER_SUPPLY_TYPE_MAINS,
+	.properties = bq_slave_props,
+	.num_properties = ARRAY_SIZE(bq_slave_props),
+	.get_property = bq_slave_get,
+};
+
 static void gauge_stop(void *data)
 {
 	struct chopin_gauge *fg = data;
@@ -339,16 +526,47 @@ static int gauge_probe(struct platform_device *pdev)
 	if (ret)
 		return dev_err_probe(dev, ret, "no valid BQ27Z561 sample\n");
 	fg->valid = true;
+	/* Probe companion I2C0 chips (XMUSB350 @ 0x35 and BQ2597x-slave @ 0x66). */
+	if (!clk_prepare_enable(fg->clk)) {
+		u16 val = 0;
+
+		if (!chopin_fifo_read(dev, fg->base, XM350_ADDR, 0x14, false, &val)) {
+			fg->xm350_present = true;
+			fg->xm350_ver = val & 0xff;
+		}
+		if (!chopin_fifo_read(dev, fg->base, BQ_SLAVE_ADDR, 0x13, false, &val)) {
+			fg->bq_slave_present = true;
+			fg->bq_slave_part = val & 0xff;
+			chopin_fifo_write8(dev, fg->base, BQ_SLAVE_ADDR, 0x15, 0x00);
+			chopin_fifo_write8(dev, fg->base, BQ_SLAVE_ADDR, 0x14, 0x8c);
+		}
+		sample_i2c0_aux(fg);
+		clk_disable_unprepare(fg->clk);
+	}
 	cfg.drv_data = fg;
 	fg->psy = devm_power_supply_register(dev, &gauge_desc, &cfg);
 	if (IS_ERR(fg->psy))
 		return PTR_ERR(fg->psy);
+	fg->bms_psy = devm_power_supply_register(dev, &bms_desc, &cfg);
+	if (IS_ERR(fg->bms_psy))
+		fg->bms_psy = NULL;
+	if (fg->xm350_present) {
+		fg->xm350_psy = devm_power_supply_register(dev, &xm350_desc, &cfg);
+		if (IS_ERR(fg->xm350_psy))
+			fg->xm350_psy = NULL;
+	}
+	if (fg->bq_slave_present) {
+		fg->bq_slave_psy = devm_power_supply_register(dev, &bq_slave_desc, &cfg);
+		if (IS_ERR(fg->bq_slave_psy))
+			fg->bq_slave_psy = NULL;
+	}
 	INIT_DELAYED_WORK(&fg->refresh, refresh_gauge);
 	ret = devm_add_action_or_reset(dev, gauge_stop, fg);
 	if (ret)
 		return ret;
 	queue_delayed_work(system_freezable_wq, &fg->refresh, 3 * HZ);
-	dev_info(dev, "chopin BQ27Z561 read-only measurements active\n");
+	dev_info(dev, "chopin I2C0 power stack active (bq27z561, xmusb350=%u ver=0x%02x, bq2597x-slave=%u part=0x%02x)\n",
+		 fg->xm350_present, fg->xm350_ver, fg->bq_slave_present, fg->bq_slave_part);
 	return 0;
 }
 

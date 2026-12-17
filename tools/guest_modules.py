@@ -27,7 +27,13 @@ CONNECTION_MODULES = (
 
 
 ST21_MODULES = ('drivers/i2c/busses/i2c-mt65xx.ko', 'drivers/misc/chopin-st21nfc.ko')
-MOTOR_MODULES = ('drivers/i2c/busses/chopin-iic9.ko', 'drivers/input/misc/chopin-aw8697.ko')
+MOTOR_MODULES = (
+    'drivers/i2c/busses/chopin-iic9.ko',
+    'drivers/input/misc/chopin-aw8697.ko',
+    'drivers/misc/chopin-et7480.ko',
+    'drivers/misc/chopin-fastchg.ko',
+    'drivers/misc/chopin-st54spi.ko',
+)
 SCP_MODULES = ('drivers/misc/chopin-scp.ko',)
 PMU_MODULES = ('drivers/misc/chopin-pmu.ko', 'drivers/misc/chopin-irtx.ko')
 PRESENT_MODULES = ('drivers/misc/chopin-present.ko',)
@@ -47,6 +53,15 @@ BT_MODULES=(
 )
 GPS_MODULES=(
     PREFIX+'gps/data_link/gps_drv_dl_v010.ko',
+)
+FM_MODULES=(
+    PREFIX+'fmradio/fmradio_drv_connac2x.ko',
+)
+MODEM_MODULES=(
+    'drivers/misc/mediatek/chopin_modem/chopin_modem.ko',
+)
+VCODEC_MODULES=(
+    'drivers/misc/mediatek/chopin_vcodec/chopin_vcodec.ko',
 )
 
 
@@ -78,6 +93,12 @@ def inventory(original,layout=False,connectivity=False,rom=False):
                 drivers+=BT_MODULES
             if os.getenv('CHOPIN_GPS_TAR'):
                 drivers+=GPS_MODULES
+            if os.getenv('CHOPIN_FM_TAR'):
+                drivers+=FM_MODULES
+            if os.getenv('CHOPIN_MODEM_TAR'):
+                drivers+=MODEM_MODULES
+            if os.getenv('CHOPIN_VCODEC_TAR'):
+                drivers+=VCODEC_MODULES
             if os.getenv('CHOPIN_AUDIO_TAR'):
                 drivers+=AUDIO_MODULES
             if os.getenv('CHOPIN_MIC')=='1':

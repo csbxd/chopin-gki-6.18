@@ -41,5 +41,74 @@
 			pinctrl-0 = <&chopin_motor_pins>;
 			reset-gpios = <&pio 129 1>;
 		};
+		et7480@42 {
+			compatible = "xiaomi,chopin-et7480";
+			reg = <0x42>;
+		};
+		bq2597x-master@65 {
+			compatible = "xiaomi,chopin-bq2597x-master";
+			reg = <0x65>;
+		};
 	};
+};
+
+&spi5 {
+	#address-cells = <1>;
+	#size-cells = <0>;
+	xiaomi,chopin-touch-spi;
+	clocks = <&infracfg_ao 17>;
+	clock-names = "spi-clk";
+	status = "okay";
+};
+
+&{/mddriver} {
+	clocks = <&infracfg_ao 18>, <&infracfg_ao 18>, <&infracfg_ao 19>,
+		 <&infracfg_ao 20>, <&infracfg_ao 21>,
+		 <&infracfg_ao 22>, <&infracfg_ao 23>,
+		 <&infracfg_ao 24>, <&infracfg_ao 25>,
+		 <&infracfg_ao 26>, <&infracfg_ao 27>;
+	clock-names = "scp-sys-md1-main", "infra-dpmaif-clk", "infra-dpmaif-blk-clk",
+		      "infra-ccif-ap", "infra-ccif-md",
+		      "infra-ccif1-ap", "infra-ccif1-md",
+		      "infra-ccif2-ap", "infra-ccif2-md",
+		      "infra-ccif4-md", "infra-ccif5-md";
+	status = "okay";
+};
+
+&{/gce_mbox@10228000} {
+	clocks = <&infracfg_ao 28>, <&infracfg_ao 29>;
+	clock-names = "gce", "gce-timer";
+	status = "okay";
+};
+
+/* Keep camera GCE (0x10318000) owned solely by chopin-camera. */
+&{/gce_mbox_m@10318000} {
+	status = "disabled";
+};
+
+/* Override unprobed 4.14 vdec/venc gcon clock phandles with probed infracfg_ao
+ * so fw_devlink immediately resolves mtk-vcodec-dec/enc probe (actual MTCMOS
+ * and GCON clock gating are handled directly by chopin_vcodec_pwr.c). */
+&{/vdec@16000000} {
+	clocks = <&infracfg_ao 28>;
+	clock-names = "gce";
+	status = "okay";
+};
+
+&{/venc@17000000} {
+	clocks = <&infracfg_ao 28>;
+	clock-names = "gce";
+	status = "okay";
+};
+
+&{/vdec_gcon@1602f000} {
+	status = "disabled";
+};
+
+&{/venc_gcon@17000000} {
+	status = "disabled";
+};
+
+&{/vcu@16000000} {
+	status = "okay";
 };

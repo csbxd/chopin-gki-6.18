@@ -224,7 +224,9 @@ static int iic9_xfer(struct i2c_adapter *bus, struct i2c_msg *m, int n)
 		return -EOPNOTSUPP;
 	if (!standby_message(iic, m, n) && !cal_message(iic, m, n) &&
 	    ((n == 2 && m[1].len != 1) ||
-	     (!(iic->index == 9 && m[0].addr == 0x5a && m[0].len == (n == 2 ? 1 : 2)) &&
+	     (!(iic->index == 9 &&
+		(m[0].addr == 0x5a || m[0].addr == 0x42 || m[0].addr == 0x65) &&
+		m[0].len == (n == 2 ? 1 : 2)) &&
 	      !camera_message(iic, m, n))))
 		return -EOPNOTSUPP;
 	/* Preserve GC02M1 page-0 switch immediately after reading page-1 pattern reg 0x8c. */
