@@ -757,8 +757,9 @@ def main():
             for tree in (live, merged):
                 parent = "/cpus/idle-states"
                 for name in run("fdtget", "-l", tree, parent).split():
-                    require(get(tree, f"{parent}/{name}", "compatible") == "mediatek,idle-state",
-                            "do not mix with PSCI states")
+                    require(get(tree, f"{parent}/{name}", "compatible") in
+                            ("mediatek,idle-state", "arm,idle-state"),
+                            "unexpected idle-state compatible")
         if a.rtc:
             for tree in (dtb, merged):
                 require(get(tree, rtc, "compatible") == "mediatek,mt6358-rtc" and

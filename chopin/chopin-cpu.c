@@ -40,12 +40,16 @@ struct cluster_clock {
 	u16 div;
 };
 
+/* MT6893 silicon mapping (verified from mt6893/mtk_cpufreq_platform.c):
+ * CPU4..6 (policy4 Big):  ARMPLL_BL1..BL3 (0x22c,0x23c,0x24c) + CKDIV1 0x2a4..0x2ac
+ * CPU7    (policy7 Prime): ARMPLL_BL0     (0x21c)             + CKDIV1 0x2b0
+ */
 static const struct cluster_clock cluster[] = {
 	{ "a55", 0x20c, 0x2a0 },
-	{ "bl0", 0x21c, 0x2a4 },
-	{ "bl1", 0x22c, 0x2a8 },
-	{ "bl2", 0x23c, 0x2ac },
-	{ "bl3", 0x24c, 0x2b0 },
+	{ "bl1", 0x22c, 0x2a4 },
+	{ "bl2", 0x23c, 0x2a8 },
+	{ "bl3", 0x24c, 0x2ac },
+	{ "bl0", 0x21c, 0x2b0 },
 	{ "cci", 0x25c, 0x2e0 },
 };
 
@@ -62,12 +66,14 @@ struct cpu_view {
 	struct cpufreq_driver driver;
 	struct regulator *sram;
 	unsigned int power_steps, max_selector, rail_checks;
-	unsigned int sp_selector, cur_sel;
-	bool tested, tracked, constraint;
-	struct freq_qos_request qos;
-	struct freq_qos_request ppm_min_req[2];
-	struct freq_qos_request ppm_max_req[2];
-	bool ppm_qos_active[2];
+	unsigned int sp_selector, cur_sel, sel_big, sel_prime;
+	struct chopin_rails cur_rails;
+	bool rails_cached;
+	bool tested, tracked, constraint_big, constraint_prime;
+	struct freq_qos_request qos_big, qos_prime;
+	struct freq_qos_request ppm_min_req[3];
+	struct freq_qos_request ppm_max_req[3];
+	bool ppm_qos_active[3];
 	int ppm_min[3];
 	int ppm_max[3];
 	struct proc_dir_entry *ppm_dir;
@@ -78,13 +84,13 @@ struct cpu_view {
 	int peak, cell;
 };
 
-static u32 rate_khz(u32 con1, u32 sel)
+static u32 pll_rate_khz(u32 con1, u32 sel)
 {
 	u32 post = FIELD_GET(PLL_POS, con1);
 	u32 div = FIELD_GET(CLK_DIV, sel);
 	u32 khz;
 
-	if (post > 4 || FIELD_GET(CLK_SRC, sel) != 1)
+	if (post > 4)
 		return 0;
 	khz = (FIELD_GET(PLL_PCW, con1) * 26000ULL) >> (14 + post);
 	if (!div || div == 8 || div == 16 || div == 24)
@@ -96,6 +102,13 @@ static u32 rate_khz(u32 con1, u32 sel)
 	if (div > 24 && div < 30)
 		return khz * (30 - div) / 6;
 	return 0;
+}
+
+static u32 rate_khz(u32 con1, u32 sel)
+{
+	if (FIELD_GET(CLK_SRC, sel) != 1)
+		return 0;
+	return pll_rate_khz(con1, sel);
 }
 
 static ssize_t clocks_show(struct device *dev, struct device_attribute *attr, char *buf)
@@ -262,6 +275,15 @@ static struct cpufreq_frequency_table big_table[] = {
 	{ .frequency = CPUFREQ_TABLE_END },
 };
 
+/* Stock 4.14 16-OPP MT6893 Prime (CPU7, bl3) table with matched EEM selectors. */
+static struct cpufreq_frequency_table prime_table[] = {
+	OPP(659, 104), OPP(921, 104), OPP(1108, 104), OPP(1258, 106),
+	OPP(1370, 108), OPP(1482, 110), OPP(1632, 113), OPP(1745, 116),
+	OPP(1820, 118), OPP(1938, 124), OPP(2032, 128), OPP(2127, 132),
+	OPP(2292, 138), OPP(2410, 141), OPP(2529, 142), OPP(2600, 142),
+	{ .frequency = CPUFREQ_TABLE_END },
+};
+
 static int feedback(struct cpu_view *v, struct chopin_rails *actual)
 {
 	struct sram_state s;
@@ -312,12 +334,20 @@ static int track_power(struct cpu_view *v, int target)
 {
 	struct chopin_rails actual, next;
 	int i, ret, uv;
+	u32 regval;
+	u8 buckval;
 
 	lockdep_assert_held(&v->lock);
-	ret = feedback(v, &actual);
-	if (ret)
-		goto fault;
-	v->cur_sel = actual.cpu;
+	if (!v->rails_cached) {
+		ret = feedback(v, &actual);
+		if (ret)
+			goto fault;
+		v->cur_rails = actual;
+		v->cur_sel = actual.cpu;
+		v->rails_cached = true;
+	} else {
+		actual = v->cur_rails;
+	}
 	if (!v->tracked && (target != CPU_BOOT || actual.cpu != CPU_BOOT ||
 			    actual.sram != CPU_BOOT + SRAM_MARGIN))
 		return -ERANGE;
@@ -333,27 +363,37 @@ static int track_power(struct cpu_view *v, int target)
 		if (next.sram != actual.sram) {
 			uv = next.sram * CPU_UV_STEP;
 			ret = regulator_set_voltage(v->sram, uv, uv);
+			if (ret)
+				goto fault;
+			/* MT6359 LDO 50mV ramp settles in ~5us; 15us gives 3x margin. */
+			udelay(15);
+			if (regmap_read(v->pmic, MT6359P_LDO_VSRAM_PROC1_VOSEL1, &regval) ||
+			    ((regval >> 8) & 0x7f) + SRAM_ZERO != next.sram) {
+				ret = -EIO;
+				goto fault;
+			}
 		} else {
 			ret = set_core(v, next.cpu);
+			if (ret)
+				goto fault;
+			/* MT6315 VBUCK1 12.5mV/us slew: 50mV settles in 4us; 15us = 3.75x margin. */
+			udelay(15);
+			if (read_buck(v, MT6315_PP, MT6315_VBUCK1_DBG0, &buckval) ||
+			    buckval != next.cpu) {
+				ret = -EIO;
+				goto fault;
+			}
 		}
-		if (ret)
-			goto fault;
-		/* Each step is no larger than 50 mV. Busy-wait 40 us instead of
-		 * usleep_range() so sugov:4 never yields/re-enqueues an RT task
-		 * mid-transition (which triggers schedutil RT self-oscillation).
-		 */
-		udelay(40);
-		ret = feedback(v, &actual);
-		if (ret || next.cpu != actual.cpu || next.sram != actual.sram) {
-			ret = -EIO;
-			goto fault;
-		}
+		actual = next;
+		v->cur_rails = actual;
 		v->cur_sel = actual.cpu;
+		v->rail_checks++;
 		v->max_selector = max_t(unsigned int, v->max_selector, actual.cpu);
 		v->power_steps++;
 	}
 	ret = -ETIMEDOUT;
 fault:
+	v->rails_cached = false;
 	v->fault = true;
 	return ret;
 }
@@ -365,7 +405,7 @@ static u32 domain_rate(struct cpu_view *v, int id)
 
 	if (!(readl(v->pll + cluster[id].pll - 4) & 1) || FIELD_GET(CLK_DIV, mux) != 8)
 		return 0;
-	return DIV_ROUND_CLOSEST(rate_khz(pll, mux), 1000) * 1000;
+	return DIV_ROUND_CLOSEST(pll_rate_khz(pll, mux), 1000) * 1000;
 }
 
 static int read_sp(struct cpu_view *v, unsigned int expected)
@@ -452,7 +492,8 @@ static int retune_sp(struct cpu_view *v, unsigned int id, unsigned int khz)
 		return -EIO;
 	if (old == khz)
 		return 0;
-	if (khz > old && (v->fault || v->errors || read_sp(v, v->sp_selector)))
+	if (khz > old && (v->fault || v->errors ||
+			  (!READ_ONCE(v->registered) && read_sp(v, v->sp_selector))))
 		return -ERANGE;
 	post = khz >= 1625000 ? 0 : khz < 750000 || (id == 5 && khz == 800000) ? 2 : 1;
 	pcw = div_u64((u64)khz << (14 + post), 26000);
@@ -463,8 +504,22 @@ static int retune_sp(struct cpu_view *v, unsigned int id, unsigned int khz)
 	next = (saved & ~(PLL_PCW | PLL_POS | BIT(31))) |
 	       FIELD_PREP(PLL_POS, post) | FIELD_PREP(PLL_PCW, pcw);
 	local_irq_save(flags);
-	writel(source & ~CLK_SRC, mux);
-	ok = !(readl(mux) & CLK_SRC);
+	source = readl(mux);
+	if (source & CLK_SRC) {
+		int try;
+
+		ok = false;
+		for (try = 0; try < 4; try++) {
+			writel(source & ~CLK_SRC, mux);
+			if (!(readl(mux) & CLK_SRC)) {
+				ok = true;
+				break;
+			}
+			udelay(1);
+		}
+	} else {
+		ok = true;
+	}
 	if (ok) {
 		writel(next, pll);
 		writel(next | BIT(31), pll);
@@ -476,9 +531,8 @@ static int retune_sp(struct cpu_view *v, unsigned int id, unsigned int khz)
 			ok = false;
 		}
 	}
-	writel(source, mux);
-	if ((readl(mux) ^ source) & CLK_SRC)
-		ok = false;
+	if (source & CLK_SRC)
+		writel(source, mux);
 	local_irq_restore(flags);
 	if (!ok || domain_rate(v, id) != khz) {
 		v->errors++;
@@ -490,51 +544,84 @@ static int retune_sp(struct cpu_view *v, unsigned int id, unsigned int khz)
 
 /* Follow the MCUCFG mux and ARMPLL PCW update order. Keep unrelated
  * CON1 and divider bits intact. Never retune a PLL still in use.
+ * Respect cores currently parked at src=0 (26 MHz) by PSCI cpuoff/clusteroff,
+ * and retry if ATF concurrently wakes a core to src=1 during parking.
  */
-static bool big_parent(struct cpu_view *v, u32 source)
+static bool a78_park(struct cpu_view *v, int first, int last, bool *was_pll)
 {
-	int i;
+	int i, try;
 	bool ok = true;
 
-	for (i = 1; i <= 4; i++) {
+	for (i = first; i <= last; i++) {
 		void __iomem *mux = v->mux + cluster[i].div;
 		u32 val = readl(mux);
 
-		writel((val & ~CLK_SRC) | FIELD_PREP(CLK_SRC, source), mux);
-		if (FIELD_GET(CLK_SRC, readl(mux)) != source)
+		was_pll[i] = FIELD_GET(CLK_SRC, val) == 1;
+		if (!was_pll[i])
+			continue;
+		for (try = 0; try < 4; try++) {
+			writel(val & ~CLK_SRC, mux);
+			if (FIELD_GET(CLK_SRC, readl(mux)) == 0)
+				break;
+			udelay(1);
+			val = readl(mux);
+		}
+		if (FIELD_GET(CLK_SRC, readl(mux)) != 0)
 			ok = false;
 	}
 	return ok;
 }
 
-static bool big_program(struct cpu_view *v, const u32 *words)
+static void a78_restore(struct cpu_view *v, int first, int last, const bool *was_pll)
 {
 	int i;
 
-	for (i = 1; i <= 4; i++) {
+	for (i = first; i <= last; i++) {
+		void __iomem *mux;
+		u32 val;
+
+		if (!was_pll[i])
+			continue;
+		mux = v->mux + cluster[i].div;
+		val = readl(mux);
+		writel((val & ~CLK_SRC) | FIELD_PREP(CLK_SRC, 1), mux);
+	}
+}
+
+static bool a78_program(struct cpu_view *v, int first, int last, const u32 *words)
+{
+	int i;
+
+	for (i = first; i <= last; i++) {
 		void __iomem *pll = v->pll + cluster[i].pll;
 
 		writel(words[i] & ~BIT(31), pll);
 		writel(words[i] | BIT(31), pll);
 	}
 	udelay(20);
-	for (i = 1; i <= 4; i++)
+	for (i = first; i <= last; i++)
 		if ((words[i] ^ readl(v->pll + cluster[i].pll)) & (PLL_PCW | PLL_POS))
 			return false;
 	return true;
 }
 
-static int retune_big(struct cpu_view *v, unsigned int khz)
+/* Independent A78 cluster retune: bl1..bl3 (policy4) or bl0 (policy7),
+ * or all four on shutdown. Shared VBUCK1/VSRAM1 rail tracks max(sel_big, sel_prime).
+ */
+static int retune_a78(struct cpu_view *v, int first, int last, unsigned int khz)
 {
-	struct cpufreq_frequency_table *opp, *table = v->tracked ? big_table : boot_table;
+	bool is_prime = (first == 4 && last == 4);
+	struct cpufreq_frequency_table *opp, *table;
 	u32 before[5], after[5], post = khz < 750000 ? 2 : khz < 1624000 ? 1 : 0;
 	u32 pcw = div_u64((u64)khz << (14 + post), 26000);
-	u32 old = domain_rate(v, 1);
-	unsigned int target_sel = CPU_BOOT;
+	u32 old = domain_rate(v, first);
+	unsigned int target_sel = CPU_BOOT, new_big, new_prime, need_rail;
 	int i, ret;
 	unsigned long flags;
+	bool was_pll[5] = {};
 	bool ok;
 
+	table = !v->tracked ? boot_table : is_prime ? prime_table : big_table;
 	if (khz != 730000) {
 		cpufreq_for_each_entry(opp, table)
 			if (opp->frequency == khz)
@@ -543,7 +630,7 @@ static int retune_big(struct cpu_view *v, unsigned int khz)
 			return -EINVAL;
 		target_sel = opp->driver_data;
 	}
-	for (i = 1; i <= 4; i++) {
+	for (i = first; i <= last; i++) {
 		if (!old || domain_rate(v, i) != old)
 			return -EIO;
 		before[i] = readl(v->pll + cluster[i].pll);
@@ -552,34 +639,35 @@ static int retune_big(struct cpu_view *v, unsigned int khz)
 	}
 	if (khz == old)
 		return 0;
-	if (khz > old && target_sel != v->cur_sel) {
-		ret = track_power(v, target_sel);
+	new_big = (first == 1) ? target_sel : v->sel_big;
+	new_prime = (last == 4) ? target_sel : v->sel_prime;
+	need_rail = max(new_big, new_prime);
+	if (need_rail > v->cur_sel) {
+		ret = track_power(v, need_rail);
 		if (ret)
 			return ret;
 	}
 	/* 26 MHz is independent of all CPU supply and PLL settings. */
 	local_irq_save(flags);
-	ok = big_parent(v, 0);
-	if (ok && !big_program(v, after)) {
-		big_program(v, before);
+	ok = a78_park(v, first, last, was_pll);
+	if (ok && !a78_program(v, first, last, after)) {
+		a78_program(v, first, last, before);
 		ok = false;
 	}
-	if (!big_parent(v, 1))
-		ok = false;
+	a78_restore(v, first, last, was_pll);
 	local_irq_restore(flags);
-	for (i = 1; i <= 4; i++)
+	for (i = first; i <= last; i++)
 		if (domain_rate(v, i) != khz)
 			ok = false;
 	if (!ok) {
 		v->errors++;
 		return -EIO;
 	}
+	v->sel_big = new_big;
+	v->sel_prime = new_prime;
 	v->transitions++;
-	/* The clock is already committed. Report it accurately even if the
-	 * following voltage reduction fails. Block all further increases.
-	 */
-	if (khz < old && target_sel != v->cur_sel && v->tracked && !v->fault &&
-	    track_power(v, target_sel))
+	if (need_rail < v->cur_sel && v->tracked && !v->fault &&
+	    track_power(v, need_rail))
 		v->errors++;
 	return 0;
 }
@@ -589,7 +677,7 @@ static unsigned int policy_get(unsigned int cpu)
 	struct cpu_view *v = cpufreq_get_driver_data();
 
 	guard(mutex)(&v->lock);
-	return domain_rate(v, cpu < 4 ? 0 : 1);
+	return domain_rate(v, cpu < 4 ? 0 : cpu < 7 ? 1 : 4);
 }
 
 static int sample_heat(int *peak, int *cell)
@@ -650,8 +738,13 @@ static void cool_big(struct work_struct *work)
 		cap = 730000;
 #endif
 	mutex_unlock(&v->lock);
-	if (cap != prev && freq_qos_update_request(&v->qos, cap) >= 0)
+	if (cap != prev) {
+		if (v->constraint_big)
+			freq_qos_update_request(&v->qos_big, cap);
+		if (v->constraint_prime)
+			freq_qos_update_request(&v->qos_prime, cap);
 		WRITE_ONCE(v->cap, cap);
+	}
 	queue_delayed_work(system_freezable_wq, &v->cooling,
 			   msecs_to_jiffies(peak >= 80000 ? 100 : 500));
 }
@@ -660,38 +753,14 @@ static struct cpu_view *chopin_cpu_singleton;
 
 static void ppm_apply_cluster(struct cpu_view *v, int cl)
 {
-	int pol = cl == 0 ? 0 : 1;
 	int min_khz, max_khz;
 
-	if (!v || !v->ppm_qos_active[pol])
+	if (!v || cl < 0 || cl >= 3 || !v->ppm_qos_active[cl])
 		return;
-	if (pol == 0) {
-		min_khz = v->ppm_min[0] > 0 ? v->ppm_min[0] : FREQ_QOS_MIN_DEFAULT_VALUE;
-		max_khz = v->ppm_max[0] > 0 ? v->ppm_max[0] : FREQ_QOS_MAX_DEFAULT_VALUE;
-	} else {
-		int m1 = v->ppm_min[1], m2 = v->ppm_min[2];
-		int x1 = v->ppm_max[1], x2 = v->ppm_max[2];
-
-		if (m1 > 0 && m2 > 0)
-			min_khz = max(m1, m2);
-		else if (m1 > 0)
-			min_khz = m1;
-		else if (m2 > 0)
-			min_khz = m2;
-		else
-			min_khz = FREQ_QOS_MIN_DEFAULT_VALUE;
-
-		if (x1 > 0 && x2 > 0)
-			max_khz = min(x1, x2);
-		else if (x1 > 0)
-			max_khz = x1;
-		else if (x2 > 0)
-			max_khz = x2;
-		else
-			max_khz = FREQ_QOS_MAX_DEFAULT_VALUE;
-	}
-	freq_qos_update_request(&v->ppm_min_req[pol], min_khz);
-	freq_qos_update_request(&v->ppm_max_req[pol], max_khz);
+	min_khz = v->ppm_min[cl] > 0 ? v->ppm_min[cl] : FREQ_QOS_MIN_DEFAULT_VALUE;
+	max_khz = v->ppm_max[cl] > 0 ? v->ppm_max[cl] : FREQ_QOS_MAX_DEFAULT_VALUE;
+	freq_qos_update_request(&v->ppm_min_req[cl], min_khz);
+	freq_qos_update_request(&v->ppm_max_req[cl], max_khz);
 }
 
 static int ppm_show(struct seq_file *m, void *priv)
@@ -847,17 +916,34 @@ static void ppm_proc_exit(struct cpu_view *v)
 static int policy_init(struct cpufreq_policy *p)
 {
 	struct cpu_view *v = cpufreq_get_driver_data();
-	int base = p->cpu < 4 ? 0 : 4, pol = base ? 1 : 0, i, ret;
+	int pol, first_cpu, last_cpu, i, ret;
 
 	if (p->cpu >= 8)
 		return -EINVAL;
-	for (i = base; i < base + 4; i++)
+	if (p->cpu < 4) {
+		pol = 0;
+		first_cpu = 0;
+		last_cpu = 3;
+	} else if (p->cpu < 7) {
+		pol = 1;
+		first_cpu = 4;
+		last_cpu = 6;
+	} else {
+		pol = 2;
+		first_cpu = 7;
+		last_cpu = 7;
+	}
+	for (i = first_cpu; i <= last_cpu; i++)
 		cpumask_set_cpu(i, p->cpus);
 	p->driver_data = v;
-	p->freq_table = base ? (v->tracked ? big_table : boot_table) :
-				(v->tracked ? little_table : fixed_little);
-	p->cpuinfo.transition_latency = v->tracked && base ? 500000 : 100000;
-	p->transition_delay_us = v->tracked && base ? 2000 : 1000;
+	if (pol == 0)
+		p->freq_table = v->tracked ? little_table : fixed_little;
+	else if (pol == 1)
+		p->freq_table = v->tracked ? big_table : boot_table;
+	else
+		p->freq_table = v->tracked ? prime_table : boot_table;
+	p->cpuinfo.transition_latency = v->tracked && pol ? 200000 : 100000;
+	p->transition_delay_us = 1000;
 	ret = freq_qos_add_request(&p->constraints, &v->ppm_min_req[pol],
 				   FREQ_QOS_MIN, FREQ_QOS_MIN_DEFAULT_VALUE);
 	if (ret < 0)
@@ -870,16 +956,21 @@ static int policy_init(struct cpufreq_policy *p)
 	}
 	v->ppm_qos_active[pol] = true;
 	ppm_apply_cluster(v, pol);
-	if (base && v->tracked) {
+	if (pol && v->tracked) {
+		struct freq_qos_request *q = (pol == 1) ? &v->qos_big : &v->qos_prime;
+
 		v->cap = 1162000;
-		ret = freq_qos_add_request(&p->constraints, &v->qos, FREQ_QOS_MAX, v->cap);
+		ret = freq_qos_add_request(&p->constraints, q, FREQ_QOS_MAX, v->cap);
 		if (ret < 0) {
 			v->ppm_qos_active[pol] = false;
 			freq_qos_remove_request(&v->ppm_max_req[pol]);
 			freq_qos_remove_request(&v->ppm_min_req[pol]);
 			return ret;
 		}
-		v->constraint = true;
+		if (pol == 1)
+			v->constraint_big = true;
+		else
+			v->constraint_prime = true;
 	}
 	return 0;
 }
@@ -888,19 +979,23 @@ static void policy_ready(struct cpufreq_policy *p)
 {
 	struct cpu_view *v = p->driver_data;
 
-	if (p->cpu >= 4 && v->constraint)
+	if (p->cpu >= 4 && (v->constraint_big || v->constraint_prime))
 		queue_delayed_work(system_freezable_wq, &v->cooling, 0);
 }
 
 static void policy_exit(struct cpufreq_policy *p)
 {
 	struct cpu_view *v = p->driver_data;
-	int pol = p->cpu < 4 ? 0 : 1;
+	int pol = p->cpu < 4 ? 0 : p->cpu < 7 ? 1 : 2;
 
-	if (p->cpu >= 4 && v->constraint) {
+	if (pol == 1 && v->constraint_big) {
 		cancel_delayed_work_sync(&v->cooling);
-		freq_qos_remove_request(&v->qos);
-		v->constraint = false;
+		freq_qos_remove_request(&v->qos_big);
+		v->constraint_big = false;
+	} else if (pol == 2 && v->constraint_prime) {
+		cancel_delayed_work_sync(&v->cooling);
+		freq_qos_remove_request(&v->qos_prime);
+		v->constraint_prime = false;
 	}
 	if (v->ppm_qos_active[pol]) {
 		v->ppm_qos_active[pol] = false;
@@ -922,7 +1017,9 @@ static int policy_target(struct cpufreq_policy *p, unsigned int index)
 	}
 	if ((v->stopping || v->errors || v->fault) && rate > 730000)
 		return -EIO;
-	return retune_big(v, rate);
+	if (p->cpu < 7)
+		return retune_a78(v, 1, 3, rate);
+	return retune_a78(v, 4, 4, rate);
 }
 
 static int initial_check(struct cpu_view *v)
@@ -989,7 +1086,8 @@ static ssize_t policy_store(struct device *dev, struct device_attribute *attr,
 	guard(mutex)(&v->register_lock);
 	if (v->registered && v->tracked && sysfs_streq(buf, "normal")) {
 		guard(mutex)(&v->lock);
-		if (v->errors || v->fault || !v->tested || !v->constraint ||
+		if (v->errors || v->fault || !v->tested ||
+		    (!v->constraint_big && !v->constraint_prime) ||
 		    v->max_selector < 113 || v->stopping)
 			return -EAGAIN;
 		v->ceiling = 2600000;
@@ -1014,6 +1112,10 @@ static ssize_t policy_store(struct device *dev, struct device_attribute *attr,
 		return -EINVAL;
 	v->tracked = !sysfs_streq(buf, "start");
 	v->ceiling = !v->tracked ? 1162000 : sysfs_streq(buf, "performance") ? 2600000 : 1740000;
+	v->sel_big = CPU_BOOT;
+	v->sel_prime = CPU_BOOT;
+	v->cur_sel = CPU_BOOT;
+	v->rails_cached = false;
 	if (v->tracked) {
 		guard(mutex)(&v->lock);
 		ret = select_sp(v, SP_RUN);
@@ -1059,7 +1161,7 @@ static void chopin_cpu_stop(struct platform_device *pdev)
 	guard(mutex)(&v->lock);
 	v->stopping = true;
 	if (v->registered) {
-		retune_big(v, 730000);
+		retune_a78(v, 1, 4, 730000);
 		if (v->tracked) {
 			retune_sp(v, 0, 1791000);
 			retune_sp(v, 5, 800000);
@@ -1137,8 +1239,8 @@ static int observe_cpu(struct platform_device *pdev)
 	if (!v->pll || !v->mux || !v->infra || !v->top)
 		return -ENOMEM;
 	for (i = 0; i < ARRAY_SIZE(cluster); i++)
-		v->initial[i] = rate_khz(readl(v->pll + cluster[i].pll),
-					 readl(v->mux + cluster[i].div));
+		v->initial[i] = pll_rate_khz(readl(v->pll + cluster[i].pll),
+					     readl(v->mux + cluster[i].div));
 	platform_set_drvdata(pdev, v);
 	ppm_proc_init(v);
 	return devm_device_add_group(dev, &cpu_group);

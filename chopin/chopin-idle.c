@@ -56,11 +56,18 @@ static struct cpuidle_driver chopin_idle = {
 
 static int __init chopin_idle_init(void)
 {
+	struct device_node *psci_state;
 	int ret;
 
 	if (!of_machine_is_compatible("mediatek,MT6893") ||
 	    !of_property_read_bool(of_root, "xiaomi,chopin-idle-wfi"))
 		return 0;
+	psci_state = of_find_compatible_node(NULL, NULL, "arm,idle-state");
+	if (psci_state) {
+		of_node_put(psci_state);
+		pr_info("chopin-idle: arm,idle-state active in DT, keeping cpuidle-psci\n");
+		return 0;
+	}
 	ret = cpuidle_register(&chopin_idle, NULL);
 	pr_info("chopin WFI timer profile registration=%d\n", ret);
 	return ret;

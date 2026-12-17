@@ -176,7 +176,7 @@ static int mfg_fhctl_hop(struct chopin_mfg *m, u32 new_dds)
 	writel(new_dds | FH_DVFS_TRI, m->fhctl + FH_DVFS);
 
 	ret = readl_poll_timeout_atomic(m->fhctl + FH_MON, mon_dds,
-					(mon_dds & PLL_PCW) == new_dds, 10, 10000);
+					(mon_dds & PLL_PCW) == new_dds, 2, 10000);
 
 	tmp = (readl(con1_reg) & ~PLL_PCW) | (readl(m->fhctl + FH_MON) & PLL_PCW) | PLL_CHG;
 	writel(tmp, con1_reg);

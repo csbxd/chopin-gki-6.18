@@ -6,6 +6,53 @@
 	xiaomi,chopin-idle-wfi;
 };
 
+/* Enable real MT6893 PSCI deep core (cpuoff 0x10001) and cluster
+ * (clusteroff 0x1010001) power-down states via mainline cpuidle-psci.
+ * KVM nVHE restores EL2 cleanly via cpu_pm_notifier on wake.
+ * Point each CPU's cpu-idle-states strictly at cpuoff + clusteroff
+ * (excluding mcusysoff 0x1010002 / s2idle 0x1010100 which require MTK SPM). */
+&{/cpus/idle-states/cpuoff_l} {
+	compatible = "arm,idle-state";
+	status = "okay";
+};
+&{/cpus/idle-states/cpuoff_b} {
+	compatible = "arm,idle-state";
+	status = "okay";
+};
+&{/cpus/idle-states/clusteroff_l} {
+	compatible = "arm,idle-state";
+	status = "okay";
+};
+&{/cpus/idle-states/clusteroff_b} {
+	compatible = "arm,idle-state";
+	status = "okay";
+};
+
+&{/cpus/cpu@000} {
+	cpu-idle-states = <0x05 0x06>;
+};
+&{/cpus/cpu@001} {
+	cpu-idle-states = <0x05 0x06>;
+};
+&{/cpus/cpu@002} {
+	cpu-idle-states = <0x05 0x06>;
+};
+&{/cpus/cpu@003} {
+	cpu-idle-states = <0x05 0x06>;
+};
+&{/cpus/cpu@100} {
+	cpu-idle-states = <0x09 0x0a>;
+};
+&{/cpus/cpu@101} {
+	cpu-idle-states = <0x09 0x0a>;
+};
+&{/cpus/cpu@102} {
+	cpu-idle-states = <0x09 0x0a>;
+};
+&{/cpus/cpu@200} {
+	cpu-idle-states = <0x09 0x0a>;
+};
+
 /* Keep references to the USB2 PHY and clocks across WFI suspend. */
 &{/mtu3_0@11200000} {
 	xiaomi,retain-usb2-s2idle;

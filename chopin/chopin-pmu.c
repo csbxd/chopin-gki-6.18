@@ -513,8 +513,8 @@ static void chg_apply_policy(struct k10a_torch *t)
 	switch (port) {
 	case 4: /* DCP */
 	case 6: /* Non-std / high-current adapter */
-		target_aicr = 2000;
-		target_ichg = 2400;
+		target_aicr = 2500;
+		target_ichg = 3000;
 		is_ac = attached;
 		break;
 	case 3: /* Non-std / CDP */
@@ -556,7 +556,10 @@ static void chg_apply_policy(struct k10a_torch *t)
 	(void)batt_temp;
 #endif
 
-	if (attached) {
+	if (attached && (target_aicr != READ_ONCE(t->chg_aicr_ma) ||
+			 target_ichg != READ_ONCE(t->chg_ichg_ma) ||
+			 target_cv != READ_ONCE(t->chg_cv_mv) ||
+			 !t->usb_attached)) {
 		/* Select AICR limit source = 2 (AICR register), disable ILIM_EN override. */
 		fled_update_bits(c, CHG_CTRL2, GENMASK(3, 2), 2 << 2);
 		aicr_code = (clamp_t(u16, target_aicr, 100, 3250) - 100) / 50;

@@ -42,8 +42,13 @@ if [[ "$variant" == board || "$variant" == trial || "$variant" == chopin ]]; the
   cat "$root/chopin/board.config" >> "$target/chopin_defconfig"
 fi
 if [[ "$variant" == root || "$variant" == board || "$variant" == trial || "$variant" == chopin ]]; then
-  printf '\nCONFIG_KSU=y\nCONFIG_KSU_TRACEPOINT_HOOK=y\n# CONFIG_KSU_DEBUG is not set\n' >> "$target/chopin_defconfig"
-  prefix=(python3 "$root/tools/with-bakasu.py" "${BAKASU_SRC:?Set BAKASU_SRC to an external BakaSU clone path}")
+  if [[ -n ${KSU_SRC:-} ]]; then
+    printf '\nCONFIG_KSU=y\n# CONFIG_KSU_DEBUG is not set\n' >> "$target/chopin_defconfig"
+    prefix=(python3 "$root/tools/with-kernelsu.py" "$KSU_SRC")
+  else
+    printf '\nCONFIG_KSU=y\nCONFIG_KSU_TRACEPOINT_HOOK=y\n# CONFIG_KSU_DEBUG is not set\n' >> "$target/chopin_defconfig"
+    prefix=(python3 "$root/tools/with-bakasu.py" "${BAKASU_SRC:?Set KSU_SRC or BAKASU_SRC to an external clone path}")
+  fi
 fi
 if [[ -n ${CHOPIN_WLAN_TAR:-} ]]; then
   [[ $variant == chopin && $CHOPIN_WLAN_TAR == /* && -f $CHOPIN_WLAN_TAR ]] ||
