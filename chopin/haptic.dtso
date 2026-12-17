@@ -113,11 +113,18 @@
 	status = "okay";
 };
 
-/* Reclaim stock MTK 848 MiB zmc-default / zone-movable-cma-memory static
- * reservation that mainline 6.18 does not manage via MTK ZMC. */
+/* Convert stock MTK zmc-default into a standard 576 MiB reusable Linux default
+ * CMA pool (matching stock 4.14's CmaTotal=589824 kB) so all RAM stays in
+ * MemTotal/MemAvailable for apps while preserving full contiguous DMA for
+ * VCodec, Camera, and other DMA consumers. */
 &{/reserved-memory} {
 	zmc-default {
-		status = "disabled";
+		compatible = "shared-dma-pool";
+		reusable;
+		linux,cma-default;
+		size = <0x00 0x24000000>;
+		alignment = <0x00 0x1000000>;
+		status = "okay";
 	};
 	zone-movable-cma-memory {
 		status = "disabled";

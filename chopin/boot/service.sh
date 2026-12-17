@@ -22,6 +22,7 @@ if [ -w /sys/block/sdc/queue/scheduler ]; then
     echo none >/sys/block/sdc/queue/scheduler 2>/dev/null || true
     echo 256 >/sys/block/sdc/queue/read_ahead_kb 2>/dev/null || true
 fi
+[ -c /dev/vcu ] && setprop ctl.start vpud 2>/dev/null || true
 cam=/sys/devices/platform/chopin-camera-id
 if [ -w "$cam/receiver" ] && grep -q '^armed=0 ' "$cam/receiver"; then
     (

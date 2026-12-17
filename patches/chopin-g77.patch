@@ -57,7 +57,7 @@ index 0000000..1111111 100644
 +
 +	if (kstrtouint(buf, 0, &ms))
 +		return -EINVAL;
-+	ms = clamp(ms, 10U, 1000U);
++	ms = clamp(ms, 10U, 25U);
 +	if (pfdev->pfdevfreq.devfreq)
 +		WRITE_ONCE(pfdev->pfdevfreq.devfreq->profile->polling_ms, ms);
 +	return count;
@@ -141,11 +141,15 @@ index 0000000..1111111 100644
 +			}
  		}
  	}
-@@ -217,6 +314,13 @@ int panfrost_devfreq_init(struct panfrost_device *pfdev)
+@@ -217,6 +314,17 @@ int panfrost_devfreq_init(struct panfrost_device *pfdev)
  	else
  		pfdevfreq->cooling = cooling;
  
 +	if (of_device_is_compatible(dev->of_node, "mediatek,mt6893-mali")) {
++		pfdevfreq->gov_data.upthreshold = 25;
++		pfdevfreq->gov_data.downdifferential = 10;
++		if (pfdevfreq->devfreq && pfdevfreq->devfreq->profile)
++			pfdevfreq->devfreq->profile->polling_ms = 20;
 +		pfdevfreq->js_ctx_scheduling_mode = 0;
 +		pfdevfreq->js_scheduling_period = 100;
 +		if (devm_device_add_group(dev, &panfrost_mt6893_hint_group))

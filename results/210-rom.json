@@ -1,0 +1,33 @@
+{
+  "boot_sha256": "14c3afd7155706ff791c39c0766ba77c3498e03f2e933d7087be674e0585c7b4",
+  "kernel_sha256": "dfa06064ac278afdec67f10577fc941ed134e42d959c3e5f9bd74e88b25bf46d",
+  "kernel": "6.18.67-android17-6-maybe-dirty-4k",
+  "boot_slot": "A",
+  "next_boot": "B",
+  "kmi_matched": 10049,
+  "first_stage_modules": 56,
+  "selinux": "Enforcing",
+  "kernel_taint": 0,
+  "functional_and_perf_parity": {
+    "reusable_default_cma_kb": 589824,
+    "mem_total_kb": 7660068,
+    "mem_available_kb": 4877888,
+    "slab_boot_kb": 400116,
+    "lost_ram_kb": 181913,
+    "vpud_compat_ioctl": true,
+    "vpud_firmware": "0.2.14",
+    "vpud_ipi_errors": 0,
+    "panfrost_devfreq_poll_ms": "20..25",
+    "ui_120hz_janky_pct": 0.26,
+    "ui_120hz_janky_legacy_pct": 1.19,
+    "ui_120hz_p50_p90_p95_p99_ms": [5, 6, 8, 10],
+    "ui_120hz_gpu_p50_p90_p95_p99_ms": [2, 4, 6, 6],
+    "ui_120hz_missed_vsync": 0,
+    "arch_timer_irqs_per_2s": 2527,
+    "camera_rear_photo_bytes": 2691935,
+    "aw8697_faults": 0,
+    "new_tombstones": 0
+  },
+  "surfaceflinger": "GLES: Mesa, Mali-G77 MC9 (Panfrost), OpenGL ES 3.1 Mesa 26.1.0-devel",
+  "render_driver": "panfrost"
+}
