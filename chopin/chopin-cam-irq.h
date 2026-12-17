@@ -210,14 +210,14 @@ static int isp_vf_drain(struct isp_interrupts *hw, u32 id)
 }
 
 /* The HAL programs TG mode before resetting the RAW pipeline. Only
- * allow that handoff with an idle TG, no VF and DMA still disabled.
+ * allow that handoff with an idle TG, no VF and DMA disabled.
  */
 static bool isp_prepared(struct isp_source *p)
 {
 	void __iomem *tg = p->base + 0x1f00;
 
 	return !p->sv && (readl(tg) & 1) && !(readl(tg + 4) & 1) &&
-	       ((readl(tg + 0x3c) >> 8) & 0x3f) == 1 &&
+	       ((readl(tg + 0x3c) >> 8) & 0x3f) <= 1 &&
 	       !readl(p->base + 0x14) && !readl(p->base + 0x18);
 }
 
@@ -244,10 +244,10 @@ static int isp_reset_source(struct isp_interrupts *hw, unsigned int id, bool sto
 	 */
 	latched = !p->sv && (hw->vf_stop & BIT(id)) && !(readl(tg) & 1) &&
 		  !(readl(tg + 4) & 1) && ((readl(tg + 0x3c) >> 8) & 0x3f) == 2;
-	if (stop) {
-		/* A dead provider can leave the viewfinder enabled. No fd,
-		 * sensor or VMA may remain during this path. Stop future
-		 * frames first and wait for the TG to drain before reset.
+	if (stop || (readl(tg + 4) & BIT(0))) {
+		/* A dead or aborted provider can leave the viewfinder enabled.
+		 * Stop future frames first and wait for the TG to drain before
+		 * issuing the hardware DMA reset handshake.
 		 */
 		val = readl(tg + 4);
 		if (val & BIT(0)) {
@@ -262,14 +262,23 @@ static int isp_reset_source(struct isp_interrupts *hw, unsigned int id, bool sto
 			hw->busy |= BIT(id);
 			return rc ?: -EBUSY;
 		}
-	} else if (hw->access && hw->active == K10A_ISP_MASK && isp_prepared(p)) {
-		ready = true;
-	} else if (!latched && !isp_tg_idle(p)) {
-		hw->rejected_tg |= BIT(id);
-		hw->rejected_mode = readl(tg) & 1;
-		hw->rejected_vf = readl(tg + 4) & 1;
-		hw->rejected_state = (readl(tg + 0x3c) >> 8) & 0x3f;
-		return -EBUSY;
+	}
+	if (!stop) {
+		if (hw->access && hw->active == K10A_ISP_MASK && !p->sv &&
+		    (readl(tg) & 1) && !(readl(tg + 4) & 1) &&
+		    ((readl(tg + 0x3c) >> 8) & 0x3f) <= 1) {
+			/* HAL may request HW reset with TG_SEN_MODE=1 and stale
+			 * DMA_EN bits from an aborted session; once VF is off and
+			 * TG is idle, let SW_CTL reset and clear stale DMA_EN.
+			 */
+			ready = true;
+		} else if (!latched && !isp_tg_idle(p)) {
+			hw->rejected_tg |= BIT(id);
+			hw->rejected_mode = readl(tg) & 1;
+			hw->rejected_vf = readl(tg + 4) & 1;
+			hw->rejected_state = (readl(tg + 0x3c) >> 8) & 0x3f;
+			return -EBUSY;
+		}
 	}
 	ctl = p->base + (p->sv ? 0x20 : 0x7c);
 	done = p->sv ? 3 : 2;
@@ -300,19 +309,20 @@ static int isp_reset_source(struct isp_interrupts *hw, unsigned int id, bool sto
 		return rc;
 	rc = readl_poll_timeout(ctl, val, !(val & 5), 5, 5000);
 	hw->final = val;
-	if (!rc && (stop || (!p->sv && (hw->vf_stop & BIT(id)) && isp_tg_idle(p) &&
-			     hw->dma_status == 0x2fffffff))) {
-		val = readl(tg);
-		if (val & BIT(0)) {
-			writel(val & ~BIT(0), tg);
-			hw->drained_tg |= BIT(id);
+	if (!rc && !(readl(tg + 4) & BIT(0)) && ((readl(tg + 0x3c) >> 8) & 0x3f) <= 1) {
+		if (stop || (!p->sv && (hw->vf_stop & BIT(id)) && isp_tg_idle(p) &&
+			     hw->dma_status == 0x2fffffff)) {
+			val = readl(tg);
+			if (val & BIT(0)) {
+				writel(val & ~BIT(0), tg);
+				hw->drained_tg |= BIT(id);
+			}
+			if (!isp_tg_idle(p))
+				return -EBUSY;
 		}
-		/* SW_CTL acknowledges that the DMA reset is complete. The
-		 * outer configuration can retain the previous enable mask.
-		 * Clear it only after the timing generator has stopped.
+		/* SW_CTL acknowledges that the DMA reset is complete. Clear any
+		 * retained outer DMA enable mask now that VF is off and TG is idle.
 		 */
-		if (!isp_tg_idle(p))
-			return -EBUSY;
 		if (p->sv) {
 			val = readl(p->base + 0x10);
 			if (val & BIT(4)) {

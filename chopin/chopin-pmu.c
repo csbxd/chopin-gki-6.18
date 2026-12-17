@@ -50,6 +50,7 @@
 #define FL_IOC_UNINIT			_IOR(FL_MAGIC, 120, int)
 #define FL_IOC_PRE_ON			_IOR(FL_MAGIC, 125, int)
 #define FL_IOC_GET_PRE_ON_TIME_MS	_IOR(FL_MAGIC, 130, int)
+#define FL_IOC_GET_PRE_ON_TIME_MS_DUTY	_IOR(FL_MAGIC, 131, int)
 #define FL_IOC_GET_MAIN_PART_ID		_IOR(FL_MAGIC, 155, int)
 #define FL_IOC_GET_SUB_PART_ID		_IOR(FL_MAGIC, 160, int)
 #define FL_IOC_GET_MAIN2_PART_ID	_IOR(FL_MAGIC, 165, int)
@@ -363,6 +364,7 @@ static long flash_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		t->timeout_ms[ch] = clamp_t(int, req.arg, 64, 2432);
 		return 0;
 	case FL_IOC_GET_PRE_ON_TIME_MS:
+	case FL_IOC_GET_PRE_ON_TIME_MS_DUTY:
 		req.arg = 0;
 		break;
 	case FL_IOC_GET_HW_FAULT:

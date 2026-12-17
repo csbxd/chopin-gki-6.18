@@ -25,7 +25,7 @@ struct cq_pin {
 	s32 fd;
 };
 struct isp_buffers {
-	struct cq_pin pin[256];
+	struct cq_pin pin[1024];
 	u32 active[11];
 	u32 virtual_count[3];
 	struct cq_note last;
@@ -150,9 +150,23 @@ static int isp_pin_id(struct isp_buffers *b, void __user *data, bool add)
 		return 0;
 	}
 	if (!add || !free) {
-		if (buf)
-			dma_buf_put(buf);
-		return add ? -ENOSPC : -ENOENT;
+		/* Reclaim stale replaced (fd == -1) slots on this node if table is full. */
+		if (add && !free) {
+			for (i = 0; i < ARRAY_SIZE(b->pin); ++i) {
+				struct cq_pin *p = &b->pin[i];
+
+				if (p->buf && p->fd < 0 && p->node == req.node) {
+					isp_drop_pin(b, p);
+					free = p;
+					break;
+				}
+			}
+		}
+		if (!add || !free) {
+			if (buf)
+				dma_buf_put(buf);
+			return add ? -ENOSPC : -ENOENT;
+		}
 	}
 	if (!buf)
 		buf = dma_buf_get(req.fd);

@@ -23,7 +23,7 @@ struct mdp_info {
 #define MDP_GET_CAPS	_IOW('x', 10, int)
 #define MDP_GET_DATA	_IOW('x', 11, struct mdp_info)
 #define MDP_CAP_WFE	BIT(0)
-#define MDP_MAX_OPS	4096U
+#define MDP_MAX_OPS	8192U
 
 struct mdp_readback {
 	u32 count, start;
@@ -93,7 +93,9 @@ struct mdp_discovery {
 	struct preview_input input;
 	u32 phase, bad_step, executed, presented, waits, event, started;
 	u32 aborted, attempts, read_count, extension;
-	int status;
+	int status, rej_rc;
+	u32 rej_step, rej_count, rej_reads, rej_op, rej_eng, rej_off, rej_val, rej_mask;
+	u64 rej_flags;
 	u64 sequence;
 };
 
@@ -443,6 +445,25 @@ static int mdp_inspect(struct mdp_file *f, void __user *data)
 		preview_source(f, &m->input, ops, s.count);
 	if (m->r->execute) {
 		rc = preview_submit(f, &s, ops, data);
+		if (rc) {
+			u32 idx = m->bad_step && m->bad_step <= s.count ? m->bad_step - 1 : 0;
+
+			m->rej_rc = rc;
+			m->rej_step = m->bad_step;
+			m->rej_count = s.count;
+			m->rej_reads = s.reads;
+			m->rej_flags = s.flags;
+			m->rej_op = ops[idx].op;
+			m->rej_eng = ops[idx].engine;
+			m->rej_off = ops[idx].offset;
+			m->rej_val = ops[idx].value;
+			m->rej_mask = ops[idx].mask;
+			dev_warn_ratelimited(m->r->cam->dev,
+					     "mdp reject rc=%d count=%u flags=%llx reads=%u ext=%u step=%u op=%u eng=%u off=%#x val=%#x mask=%#x\n",
+					     rc, s.count, s.flags, s.reads, !!s.extension,
+					     m->bad_step, m->rej_op, m->rej_eng, m->rej_off,
+					     m->rej_val, m->rej_mask);
+		}
 		if (!rc && scan.base) {
 			struct cam_heap *h = m->r->heap;
 
@@ -641,9 +662,13 @@ static int mdp_info_stats(struct receiver *r, char *buf, int n)
 			     m->allocated, m->freed, m->live, m->max_words, m->failures,
 			     m->submitted, m->job_size, m->meta_count, m->op_mask, m->units,
 			     m->flags, m->rejected);
-	return written + sysfs_emit_at(buf, n + written, "mdp_tiles=%u format=%u stride=%u,%u widths=%u,%u,%u heights=%u,%u,%u y=%u,%u,%u c=%u,%u,%u layout=%u checked=%u end=%u cq=%u\n",
+	return written + sysfs_emit_at(buf, n + written,
+			"mdp_tiles=%u format=%u stride=%u,%u widths=%u,%u,%u heights=%u,%u,%u y=%u,%u,%u c=%u,%u,%u layout=%u checked=%u end=%u cq=%u\n"
+			"mdp_reject rc=%d count=%u flags=%llx reads=%u step=%u op=%u eng=%u off=%#x val=%#x mask=%#x\n",
 			b->tiles, b->format, b->stride, b->c_stride, b->w[0], b->w[1], b->w[2],
 			b->h[0], b->h[1], b->h[2], b->y[0], b->y[1], b->y[2],
-			b->c[0], b->c[1], b->c[2], b->layout, b->checked, b->last, b->cq);
+			b->c[0], b->c[1], b->c[2], b->layout, b->checked, b->last, b->cq,
+			m->rej_rc, m->rej_count, m->rej_flags, m->rej_reads, m->rej_step,
+			m->rej_op, m->rej_eng, m->rej_off, m->rej_val, m->rej_mask);
 }
 #endif

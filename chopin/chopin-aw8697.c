@@ -6,6 +6,7 @@
 #include <linux/i2c.h>
 #include <linux/input.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/unaligned.h>
 #include <linux/workqueue.h>
 
@@ -17,9 +18,12 @@
 #define AW_SEQ1		0x07
 #define AW_SEQ2		0x08
 #define AW_LOOP		0x0f
+#define AW_DBGCTRL	0x20
 #define AW_BASE		0x21
+#define AW_DATCTRL	0x2b
+#define AW_PWMPRC	0x2d
 #define AW_PWM		0x2e
-#define AW_DETCTRL	0x30
+#define AW_LDOCTRL	0x2f
 #define AW_BSTDBG1	0x31
 #define AW_BSTDBG2	0x32
 #define AW_BSTDBG3	0x33
@@ -29,18 +33,32 @@
 #define AW_CPDBG	0x37
 #define AW_GAIN		0x39
 #define AW_BST_VOL	0x3a
-#define AW_SYSCTRL2	0x3c
+#define AW_BSTDBG6	0x3c
+#define AW_PRLVL	0x3e
+#define AW_PRTIME	0x3f
 #define AW_RAM_ADDR	0x40
 #define AW_RAM_DATA	0x42
 #define AW_STATE	0x46
+#define AW_BST_AUTO	0x47
+#define AW_CONT_CTRL	0x48
+#define AW_F_PRE_H	0x49
+#define AW_F_PRE_L	0x4a
 #define AW_TSET		0x4d
+#define AW_TRIM_LRA	0x5b
 #define AW_R_SPARE	0x5d
 #define AW_SW_BRAKE	0x5e
+#define AW_DETCTRL	0x5f
 
 #define AW_HARD_FAULTS	(BIT(2) | BIT(1)) /* over-current / over-temp */
 #define AW_DONE		BIT(0)
+#define AW_WAVDAT_1X	BIT(6)	/* 24 kHz 1x RAM waveform playback (stock 4.14 0x43) */
 #define AW_LOAD		BIT(5)
+#define AW_BST_BOOST	BIT(1)	/* enable 8.0 V boost drive */
 #define AW_IDLE		BIT(0)
+#define AW_CTRL_STANDBY	(AW_WAVDAT_1X | AW_BST_BOOST | AW_IDLE) /* 0x43 */
+#define AW_CTRL_BYPASS	(AW_WAVDAT_1X)				/* 0x40 */
+#define AW_CTRL_BOOST	(AW_WAVDAT_1X | AW_BST_BOOST)		/* 0x42 */
+#define AW_BST_RAM_EN	BIT(0)
 #define AW_SLOTS	16
 #define AW_WAVES	11
 #define AW_SUSTAIN	11
@@ -56,6 +74,8 @@ struct chopin_motor {
 	struct i2c_client *client;
 	struct gpio_desc *reset;
 	struct delayed_work work;
+	struct work_struct gain_work;
+	struct mutex io_lock;
 	spinlock_t lock;
 	struct chopin_effect slots[AW_SLOTS];
 	struct chopin_effect next;
@@ -94,24 +114,35 @@ static int aw_address(struct chopin_motor *m, u8 reg, u16 base)
 
 static int aw_apply_stock_tuning(struct chopin_motor *m)
 {
-	/* Stock 4.14 live AW8697 boost/brake/analog tuning captured from chopin. */
+	/* Stock 4.14 live AW8697 boost/brake/LRA tuning captured from chopin. */
 	static const struct {
 		u8 reg, val;
 	} init_seq[] = {
+		{ AW_DBGCTRL, 0xa4 },
+		{ AW_DATCTRL, 0xe0 },
+		{ AW_PWMPRC, 0x20 },
 		{ AW_PWM, 0xc1 },	/* 24 kHz + stock clock */
-		{ AW_DETCTRL, 0x81 },
+		{ AW_LDOCTRL, 0x20 },
 		{ AW_BSTDBG1, 0x30 },
 		{ AW_BSTDBG2, 0xeb },
 		{ AW_BSTDBG3, 0xd4 },
-		{ AW_BSTCFG, 0x05 },	/* enable stock boost */
+		{ AW_BSTCFG, 0x05 },	/* 3.5 A boost peak current */
 		{ AW_ANADBG, 0x1e },
 		{ AW_ANACTRL, 0x29 },
 		{ AW_CPDBG, 0x18 },
 		{ AW_BST_VOL, 0x5e },	/* stock 8.0 V boost */
-		{ AW_SYSCTRL2, 0x04 },
+		{ AW_BSTDBG6, 0x04 },
+		{ AW_PRLVL, 0x3f },
+		{ AW_PRTIME, 0x12 },
+		{ AW_BST_AUTO, AW_BST_RAM_EN }, /* 0x01: auto-boost for RAM */
+		{ AW_CONT_CTRL, 0x99 },
+		{ AW_F_PRE_H, 0x08 },
+		{ AW_F_PRE_L, 0xd6 },	/* 176.7 Hz LRA preset */
 		{ AW_TSET, 0x1a },
+		{ AW_TRIM_LRA, 0x0f },	/* stock calibrated LRA clock trim */
 		{ AW_R_SPARE, 0x68 },
 		{ AW_SW_BRAKE, 0x2c },
+		{ AW_DETCTRL, 0x20 },
 	};
 	int i, ret;
 
@@ -165,7 +196,7 @@ static int aw_load_buf(struct chopin_motor *m, const u8 *p, size_t size)
 	}
 	if (ret)
 		return ret;
-	ret = aw_write(m, AW_CTRL, AW_IDLE);
+	ret = aw_write(m, AW_CTRL, AW_CTRL_STANDBY);
 	if (ret)
 		return ret;
 	return aw_apply_stock_tuning(m);
@@ -186,8 +217,8 @@ static int aw_stop(struct chopin_motor *m)
 			break;
 		usleep_range(500, 750);
 	}
-	/* Always force standby even if hardware took longer to settle. */
-	return aw_write(m, AW_CTRL, AW_IDLE);
+	/* Return to standby while keeping WAVDAT_1X + BST_BOOST configured (0x43). */
+	return aw_write(m, AW_CTRL, AW_CTRL_STANDBY);
 }
 
 static int aw_recover(struct chopin_motor *m)
@@ -224,14 +255,19 @@ static int aw_launch(struct chopin_motor *m, u8 wave, u8 repeats, u8 gain)
 		ret = aw_write(m, AW_LOOP, repeats << 4);
 	if (!ret)
 		ret = aw_write(m, AW_GAIN, gain);
+	/* Stock AW8697 RAM boost startup: bypass+active -> BST_AUTO -> boost+active. */
 	if (!ret)
-		ret = aw_write(m, AW_CTRL, 0);
+		ret = aw_write(m, AW_CTRL, AW_CTRL_BYPASS);
+	if (!ret)
+		ret = aw_write(m, AW_BST_AUTO, AW_BST_RAM_EN);
+	if (!ret)
+		ret = aw_write(m, AW_CTRL, AW_CTRL_BOOST);
 	if (ret)
 		return ret;
 	latched = aw_read(m, AW_INT);
 	if (latched < 0)
 		return latched;
-	usleep_range(1500, 2000);
+	usleep_range(2000, 2500);
 	live = aw_read(m, AW_SYSST);
 	if (live < 0)
 		return live;
@@ -285,6 +321,10 @@ static int aw_upload(struct input_dev *input, struct ff_effect *effect, struct f
 	}
 	guard(spinlock_irqsave)(&m->lock);
 	m->slots[effect->id] = config;
+	/* Each uploaded effect carries its target amplitude; reset gain so a prior
+	 * low-amplitude FF_GAIN tick cannot permanently clamp subsequent effects.
+	 */
+	m->gain = config.level;
 	return 0;
 }
 
@@ -294,6 +334,28 @@ static void aw_gain(struct input_dev *input, u16 gain)
 
 	guard(spinlock_irqsave)(&m->lock);
 	m->gain = min_t(u16, gain, 0x7fff);
+	m->next.level = m->gain;
+	if (!m->shutting_down)
+		schedule_work(&m->gain_work);
+}
+
+static void aw_gain_apply(struct work_struct *work)
+{
+	struct chopin_motor *m = container_of(work, struct chopin_motor, gain_work);
+	unsigned long flags;
+	u16 level;
+	u8 hw_gain;
+
+	guard(mutex)(&m->io_lock);
+	spin_lock_irqsave(&m->lock, flags);
+	if (m->shutting_down) {
+		spin_unlock_irqrestore(&m->lock, flags);
+		return;
+	}
+	level = m->gain;
+	spin_unlock_irqrestore(&m->lock, flags);
+	hw_gain = clamp_t(u32, DIV_ROUND_UP((u32)level * 128U, 32767U), 1, 0x80);
+	aw_write(m, AW_GAIN, hw_gain);
 }
 
 static int aw_play(struct input_dev *input, int id, int value)
@@ -309,7 +371,7 @@ static int aw_play(struct input_dev *input, int id, int value)
 		return 0;
 	m->current_id = value ? id : -1;
 	m->next = m->slots[id];
-	m->next.level = min(m->next.level, m->gain);
+	m->next.level = m->gain;
 	if (!value || !m->next.level)
 		m->next.duration = 0;
 	m->sequence++;
@@ -327,6 +389,7 @@ static void aw_run(struct work_struct *work)
 	u8 hw_gain;
 	int ret, status = 0;
 
+	guard(mutex)(&m->io_lock);
 	spin_lock_irqsave(&m->lock, flags);
 	sequence = m->sequence;
 	effect = m->next;
@@ -492,7 +555,8 @@ static ssize_t reg_show(struct device *dev, struct device_attribute *attr, char 
 	struct chopin_motor *m = dev_get_drvdata(dev);
 	static const u8 regs[] = {
 		AW_ID, AW_SYSST, AW_INT, AW_CTRL, AW_GO, AW_SEQ1, AW_PWM,
-		AW_BSTCFG, AW_GAIN, AW_BST_VOL, AW_STATE, AW_SW_BRAKE,
+		AW_BSTCFG, AW_GAIN, AW_BST_VOL, AW_STATE, AW_BST_AUTO,
+		AW_TRIM_LRA, AW_SW_BRAKE, AW_DETCTRL,
 	};
 	int i, n = 0;
 
@@ -524,6 +588,7 @@ static void aw_quiesce(void *data)
 	m->shutting_down = true;
 	spin_unlock_irqrestore(&m->lock, flags);
 	cancel_delayed_work_sync(&m->work);
+	cancel_work_sync(&m->gain_work);
 	gpiod_set_value_cansleep(m->reset, 1);
 }
 
@@ -548,8 +613,10 @@ static int aw_probe(struct i2c_client *client)
 	m->sysfs_index = AW_SUSTAIN;
 	m->sysfs_duration = 20;
 	m->current_id = -1;
+	mutex_init(&m->io_lock);
 	spin_lock_init(&m->lock);
 	INIT_DELAYED_WORK(&m->work, aw_run);
+	INIT_WORK(&m->gain_work, aw_gain_apply);
 	m->reset = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
 	if (IS_ERR(m->reset))
 		return dev_err_probe(dev, PTR_ERR(m->reset), "reset GPIO\n");

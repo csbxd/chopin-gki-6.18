@@ -83,31 +83,47 @@ static int mdp_check_wrot_trigger(struct cam_heap *h, const struct mdp_wrot_stat
 {
 	u32 width = w->target & 0x1fff;
 	u32 height = (w->target >> 16) & 0x1fff;
-	bool rotated = !!(w->ctrl & GENMASK(26, 24));
+	/* MT6893 VIDO_CTRL places rotation in bits [30:29] and flip in [28] (mask 0xf131510f). */
+	bool rotated = !!(w->ctrl & (GENMASK(31, 28) | GENMASK(26, 24)));
 	int p;
 
-	if (!w->idx[0])
+	if (!w->idx[0]) {
+		pr_warn_ratelimited("chopin-wrot: no idx0 ctrl=%#x target=%#x base=%#x off=%#x\n",
+				    w->ctrl, w->target, w->base[0], w->off[0]);
 		return -ERANGE;
-	if (preview_span(h, w->base[0], w->off[0], 1) != w->idx[0])
+	}
+	if (preview_span(h, w->base[0], w->off[0], 1) != w->idx[0]) {
+		pr_warn_ratelimited("chopin-wrot: span0 ctrl=%#x target=%#x base=%#x off=%#x stride=%u\n",
+				    w->ctrl, w->target, w->base[0], w->off[0], w->stride[0]);
 		return -ERANGE;
+	}
 	for (p = 1; p < 3; p++) {
 		if (!w->base[p])
 			continue;
-		if (!w->idx[p] || preview_span(h, w->base[p], w->off[p], 1) != w->idx[p])
+		if (!w->idx[p] || preview_span(h, w->base[p], w->off[p], 1) != w->idx[p]) {
+			pr_warn_ratelimited("chopin-wrot: span%d ctrl=%#x target=%#x base=%#x off=%#x stride=%u\n",
+					    p, w->ctrl, w->target, w->base[p], w->off[p], w->stride[p]);
 			return -ERANGE;
+		}
 	}
 	if (!rotated && width && height && w->stride[0] && (w->ctrl & 31) == 12) {
 		u64 y_need = (u64)(height - 1) * w->stride[0] + width;
 
 		if (y_need > U32_MAX ||
-		    preview_span(h, w->base[0], w->off[0], (u32)y_need) != w->idx[0])
+		    preview_span(h, w->base[0], w->off[0], (u32)y_need) != w->idx[0]) {
+			pr_warn_ratelimited("chopin-wrot: yneed ctrl=%#x w=%u h=%u stride=%u off=%#x need=%llu\n",
+					    w->ctrl, width, height, w->stride[0], w->off[0], y_need);
 			return -ERANGE;
+		}
 		if (w->base[1] && w->stride[1] && height >= 2) {
 			u64 c_need = (u64)(height / 2 - 1) * w->stride[1] + width;
 
 			if (c_need > U32_MAX ||
-			    preview_span(h, w->base[1], w->off[1], (u32)c_need) != w->idx[1])
+			    preview_span(h, w->base[1], w->off[1], (u32)c_need) != w->idx[1]) {
+				pr_warn_ratelimited("chopin-wrot: cneed ctrl=%#x w=%u h=%u stride=%u off=%#x need=%llu\n",
+						    w->ctrl, width, height, w->stride[1], w->off[1], c_need);
 				return -ERANGE;
+			}
 		}
 	}
 	return 0;
