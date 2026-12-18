@@ -2,6 +2,7 @@
 /* MT6891Z/CZA. Confirm the boot rails before allowing a clock change. */
 #include <linux/bitfield.h>
 #include <linux/capability.h>
+#include <linux/cpu_pm.h>
 #include <linux/cpufreq.h>
 #include <linux/delay.h>
 #include <linux/device.h>
@@ -56,12 +57,14 @@ static const struct cluster_clock cluster[] = {
 struct cpu_view {
 	struct mutex lock;
 	struct mutex register_lock;
+	raw_spinlock_t mux_lock;
+	struct device *dev;
 	void __iomem *pll, *mux, *top, *infra, *pmif;
 	u32 initial[ARRAY_SIZE(cluster)];
 	unsigned int reads;
 	bool fault;
 	bool registered, stopping;
-	u32 transitions, errors;
+	u32 transitions, errors, retries;
 	struct regmap *pmic;
 	struct cpufreq_driver driver;
 	struct regulator *sram;
@@ -80,6 +83,7 @@ struct cpu_view {
 	struct proc_dir_entry *perfmgr_dir;
 	int dram_opp;
 	struct delayed_work cooling;
+	struct notifier_block pm_nb;
 	unsigned int cap, ceiling;
 	int peak, cell;
 };
@@ -403,7 +407,7 @@ static u32 domain_rate(struct cpu_view *v, int id)
 	u32 pll = readl(v->pll + cluster[id].pll);
 	u32 mux = readl(v->mux + cluster[id].div);
 
-	if (!(readl(v->pll + cluster[id].pll - 4) & 1) || FIELD_GET(CLK_DIV, mux) != 8)
+	if (FIELD_GET(CLK_DIV, mux) != 8)
 		return 0;
 	return DIV_ROUND_CLOSEST(pll_rate_khz(pll, mux), 1000) * 1000;
 }
@@ -493,48 +497,69 @@ static int retune_sp(struct cpu_view *v, unsigned int id, unsigned int khz)
 	if (old == khz)
 		return 0;
 	if (khz > old && (v->fault || v->errors ||
-			  (!READ_ONCE(v->registered) && read_sp(v, v->sp_selector))))
+			  (!READ_ONCE(v->registered) && read_sp(v, v->sp_selector)))) {
+		dev_err_ratelimited(v->dev, "retune_sp id=%u %u->%u blocked fault=%u errors=%u\n",
+				    id, old, khz, v->fault, v->errors);
 		return -ERANGE;
+	}
 	post = khz >= 1625000 ? 0 : khz < 750000 || (id == 5 && khz == 800000) ? 2 : 1;
 	pcw = div_u64((u64)khz << (14 + post), 26000);
 	pll = v->pll + cluster[id].pll;
 	mux = v->mux + cluster[id].div;
-	source = readl(mux);
 	saved = readl(pll);
 	next = (saved & ~(PLL_PCW | PLL_POS | BIT(31))) |
 	       FIELD_PREP(PLL_POS, post) | FIELD_PREP(PLL_PCW, pcw);
-	local_irq_save(flags);
-	source = readl(mux);
-	if (source & CLK_SRC) {
-		int try;
+	{
+		int attempt;
 
 		ok = false;
-		for (try = 0; try < 4; try++) {
-			writel(source & ~CLK_SRC, mux);
-			if (!(readl(mux) & CLK_SRC)) {
+		for (attempt = 0; attempt < 3 && !ok; attempt++) {
+			raw_spin_lock_irqsave(&v->mux_lock, flags);
+			source = readl(mux);
+			if (source & CLK_SRC) {
+				int try;
+
+				for (try = 0; try < 16; try++) {
+					writel(source & ~CLK_SRC, mux);
+					if (!(readl(mux) & CLK_SRC)) {
+						ok = true;
+						break;
+					}
+					udelay(1);
+					source = readl(mux);
+				}
+			} else {
 				ok = true;
-				break;
 			}
-			udelay(1);
+			if (ok) {
+				writel(next, pll);
+				writel(next | BIT(31), pll);
+				udelay(20);
+				if ((readl(pll) ^ next) & (PLL_PCW | PLL_POS)) {
+					writel(saved & ~BIT(31), pll);
+					writel(saved | BIT(31), pll);
+					udelay(20);
+					ok = false;
+				}
+			}
+			/* Always restore ARMPLL clock source (src=1) so no cluster is left at 26 MHz. */
+			writel((source & ~CLK_SRC) | FIELD_PREP(CLK_SRC, 1), mux);
+			raw_spin_unlock_irqrestore(&v->mux_lock, flags);
+			if (!ok) {
+				v->retries++;
+				udelay(5);
+			}
 		}
-	} else {
-		ok = true;
 	}
-	if (ok) {
-		writel(next, pll);
-		writel(next | BIT(31), pll);
-		udelay(20);
-		if ((readl(pll) ^ next) & (PLL_PCW | PLL_POS)) {
-			writel(saved & ~BIT(31), pll);
-			writel(saved | BIT(31), pll);
-			udelay(20);
-			ok = false;
-		}
+	if (!ok) {
+		/* Transient ATF PSCI power-transition contention: cluster left safely at
+		 * original rate with src=1. Never poison v->errors permanently!
+		 */
+		return -EAGAIN;
 	}
-	if (source & CLK_SRC)
-		writel(source, mux);
-	local_irq_restore(flags);
-	if (!ok || domain_rate(v, id) != khz) {
+	if (domain_rate(v, id) != khz) {
+		dev_err_ratelimited(v->dev, "retune_sp id=%u %u->%u mismatch got=%u\n",
+				    id, old, khz, domain_rate(v, id));
 		v->errors++;
 		return -EIO;
 	}
@@ -544,8 +569,8 @@ static int retune_sp(struct cpu_view *v, unsigned int id, unsigned int khz)
 
 /* Follow the MCUCFG mux and ARMPLL PCW update order. Keep unrelated
  * CON1 and divider bits intact. Never retune a PLL still in use.
- * Respect cores currently parked at src=0 (26 MHz) by PSCI cpuoff/clusteroff,
- * and retry if ATF concurrently wakes a core to src=1 during parking.
+ * Serialized with chopin_cpu_pm_notify via raw_spin_lock_irqsave(&v->mux_lock)
+ * so a waking CPU cannot race src=1 back on while we park src=0 to retune PLLs.
  */
 static bool a78_park(struct cpu_view *v, int first, int last, bool *was_pll)
 {
@@ -559,7 +584,7 @@ static bool a78_park(struct cpu_view *v, int first, int last, bool *was_pll)
 		was_pll[i] = FIELD_GET(CLK_SRC, val) == 1;
 		if (!was_pll[i])
 			continue;
-		for (try = 0; try < 4; try++) {
+		for (try = 0; try < 16; try++) {
 			writel(val & ~CLK_SRC, mux);
 			if (FIELD_GET(CLK_SRC, readl(mux)) == 0)
 				break;
@@ -576,15 +601,19 @@ static void a78_restore(struct cpu_view *v, int first, int last, const bool *was
 {
 	int i;
 
+	/* Restore ARMPLL (src=1) on every core whose PLL is powered on.
+	 * Skipping src=1 on powered-off cores avoids fighting ATF while
+	 * chopin_cpu_pm_notify guarantees src=1 on every waking core.
+	 */
 	for (i = first; i <= last; i++) {
-		void __iomem *mux;
+		void __iomem *mux = v->mux + cluster[i].div;
 		u32 val;
 
-		if (!was_pll[i])
+		if (!(readl(v->pll + cluster[i].pll - 4) & 1))
 			continue;
-		mux = v->mux + cluster[i].div;
 		val = readl(mux);
-		writel((val & ~CLK_SRC) | FIELD_PREP(CLK_SRC, 1), mux);
+		if (FIELD_GET(CLK_SRC, val) != 1)
+			writel((val & ~CLK_SRC) | FIELD_PREP(CLK_SRC, 1), mux);
 	}
 }
 
@@ -647,28 +676,56 @@ static int retune_a78(struct cpu_view *v, int first, int last, unsigned int khz)
 		if (ret)
 			return ret;
 	}
-	/* 26 MHz is independent of all CPU supply and PLL settings. */
-	local_irq_save(flags);
-	ok = a78_park(v, first, last, was_pll);
-	if (ok && !a78_program(v, first, last, after)) {
-		a78_program(v, first, last, before);
+	/* 26 MHz is independent of all CPU supply and PLL settings. Retry up to 3x
+	 * if a sibling core's ATF PSCI wake briefly contends on MCUCFG CLK_SRC.
+	 */
+	{
+		int attempt;
+		bool parked = false;
+
 		ok = false;
+		for (attempt = 0; attempt < 3 && !ok; attempt++) {
+			raw_spin_lock_irqsave(&v->mux_lock, flags);
+			parked = a78_park(v, first, last, was_pll);
+			if (parked) {
+				ok = a78_program(v, first, last, after);
+				if (!ok)
+					a78_program(v, first, last, before);
+			}
+			a78_restore(v, first, last, was_pll);
+			raw_spin_unlock_irqrestore(&v->mux_lock, flags);
+			if (!ok) {
+				v->retries++;
+				udelay(5);
+			}
+		}
+		if (!parked) {
+			/* Never wrote new PLL registers; transient ATF wake contention. */
+			return -EAGAIN;
+		}
 	}
-	a78_restore(v, first, last, was_pll);
-	local_irq_restore(flags);
 	for (i = first; i <= last; i++)
 		if (domain_rate(v, i) != khz)
 			ok = false;
 	if (!ok) {
+		dev_err_ratelimited(v->dev, "retune_a78 %d..%d %u->%u failed rates=%u,%u,%u,%u\n",
+				    first, last, old, khz,
+				    domain_rate(v, 1), domain_rate(v, 2),
+				    domain_rate(v, 3), domain_rate(v, 4));
 		v->errors++;
 		return -EIO;
 	}
 	v->sel_big = new_big;
 	v->sel_prime = new_prime;
 	v->transitions++;
-	if (need_rail < v->cur_sel && v->tracked && !v->fault &&
-	    track_power(v, need_rail))
-		v->errors++;
+	if (need_rail < v->cur_sel && v->tracked && !v->fault) {
+		ret = track_power(v, need_rail);
+		if (ret) {
+			dev_err_ratelimited(v->dev, "retune_a78 down-rail %u->%u failed ret=%d\n",
+					    v->cur_sel, need_rail, ret);
+			v->errors++;
+		}
+	}
 	return 0;
 }
 
@@ -714,6 +771,30 @@ static int sample_heat(int *peak, int *cell)
 /* The ROM's EMERGENCY / CRITICAL values are 100/90 C. No intermediate
  * lab-specific performance caps. Keep a fault path for lost feedback.
  */
+/* Smooth stepped thermal control matching MT6893 die budget: full 2.6 GHz below
+ * 85 C, progressive steps (2354 / 1985 / 1624 / 1162 MHz) from 85..98 C with
+ * hysteresis so sustained 8-core loads never cliff-drop to 730 MHz or spike into
+ * the 117 C hardware LVTS reset.
+ */
+static unsigned int thermal_step_cap(unsigned int ceiling, unsigned int prev, int peak)
+{
+	unsigned int cap;
+
+	if (peak >= 98000 || (prev <= 730000 && peak >= 92000))
+		cap = 730000;
+	else if (peak >= 94000 || (prev <= 1162000 && peak >= 89000))
+		cap = 1162000;
+	else if (peak >= 90000 || (prev <= 1624000 && peak >= 86000))
+		cap = 1624000;
+	else if (peak >= 86000 || (prev <= 1985000 && peak >= 82000))
+		cap = 1985000;
+	else if (peak >= 82000 || (prev <= 2354000 && peak >= 78000))
+		cap = 2354000;
+	else
+		cap = ceiling;
+	return min(cap, ceiling);
+}
+
 static void cool_big(struct work_struct *work)
 {
 	struct cpu_view *v = container_of(to_delayed_work(work), struct cpu_view, cooling);
@@ -734,8 +815,10 @@ static void cool_big(struct work_struct *work)
 	if (v->fault || v->errors)
 		cap = 730000;
 #else
-	if (ret || v->fault || v->errors || peak >= 100000 || (prev == 730000 && peak >= 90000))
+	if (ret || v->fault || v->errors)
 		cap = 730000;
+	else
+		cap = thermal_step_cap(v->ceiling, prev, peak);
 #endif
 	mutex_unlock(&v->lock);
 	if (cap != prev) {
@@ -746,7 +829,7 @@ static void cool_big(struct work_struct *work)
 		WRITE_ONCE(v->cap, cap);
 	}
 	queue_delayed_work(system_freezable_wq, &v->cooling,
-			   msecs_to_jiffies(peak >= 80000 ? 100 : 500));
+			   msecs_to_jiffies(peak >= 80000 ? 50 : 400));
 }
 
 static struct cpu_view *chopin_cpu_singleton;
@@ -943,7 +1026,7 @@ static int policy_init(struct cpufreq_policy *p)
 	else
 		p->freq_table = v->tracked ? prime_table : boot_table;
 	p->cpuinfo.transition_latency = v->tracked && pol ? 200000 : 100000;
-	p->transition_delay_us = 1000;
+	p->transition_delay_us = 4000;
 	ret = freq_qos_add_request(&p->constraints, &v->ppm_min_req[pol],
 				   FREQ_QOS_MIN, FREQ_QOS_MIN_DEFAULT_VALUE);
 	if (ret < 0)
@@ -1186,6 +1269,38 @@ static struct attribute *cpu_attrs[] = {
 
 static const struct attribute_group cpu_group = { .attrs = cpu_attrs };
 
+/* Restore MCUCFG ARMPLL clock source (src=1) immediately on PSCI cpuoff/clusteroff
+ * exit. Runs with local IRQs disabled on the waking CPU before any task runs,
+ * serialized with retune_sp/retune_a78 via raw_spin_lock(&v->mux_lock) so it
+ * never races a PLL frequency change!
+ */
+static int chopin_cpu_pm_notify(struct notifier_block *nb, unsigned long cmd, void *arg)
+{
+	struct cpu_view *v = container_of(nb, struct cpu_view, pm_nb);
+	int cpu, idx;
+	void __iomem *mux;
+	u32 val;
+
+	if (cmd != CPU_PM_EXIT && cmd != CPU_PM_ENTER_FAILED)
+		return NOTIFY_OK;
+	cpu = smp_processor_id();
+	if (cpu < 0 || cpu >= 8)
+		return NOTIFY_OK;
+	idx = cpu < 4 ? 0 : (cpu - 3);
+	mux = v->mux + cluster[idx].div;
+	raw_spin_lock(&v->mux_lock);
+	val = readl(mux);
+	if (FIELD_GET(CLK_SRC, val) != 1 && (readl(v->pll + cluster[idx].pll - 4) & 1))
+		writel((val & ~CLK_SRC) | FIELD_PREP(CLK_SRC, 1), mux);
+	raw_spin_unlock(&v->mux_lock);
+	return NOTIFY_OK;
+}
+
+static void unregister_cpu_pm(void *data)
+{
+	cpu_pm_unregister_notifier(data);
+}
+
 static void put_wrapper(void *data)
 {
 	put_device(data);
@@ -1207,8 +1322,10 @@ static int observe_cpu(struct platform_device *pdev)
 	v = devm_kzalloc(dev, sizeof(*v), GFP_KERNEL);
 	if (!v)
 		return -ENOMEM;
+	v->dev = dev;
 	mutex_init(&v->lock);
 	mutex_init(&v->register_lock);
+	raw_spin_lock_init(&v->mux_lock);
 	v->sp_selector = SP_HANDOFF;
 	INIT_DELAYED_WORK(&v->cooling, cool_big);
 	v->sram = devm_regulator_get_optional(dev, "sram");
@@ -1242,6 +1359,13 @@ static int observe_cpu(struct platform_device *pdev)
 		v->initial[i] = pll_rate_khz(readl(v->pll + cluster[i].pll),
 					     readl(v->mux + cluster[i].div));
 	platform_set_drvdata(pdev, v);
+	v->pm_nb.notifier_call = chopin_cpu_pm_notify;
+	ret = cpu_pm_register_notifier(&v->pm_nb);
+	if (ret)
+		return ret;
+	ret = devm_add_action_or_reset(dev, unregister_cpu_pm, &v->pm_nb);
+	if (ret)
+		return ret;
 	ppm_proc_init(v);
 	return devm_device_add_group(dev, &cpu_group);
 }

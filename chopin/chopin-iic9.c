@@ -35,6 +35,7 @@ struct chopin_iic9 {
 	struct clk *clk;
 	void __iomem *ap;
 	u32 index;
+	u16 hint;
 	bool camera, pattern;
 };
 
@@ -140,9 +141,21 @@ static bool standby_message(struct chopin_iic9 *iic, struct i2c_msg *m, int n)
 	}
 	if (sensor_control(iic, slot, word))
 		return true;
-	for (i = 0; i < count; i++)
-		if (table[i] == word)
+	/* Sequential init tables are written in index order: O(1) fast-path check. */
+	if (iic->hint < count && table[iic->hint] == word) {
+		iic->hint = (iic->hint + 1 < count) ? iic->hint + 1 : 0;
+		return true;
+	}
+	if (iic->hint + 1 < count && table[iic->hint + 1] == word) {
+		iic->hint = (iic->hint + 2 < count) ? iic->hint + 2 : 0;
+		return true;
+	}
+	for (i = 0; i < count; i++) {
+		if (table[i] == word) {
+			iic->hint = (i + 1 < count) ? i + 1 : 0;
 			return true;
+		}
+	}
 	return false;
 }
 
@@ -241,9 +254,13 @@ static int iic9_xfer(struct i2c_adapter *bus, struct i2c_msg *m, int n)
 		ret = -EBUSY;
 		goto out;
 	}
-	/* Divider 5, 32 steps per half cycle, at most 390 kHz. */
+	/* Match stock 4.14 speeds: I2C2 (OV64B40 main + AF) at 975 kHz (div 2, 32 steps),
+	 * I2C4/I2C8/I2C9 at 390 kHz (div 5, 32 steps). Use atomic spin for fast <=200us
+	 * transfers to avoid hrtimer/scheduler latency across ~2000 sensor init writes
+	 * and AW8697 haptic triggers.
+	 */
 	writew(0, ap + IRQ_MASK);
-	writew(0x0404, ap + DIVIDER);
+	writew(iic->index == 2 ? 0x0101 : 0x0404, ap + DIVIDER);
 	writew(0x001f, ap + TIMING);
 	writew(0x001f, ap + LTIMING);
 	writew(0, ap + HS);
@@ -260,8 +277,11 @@ static int iic9_xfer(struct i2c_adapter *bus, struct i2c_msg *m, int n)
 	for (i = 0; i < m[0].len; ++i)
 		writeb(m[0].buf[i], ap + DATA);
 	writew(1, ap + START);
-	ret = readw_poll_timeout(ap + STATUS, status, status & (XFER_ERR | COMPLETE),
-				 12, 25000);
+	ret = readw_poll_timeout_atomic(ap + STATUS, status, status & (XFER_ERR | COMPLETE),
+					2, 200);
+	if (ret)
+		ret = readw_poll_timeout(ap + STATUS, status, status & (XFER_ERR | COMPLETE),
+					 20, 25000);
 	if (ret || status & XFER_ERR) {
 		dev_err_ratelimited(&bus->dev, "AP transfer status=%x start=%x\n",
 				    status, readw(ap + START));

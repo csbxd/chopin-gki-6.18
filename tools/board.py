@@ -50,6 +50,8 @@ def stage_board(common):
     fb_created = False
     bus_created = False
     battery_created = False
+    bl_remap = battery.parent / 'chopin-bl-remap.h'
+    bl_remap_created = False
     usb_created = False
     usb_detect = battery.parent / 'chopin-usb-detect.c'
     try:
@@ -69,6 +71,9 @@ def stage_board(common):
         with battery.open('xb') as target:
             battery_created = True
             target.write((source.parent / "battery.c").read_bytes())
+        with bl_remap.open('xb') as target:
+            bl_remap_created = True
+            target.write((source.parent / bl_remap.name).read_bytes())
         with usb_detect.open('xb') as target:
             usb_created = True
             target.write((source.parent / 'usb-detect.c').read_bytes())
@@ -133,6 +138,8 @@ config COMMON_CLK_CHOPIN
             usb_detect.unlink()
         if battery_created:
             battery.unlink()
+        if bl_remap_created:
+            bl_remap.unlink()
         if session_created:
             session.unlink()
         if fb_created:

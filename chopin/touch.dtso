@@ -27,6 +27,7 @@
 	pinctrl-0 = <&chopin_ts_bus>;
 	ts_novatek@0 {
 		reg = <0>;
+		spi-max-frequency = <9600000>;
 		/* 25 setup and 22 hold/idle ticks with the 208 MHz divisor bound. */
 		spi-cs-setup-delay-ns = <121>;
 		spi-cs-hold-delay-ns = <106>;

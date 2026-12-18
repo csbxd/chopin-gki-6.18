@@ -23,6 +23,12 @@ if [ -w /sys/block/sdc/queue/scheduler ]; then
     echo 256 >/sys/block/sdc/queue/read_ahead_kb 2>/dev/null || true
 fi
 [ -c /dev/vcu ] && setprop ctl.start vpud 2>/dev/null || true
+sf_pid=$(pidof surfaceflinger 2>/dev/null)
+if [ -n "$sf_pid" ] && [ -w /dev/cpuset/top-app/tasks ]; then
+    for t in /proc/$sf_pid/task/*; do
+        echo "${t##*/}" >/dev/cpuset/top-app/tasks 2>/dev/null || true
+    done
+fi
 cam=/sys/devices/platform/chopin-camera-id
 if [ -w "$cam/receiver" ] && grep -q '^armed=0 ' "$cam/receiver"; then
     (

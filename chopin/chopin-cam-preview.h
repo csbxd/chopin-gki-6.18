@@ -246,7 +246,6 @@ static int ov_stream_bit(struct receiver *r, bool on)
 		}
 		if (rc)
 			return rc;
-		usleep_range(5000, 5500);
 	} else if (r->streaming) {
 		isp_stop_input(r);
 	}
@@ -269,7 +268,7 @@ static int ov_stream_bit(struct receiver *r, bool on)
 	if (gc && !on)
 		usleep_range(35000, 36000);
 	else
-		usleep_range(5000, 5500);
+		usleep_range(800, 1200);
 	rc = ov_check(r, 8, reg, want);
 	if (!rc) {
 		if (on)
@@ -366,7 +365,7 @@ static int ov_set_mode(struct receiver *r, u32 slot, u32 mode)
 	}
 	if (seen != (slot == 3 ? 0x3fU : 255U))
 		return -EINVAL;
-	usleep_range(5000, 5500);
+	usleep_range(800, 1200);
 	if (slot == 3) {
 		static const u16 imx_check[6] = { 0x034c, 0x034d, 0x034e, 0x034f, 0x0340, 0x0341 };
 
@@ -387,7 +386,7 @@ static int ov_set_mode(struct receiver *r, u32 slot, u32 mode)
 		r->output_step = 4;
 		return rc;
 	}
-	usleep_range(1000, 1500);
+	usleep_range(200, 400);
 	rc = ov_check(r, 5, pat >> 8, (u8)pat);
 	if (rc)
 		return rc;

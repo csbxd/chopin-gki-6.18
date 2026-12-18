@@ -103,3 +103,15 @@ index 33ebd0f..9339798 100644
 -endif
 
  ifeq ($(CONFIG_MTK_WIFI_PKT_OFLD_SUPPORT), y)
+diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/mgmt/scan.c b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/mgmt/scan.c
+--- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/mgmt/scan.c
++++ b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/mgmt/scan.c
+@@ -3201,7 +3201,7 @@ void scanLogEssResult(struct ADAPTER *prAdapter)
+ 					"%s", strbuf);
+ 			}
+ 		}
+-		kalStrnCpy(ssid, prEssResult[u4Index].aucSSID, sizeof(ssid));
++		kalMemCopy(ssid, prEssResult[u4Index].aucSSID, min_t(size_t, len, PARAM_MAX_LEN_SSID));
+ 		ssid[sizeof(ssid) - 1] = '\0';
+ 		pos += kalSnprintf(pos, end - pos, " %s;", ssid);
+ 	}

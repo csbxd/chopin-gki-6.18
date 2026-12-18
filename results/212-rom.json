@@ -1,0 +1,26 @@
+{
+  "boot_sha256": "f859fa7c9a84ec27c5b240616018f26e733ab6faf4c73a268474d64bfc71b86b",
+  "kernel_sha256": "69af9d9b2167528271839b875720949fc5e699ef993fbf9f6b7971ffcdc8c9b6",
+  "kernel": "6.18.67-android17-6-maybe-dirty-4k",
+  "boot_slot": "A",
+  "next_boot": "B",
+  "kmi_matched": 10049,
+  "first_stage_modules": 56,
+  "selinux": "Enforcing",
+  "kernel_taint": 0,
+  "root_provider": "tiann/KernelSU v3.3.2-7-g6f02d301 + ksud 3.3.2 (uapi 7)",
+  "cpuidle_driver": "psci_idle (state0 WFI, state1 cpuoff 0x10001, state2 clusteroff 0x1010001; state3/4 mcusysoff/s2idle documented as requiring MTK SPM)",
+  "fixes_in_rom_212": {
+    "cpu_pm_clk_src_restore_and_transient_retry": true,
+    "surfaceflinger_cpuset_top_app": true,
+    "touch_spi_9_6mhz_page_cache_xiaomi_cmds": true,
+    "backlight_414_lm36273_exponential_curve": true,
+    "camera_i2c2_975khz_atomic_poll_o1_hint": true,
+    "haptics_aw8697_zero_sleep_highpri_wq": true,
+    "panfrost_tiled_to_linear_bo_realloc_fix": true,
+    "wlan_scanLogEssResult_fortify_fix": true,
+    "smooth_stepped_thermal_control": true
+  },
+  "surfaceflinger": "GLES: Mesa, Mali-G77 MC9 (Panfrost), OpenGL ES 3.1 Mesa 26.1.0-devel",
+  "render_driver": "panfrost"
+}

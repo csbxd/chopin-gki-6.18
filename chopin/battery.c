@@ -18,6 +18,7 @@
 #include <linux/sizes.h>
 #include <linux/power_supply.h>
 #include <linux/workqueue.h>
+#include "chopin-bl-remap.h"
 
 #define DATA_PORT	0x00
 #define SLAVE_ADDR	0x04
@@ -593,6 +594,8 @@ struct chopin_light {
 	void __iomem *base;
 	struct mutex lock;
 	u16 applied;
+	u16 hw_level;
+	bool bl_enabled;
 };
 
 #if IS_ENABLED(CONFIG_SND_SOC_CS35L41_I2C)
@@ -702,7 +705,8 @@ static int chopin_add_amp_bus(struct chopin_light *l)
 #endif
 
 /* Keep the separate I2C0 gauge read-only. Only the I2C6 probe can call
- * this helper. Never write bias, enable, boost, ramp or HBM settings.
+ * this helper. Allow brightness LSB/MSB (0x04/0x05), BL_ENABLE (0x08),
+ * and BC2 (0x03) matching stock 4.14 leds-lm36273.c.
  */
 static int chopin_write_level(struct chopin_light *l, u8 reg, u8 val)
 {
@@ -710,7 +714,7 @@ static int chopin_write_level(struct chopin_light *l, u8 reg, u8 val)
 	u16 status;
 	int ret;
 
-	if (reg != 4 && reg != 5)
+	if (reg != 3 && reg != 4 && reg != 5 && reg != 8)
 		return -EINVAL;
 	ret = chopin_fifo_prepare(b);
 	if (ret)
@@ -725,8 +729,11 @@ static int chopin_write_level(struct chopin_light *l, u8 reg, u8 val)
 	writeb(reg, b + DATA_PORT);
 	writeb(val, b + DATA_PORT);
 	writew(1, b + START);
-	ret = readw_poll_timeout(b + INTR_STAT, status,
-				 status & (XFER_ERR | COMPLETE), 15, 30000);
+	ret = readw_poll_timeout_atomic(b + INTR_STAT, status,
+					status & (XFER_ERR | COMPLETE), 2, 200);
+	if (ret)
+		ret = readw_poll_timeout(b + INTR_STAT, status,
+					 status & (XFER_ERR | COMPLETE), 15, 30000);
 	if (ret || (status & XFER_ERR)) {
 		writew(1, b + SOFTRESET);
 		return ret ?: -EREMOTEIO;
@@ -750,35 +757,54 @@ static int chopin_light_read(struct chopin_light *l, u16 *level)
 static int chopin_light_set(struct led_classdev *led, enum led_brightness value)
 {
 	struct chopin_light *l = container_of(led, struct chopin_light, led);
-	u16 old, actual;
-	int ret;
+	u16 hw_target, old_hw, actual;
+	int ret = 0;
 
-	if (value > 2047)
+	if (value > CHOPIN_BL_LEVEL_MAX)
 		return -EINVAL;
+	/* Map 0..2047 through stock 4.14 K10A LM36273 exponential curve so
+	 * 0%-100% brightness matches stock 4.14 identically.
+	 */
+	hw_target = bl_level_remap[value];
 	guard(mutex)(&l->lock);
+	if (hw_target == l->hw_level && (!!value) == l->bl_enabled) {
+		l->applied = value;
+		return 0;
+	}
 	ret = clk_prepare_enable(l->clk);
 	if (ret)
 		return ret;
-	ret = chopin_light_read(l, &old);
-	if (ret || old > 2047) {
-		ret = ret ?: -ERANGE;
-		goto out;
+	old_hw = l->hw_level;
+	if (hw_target != old_hw) {
+		ret = chopin_write_level(l, 4, hw_target & 7);
+		if (!ret)
+			ret = chopin_write_level(l, 5, hw_target >> 3);
+		if (!ret)
+			ret = chopin_light_read(l, &actual);
+		if (ret || actual != hw_target) {
+			chopin_write_level(l, 4, old_hw & 7);
+			chopin_write_level(l, 5, old_hw >> 3);
+			ret = ret ?: -EIO;
+			goto out;
+		}
+		l->hw_level = actual;
 	}
-	if (old == value)
-		goto out;
-	ret = chopin_write_level(l, 4, value & 7);
-	if (!ret)
-		ret = chopin_write_level(l, 5, value >> 3);
-	if (!ret)
-		ret = chopin_light_read(l, &actual);
-	if (ret || actual != value) {
-		chopin_write_level(l, 4, old & 7);
-		chopin_write_level(l, 5, old >> 3);
-		ret = ret ?: -EIO;
-	} else {
-		l->applied = actual;
+	/* Match stock 4.14 leds-lm36273.c: disable BL sinks on 0, re-enable on >0. */
+	if (value == 0 && l->bl_enabled) {
+		ret = chopin_write_level(l, 8, 0x00);
+		if (!ret)
+			l->bl_enabled = false;
+	} else if (value > 0 && !l->bl_enabled) {
+		ret = chopin_write_level(l, 8, 0x17);
+		if (!ret)
+			ret = chopin_write_level(l, 3, 0xcd);
+		if (!ret)
+			l->bl_enabled = true;
+	}
+	if (!ret) {
+		l->applied = value;
 		dev_info_ratelimited(l->dev, "chopin brightness requested=%u verified=%u\n",
-				     value, actual);
+			value, l->hw_level);
 	}
 out:
 	clk_disable_unprepare(l->clk);
@@ -790,10 +816,6 @@ static enum led_brightness chopin_light_get(struct led_classdev *led)
 	struct chopin_light *l = container_of(led, struct chopin_light, led);
 
 	guard(mutex)(&l->lock);
-	if (!clk_prepare_enable(l->clk)) {
-		chopin_light_read(l, &l->applied);
-		clk_disable_unprepare(l->clk);
-	}
 	return l->applied;
 }
 
@@ -863,9 +885,11 @@ static int chopin_bl_probe(struct platform_device *pdev)
 	l->base = base;
 	l->clk = clk;
 	mutex_init(&l->lock);
-	l->applied = 1266;
+	l->hw_level = (bytes[3] & 7) | (bytes[4] << 3);
+	l->bl_enabled = (bytes[5] == 0x17);
+	l->applied = 285; /* bl_level_remap[285] == 1266 (LK boot level) */
 	l->led.name = "lcd-backlight";
-	l->led.max_brightness = 2047;
+	l->led.max_brightness = CHOPIN_BL_LEVEL_MAX;
 	l->led.brightness = l->applied;
 	l->led.brightness_set_blocking = chopin_light_set;
 	l->led.brightness_get = chopin_light_get;

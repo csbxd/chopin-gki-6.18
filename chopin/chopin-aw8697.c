@@ -204,18 +204,23 @@ static int aw_load_buf(struct chopin_motor *m, const u8 *p, size_t size)
 
 static int aw_stop(struct chopin_motor *m)
 {
-	int ret = aw_write(m, AW_GO, 0);
-	int i;
+	int ret, i;
 
-	if (ret)
+	ret = aw_read(m, AW_STATE);
+	if (ret < 0)
 		return ret;
-	for (i = 0; i < 80; i++) {
-		ret = aw_read(m, AW_STATE);
-		if (ret < 0)
+	if (ret & 15) {
+		ret = aw_write(m, AW_GO, 0);
+		if (ret)
 			return ret;
-		if (!(ret & 15))
-			break;
-		usleep_range(500, 750);
+		for (i = 0; i < 40; i++) {
+			ret = aw_read(m, AW_STATE);
+			if (ret < 0)
+				return ret;
+			if (!(ret & 15))
+				break;
+			usleep_range(250, 400);
+		}
 	}
 	/* Return to standby while keeping WAVDAT_1X + BST_BOOST configured (0x43). */
 	return aw_write(m, AW_CTRL, AW_CTRL_STANDBY);
@@ -243,9 +248,12 @@ static int aw_recover(struct chopin_motor *m)
 
 static int aw_launch(struct chopin_motor *m, u8 wave, u8 repeats, u8 gain)
 {
-	int ret, latched, state, live;
+	int ret;
 
-	/* Full stock AW8697 gain range 0x01..0x80 with boost drive. */
+	/* Full stock AW8697 gain range 0x01..0x80 with immediate boost trigger
+	 * (matching 4.14 aw8697_haptic_play_effect_seq: zero artificial sleep
+	 * before or after AW_GO=1).
+	 */
 	if (!wave || wave > AW_WAVES || repeats > 14 || !gain || gain > 0x80)
 		return -EINVAL;
 	ret = aw_write(m, AW_SEQ1, wave);
@@ -255,36 +263,21 @@ static int aw_launch(struct chopin_motor *m, u8 wave, u8 repeats, u8 gain)
 		ret = aw_write(m, AW_LOOP, repeats << 4);
 	if (!ret)
 		ret = aw_write(m, AW_GAIN, gain);
-	/* Stock AW8697 RAM boost startup: bypass+active -> BST_AUTO -> boost+active. */
-	if (!ret)
-		ret = aw_write(m, AW_CTRL, AW_CTRL_BYPASS);
-	if (!ret)
-		ret = aw_write(m, AW_BST_AUTO, AW_BST_RAM_EN);
 	if (!ret)
 		ret = aw_write(m, AW_CTRL, AW_CTRL_BOOST);
+	if (!ret)
+		ret = aw_write(m, AW_GO, 1);
 	if (ret)
 		return ret;
-	latched = aw_read(m, AW_INT);
-	if (latched < 0)
-		return latched;
-	usleep_range(2000, 2500);
-	live = aw_read(m, AW_SYSST);
-	if (live < 0)
-		return live;
-	if (live & AW_HARD_FAULTS) {
-		dev_err(&m->client->dev, "hardware fault irq=%x live=%x\n", latched, live);
-		return -EIO;
+	if (!m->starts) {
+		int latched = aw_read(m, AW_INT);
+		int live = aw_read(m, AW_SYSST);
+		int state = aw_read(m, AW_STATE);
+
+		if (latched >= 0 && live >= 0 && state >= 0)
+			dev_info(&m->client->dev, "playback state=%x startup irq=%x live=%x gain=%#x\n",
+				 state, latched, live, gain);
 	}
-	ret = aw_write(m, AW_GO, 1);
-	if (ret)
-		return ret;
-	usleep_range(800, 1200);
-	state = aw_read(m, AW_STATE);
-	if (state < 0)
-		return state;
-	if (!m->starts)
-		dev_info(&m->client->dev, "playback state=%x startup irq=%x live=%x gain=%#x\n",
-			 state, latched, live, gain);
 	return 0;
 }
 
@@ -336,7 +329,7 @@ static void aw_gain(struct input_dev *input, u16 gain)
 	m->gain = min_t(u16, gain, 0x7fff);
 	m->next.level = m->gain;
 	if (!m->shutting_down)
-		schedule_work(&m->gain_work);
+		queue_work(system_highpri_wq, &m->gain_work);
 }
 
 static void aw_gain_apply(struct work_struct *work)
@@ -375,7 +368,7 @@ static int aw_play(struct input_dev *input, int id, int value)
 	if (!value || !m->next.level)
 		m->next.duration = 0;
 	m->sequence++;
-	mod_delayed_work(system_wq, &m->work, 0);
+	mod_delayed_work(system_highpri_wq, &m->work, 0);
 	return 0;
 }
 
@@ -432,7 +425,7 @@ static void aw_run(struct work_struct *work)
 	m->standby = 0;
 	m->starts++;
 	if (!m->shutting_down && sequence == m->sequence)
-		mod_delayed_work(system_wq, &m->work, msecs_to_jiffies(slice));
+		mod_delayed_work(system_highpri_wq, &m->work, msecs_to_jiffies(slice));
 	spin_unlock_irqrestore(&m->lock, flags);
 	return;
 recover:
@@ -539,7 +532,7 @@ static ssize_t activate_store(struct device *dev, struct device_attribute *attr,
 	m->next.duration = val ? (READ_ONCE(m->sysfs_duration) ?: 20) : 0;
 	m->next.level = clamp_t(u32, ((u32)READ_ONCE(m->sysfs_gain) * 32767U) / 128U, 0, 0x7fff);
 	m->sequence++;
-	mod_delayed_work(system_wq, &m->work, 0);
+	mod_delayed_work(system_highpri_wq, &m->work, 0);
 	return count;
 }
 static DEVICE_ATTR_RW(activate);

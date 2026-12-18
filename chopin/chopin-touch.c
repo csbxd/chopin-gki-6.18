@@ -33,6 +33,7 @@ struct chopin_touch {
 	struct mutex lock;
 	atomic_t startup_irqs;
 	unsigned int transactions, transfer_errors;
+	u32 cur_page;
 	int touch_mode[XMT_MODE_NUM];
 	bool xmt_registered;
 	bool ready;
@@ -42,10 +43,20 @@ struct chopin_touch {
 
 static int nvt_page(struct chopin_touch *ts, u32 addr)
 {
+	u32 page = addr >> 7;
+	int ret;
+
+	if (ts->cur_page == page)
+		return 0;
 	ts->tx[0] = 0xff;
 	ts->tx[1] = addr >> 15;
 	ts->tx[2] = addr >> 7;
-	return spi_write(ts->spi, ts->tx, 3);
+	ret = spi_write(ts->spi, ts->tx, 3);
+	if (!ret)
+		ts->cur_page = page;
+	else
+		ts->cur_page = U32_MAX;
+	return ret;
 }
 
 static int nvt_read(struct chopin_touch *ts, u32 addr, u8 *out, size_t len)
@@ -94,6 +105,7 @@ static int nvt_reset(struct chopin_touch *ts)
 {
 	int ret = nvt_set(ts, 0x3f0fe, 0x69);
 
+	ts->cur_page = U32_MAX;
 	if (ret)
 		return ret;
 	msleep(6);
@@ -336,9 +348,41 @@ static long xmt_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	guard(mutex)(&ts->lock);
 	switch (cmd) {
 	case XMT_IOC_SET_CUR_VALUE:
-	case XMT_IOC_SET_LONG_VALUE:
+	case XMT_IOC_SET_LONG_VALUE: {
+		u8 fw_cmd[2] = {};
+		bool send = true;
+
 		ts->touch_mode[mode] = buf[1];
+		/* Forward real NT36672C firmware commands matching stock 4.14 nt36xxx.c. */
+		switch (mode) {
+		case 2: /* Touch_UP_THRESHOLD */
+			fw_cmd[0] = 0x71;
+			fw_cmd[1] = clamp_t(int, buf[1], 0, 4);
+			break;
+		case 3: /* Touch_Tolerance */
+			fw_cmd[0] = 0x70;
+			fw_cmd[1] = clamp_t(int, buf[1], 0, 4);
+			break;
+		case 7: /* Touch_Edge_Filter */
+			fw_cmd[0] = 0x72;
+			fw_cmd[1] = clamp_t(int, buf[1], 0, 3);
+			break;
+		case 8: /* Touch_Panel_Orientation */
+			fw_cmd[0] = buf[1] == 1 ? 0xbc : buf[1] == 3 ? 0xbb : 0xba;
+			break;
+		case 11: /* Touch_Resist_RF */
+			fw_cmd[0] = buf[1] ? 0x75 : 0x76;
+			break;
+		default:
+			send = false;
+			break;
+		}
+		if (send && smp_load_acquire(&ts->ready)) {
+			nvt_write(ts, NVT_EVENT + 0x50, fw_cmd, sizeof(fw_cmd));
+			nvt_page(ts, NVT_EVENT);
+		}
 		break;
+	}
 	case XMT_IOC_RESET_MODE:
 		ts->touch_mode[mode] = 0;
 		break;
@@ -408,6 +452,7 @@ static int chopin_ts_probe(struct spi_device *spi)
 	if (!ts)
 		return -ENOMEM;
 	ts->spi = spi;
+	ts->cur_page = U32_MAX;
 	mutex_init(&ts->lock);
 	spi_set_drvdata(spi, ts);
 	ret = request_firmware_direct(&fw, NVT_FW, dev);
