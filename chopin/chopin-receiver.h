@@ -422,32 +422,39 @@ static int ov_verify(struct attempt *a, u16 reg, u8 val)
 /* On the two qualified OV64B40 module layouts, load the private PDC
  * slice into volatile sensor registers. Never expose it to diagnostics.
  */
+/* Cache the factory-immutable 720B OV64B40 PDC EEPROM in RAM after first read
+ * so subsequent camera opens / lens switches skip 180 I2C EEPROM reads.
+ */
+static u8 ov_pdc_cache[720];
+static bool ov_pdc_cached;
+
 static int ov_pdc(struct attempt *a)
 {
 	struct attempt req = *a;
-	u8 vendor, *data;
-	int rc, i;
+	u8 vendor;
+	int rc = 0, i;
 
-	req.cal_offset = 1;
-	req.cal_size = 1;
-	req.cal_data = &vendor;
-	rc = read_calibration(&req);
-	if (rc)
-		return rc;
-	if (vendor != 1 && vendor != 7)
-		return -ENODEV;
-	data = kmalloc(720, GFP_KERNEL);
-	if (!data)
-		return -ENOMEM;
-	req.cal_offset = vendor == 1 ? 0x12d2 : 0x1e2c;
-	req.cal_size = 720;
-	req.cal_data = data;
-	rc = read_calibration(&req);
-	if (!rc && !memchr_inv(data, data[0], 720))
-		rc = -ENODATA;
-	for (i = 0; !rc && i < 720; i++)
-		rc = ov_setting(a, ((0x5f80 + i) << 8) | data[i]);
-	kfree_sensitive(data);
+	if (!ov_pdc_cached) {
+		req.cal_offset = 1;
+		req.cal_size = 1;
+		req.cal_data = &vendor;
+		rc = read_calibration(&req);
+		if (rc)
+			return rc;
+		if (vendor != 1 && vendor != 7)
+			return -ENODEV;
+		req.cal_offset = vendor == 1 ? 0x12d2 : 0x1e2c;
+		req.cal_size = sizeof(ov_pdc_cache);
+		req.cal_data = ov_pdc_cache;
+		rc = read_calibration(&req);
+		if (!rc && !memchr_inv(ov_pdc_cache, ov_pdc_cache[0], sizeof(ov_pdc_cache)))
+			rc = -ENODATA;
+		if (rc)
+			return rc;
+		ov_pdc_cached = true;
+	}
+	for (i = 0; !rc && i < sizeof(ov_pdc_cache); i++)
+		rc = ov_setting(a, ((0x5f80 + i) << 8) | ov_pdc_cache[i]);
 	return rc;
 }
 
@@ -500,7 +507,7 @@ static int ov_startup(struct receiver *r, unsigned int slot)
 			return rc;
 		r->pdc_ok++;
 	}
-	usleep_range(10000, 10500);
+	usleep_range(1000, 1500);
 	if (slot == 2) {
 		rc = ov_verify(r->held, 0x3e, 0);
 	} else {

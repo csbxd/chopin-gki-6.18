@@ -36,7 +36,7 @@ struct chopin_iic9 {
 	void __iomem *ap;
 	u32 index;
 	u16 hint;
-	bool camera, pattern;
+	bool camera, pattern, configured;
 };
 
 #include "chopin-sensor-standby.h"
@@ -255,18 +255,20 @@ static int iic9_xfer(struct i2c_adapter *bus, struct i2c_msg *m, int n)
 		goto out;
 	}
 	/* Match stock 4.14 speeds: I2C2 (OV64B40 main + AF) at 975 kHz (div 2, 32 steps),
-	 * I2C4/I2C8/I2C9 at 390 kHz (div 5, 32 steps). Use atomic spin for fast <=200us
-	 * transfers to avoid hrtimer/scheduler latency across ~2000 sensor init writes
-	 * and AW8697 haptic triggers.
+	 * I2C4/I2C8/I2C9 at 390 kHz (div 5, 32 steps). Configure static timing registers
+	 * once per controller to cut MMIO overhead across ~2500 sensor init writes.
 	 */
-	writew(0, ap + IRQ_MASK);
-	writew(iic->index == 2 ? 0x0101 : 0x0404, ap + DIVIDER);
-	writew(0x001f, ap + TIMING);
-	writew(0x001f, ap + LTIMING);
-	writew(0, ap + HS);
-	writew(3, ap + IO_CFG);
-	writew(0x1800, ap + EXT);
-	writew(2, ap + DELAY);
+	if (!iic->configured) {
+		writew(0, ap + IRQ_MASK);
+		writew(iic->index == 2 ? 0x0101 : 0x0404, ap + DIVIDER);
+		writew(0x001f, ap + TIMING);
+		writew(0x001f, ap + LTIMING);
+		writew(0, ap + HS);
+		writew(3, ap + IO_CFG);
+		writew(0x1800, ap + EXT);
+		writew(2, ap + DELAY);
+		iic->configured = true;
+	}
 	writew(n == 2 ? CTRL_WRRD : CTRL_WRITE, ap + CONTROL);
 	writew(m[0].addr << 1, ap + TARGET);
 	writew(0x1ff, ap + STATUS);

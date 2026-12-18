@@ -22,6 +22,8 @@ if [ -w /sys/block/sdc/queue/scheduler ]; then
     echo none >/sys/block/sdc/queue/scheduler 2>/dev/null || true
     echo 256 >/sys/block/sdc/queue/read_ahead_kb 2>/dev/null || true
 fi
+echo 1 >/dev/cpuctl/top-app/cpu.uclamp.latency_sensitive 2>/dev/null || true
+echo 1 >/dev/cpuctl/foreground/cpu.uclamp.latency_sensitive 2>/dev/null || true
 [ -c /dev/vcu ] && setprop ctl.start vpud 2>/dev/null || true
 sf_pid=$(pidof surfaceflinger 2>/dev/null)
 if [ -n "$sf_pid" ] && [ -w /dev/cpuset/top-app/tasks ]; then

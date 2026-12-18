@@ -12,6 +12,8 @@
 	regulators {
 		chopin_vgpu11: buck_vgpu11 {
 			regulator-name = "vgpu11";
+			regulator-min-microvolt = <550000>;
+			regulator-max-microvolt = <750000>;
 			regulator-enable-ramp-delay = <200>;
 		};
 		chopin_vsram: ldo_vsram_others {

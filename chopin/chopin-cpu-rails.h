@@ -8,6 +8,7 @@
  */
 #define CPU_UV_STEP	6250
 #define SRAM_ZERO	80
+#define CPU_MIN		104
 #define CPU_BOOT	104
 #define CPU_CEILING	142
 #define SRAM_MARGIN	16
@@ -20,7 +21,7 @@ struct chopin_rails {
 
 static inline int valid_rails(struct chopin_rails r)
 {
-	return r.cpu >= CPU_BOOT && r.cpu <= CPU_CEILING &&
+	return r.cpu >= CPU_MIN && r.cpu <= CPU_CEILING &&
 	       r.sram >= r.cpu + SRAM_MARGIN && r.sram <= r.cpu + SRAM_MARGIN + MAX_MOVE &&
 	       r.sram <= CPU_CEILING + SRAM_MARGIN;
 }
@@ -33,7 +34,7 @@ static inline int next_rail(struct chopin_rails *r, int target)
 {
 	int gap;
 
-	if (target < CPU_BOOT || target > CPU_CEILING || !valid_rails(*r))
+	if (target < CPU_MIN || target > CPU_CEILING || !valid_rails(*r))
 		return -1;
 	gap = r->sram - r->cpu;
 	if (gap > SRAM_MARGIN) {

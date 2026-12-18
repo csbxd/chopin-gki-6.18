@@ -605,6 +605,23 @@ struct chopin_light {
  * registers. The codec adapter deliberately has no access to the panel,
  * battery gauge or any other I2C address.
  */
+static int chopin_amp_fifo_prepare(void __iomem *b)
+{
+	if (readw(b + START) & 1)
+		return -EBUSY;
+
+	/* Fast-mode 390 kHz for CS35L41 DSP firmware/register I2C6 transfers. */
+	writew(0, b + INTR_MASK);
+	writew(0x0404, b + CLOCK_DIV);
+	writew(0x001f, b + TIMING);
+	writew(0x001f, b + LTIMING);
+	writew(0, b + HIGH_SPEED);
+	writew(3, b + IO_CONFIG);
+	writew(0x1800, b + EXT_CONF);
+	writew(2, b + DELAY_LEN);
+	return 0;
+}
+
 static int chopin_amp_xfer(struct i2c_adapter *adapter, struct i2c_msg *msgs, int n)
 {
 	struct chopin_light *l = i2c_get_adapdata(adapter);
@@ -625,7 +642,7 @@ static int chopin_amp_xfer(struct i2c_adapter *adapter, struct i2c_msg *msgs, in
 	ret = clk_prepare_enable(l->clk);
 	if (ret)
 		return ret;
-	ret = chopin_fifo_prepare(b);
+	ret = chopin_amp_fifo_prepare(b);
 	if (ret)
 		goto done;
 	writew(n == 2 ? CTRL_WRRD : BIT(5) | BIT(3), b + CONTROL);
@@ -638,8 +655,11 @@ static int chopin_amp_xfer(struct i2c_adapter *adapter, struct i2c_msg *msgs, in
 	for (i = 0; i < msgs[0].len; i++)
 		writeb(msgs[0].buf[i], b + DATA_PORT);
 	writew(1, b + START);
-	ret = readw_poll_timeout(b + INTR_STAT, status,
-				 status & (XFER_ERR | COMPLETE), 15, 30000);
+	ret = readw_poll_timeout_atomic(b + INTR_STAT, status,
+					status & (XFER_ERR | COMPLETE), 2, 250);
+	if (ret)
+		ret = readw_poll_timeout(b + INTR_STAT, status,
+					 status & (XFER_ERR | COMPLETE), 20, 30000);
 	if (ret || (status & XFER_ERR)) {
 		writew(1, b + SOFTRESET);
 		ret = ret ?: -EREMOTEIO;

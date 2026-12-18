@@ -12,29 +12,22 @@ index 0000000..1111111 100644
 +#include "panfrost_job.h"
 
  static void panfrost_devfreq_update_utilization(struct panfrost_devfreq *pfdevfreq)
-@@ -37,6 +39,21 @@ static int panfrost_devfreq_target(struct device *dev, unsigned long *freq,
+@@ -37,6 +39,14 @@ static int panfrost_devfreq_target(struct device *dev, unsigned long *freq,
  		return PTR_ERR(opp);
  	dev_pm_opp_put(opp);
 
-+	/* On MT6893 Mali-G77, changing MFGPLL while the GPU is awake/running
-+	 * MMU flushes triggers an asynchronous AXI SError. Record the desired
-+	 * rate and commit it immediately if the GPU is runtime-suspended, or
-+	 * on the next runtime_suspend/resume boundary when the GPU is quiesced.
++	/* chopin-mfg uses glitchless single-posdiv (/4) FHCTL DDS hopping, so
++	 * MT6893 Mali-G77 scales live 390..836 MHz without deferring to suspend.
 +	 */
 +	if (of_device_is_compatible(dev->of_node, "mediatek,mt6893-mali")) {
 +		pfdev->pfdevfreq.pending_frequency = *freq;
-+		if (!pm_runtime_suspended(dev))
-+			return 0;
-+		err = dev_pm_opp_set_rate(dev, *freq);
-+		if (!err)
-+			pfdev->pfdevfreq.current_frequency = *freq;
-+		return err;
++		/* Fall through to immediate dev_pm_opp_set_rate() */
 +	}
 +
  	err = dev_pm_opp_set_rate(dev, *freq);
  	if (!err)
  		pfdev->pfdevfreq.current_frequency = *freq;
-@@ -114,4 +131,84 @@ static int panfrost_read_speedbin(struct device *dev)
+@@ -114,4 +124,84 @@ static int panfrost_read_speedbin(struct device *dev)
  	return devm_pm_opp_set_supported_hw(dev, &val, 1);
  }
  
@@ -119,7 +112,7 @@ index 0000000..1111111 100644
 +};
 +
  int panfrost_devfreq_init(struct panfrost_device *pfdev)
-@@ -136,12 +231,14 @@ int panfrost_devfreq_init(struct panfrost_device *pfdev)
+@@ -136,12 +224,14 @@ int panfrost_devfreq_init(struct panfrost_device *pfdev)
  	if (ret)
  		return ret;
 
@@ -141,7 +134,7 @@ index 0000000..1111111 100644
 +			}
  		}
  	}
-@@ -217,6 +314,17 @@ int panfrost_devfreq_init(struct panfrost_device *pfdev)
+@@ -217,6 +307,17 @@ int panfrost_devfreq_init(struct panfrost_device *pfdev)
  	else
  		pfdevfreq->cooling = cooling;
  

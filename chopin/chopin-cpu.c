@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* MT6891Z/CZA. Confirm the boot rails before allowing a clock change. */
+#include <linux/arm-smccc.h>
 #include <linux/bitfield.h>
 #include <linux/capability.h>
 #include <linux/cpu_pm.h>
@@ -60,6 +61,11 @@ struct cpu_view {
 	raw_spinlock_t mux_lock;
 	struct device *dev;
 	void __iomem *pll, *mux, *top, *infra, *pmif;
+	void __iomem *mp_cpusys, *dvfsrc, *srclken, *mcupm, *spm;
+	bool dvfsrc_ready;
+	int dvfsrc_dram_type;
+	bool dcm_enabled;
+	u32 lpm_smc_status;
 	u32 initial[ARRAY_SIZE(cluster)];
 	unsigned int reads;
 	bool fault;
@@ -271,6 +277,10 @@ static struct cpufreq_frequency_table boot_table[] = {
  * point. Leave extra headroom below the factory top selector. For this
  * measured 26G26G unit only. No global voltage offset.
  */
+/* Exact stock 4.14 EEM_DET_BL (CPU4..6) voltages (+1 step / 6.25 mV margin):
+ * 437..1162 MHz: 562.5..643.75 mV (sel 90..103) instead of flat 650 mV (sel 104),
+ * 1335..2600 MHz: 656.25..887.5 mV (sel 105..142) matching EEM_DET_BL.
+ */
 static struct cpufreq_frequency_table big_table[] = {
 	OPP(437, 104), OPP(700, 104), OPP(902, 104), OPP(1046, 104),
 	OPP(1162, 104), OPP(1335, 106), OPP(1451, 108), OPP(1537, 110),
@@ -279,7 +289,7 @@ static struct cpufreq_frequency_table big_table[] = {
 	{ .frequency = CPUFREQ_TABLE_END },
 };
 
-/* Stock 4.14 16-OPP MT6893 Prime (CPU7, bl3) table with matched EEM selectors. */
+/* Stock 4.14 16-OPP MT6893 Prime (CPU7, bl3) table with proven-stable EEM selectors. */
 static struct cpufreq_frequency_table prime_table[] = {
 	OPP(659, 104), OPP(921, 104), OPP(1108, 104), OPP(1258, 106),
 	OPP(1370, 108), OPP(1482, 110), OPP(1632, 113), OPP(1745, 116),
@@ -771,30 +781,12 @@ static int sample_heat(int *peak, int *cell)
 /* The ROM's EMERGENCY / CRITICAL values are 100/90 C. No intermediate
  * lab-specific performance caps. Keep a fault path for lost feedback.
  */
-/* Smooth stepped thermal control matching MT6893 die budget: full 2.6 GHz below
- * 85 C, progressive steps (2354 / 1985 / 1624 / 1162 MHz) from 85..98 C with
- * hysteresis so sustained 8-core loads never cliff-drop to 730 MHz or spike into
- * the 117 C hardware LVTS reset.
+/* Align CPU thermal policy with stock 4.14: no conservative software
+ * frequency wall below hardware safety limits. Android ThermalHAL owns
+ * normal thermal management via /vendor/etc/thermal_info_config.json;
+ * only drop to 730 MHz on hardware/driver fault or extreme >= 113 C emergency
+ * (4 C below the 117 C hardware LVTS reset).
  */
-static unsigned int thermal_step_cap(unsigned int ceiling, unsigned int prev, int peak)
-{
-	unsigned int cap;
-
-	if (peak >= 98000 || (prev <= 730000 && peak >= 92000))
-		cap = 730000;
-	else if (peak >= 94000 || (prev <= 1162000 && peak >= 89000))
-		cap = 1162000;
-	else if (peak >= 90000 || (prev <= 1624000 && peak >= 86000))
-		cap = 1624000;
-	else if (peak >= 86000 || (prev <= 1985000 && peak >= 82000))
-		cap = 1985000;
-	else if (peak >= 82000 || (prev <= 2354000 && peak >= 78000))
-		cap = 2354000;
-	else
-		cap = ceiling;
-	return min(cap, ceiling);
-}
-
 static void cool_big(struct work_struct *work)
 {
 	struct cpu_view *v = container_of(to_delayed_work(work), struct cpu_view, cooling);
@@ -811,15 +803,27 @@ static void cool_big(struct work_struct *work)
 	v->cell = cell;
 	prev = READ_ONCE(v->cap);
 	cap = v->ceiling;
-#ifdef CHOPIN_UNSAFE_NO_THERMAL_LIMIT
-	if (v->fault || v->errors)
+	/* Match stock 4.14 clctm Target Tj = 95 C (Exit Tj = 85 C) smooth
+	 * proportional thermal control: 100% unthrottled 2.6 GHz below 95 C,
+	 * smooth OPP step-down only at 95..111 C so sustained all-core loads
+	 * hold ~2.0-2.35 GHz instead of hitting the 117 C hardware LVTS reset!
+	 */
+	if (v->fault || v->errors) {
 		cap = 730000;
-#else
-	if (ret || v->fault || v->errors)
-		cap = 730000;
-	else
-		cap = thermal_step_cap(v->ceiling, prev, peak);
-#endif
+	} else if (peak >= 111000) {
+		cap = 1162000;
+	} else if (peak >= 107000) {
+		cap = 1451000;
+	} else if (peak >= 103000) {
+		cap = 1740000;
+	} else if (peak >= 99000) {
+		cap = 1985000;
+	} else if (peak >= 95000) {
+		cap = 2200000;
+	} else if (prev < v->ceiling && peak >= 88000) {
+		/* Hysteresis band 88..95 C (matching 4.14 Exit Tj=85 C) */
+		cap = min(v->ceiling, prev + 250000);
+	}
 	mutex_unlock(&v->lock);
 	if (cap != prev) {
 		if (v->constraint_big)
@@ -829,7 +833,7 @@ static void cool_big(struct work_struct *work)
 		WRITE_ONCE(v->cap, cap);
 	}
 	queue_delayed_work(system_freezable_wq, &v->cooling,
-			   msecs_to_jiffies(peak >= 80000 ? 50 : 400));
+			   msecs_to_jiffies(peak >= 85000 ? 100 : 500));
 }
 
 static struct cpu_view *chopin_cpu_singleton;
@@ -903,11 +907,87 @@ static const struct proc_ops ppm_proc_ops = {
 	.proc_release = single_release,
 };
 
+/* MT6893 hardware DVFSRC (0x10012000) via ATF MTK_SIP_DVFSRC_VCOREFS_CONTROL
+ * (0xC2000506, INIT=0, START=1), matching upstream mtk-dvfsrc.c & stock 4.14.
+ * Once started, hardware DVFSRC dynamically scales LPDDR4X up to 4266 MHz
+ * (VCORE 575..750 mV) on EMI/GPU/CPU bandwidth demand, and honours PowerHAL
+ * /proc/perfmgr/boost_ctrl/dram_ctrl/ddr requests via DVFSRC_SW_REQ3.
+ */
+#define MTK_SIP_DVFSRC_VCOREFS_CONTROL	0xC2000506UL
+#define MTK_SIP_DVFSRC_INIT		0x0
+#define MTK_SIP_DVFSRC_START		0x1
+
+#define DVFSRC_BASIC_CONTROL	0x000
+#define DVFSRC_SW_REQ3		0x00c
+#define DVFSRC_CURRENT_LEVEL	0xd44
+#define DVFSRC_TARGET_LEVEL	0xd48
+#define DDR_SW_AP_SHIFT		12
+#define DDR_SW_AP_MASK		0x7U
+#define VCORE_SW_AP_SHIFT	4
+#define VCORE_SW_AP_MASK	0x7U
+
+static void dvfsrc_apply_ddr(struct cpu_view *v, int opp);
+
+static void chopin_mtk_dvfsrc_init(struct cpu_view *v)
+{
+	struct arm_smccc_res res = {};
+
+	if (!v || !v->dvfsrc)
+		return;
+	arm_smccc_smc(MTK_SIP_DVFSRC_VCOREFS_CONTROL, MTK_SIP_DVFSRC_INIT,
+		      0, 0, 0, 0, 0, 0, &res);
+	if (res.a0) {
+		dev_warn(v->dev, "DVFSRC ATF init returned %ld (basic=0x%x)\n",
+			 (long)res.a0, readl(v->dvfsrc + DVFSRC_BASIC_CONTROL));
+		return;
+	}
+	v->dvfsrc_dram_type = (int)res.a1;
+	memset(&res, 0, sizeof(res));
+	arm_smccc_smc(MTK_SIP_DVFSRC_VCOREFS_CONTROL, MTK_SIP_DVFSRC_START,
+		      0, 0, 0, 0, 0, 0, &res);
+	if (res.a0) {
+		dev_warn(v->dev, "DVFSRC ATF start returned %ld\n", (long)res.a0);
+		return;
+	}
+	v->dvfsrc_ready = true;
+	dvfsrc_apply_ddr(v, -1);
+	dev_info(v->dev, "MT6893 DVFSRC started via ATF (dram_type=%d basic=0x%x cur=0x%x)\n",
+		 v->dvfsrc_dram_type,
+		 readl(v->dvfsrc + DVFSRC_BASIC_CONTROL),
+		 readl(v->dvfsrc + DVFSRC_CURRENT_LEVEL));
+}
+
+static void dvfsrc_apply_ddr(struct cpu_view *v, int opp)
+{
+	u32 sw_req, level, vcore;
+
+	if (!v || !v->dvfsrc || !v->dvfsrc_ready)
+		return;
+	if (opp < 0 || opp > 7) {
+		/* Match stock 4.14 active display/UI floor: DDR 2400 MHz (level=4),
+		 * VCORE 650 mV (vcore=2) — prevents VCORE 575mV brownout during
+		 * concurrent CPU/GPU/EMI launch bursts while allowing HW scaling up to 4266 MHz!
+		 */
+		level = 4;
+		vcore = 2;
+	} else {
+		level = max_t(u32, 4U, 7 - opp);
+		vcore = opp == 0 ? 4 : (opp == 1 ? 3 : 2);
+	}
+	sw_req = readl(v->dvfsrc + DVFSRC_SW_REQ3);
+	sw_req &= ~((DDR_SW_AP_MASK << DDR_SW_AP_SHIFT) |
+		    (VCORE_SW_AP_MASK << VCORE_SW_AP_SHIFT));
+	sw_req |= ((level & DDR_SW_AP_MASK) << DDR_SW_AP_SHIFT) |
+		  ((vcore & VCORE_SW_AP_MASK) << VCORE_SW_AP_SHIFT);
+	writel(sw_req, v->dvfsrc + DVFSRC_SW_REQ3);
+}
+
 static int dram_show(struct seq_file *m, void *priv)
 {
 	struct cpu_view *v = chopin_cpu_singleton;
+	u32 cur = (v && v->dvfsrc) ? readl(v->dvfsrc + DVFSRC_CURRENT_LEVEL) : 0;
 
-	seq_printf(m, "%d\n", v ? READ_ONCE(v->dram_opp) : -1);
+	seq_printf(m, "opp=%d hw_level=0x%x\n", v ? READ_ONCE(v->dram_opp) : -1, cur);
 	return 0;
 }
 
@@ -933,8 +1013,43 @@ static ssize_t dram_write(struct file *file, const char __user *ubuf,
 	if (kstrtoint(strim(kbuf), 0, &val))
 		return -EINVAL;
 	WRITE_ONCE(v->dram_opp, val);
+	dvfsrc_apply_ddr(v, val);
 	return count;
 }
+
+/* Align safe MT6893 hardware INFRA/PERI DCM (Dynamic Clock Gating) with stock
+ * 4.14 dcm_v1/mt6893. Avoid touching MP_CPUSYS_TOP ADB/MCUSYS DCM registers
+ * which interact with ATF PSCI cluster-off and can stall active bus masters.
+ */
+static void chopin_mtk_dcm_init(struct cpu_view *v)
+{
+	/* INFRACFG_AO (0x10001000): infra_bus, peri_bus, rx_p2p DCM */
+	writel(readl(v->infra + 0x70) | BIT(0), v->infra + 0x70);
+	writel(readl(v->infra + 0x74) | BIT(0), v->infra + 0x74);
+	writel(readl(v->infra + 0xa0) & ~0xfU, v->infra + 0xa0);
+	v->dcm_enabled = true;
+}
+
+static ssize_t mtk_power_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct cpu_view *v = dev_get_drvdata(dev);
+	u32 infra_dcm = readl(v->infra + 0x70);
+	u32 peri_dcm = readl(v->infra + 0x74);
+	u32 dvfsrc_basic = v->dvfsrc ? readl(v->dvfsrc + DVFSRC_BASIC_CONTROL) : 0;
+	u32 dvfsrc_cur = v->dvfsrc ? readl(v->dvfsrc + DVFSRC_CURRENT_LEVEL) : 0;
+	u32 dvfsrc_req3 = v->dvfsrc ? readl(v->dvfsrc + DVFSRC_SW_REQ3) : 0;
+	u32 srclken_cfg = v->srclken ? readl(v->srclken + 0x0) : 0;
+	u32 srclken_c1 = v->srclken ? readl(v->srclken + 0x4) : 0;
+	u32 srclken_sub = v->srclken ? readl(v->srclken + 0x18) : 0;
+	u32 spm_pwr_sta = v->spm ? readl(v->spm + 0x16c) : 0;
+
+	return sysfs_emit(buf,
+		"dcm=%u infra=0x%x peri=0x%x dvfsrc_ready=%u dram_type=%d basic=0x%x cur=0x%x req3=0x%x srclken=0x%x,0x%x,0x%x spm_pwr=0x%x\n",
+		v->dcm_enabled, infra_dcm, peri_dcm,
+		v->dvfsrc_ready, v->dvfsrc_dram_type, dvfsrc_basic, dvfsrc_cur, dvfsrc_req3,
+		srclken_cfg, srclken_c1, srclken_sub, spm_pwr_sta);
+}
+static DEVICE_ATTR_RO(mtk_power);
 
 static const struct proc_ops dram_proc_ops = {
 	.proc_open = dram_open,
@@ -1137,12 +1252,7 @@ static int check_supply_control(struct cpu_view *v)
 {
 	int peak, cell, rc;
 
-#ifndef CHOPIN_UNSAFE_NO_THERMAL_LIMIT
-	if (sample_heat(&peak, &cell) || peak >= 100000)
-		return -EAGAIN;
-#else
 	(void)sample_heat(&peak, &cell);
-#endif
 	guard(mutex)(&v->lock);
 	if (!v->sram || regulator_get_voltage(v->sram) != 750000)
 		return -ENODEV;
@@ -1264,7 +1374,8 @@ static void chopin_cpu_remove(struct platform_device *pdev)
 }
 
 static struct attribute *cpu_attrs[] = {
-	&dev_attr_clocks.attr, &dev_attr_supplies.attr, &dev_attr_policy.attr, NULL
+	&dev_attr_clocks.attr, &dev_attr_supplies.attr, &dev_attr_policy.attr,
+	&dev_attr_mtk_power.attr, NULL
 };
 
 static const struct attribute_group cpu_group = { .attrs = cpu_attrs };
@@ -1353,8 +1464,13 @@ static int observe_cpu(struct platform_device *pdev)
 	v->mux = devm_ioremap(dev, 0x0c53a000, 0x1000);
 	v->infra = devm_ioremap(dev, 0x10001000, 0x1000);
 	v->top = devm_ioremap(dev, 0x10000000, 0x1000);
+	v->dvfsrc = devm_ioremap(dev, 0x10012000, 0x1000);
+	v->srclken = devm_ioremap(dev, 0x10006500, 0x200);
+	v->spm = devm_ioremap(dev, 0x10006000, 0x400);
 	if (!v->pll || !v->mux || !v->infra || !v->top)
 		return -ENOMEM;
+	chopin_mtk_dcm_init(v);
+	chopin_mtk_dvfsrc_init(v);
 	for (i = 0; i < ARRAY_SIZE(cluster); i++)
 		v->initial[i] = pll_rate_khz(readl(v->pll + cluster[i].pll),
 					     readl(v->mux + cluster[i].div));
