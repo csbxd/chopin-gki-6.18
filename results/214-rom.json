@@ -1,0 +1,57 @@
+{
+  "rom_build": 214,
+  "kernel_build": 175,
+  "boot_sha256": "12ab8119b7202d70964db0344b81de3e957c35c1654fb12c87e3b411b8840a75",
+  "kernel": "6.18.67-android17-6-maybe-dirty-4k",
+  "boot_slot": "A",
+  "next_boot": "B",
+  "selinux": "Enforcing",
+  "root_provider": "tiann/KernelSU v3.3.2-7-g6f02d301",
+  "kvm": "/dev/kvm (nVHE intact across cpuidle state0..4)",
+  "recovery_rec": "Native PixelOS Recovery restored (--native-recovery, misc_ro=0)",
+  "major_upgrades": {
+    "gpu_native_arm_mali_r32p1": "Ported Arm Mali Valhall r32p1 (chopin_mali.ko) + full /proc/ged (chopin_ged.c) + Stock Arm Mali Gralloc4 + 25ms FHCTL simple_ondemand (390..836 MHz, 581.25..675 mV); SurfaceFlinger runs native OpenGL ES 3.2 v1.r32p1 @ 120 Hz; Vulkan 1.1.177 with 74 extensions incl. Geometry & Tessellation shaders",
+    "npu_apusys": "Ported MT6893 APUSYS NPU (chopin_apusys.ko: Midware 1.1 + Reviser 1.0 + VPU 4.0 + dual MDLA 2.1 + EDMA + MNOC) exposing /dev/apusys & /dev/edma",
+    "audio_cs35l41_and_mic": "Fixed 0-0042 RCV-cs35l41-dsp1-spk-prot.bin + 4.14 CAL_R=8392 + SPK/RCV music protection delta + Mic PGA1 Volume=4 (+24 dB)",
+    "deep_sleep_state0_to_4": "Enabled full cpuidle state0..4 (WFI, cpuoff, clusteroff, mcusysoff, s2idle) + MCUPM Mbox3 (0x1031fec0) + ATF LPM SMC + INFRACFG_AO (0x70/0x74/0xa0/0xa30) & EMI DCM",
+    "powerhal_uclamp": "Converted /vendor/etc/powerhint.json schedtune.boost -> /dev/cpuctl/top-app/cpu.uclamp.min (0 libperfmgr errors)"
+  },
+  "verified_benchmarks_vs_414": {
+    "3dmark_wild_life_vulkan": {
+      "gki_618_native_mali_r32p1": 4195,
+      "gki_618_old_panvk": 2625,
+      "stock_414": 4308
+    },
+    "geekbench6_cpu": {
+      "gki_618": { "single_core": 979, "multi_core": 2820 },
+      "stock_414": { "single_core": 941, "multi_core": 2794 }
+    },
+    "ui_120hz_settings_scroll": {
+      "gki_618_native_mali_r32p1": { "frames": 342, "jank_pct": 0.29, "p50_ms": 5, "p99_ms": 13, "gpu_p99_ms": 6 },
+      "stock_414": { "jank_pct": 7.37, "p99_ms": 28, "gpu_p99_ms": 8 }
+    },
+    "dual_phone_acoustic_rmx3701": {
+      "speaker_25_of_25_1khz_thd_pct": { "gki_618": 2.07, "stock_414": 10.04 },
+      "speaker_25_of_25_multi_thd_pct": { "gki_618": 1.55, "stock_414": 5.53 },
+      "mic_recording_rms_dbfs": { "gki_618_pga4": -12.5, "stock_414": -17.3 }
+    },
+    "camera_aperture_live": {
+      "devices_enumerated": 6,
+      "live_frames_streamed": 72,
+      "ccu_ipcs": 159,
+      "errors": 0
+    },
+    "cpuidle_mcusysoff_state3": {
+      "residency_s_in_1676s": 735.0,
+      "entries": 306964,
+      "idle_batt_temp_c_cool": 30.7
+    },
+    "sensors_and_touch": {
+      "touch": "NVTCapacitiveTouchScreen 1080x2400 SPI0",
+      "gyro_accel_max_rate_hz": 400.0
+    }
+  },
+  "remaining_known_issue": {
+    "cellular_modem_sim2": "chopin_modem.ko boots MD1 and reads SIM2 UK CTExcel USIM (23433), then hits MD exception at t~27s during network search followed by MD_BOOT_UP_FAIL(HS1) on reset; needs MD1 RF/PMIC/SMEM debug in next iteration (mobile data kept disabled to conserve roaming data)."
+  }
+}

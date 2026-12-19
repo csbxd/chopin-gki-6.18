@@ -14,6 +14,8 @@ BT_DIGEST = '690a66ab34b1798f29ba465b15bba19ee08f315f5e3af3d12818f00e6de4b337'
 GPS_DIGEST = '8ba95a716ae7eabba092a8c40a4be0b966834e0bc22abd52c22429281ca57a5f'
 FM_DIGEST = '2080fb43968c471b955854bb33629ba9007af6726e9b408b727d4336f7e57a44'
 MODEM_DIGEST = '8f9f688a4aca9a4087c00472fbcc5fde6fb532d8a247fea74ed6af05d4c51156'
+APUSYS_DIGEST='21d82c38a96ff03ffeedf108551926b920125fa61921f2d6a883a9c0750ccecd'
+MALI_DIGEST='61c170dbe79addab593c2c24d5b36f234f0fdef85cfb671d76e88b01e9324998'
 VCODEC_DIGEST = '9b611817f0ace6566297ab7baf62af08f1485c4e3174b0bcd083d82c417e1942'
 SUB = 'drivers/misc/mediatek'
 PARTS = [SUB + '/' + path for path in ('connectivity', 'clkbuf', 'include')]
@@ -128,6 +130,32 @@ def stage_wlan(common):
                         vsrc.extract(item,common,filter='data')
                 with make.open('a') as out:
                     print('obj-y += mediatek/chopin_vcodec/',file=out)
+            if mali:=os.getenv('CHOPIN_MALI_TAR'):
+                mpayload=Path(mali).read_bytes()
+                if hashlib.sha256(mpayload).hexdigest()!=MALI_DIGEST:
+                    raise ValueError('expected pinned MT6893 mali r32p1 archive')
+                with tarfile.open(fileobj=io.BytesIO(mpayload),mode='r:') as msrc:
+                    for item in msrc:
+                        if item.isdir():
+                            continue
+                        if not item.isfile() or not item.name.startswith(SUB+'/chopin_mali/'):
+                            raise ValueError('unexpected mali archive path')
+                        msrc.extract(item,common,filter='data')
+                with make.open('a') as out:
+                    print('obj-y += mediatek/chopin_mali/',file=out)
+            if apu:=os.getenv('CHOPIN_APUSYS_TAR'):
+                apayload=Path(apu).read_bytes()
+                if hashlib.sha256(apayload).hexdigest()!=APUSYS_DIGEST:
+                    raise ValueError('expected pinned MT6893 apusys archive')
+                with tarfile.open(fileobj=io.BytesIO(apayload),mode='r:') as asrc:
+                    for item in asrc:
+                        if item.isdir():
+                            continue
+                        if not item.isfile() or not item.name.startswith(SUB+'/chopin_apusys/'):
+                            raise ValueError('unexpected apusys archive path')
+                        asrc.extract(item,common,filter='data')
+                with make.open('a') as out:
+                    print('obj-y += mediatek/chopin_apusys/',file=out)
         else:
             modules.write_bytes(saved[modules].replace(rfkill, b''))
         yield

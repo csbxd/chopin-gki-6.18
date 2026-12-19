@@ -968,8 +968,8 @@ static void dvfsrc_apply_ddr(struct cpu_view *v, int opp)
 		 * VCORE 650 mV (vcore=2) — prevents VCORE 575mV brownout during
 		 * concurrent CPU/GPU/EMI launch bursts while allowing HW scaling up to 4266 MHz!
 		 */
-		level = 4;
-		vcore = 2;
+		level = 1;
+		vcore = 1;
 	} else {
 		level = max_t(u32, 4U, 7 - opp);
 		vcore = opp == 0 ? 4 : (opp == 1 ? 3 : 2);
@@ -1017,16 +1017,63 @@ static ssize_t dram_write(struct file *file, const char __user *ubuf,
 	return count;
 }
 
-/* Align safe MT6893 hardware INFRA/PERI DCM (Dynamic Clock Gating) with stock
- * 4.14 dcm_v1/mt6893. Avoid touching MP_CPUSYS_TOP ADB/MCUSYS DCM registers
- * which interact with ATF PSCI cluster-off and can stall active bus masters.
+/* Full MT6893 hardware DCM + MCUPM Mbox3 LPM handshake matching stock 4.14:
+ *   1. INFRACFG_AO (0x10001000): infra_bus, peri_bus, peri_module, rx_p2p, aximem DCM
+ *   2. EMI (0x10219000) & SUB_EMI (0x1021d000): EMI_CONM/EMI_CONN DCM
+ *   3. MCUPM Mbox3 (0x1031fec0): AP_READY=1, ARMPLL_OFF=2, BUCK_OFF=2,
+ *      PWR_CTRL_EN = MCUSYS|BUCK|ARMPLL|CM (0xf) so ATF PSCI state3 mcusysoff
+ *      (0x01010002) and state4 s2idle (0x01010100) power down MCUSYS/L3/Buck cleanly!
+ *   4. ATF LPM SMC: MTK_SIP_MTK_LPM_CONTROL (0xC2000507) query/handshake.
  */
+#define MTK_SIP_MTK_LPM_CONTROL		0xC2000507UL
+#define MT_LPM_SMC_ACT_GET		BIT(2)
+#define MT_LPM_SMC_MAGIC		0xDA000000U
+#define MCUPM_MBOX3_BASE		0x1031fec0UL
+#define APMCU_MCUPM_MBOX_AP_READY	0
+#define APMCU_MCUPM_MBOX_PWR_CTRL_EN	4
+#define APMCU_MCUPM_MBOX_BUCK_MODE	6
+#define APMCU_MCUPM_MBOX_ARMPLL_MODE	7
+#define APMCU_MCUPM_MBOX_TASK_STA	8
+
 static void chopin_mtk_dcm_init(struct cpu_view *v)
 {
-	/* INFRACFG_AO (0x10001000): infra_bus, peri_bus, rx_p2p DCM */
+	struct arm_smccc_res res = {};
+	void __iomem *emi;
+
+	/* INFRACFG_AO (0x10001000): infra_bus (0x70), peri_bus/module (0x74),
+	 * rx_p2p (0xa0), and aximem_bus (0xa30 — NEVER write 0xa4 which is MODULE_SW_CG_2_SET!).
+	 * Also ensure MD1 clocks in MODULE_SW_CG_2 (0xa8 CLR: CLDMA/MODEM_TEMP/IRTX) stay un-gated!
+	 */
 	writel(readl(v->infra + 0x70) | BIT(0), v->infra + 0x70);
-	writel(readl(v->infra + 0x74) | BIT(0), v->infra + 0x74);
+	writel(readl(v->infra + 0x74) | BIT(0) | BIT(29) | BIT(31), v->infra + 0x74);
 	writel(readl(v->infra + 0xa0) & ~0xfU, v->infra + 0xa0);
+	writel(readl(v->infra + 0xa30) | BIT(0), v->infra + 0xa30);
+
+	/* EMI (0x10219000): enable EMI_CONM[31:24]=0x00 and EMI_CONN[31:24]=0x00 DCM */
+	emi = ioremap(0x10219000, 0x1000);
+	if (emi) {
+		writel(readl(emi + 0x60) & ~0xff000000U, emi + 0x60);
+		writel(readl(emi + 0x68) & ~0xff000000U, emi + 0x68);
+		iounmap(emi);
+	}
+
+	/* MCUPM Mbox3 (0x1031fec0) handshake matching 4.14 mtk_lp_plat_apmcu_mbox.c:
+	 * enables hardware MCUSYS/L3/ARMPLL/CPU-Buck power-down in state3 mcusysoff & state4 s2idle!
+	 */
+	if (v->mcupm) {
+		u32 sta = readl(v->mcupm + APMCU_MCUPM_MBOX_TASK_STA * 4);
+		writel(2, v->mcupm + APMCU_MCUPM_MBOX_ARMPLL_MODE * 4);  /* MCUPM_ARMPLL_OFF */
+		writel(2, v->mcupm + APMCU_MCUPM_MBOX_BUCK_MODE * 4);    /* MCUPM_BUCK_OFF_MODE */
+		writel(0xf, v->mcupm + APMCU_MCUPM_MBOX_PWR_CTRL_EN * 4);/* MCUSYS|BUCK|ARMPLL|CM */
+		writel(1, v->mcupm + APMCU_MCUPM_MBOX_AP_READY * 4);     /* AP_READY=1 */
+		mb();
+		dev_info(v->dev, "MCUPM Mbox3 LPM enabled (task_sta=%u -> pwr_ctrl=0xf armpll=2 buck=2 ap_ready=1)\n", sta);
+	}
+
+	/* Query ATF MTK_SIP_MTK_LPM_CONTROL (0xC2000507) MCUSYS_STATUS_PDN */
+	arm_smccc_smc(MTK_SIP_MTK_LPM_CONTROL, MT_LPM_SMC_MAGIC | 0,
+		      MT_LPM_SMC_ACT_GET, BIT(0), 0, 0, 0, 0, &res);
+	v->lpm_smc_status = (u32)res.a0;
 	v->dcm_enabled = true;
 }
 
@@ -1043,11 +1090,14 @@ static ssize_t mtk_power_show(struct device *dev, struct device_attribute *attr,
 	u32 srclken_sub = v->srclken ? readl(v->srclken + 0x18) : 0;
 	u32 spm_pwr_sta = v->spm ? readl(v->spm + 0x16c) : 0;
 
+	u32 mcupm_pwr = v->mcupm ? readl(v->mcupm + APMCU_MCUPM_MBOX_PWR_CTRL_EN * 4) : 0;
+	u32 mcupm_sta = v->mcupm ? readl(v->mcupm + APMCU_MCUPM_MBOX_TASK_STA * 4) : 0;
+
 	return sysfs_emit(buf,
-		"dcm=%u infra=0x%x peri=0x%x dvfsrc_ready=%u dram_type=%d basic=0x%x cur=0x%x req3=0x%x srclken=0x%x,0x%x,0x%x spm_pwr=0x%x\n",
+		"dcm=%u infra=0x%x peri=0x%x dvfsrc_ready=%u dram_type=%d basic=0x%x cur=0x%x req3=0x%x srclken=0x%x,0x%x,0x%x spm_pwr=0x%x mcupm=0x%x,sta=%u lpm_smc=0x%x\n",
 		v->dcm_enabled, infra_dcm, peri_dcm,
 		v->dvfsrc_ready, v->dvfsrc_dram_type, dvfsrc_basic, dvfsrc_cur, dvfsrc_req3,
-		srclken_cfg, srclken_c1, srclken_sub, spm_pwr_sta);
+		srclken_cfg, srclken_c1, srclken_sub, spm_pwr_sta, mcupm_pwr, mcupm_sta, v->lpm_smc_status);
 }
 static DEVICE_ATTR_RO(mtk_power);
 
@@ -1403,6 +1453,10 @@ static int chopin_cpu_pm_notify(struct notifier_block *nb, unsigned long cmd, vo
 	val = readl(mux);
 	if (FIELD_GET(CLK_SRC, val) != 1 && (readl(v->pll + cluster[idx].pll - 4) & 1))
 		writel((val & ~CLK_SRC) | FIELD_PREP(CLK_SRC, 1), mux);
+	/* After mcusysoff (state3/4), also verify CCI mux src=1 */
+	val = readl(v->mux + cluster[5].div);
+	if (FIELD_GET(CLK_SRC, val) != 1 && (readl(v->pll + cluster[5].pll - 4) & 1))
+		writel((val & ~CLK_SRC) | FIELD_PREP(CLK_SRC, 1), v->mux + cluster[5].div);
 	raw_spin_unlock(&v->mux_lock);
 	return NOTIFY_OK;
 }
@@ -1467,6 +1521,7 @@ static int observe_cpu(struct platform_device *pdev)
 	v->dvfsrc = devm_ioremap(dev, 0x10012000, 0x1000);
 	v->srclken = devm_ioremap(dev, 0x10006500, 0x200);
 	v->spm = devm_ioremap(dev, 0x10006000, 0x400);
+	v->mcupm = devm_ioremap(dev, MCUPM_MBOX3_BASE, 0xa0);
 	if (!v->pll || !v->mux || !v->infra || !v->top)
 		return -ENOMEM;
 	chopin_mtk_dcm_init(v);

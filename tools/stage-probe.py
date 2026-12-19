@@ -136,6 +136,17 @@ if "--vm-session" in sys.argv[3:]:
         LOG(FATAL) << "chopin session reboot returned";
     }
 '''
+if "--native-recovery" in sys.argv[3:]:
+    # Leave misc read-write so Android 17 vold MarkBootSuccessful, OTA, and Recovery work natively!
+    checkpoint = checkpoint.replace('int readonly = 1, verified = 0;', 'int readonly = 0, verified = 0; (void)readonly; (void)verified;')
+    checkpoint = checkpoint.replace('ioctl(trial_fd, BLKROSET, &readonly) ||\n        ioctl(trial_fd, BLKROGET, &verified) || verified != 1 ||', 'false ||')
+    checkpoint = checkpoint.replace('misc is read-only', 'misc is read-write (native Recovery/OTA ready)')
+    # Wrap entire Android normal-boot overlay block inside if (!IsRecoveryMode()) so Recovery (REC) boots cleanly!
+    checkpoint = '    if (!IsRecoveryMode()) {\n' + checkpoint + '\n    } else {\n        LOG(INFO) << "chopin: native Recovery (REC) mode active on GKI 6.18";\n    }\n'
+    text = text.replace(
+        'int graphics_fd = open("/chopin-graphics.erofs", O_RDONLY | O_CLOEXEC);\n    CHECK(graphics_fd >= 0);',
+        'int graphics_fd = -1;\n    if (ForceNormalBoot(cmdline, bootconfig)) {\n        graphics_fd = open("/chopin-graphics.erofs", O_RDONLY | O_CLOEXEC);\n        CHECK(graphics_fd >= 0);\n    }'
+    )
 text = text.replace(marker, checkpoint + marker)
 (out/'init.cpp').write_text(text)
 def replace_arg(cmd, option, name):

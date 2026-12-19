@@ -607,8 +607,12 @@ struct chopin_light {
  */
 static int chopin_amp_fifo_prepare(void __iomem *b)
 {
-	if (readw(b + START) & 1)
-		return -EBUSY;
+	u16 st;
+
+	if (readw_poll_timeout_atomic(b + START, st, !(st & 1), 2, 1000)) {
+		writew(1, b + SOFTRESET);
+		udelay(5);
+	}
 
 	/* Fast-mode 390 kHz for CS35L41 DSP firmware/register I2C6 transfers. */
 	writew(0, b + INTR_MASK);

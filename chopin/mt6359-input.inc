@@ -29,7 +29,7 @@ static int setup_main_mic(void)
         {"MISO0_MUX","UL1_CH1",0},
         {"MISO1_MUX","UL1_CH1",0},
         {"UL_SRC_MUX","AMIC",0},
-        {"PGA1 Volume",NULL,2},
+        {"PGA1 Volume",NULL,4},
         {"UL1_CH1 ADDA_UL_CH1",NULL,1},
     };
     struct mixer *mx=mixer_open(0);

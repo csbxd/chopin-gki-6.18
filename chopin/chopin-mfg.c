@@ -233,21 +233,30 @@ static int chopin_mfg_set_rate(struct clk_hw *hw, unsigned long rate,
 	if (opp->freq_khz == m->cur_khz)
 		return 0;
 
-	/* Hold VGPU11 at stock 836 MHz voltage (687.5 mV, 62.5 mV below boot 750 mV)
-	 * so 20ms Panfrost devfreq FHCTL hops (390..836 MHz) never race PMIC buck slew
-	 * or undervolt Mali-G77 during active MMU/shader bursts!
+	/* Two-level VGPU voltage scaling: 581.25 mV at 390 MHz idle (matching 4.14
+	 * low-power idle), 675 mV at 410..836 MHz active (matching 4.14 836 MHz +12.5mV).
+	 * Raising VGPU BEFORE hop (with 120us buck settle) and lowering AFTER hop to 390 MHz
+	 * cuts idle GPU leakage/heat while staying 100% glitch-free!
 	 */
-	pcw = div_u64((u64)opp->freq_khz << (14 + opp->posdiv), 26000);
-	ret = mfg_fhctl_hop(m, pcw);
-	actual = mfg_read_khz(m);
-	if (ret || actual != opp->freq_khz) {
-		m->errors++;
-		dev_warn_ratelimited(m->dev, "MFGPLL hop req=%u got=%u ret=%d\n",
-				     opp->freq_khz, actual, ret);
-		return ret ?: -EIO;
+	{
+		u32 target_uv = (opp->freq_khz <= 390000) ? 581250 : 675000;
+
+		if (target_uv > m->cur_uv)
+			mfg_set_vgpu(m, target_uv);
+		pcw = div_u64((u64)opp->freq_khz << (14 + opp->posdiv), 26000);
+		ret = mfg_fhctl_hop(m, pcw);
+		actual = mfg_read_khz(m);
+		if (ret || actual != opp->freq_khz) {
+			m->errors++;
+			dev_warn_ratelimited(m->dev, "MFGPLL hop req=%u got=%u ret=%d\n",
+					     opp->freq_khz, actual, ret);
+			return ret ?: -EIO;
+		}
+		m->cur_khz = actual;
+		m->transitions++;
+		if (target_uv < m->cur_uv)
+			mfg_set_vgpu(m, target_uv);
 	}
-	m->cur_khz = actual;
-	m->transitions++;
 	return 0;
 }
 

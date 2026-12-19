@@ -3,6 +3,7 @@ import argparse
 import gzip
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import stat
@@ -88,8 +89,11 @@ def modules(dist,gpu=False,audio=False):
     if (dist/'chopin-keypad.ko').is_file():
         load.append('chopin-keypad.ko')
     if gpu:
-        check('CONFIG_DRM_PANFROST=m' in config,'need the ROM driver profile')
-        load.extend(('gpu-sched.ko','chopin-mfg.ko','panfrost.ko'))
+        if os.getenv('CHOPIN_USE_MALI_KBASE') == '1' and (dist/'chopin_mali.ko').is_file():
+            load.extend(('chopin-mfg.ko','chopin_mali.ko'))
+        else:
+            check('CONFIG_DRM_PANFROST=m' in config,'need the ROM driver profile')
+            load.extend(('gpu-sched.ko','chopin-mfg.ko','panfrost.ko'))
     load.extend(('8021q.ko','zsmalloc.ko','zram.ko'))
     if 'CONFIG_MTK_COMBO_WIFI=y' in config:
         load.append('rfkill.ko')
@@ -127,7 +131,7 @@ def modules(dist,gpu=False,audio=False):
         check('i2c-mt65xx.ko' in load,'the PMU observer needs a real IIC adapter')
         load.extend(Path(path).name for path in PMU_MODULES)
     if (dist/'chopin-present.ko').is_file():
-        check('panfrost.ko' in load and 'CONFIG_FB_SIMPLE=y' in config,
+        check(('panfrost.ko' in load or 'chopin_mali.ko' in load) and 'CONFIG_FB_SIMPLE=y' in config,
               'the K10A swapchain requires the direct framebuffer profile')
         load.extend(Path(path).name for path in PRESENT_MODULES)
     if (dist/'chopin-cpu.ko').is_file():
@@ -140,6 +144,8 @@ def modules(dist,gpu=False,audio=False):
         check((dist/'chopin-camera.ko').is_file() and 'CONFIG_MTK_IOMMU=m' in config and
               'CONFIG_MTK_SMI=m' in config, 'camera IOMMU module and configuration mismatch')
         load.extend(Path(p).name for p in CAMERA_IOMMU_MODULES)
+    if (dist/'chopin_apusys.ko').is_file():
+        load.append('chopin_apusys.ko')
     if (dist/'chopin-camera.ko').is_file():
         check_camera_tables(dist)
         check('chopin-iic9.ko' in load and 'chopin-st21nfc.ko' in load,
@@ -202,7 +208,7 @@ def order_modules(load,known,deps):
 
 def confirm(ram,dist):
     content,_,_=read_cpio(ram)
-    release,expected=modules(dist,'lib/modules/panfrost.ko' in content,
+    release,expected=modules(dist,('lib/modules/panfrost.ko' in content or 'lib/modules/chopin_mali.ko' in content),
                              'lib/modules/mt6893-mt6359.ko' in content)
     names={n[len('lib/modules/'):]:payload for n,(mode,payload) in content.items()
            if n.startswith('lib/modules/') and stat.S_ISREG(mode)}

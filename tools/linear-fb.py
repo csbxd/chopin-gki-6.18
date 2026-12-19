@@ -218,15 +218,24 @@ if mapper4:
     fb = '#include "wire.h"\n' + fb
     start = fb.index('    if (private_handle_t::validate(buffer)', fb.index('static int fb_post('))
     end = fb.index('    private_module_t* m', start)
-    fb = fb[:start] + '''    chopin::Wire w;
+    fb = fb[:start] + '''    size_t frame_bytes = 0;
+    chopin::Wire w;
     chopin::Layout l;
-    if (!chopin::readWire(buffer, w, l) || !chopin::validSize(buffer->data[0], l) ||
-        w.desc.width != 1080 || w.desc.height != 2400 || l.stride != 1088 ||
-        (w.desc.format != chopin::RGBA && w.desc.format != chopin::RGBX))
+    if (chopin::readWire(buffer, w, l) && chopin::validSize(buffer->data[0], l) &&
+        w.desc.width == 1080 && w.desc.height == 2400 && l.stride == 1088 &&
+        (w.desc.format == chopin::RGBA || w.desc.format == chopin::RGBX)) {
+        frame_bytes = l.pixels;
+    } else if (buffer && buffer->numFds >= 1 && buffer->data[0] >= 0) {
+        // Native Arm Mali Gralloc4 private_handle_t: data[0] is the primary DMA-BUF fd!
+        // Verify size >= 1088 * 2400 * 4 (10,444,800 bytes) for linear 1080x2400 RGBA/RGBX scanout.
+        struct stat st{};
+        if (fstat(buffer->data[0], &st) == 0 && st.st_size >= 1088LL * 2400LL * 4LL) {
+            frame_bytes = 1088u * 2400u * 4u;
+        }
+    }
+    if (!frame_bytes)
         return -EINVAL;
-    // The fb device owns its private handle. The foreign frame is a single
-    // validated DMA-BUF. Do not propagate a producer's userspace address.
-    private_handle_t frame(buffer->data[0], l.pixels, 0);
+    private_handle_t frame(buffer->data[0], frame_bytes, 0);
     const private_handle_t* hnd = &frame;
 ''' + fb[end:]
 if present:

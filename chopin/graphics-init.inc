@@ -37,10 +37,21 @@
                              "/etc/init/android.hardware.graphics.allocator@4.0-service-mediatek.rc",
                              "/bin/hw/android.hardware.graphics.composer@2.3-service",
                              "/bin/hw/android.hardware.graphics.allocator@4.0-service-mediatek",
-                             "/lib64/hw", "/lib64/egl", "/lib64/libui.so"}) {
+                             "/lib64/hw", "/lib64/libui.so"}) {
         auto dest = std::string("/vendor") + sub;
         auto src = std::string(graphic_path) + dest;
         CHECK(mount(src.c_str(), dest.c_str(), nullptr, MS_BIND, nullptr) == 0);
+    }
+    const auto mesa_egl = std::string(graphic_path) + "/vendor/lib64/egl/libEGL_mesa.so";
+    if (access(mesa_egl.c_str(), F_OK) == 0) {
+        CHECK(mount((std::string(graphic_path) + "/vendor/lib64/egl").c_str(),
+                    "/vendor/lib64/egl", nullptr, MS_BIND, nullptr) == 0);
+    }
+    const auto powerhint = std::string(graphic_path) + "/vendor/etc/powerhint.json";
+    if (access(powerhint.c_str(), F_OK) == 0) {
+        CHECK(mount(powerhint.c_str(), "/vendor/etc/powerhint.json",
+                    nullptr, MS_BIND, nullptr) == 0);
+        LOG(INFO) << "chopin: uclamp powerhint.json mounted";
     }
     const auto thermal = std::string(graphic_path) + "/vendor/etc/thermal_info_config.json";
     if (access(thermal.c_str(), F_OK) == 0) {

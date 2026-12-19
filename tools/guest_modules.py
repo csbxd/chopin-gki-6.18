@@ -63,6 +63,12 @@ MODEM_MODULES=(
 VCODEC_MODULES=(
     'drivers/misc/mediatek/chopin_vcodec/chopin_vcodec.ko',
 )
+MALI_MODULES=(
+    'drivers/misc/mediatek/chopin_mali/chopin_mali.ko',
+)
+APUSYS_MODULES=(
+    'drivers/misc/mediatek/chopin_apusys/chopin_apusys.ko',
+)
 
 
 def inventory(original,layout=False,connectivity=False,rom=False):
@@ -99,6 +105,10 @@ def inventory(original,layout=False,connectivity=False,rom=False):
                 drivers+=MODEM_MODULES
             if os.getenv('CHOPIN_VCODEC_TAR'):
                 drivers+=VCODEC_MODULES
+            if os.getenv('CHOPIN_MALI_TAR'):
+                drivers+=MALI_MODULES
+            if os.getenv('CHOPIN_APUSYS_TAR'):
+                drivers+=APUSYS_MODULES
             if os.getenv('CHOPIN_AUDIO_TAR'):
                 drivers+=AUDIO_MODULES
             if os.getenv('CHOPIN_MIC')=='1':

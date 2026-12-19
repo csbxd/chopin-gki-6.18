@@ -74,7 +74,6 @@ static int apu_setup(struct receiver *r)
 {
 	struct device *dev = r->cam->dev;
 	struct apu_stub *a;
-	int rc;
 
 	BUILD_BUG_ON(sizeof(struct apusys_hs) != 40);
 	BUILD_BUG_ON(APUSYS_IOCTL_HANDSHAKE != 0xc0284100U);
@@ -88,11 +87,9 @@ static int apu_setup(struct receiver *r)
 		.parent = dev,
 		.mode = 0666,
 	};
-	rc = misc_register(&a->misc);
-	if (rc)
-		return rc;
+	/* Full MT6893 APUSYS NPU driver (chopin_apusys.ko) owns /dev/apusys. */
 	r->apu = a;
-	return devm_add_action_or_reset(dev, receiver_drop, &a->misc);
+	return 0;
 }
 
 static int apu_stats(struct receiver *r, char *buf, int n)
