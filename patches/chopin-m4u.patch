@@ -27,15 +27,16 @@
  };
 --- a/drivers/memory/mtk-smi.c
 +++ b/drivers/memory/mtk-smi.c
-@@ -939,6 +939,9 @@
+@@ -939,6 +939,10 @@
  	for (i = 0; i < SMI_COMMON_INIT_REGS_NR && init && init[i].offset; i++)
  		writel_relaxed(init[i].value, common->base + init[i].offset);
 -
 -	writel(bus_sel, common->base + SMI_BUS_SEL);
-+	/* K10A keeps both physical boot-display consumers live. Do not
-+	 * change their bus balance when the camera resumes M4U0.
++	/* K10A legacy bootfb keeps physical boot-display consumers live; under
++	 * native DRM, restore stock MT6893 SMI_BUS_SEL (0x4514) routing.
 +	 */
-+	if (!of_device_is_compatible(dev->of_node, "xiaomi,k10a-display-smi-common"))
++	if (!of_device_is_compatible(dev->of_node, "xiaomi,k10a-display-smi-common") ||
++	    of_property_read_bool(of_root, "xiaomi,chopin-native-drm"))
 +		writel(bus_sel, common->base + SMI_BUS_SEL);
  	return 0;
  }

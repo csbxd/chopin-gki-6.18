@@ -107,6 +107,12 @@ static int cam_gate_prepare(struct clk_hw *hw)
 	u32 val;
 	int rc;
 
+	if (g->index >= DISP_INFRA && g->index <= DISP_MMU &&
+	    of_property_read_bool(of_root, "xiaomi,chopin-native-drm")) {
+		/* Native MTK DRM manages DIS MTCMOS & MMSYS SMI/IOMMU clocks directly. */
+		WRITE_ONCE(g->voting, true);
+		return 0;
+	}
 	if (!READ_ONCE(m->allowed) || !mdp_powered(m->r))
 		return -EHOSTDOWN;
 	if (g->index >= IMG1_APB) {

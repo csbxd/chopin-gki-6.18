@@ -1522,7 +1522,7 @@ static ssize_t receiver_store(struct device *dev, struct device_attribute *attr,
 			    (controller && (!r->provider || !r->ccu->core->service->complete)) ||
 			    (pipeline && (!r->dip || !r->dip->verified)) ||
 			    !r->irq || !r->irq->checked || !r->raw->routes_ok ||
-			    atomic_read(&r->heap->clients))
+			    (!r->heap->online && atomic_read(&r->heap->clients)))
 				return -EHOSTDOWN;
 			rc = raw_session_start(r->raw, false);
 			if (rc)
@@ -1566,7 +1566,8 @@ static ssize_t receiver_store(struct device *dev, struct device_attribute *attr,
 			struct cam_mdp *m = r->mdp;
 			int rc;
 
-			if (!m || !m->test_ok || atomic_read(&r->heap->clients))
+			if (!m || !m->test_ok ||
+			    (!r->heap->online && atomic_read(&r->heap->clients)))
 				return -EHOSTDOWN;
 			rc = mdp_wake(m);
 			if (!rc)
@@ -1629,6 +1630,9 @@ static int receiver_register(struct cam *cam)
 	r->cam = cam;
 	cam->receiver = r;
 	rc = cam_heap_setup(dev, &r->heap);
+	if (rc)
+		return rc;
+	rc = cam_heap_enable(r->heap);
 	if (rc)
 		return rc;
 	r->spm = devm_ioremap(dev, 0x10006000, 0x1000);

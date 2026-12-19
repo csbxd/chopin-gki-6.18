@@ -71,6 +71,7 @@ def main():
     p.add_argument("--idle-wfi", action="store_true", help="arm64 WFI and per-CPU tick freeze")
     p.add_argument("--scanout-check", action="store_true", help="sample the LK dual display path")
     p.add_argument("--present", action="store_true", help="use K10A scan-synchronous buffers")
+    p.add_argument("--native-drm", action="store_true", help="use native MT6893 MediaTek DRM + K10A panel")
     p.add_argument("--display-hz", type=int, choices=(60,90,120), default=60)
     p.add_argument("--cpu-observe",action="store_true",help="read MT6891 CPU clock and voltage state")
     p.add_argument("--light-check", action="store_true", help="read K10A backlight status over I2C6")
@@ -187,7 +188,7 @@ def main():
         ]:
             require(get(live,node,field,"x")==wanted, "unexpected hardware window "+node)
     if a.vm_session:
-        require(a.io and a.mitee and a.rpmb_readonly and a.corner_patterns and
+        require(a.io and a.mitee and a.rpmb_readonly and (a.corner_patterns or a.native_drm) and
                 a.light_control and a.trial_watchdog and a.slot == 'a' and
                 b"xiaomi,chopin-vm-session" in drivers and b"chopin host active" in drivers and
                 b"timeout_period 420\n" not in ram, "need a complete guarded session")
@@ -222,15 +223,18 @@ def main():
         require(a.light_check and b"xiaomi,chopin-rdma-qos" in drivers and
                 b"chopin rdma QoS verified" in drivers, "need paired 2L direct-link support")
     if a.light_check:
-        require(a.scanout_check and b"xiaomi,chopin-i2c6-observe" in drivers and
+        require((a.scanout_check or a.native_drm) and b"xiaomi,chopin-i2c6-observe" in drivers and
                 b"xiaomi,chopin-iic-wrap-n" in drivers, "missing K10A backlight support")
     if a.scanout_check:
         require(a.idle_wfi and a.touch and a.bootfb and
                 b"xiaomi,chopin-scanout-check" in drivers, "need a supervised K10A scanout build")
+    if a.native_drm:
+        require(not a.present and not a.bootfb and a.camera_memory and a.audio and a.haptic and
+                b"chopin_drm" in drivers, "native DRM requires camera M4U, audio, haptic GCE, and chopin_drm.ko")
     require(a.present == (b"xiaomi,chopin-k10a-present\0" in drivers), "display DT/module mismatch")
     require(a.cpu_observe == (b"xiaomi,chopin-cpu-observe\0" in drivers),"CPU DT/module mismatch")
     if a.cpu_observe:
-        require(a.present and a.vm_session and a.first_stage_modules,"need the monitored ROM")
+        require((a.present or a.native_drm) and a.vm_session and a.first_stage_modules,"need the monitored ROM")
     if a.display_hz != 60:
         require(a.present and b"xiaomi,k10a-hz\0" in drivers and
                 a.slot == "a" and a.vm_session and not a.video_once and not a.rdma_qos,
@@ -330,6 +334,8 @@ def main():
         require("start: 0x51100000, sz: 0x4000000 map:0 name:ramdisk_addr_mb" in log,
                 "LK did not report the expected ramdisk window")
         limit = 32 * 1024 * 1024
+    if a.native_drm:
+        limit = 48 * 1024 * 1024
     require(0 < a.ramdisk.stat().st_size < limit, "oversized diagnostic")
     if a.touch:
         fw = subprocess.check_output(
@@ -507,6 +513,10 @@ def main():
                 motor = Path(td) / "haptic.dtbo"
                 run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", motor, board / "haptic.dtso")
                 overlays.append(motor)
+            if a.native_drm:
+                drm = Path(td) / "native-drm.dtbo"
+                run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", drm, board / "native-drm.dtso")
+                overlays.append(drm)
             run("fdtoverlay", "-i", dtb, "-o", merged_io, *overlays)
             if a.wlan:
                 for prop_name in ("clocks", "clock-names"):
@@ -517,6 +527,19 @@ def main():
                 # as the small, unrelated gate numbers in the lab driver.
                 for prop_name in ("clocks", "clock-names"):
                     run("fdtput", "-d", merged_io, wrapper, prop_name)
+            if a.native_drm:
+                # Strip driverless APUSYS clock/supply/iommu fw_devlink blockers
+                # so chopin_apusys probes all 8 hardware units synchronously in
+                # first-stage init (t=5s) without deferred_probe_timeout.
+                for prop_name in ("clocks", "clock-names", "vcore-supply",
+                                  "vmdla-supply", "vsram_apu-supply", "vvpu-supply"):
+                    run("fdtput", "-d", merged_io, "/apusys_power", prop_name)
+                for node in ("/m4u@19010000", "/m4u@19015000"):
+                    for prop_name in ("clocks", "clock-names"):
+                        run("fdtput", "-d", merged_io, node, prop_name)
+                for node in ("/apusys_reviser@19021000", "/vpu_core0@19030000",
+                             "/vpu_core1@19031000", "/vpu_core2@19032000"):
+                    run("fdtput", "-d", merged_io, node, "iommus")
             if a.present:
                 run("fdtput","-t","u",merged_io,"/chopin-present","xiaomi,k10a-hz",str(a.display_hz))
             args[args.index("--dtb")+1] = str(merged_io)
@@ -592,7 +615,7 @@ def main():
             verify_camera(merged,live,get,require)
         if a.camera_memory:
             from camera_board import verify_memory
-            verify_memory(merged,live,get,require)
+            verify_memory(merged,live,get,require,native_drm=a.native_drm)
         if a.pmu:
             from periph_board import verify_pmu
             verify_pmu(merged,live,get,require)
@@ -845,6 +868,11 @@ def main():
         if a.bootfb:
             require("xiaomi,chopin-bootfb" in run("fdtget","-p",merged,"/").split(),
                     "overlay did not survive DTBO")
+        if a.native_drm:
+            root_props = run("fdtget", "-p", merged, "/").split()
+            require("xiaomi,chopin-native-drm" in root_props and
+                    "xiaomi,chopin-vm-session" in root_props,
+                    "native-drm overlay did not survive DTBO")
         if a.mitee:
             for tree in (dtb, merged):
                 require(get(tree, "/mitee", "compatible") == "xiaomi,chopin-mitee", "driver mismatch")
@@ -885,7 +913,7 @@ def main():
             # This partial vendor DT does not model every SRAM consumer. Leave
             # unused handoff enables as they were until a consumer takes over.
             args[args.index("--cmdline")+1] += " regulator_ignore_unused"
-        if a.trial_watchdog:
+        if a.trial_watchdog and not a.native_drm:
             args[args.index("--cmdline")+1] += " watchdog.open_timeout=90"
         run(sys.executable, mk/"mkbootimg.py", *args, "--output", img)
         run(*avb, "add_hash_footer", "--image", img, "--partition_name", "boot",

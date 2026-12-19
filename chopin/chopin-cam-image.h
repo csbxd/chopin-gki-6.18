@@ -429,7 +429,7 @@ static int image_trial(struct receiver *r)
 	int rc, n;
 
 	if (!b || !r->raw->routes_ok || r->armed || r->held || b->verified || r->cam->fault ||
-	    atomic_read(&r->heap->clients))
+	    READ_ONCE(r->heap->map_count) || (!r->heap->online && atomic_read(&r->heap->clients)))
 		return -EBUSY;
 	rc = raw_session_start(r->raw, false);
 	if (rc)

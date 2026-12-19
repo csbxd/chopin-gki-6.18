@@ -14,6 +14,7 @@
 #include <linux/pm_wakeup.h>
 #include <linux/power_supply.h>
 #include <linux/reboot.h>
+#include <linux/string.h>
 #include <linux/sysfs.h>
 #include <linux/thermal.h>
 #include <linux/workqueue.h>
@@ -187,12 +188,18 @@ static struct kobj_attribute host_attr = __ATTR(chopin_session, 0600, host_show,
 
 static int __init host_init(void)
 {
+	const char *bootargs = NULL;
 	int ret;
 
 	if (!of_machine_is_compatible("mediatek,MT6893") ||
 	    !of_property_read_bool(of_root, "xiaomi,chopin-vm-session"))
 		return 0;
 	BUILD_BUG_ON(ARRAY_SIZE(host_zones) != 17);
+	if (of_chosen && !of_property_read_string(of_chosen, "bootargs", &bootargs) &&
+	    bootargs && !strstr(bootargs, "androidboot.force_normal_boot=1")) {
+		activated = true;
+		pr_info("chopin host: recovery mode detected, skipping 150s boot timer (thermal guard active)\n");
+	}
 	host_wake = wakeup_source_register(NULL, "chopin-vm-host");
 	ret = host_wake ? sysfs_create_file(firmware_kobj, &host_attr.attr) : -ENOMEM;
 	if (ret)

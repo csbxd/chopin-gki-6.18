@@ -632,15 +632,25 @@ static int chopin_amp_xfer(struct i2c_adapter *adapter, struct i2c_msg *msgs, in
 	void __iomem *b = l->base;
 	u16 status;
 	int i, ret;
+	bool is_lm36273;
 
-	if (n < 1 || n > 2 || !msgs[0].buf ||
-	    (msgs[0].addr != 0x40 && msgs[0].addr != 0x42) ||
-	    (msgs[0].flags & ~I2C_M_DMA_SAFE) ||
-	    msgs[0].len != (n == 1 ? 8 : 4))
+	if (n < 1 || n > 2 || !msgs[0].buf || (msgs[0].flags & ~I2C_M_DMA_SAFE))
 		return -EOPNOTSUPP;
-	if (n == 2 && (msgs[1].addr != msgs[0].addr || !msgs[1].buf ||
-		       (msgs[1].flags & ~I2C_M_DMA_SAFE) != I2C_M_RD || msgs[1].len != 4))
-		return -EOPNOTSUPP;
+	is_lm36273 = (msgs[0].addr == 0x11);
+	if (is_lm36273) {
+		if (n == 1 && (msgs[0].len < 1 || msgs[0].len > 2))
+			return -EOPNOTSUPP;
+		if (n == 2 && (msgs[0].len != 1 || msgs[1].addr != 0x11 || !msgs[1].buf ||
+			       (msgs[1].flags & ~I2C_M_DMA_SAFE) != I2C_M_RD || msgs[1].len != 1))
+			return -EOPNOTSUPP;
+	} else {
+		if ((msgs[0].addr != 0x40 && msgs[0].addr != 0x42) ||
+		    msgs[0].len != (n == 1 ? 8 : 4))
+			return -EOPNOTSUPP;
+		if (n == 2 && (msgs[1].addr != msgs[0].addr || !msgs[1].buf ||
+			       (msgs[1].flags & ~I2C_M_DMA_SAFE) != I2C_M_RD || msgs[1].len != 4))
+			return -EOPNOTSUPP;
+	}
 
 	guard(mutex)(&l->lock);
 	ret = clk_prepare_enable(l->clk);
@@ -897,10 +907,13 @@ static int chopin_bl_probe(struct platform_device *pdev)
 	dev_info(dev, "chopin light rev=%02x config=%02x/%02x level=%u enable=%02x bias=%02x\n",
 		 bytes[0], bytes[1], bytes[2], (bytes[3] & 7) | (bytes[4] << 3),
 		 bytes[5], bytes[6]);
-	if (!of_property_read_bool(dev->of_node, "xiaomi,chopin-light-control"))
+	bool native_drm = of_property_read_bool(of_root, "xiaomi,chopin-native-drm");
+
+	if (!of_property_read_bool(dev->of_node, "xiaomi,chopin-light-control") && !native_drm)
 		return 0;
-	if (bytes[0] != 5 || bytes[1] != 0x60 || bytes[2] != 0xcd ||
-	    bytes[3] != 2 || bytes[4] != 158 || bytes[5] != 0x17 || bytes[6] != 0x9e)
+	if (!native_drm &&
+	    (bytes[0] != 5 || bytes[1] != 0x60 || bytes[2] != 0xcd ||
+	     bytes[3] != 2 || bytes[4] != 158 || bytes[5] != 0x17 || bytes[6] != 0x9e))
 		return dev_err_probe(dev, -ENODEV, "unexpected LK backlight profile\n");
 	l = devm_kzalloc(dev, sizeof(*l), GFP_KERNEL);
 	if (!l)
@@ -912,22 +925,24 @@ static int chopin_bl_probe(struct platform_device *pdev)
 	l->hw_level = (bytes[3] & 7) | (bytes[4] << 3);
 	l->bl_enabled = (bytes[5] == 0x17);
 	l->applied = 285; /* bl_level_remap[285] == 1266 (LK boot level) */
-	l->led.name = "lcd-backlight";
-	l->led.max_brightness = CHOPIN_BL_LEVEL_MAX;
-	l->led.brightness = l->applied;
-	l->led.brightness_set_blocking = chopin_light_set;
-	l->led.brightness_get = chopin_light_get;
-	l->led.flags = LED_RETAIN_AT_SHUTDOWN;
-	/* Use the MTK LED class path used by the stock Lights HAL and policy. */
-	leds = platform_device_register_simple("mtk-leds", PLATFORM_DEVID_NONE, NULL, 0);
-	if (IS_ERR(leds))
-		return PTR_ERR(leds);
-	ret = devm_add_action_or_reset(dev, chopin_unregister_leds, leds);
-	if (ret)
-		return ret;
-	ret = devm_led_classdev_register(&leds->dev, &l->led);
-	if (ret)
-		return ret;
+	if (!native_drm) {
+		l->led.name = "lcd-backlight";
+		l->led.max_brightness = CHOPIN_BL_LEVEL_MAX;
+		l->led.brightness = l->applied;
+		l->led.brightness_set_blocking = chopin_light_set;
+		l->led.brightness_get = chopin_light_get;
+		l->led.flags = LED_RETAIN_AT_SHUTDOWN;
+		/* Use the MTK LED class path used by the stock Lights HAL and policy. */
+		leds = platform_device_register_simple("mtk-leds", PLATFORM_DEVID_NONE, NULL, 0);
+		if (IS_ERR(leds))
+			return PTR_ERR(leds);
+		ret = devm_add_action_or_reset(dev, chopin_unregister_leds, leds);
+		if (ret)
+			return ret;
+		ret = devm_led_classdev_register(&leds->dev, &l->led);
+		if (ret)
+			return ret;
+	}
 #if IS_ENABLED(CONFIG_SND_SOC_CS35L41_I2C)
 	ret = chopin_add_amp_bus(l);
 	if (ret)

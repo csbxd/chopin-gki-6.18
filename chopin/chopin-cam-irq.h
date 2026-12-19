@@ -543,7 +543,8 @@ static int isp_irq_trial(struct receiver *r)
 	int rc;
 
 	if (!hw || !r->raw->routes_ok || hw->checked || r->held || r->armed ||
-	    r->cam->fault || atomic_read(&r->heap->clients))
+	    r->cam->fault || READ_ONCE(r->heap->map_count) ||
+	    (!r->heap->online && atomic_read(&r->heap->clients)))
 		return -EBUSY;
 	rc = raw_session_start(r->raw, false);
 	if (rc)

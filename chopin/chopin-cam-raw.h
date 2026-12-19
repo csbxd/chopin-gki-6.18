@@ -311,7 +311,10 @@ static int raw_routes_put(struct cam_raw *s)
 				rc = ret;
 		}
 	}
-	for (i = RAW_A_APB; i < K10A_MDP_CLOCKS; i++) {
+	for (i = RAW_A_APB;
+	     i < (of_property_read_bool(of_root, "xiaomi,chopin-native-drm") ?
+		  DISP_INFRA : K10A_MDP_CLOCKS);
+	     i++) {
 		int retry;
 
 		for (retry = 0; retry < 150 && (READ_ONCE(m->gates[i].voting) ||
@@ -347,6 +350,11 @@ static int raw_display_check(struct cam_raw *s, bool attached)
 	s->display_direct = !((readl(s->panel[0] + 0x398) |
 			       readl(s->panel[1] + 0x398)) & 0xff01);
 	s->display_sampled = true;
+	if (of_property_read_bool(of_root, "xiaomi,chopin-native-drm")) {
+		if (s->display_gates)
+			return -EBUSY;
+		return s->shared_table && s->display_irq == 0x3fff ? 0 : -EIO;
+	}
 	if (s->display_gates || s->display_route || !s->display_direct)
 		return -EBUSY;
 	if (attached)

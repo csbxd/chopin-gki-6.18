@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+/plugin/;
+
+/*
+ * Native MediaTek DRM + K10A DSC Panel + Upstream MT6893 M4U/SMI wiring.
+ * Replaces fixed LK fb0 / chopin-present with zero-copy hardware OVL/RDMA/DSI
+ * scanout, native stock HWC/Gralloc4/Mali r32p1, and LM36273 bias/backlight.
+ */
+
+&{/} {
+	xiaomi,chopin-native-drm;
+	xiaomi,chopin-vm-session;
+};
+
+/* Bind display SMI LARB0 & LARB1 to upstream mtk-smi + cam_m4u0 (0x1411a000).
+ * Use chopin_camera's DISP_INFRA/DISP_SMI clock handles (cycle-free; allowed
+ * unconditionally under xiaomi,chopin-native-drm) so cam_m4u0 probes at boot. */
+&smi_larb0 {
+	compatible = "mediatek,mt6893-smi-larb";
+	mediatek,smi = <&smi_common>;
+	clocks = <&chopin_camera 14>, <&chopin_camera 15>;
+	clock-names = "apb", "smi";
+	status = "okay";
+};
+
+&smi_larb1 {
+	compatible = "mediatek,mt6893-smi-larb";
+	mediatek,smi = <&smi_common>;
+	clocks = <&chopin_camera 14>, <&chopin_camera 15>;
+	clock-names = "apb", "smi";
+	status = "okay";
+};
+
+&cam_m4u0 {
+	mediatek,larbs = <&smi_larb0 &smi_larb1 &smi_larb14 &smi_larb17
+			  &smi_larb11 &smi_larb20>;
+};
+
+/* Trim dispsys_config mboxes to non-secure GCE (avoid fw_devlink block on gce_mbox_sec)
+ * and redirect display M4U phandle from disabled &iommu0 to &cam_m4u0. */
+&{/dispsys_config@14116000} {
+	iommus = <&cam_m4u0 0x26>;
+	mboxes = <&gce_mbox 0 0 4>,
+		 <&gce_mbox 1 0 4>,
+		 <&gce_mbox 2 0 4>,
+		 <&gce_mbox 3 0xffffffff 2>,
+		 <&gce_mbox 5 0xffffffff 2>,
+		 <&gce_mbox 4 0 4>,
+		 <&gce_mbox 6 0 4>;
+	gce-client-names = "CLIENT_CFG0", "CLIENT_CFG1", "CLIENT_CFG2",
+			   "CLIENT_TRIG_LOOP0", "CLIENT_TRIG_LOOP1",
+			   "CLIENT_SUB_CFG0", "CLIENT_DSI_CFG0";
+	status = "okay";
+};
+
+/* Pipe 0 display DMA components -> &cam_m4u0 (exact LARB0/1 port IDs from live.dtb) */
+&{/disp_ovl@14000000} {
+	iommus = <&cam_m4u0 0x05>, <&cam_m4u0 0x02>;
+};
+
+&{/disp_ovl@14001000} {
+	iommus = <&cam_m4u0 0x26>, <&cam_m4u0 0x23>;
+};
+
+&{/disp_ovl@14002000} {
+	iommus = <&cam_m4u0 0x27>, <&cam_m4u0 0x24>;
+};
+
+&{/disp_rdma@14003000} {
+	iommus = <&cam_m4u0 0x0c>;
+};
+
+&{/disp_rdma@14005000} {
+	iommus = <&cam_m4u0 0x0e>;
+};
+
+&{/disp_wdma@14006000} {
+	iommus = <&cam_m4u0 0x0b>;
+};
+
+&{/disp_postmask@1400d000} {
+	iommus = <&cam_m4u0 0x00>;
+};
+
+/* Pipe 1 display DMA components -> &cam_m4u0 (dual-pipe 120Hz DSC path) */
+&{/disp_ovl@14100000} {
+	iommus = <&cam_m4u0 0x25>, <&cam_m4u0 0x22>;
+};
+
+&{/disp_ovl@14101000} {
+	iommus = <&cam_m4u0 0x06>, <&cam_m4u0 0x03>;
+};
+
+&{/disp_ovl@14102000} {
+	iommus = <&cam_m4u0 0x07>, <&cam_m4u0 0x04>;
+};
+
+&{/disp_rdma@14103000} {
+	iommus = <&cam_m4u0 0x2c>;
+};
+
+&{/disp_rdma@14105000} {
+	iommus = <&cam_m4u0 0x2e>;
+};
+
+&{/disp_wdma@14106000} {
+	iommus = <&cam_m4u0 0x2b>;
+};
+
+&{/disp_postmask@1410d000} {
+	iommus = <&cam_m4u0 0x20>;
+};
+
+/* Expose LM36273 bias/backlight controller on shared I2C6 speaker-bus (mutex-serialized) */
+&i2c6 {
+	speaker-bus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+		i2c_lcd_bias@11 {
+			compatible = "mediatek,i2c_lcd_bias";
+			reg = <0x11>;
+		};
+	};
+};
+
+&{/disp_leds} {
+	status = "okay";
+};

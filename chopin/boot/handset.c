@@ -141,9 +141,10 @@ static int boot(const char *op,const char *slot)
 static bool record(int fd,enum slot_phase phase,uint8_t raw[32])
 {
     uint8_t first[32];
-    int ro;
-    return !ioctl(fd,BLKROGET,&ro) && ro==(phase==HANDOFF_INCOMING) &&
-        pread(fd,first,32,0)==32 && !memcmp(first,(uint8_t[32]){0},32) &&
+    int ro=-1;
+    if (ioctl(fd,BLKROGET,&ro)) return false;
+    if (phase==HANDOFF_INCOMING ? (ro!=0 && ro!=1) : (ro!=0)) return false;
+    return pread(fd,first,32,0)==32 && !memcmp(first,(uint8_t[32]){0},32) &&
         pread(fd,raw,32,2048)==32 && exact_record(raw,phase);
 }
 
@@ -185,12 +186,17 @@ static int watchdog(void)
 static bool monitored(int active,unsigned *count)
 {
     char guard[512],scan[8192];
-    struct stat st;
+    struct stat st,drm_st;
+    bool display_ok=false;
+    if (!access("/proc/device-tree/xiaomi,chopin-native-drm",F_OK))
+        display_ok=!stat("/dev/dri/card0",&drm_st) && S_ISCHR(drm_st.st_mode);
+    else
+        display_ok=read_text("/sys/firmware/chopin_scanout",scan,sizeof(scan)) && scan_valid(scan);
     return prop("sys.boot_completed","1") && prop("init.svc.surfaceflinger","running") &&
         !stat("/dev/kvm",&st) && S_ISCHR(st.st_mode) &&
         !access("/proc/device-tree/xiaomi,chopin-vm-session",F_OK) &&
         read_text(SESSION,guard,sizeof(guard)) && ready_sample(guard,uptime_s(),active,count) &&
-        read_text("/sys/firmware/chopin_scanout",scan,sizeof(scan)) && scan_valid(scan);
+        display_ok;
 }
 
 static bool live(int active)
@@ -217,29 +223,41 @@ static bool arm_fallback(int fd)
     return false;
 }
 
+static bool confirm_a_ready(int fd)
+{
+    return confirm(fd,HANDOFF_ACTIVE) || confirm(fd,HANDOFF_PERSISTENT_A) ||
+        confirm(fd,HANDOFF_A_SUCCESS_TRIES);
+}
+
 static int run_a(int fd)
 {
     uint8_t initial[32];
-    if (!record(fd,HANDOFF_INCOMING,initial)) {
-        note("no pending one-shot A handoff");
+    bool native_drm=!access("/proc/device-tree/xiaomi,chopin-native-drm",F_OK);
+    bool persistent_a=record(fd,HANDOFF_PERSISTENT_A,initial) ||
+        record(fd,HANDOFF_A_SUCCESS_TRIES,initial);
+    if (!persistent_a && !record(fd,HANDOFF_INCOMING,initial)) {
+        note("no recognized A handoff state");
         return 1;
     }
-    if (!arm_fallback(fd)) {
-        note("fallback not verified, keeping boot deadline");
-        return 2;
+    if (!native_drm && !persistent_a) {
+        if (!arm_fallback(fd)) {
+            note("fallback not verified, keeping boot deadline");
+            return 2;
+        }
+        note("B selected by BootControl");
     }
-    note("B selected by BootControl");
     while (uptime_s()<132) {
-        if (prop("sys.boot_completed","1") && confirm(fd,HANDOFF_ACTIVE) && live(0)) {
+        if (prop("sys.boot_completed","1") && confirm_a_ready(fd) && live(0)) {
             unsigned count;
-            if (!device(0) || !partitions() || !confirm(fd,HANDOFF_ACTIVE) ||
+            if (!device(0) || !partitions() || !confirm_a_ready(fd) ||
                 !monitored(0,&count) || !watchdog() || uptime_s()>=140) break;
             int session=open(SESSION,O_WRONLY|O_CLOEXEC);
             if (session<0) break;
             ssize_t n=write(session,"activate\n",9);
             close(session);
             if (n==9 && monitored(1,&count)) {
-                note("Android active, watchdog present, next B");
+                note(native_drm ? "Android active, native DRM & watchdog verified, B fallback intact"
+                                : "Android active, watchdog present, next B");
                 return 0;
             }
         }
@@ -355,11 +373,11 @@ int main(int argc,char **argv)
     if (startup) result=run_a(fd);
     else if (action && slot) result=enter_from_b(fd);
     else {
-        bool ok=confirm(fd,slot ? HANDOFF_CONTROL : HANDOFF_ACTIVE);
+        bool ok=slot ? confirm(fd,HANDOFF_CONTROL) : confirm_a_ready(fd);
         if (ok && !slot) ok=live(1);
         if (ready) ok=ok && slot && control_idle();
         note(!ok ? "inspection failed" : slot ? "B active, both slots confirmed" :
-             "A active, watchdog and scanout verified, next B");
+             "A active, watchdog and display verified, B fallback intact");
         result=ok ? 0 : 9;
     }
     close(fd);

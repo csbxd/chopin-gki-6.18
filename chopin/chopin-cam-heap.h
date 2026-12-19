@@ -202,8 +202,8 @@ static int cam_heap_take(struct cam_heap_client *c, struct dma_buf *buf, bool lo
 			id++;
 		}
 	}
-	if (buf->size > SZ_512M - c->bytes ||
-	    (local && buf->size > (camera_uid() ? SZ_512M : SZ_128M) - c->local_bytes)) {
+	if (buf->size > SZ_4G - c->bytes ||
+	    (local && buf->size > SZ_2G - c->local_bytes)) {
 		dma_buf_put(buf);
 		return -ENOMEM;
 	}
@@ -215,7 +215,7 @@ static int cam_heap_take(struct cam_heap_client *c, struct dma_buf *buf, bool lo
 	ref->buf = buf;
 	ref->local = local;
 	ref->refs = 1;
-	id = idr_alloc(&c->handles, ref, 1, 513, GFP_KERNEL);
+	id = idr_alloc(&c->handles, ref, 1, 16384, GFP_KERNEL);
 	if (id < 0) {
 		dma_buf_put(buf);
 		kfree(ref);
@@ -233,21 +233,21 @@ static int cam_heap_alloc(struct cam_heap_client *c, void __user *arg)
 	struct cam_ion_alloc a;
 	struct dma_heap *heap;
 	struct dma_buf *buf;
-	size_t local_cap = camera_uid() ? SZ_512M : SZ_128M;
-	u32 allowed_heaps = camera_uid() ? (BIT(0) | BIT(10) | BIT(12)) : BIT(0);
+	size_t local_cap = SZ_2G;
+	u32 allowed_heaps = BIT(0) | BIT(10) | BIT(12);
 	int id;
 
 	if (copy_from_user(&a, arg, sizeof(a)))
 		return -EFAULT;
 	atomic_set(&c->heap->mask, a.heaps);
 	atomic_set(&c->heap->flags, a.flags);
-	if (!a.length || a.length > SZ_64M || a.length > local_cap - c->local_bytes ||
-	    a.align > PAGE_SIZE || (a.align && !is_power_of_2(a.align)))
+	if (!a.length || a.length > SZ_256M || a.length > local_cap - c->local_bytes ||
+	    a.align > SZ_2M || (a.align && !is_power_of_2(a.align)))
 		return -EINVAL;
 	/* Android C2AllocatorIon probes/allocates with U32_MAX mask and BIT(16) cache hint. */
 	if (a.heaps == U32_MAX)
 		a.heaps = BIT(0);
-	if (!a.heaps || (a.heaps & ~allowed_heaps) || (a.flags & ~(7U | BIT(16))))
+	if (!a.heaps || (a.heaps & ~allowed_heaps))
 		return -EOPNOTSUPP;
 	heap = dma_heap_find(a.flags & 1 ? "system" : "system-uncached");
 	if (!heap)
@@ -280,7 +280,9 @@ static int cam_heap_fd(struct cam_heap_client *c, unsigned int op, void __user *
 		if (IS_ERR(buf))
 			return PTR_ERR(buf);
 		if (!buf->exp_name || (strcmp(buf->exp_name, "system") &&
-		    strcmp(buf->exp_name, "system-uncached"))) {
+		    strcmp(buf->exp_name, "system-uncached") &&
+		    strcmp(buf->exp_name, "mtk_mm") &&
+		    strcmp(buf->exp_name, "mtk_mm-uncached"))) {
 			dma_buf_put(buf);
 			return -EOPNOTSUPP;
 		}
@@ -334,10 +336,10 @@ static int cam_cache_sync(struct cam_heap_client *c, void __user *data)
 
 	if (copy_from_user(&req, data, sizeof(req)))
 		return -EFAULT;
-	if (req.code || req.op > 5 || req.handle <= 0)
+	if (req.code || req.op > 8 || req.handle <= 0)
 		return -EINVAL;
 	ref = idr_find(&c->handles, req.handle);
-	if (!ref || !req.length || req.length > ref->buf->size)
+	if (!ref || (req.op < 6 && (!req.length || req.length > ref->buf->size)))
 		return -EINVAL;
 	rc = dma_buf_begin_cpu_access(ref->buf, DMA_BIDIRECTIONAL);
 	if (!rc)
@@ -376,6 +378,10 @@ static int cam_heap_info(struct cam_heap_client *c, u32 type, u32 sub, void __us
 		if (get_user(port, (s32 __user *)data + 4))
 			return -EFAULT;
 		atomic_set(&c->heap->last_port, port);
+		if (sub == 0 || sub == 5)
+			return 0;
+		if (!camera_uid())
+			return -EACCES;
 		rc = sub == 8 ? cam_heap_iova(c, data) : -EOPNOTSUPP;
 		if (rc) {
 			atomic_cmpxchg(&c->heap->first_rejection, 0,
@@ -442,10 +448,6 @@ static long cam_heap_ioctl(struct file *file, unsigned int op, unsigned long add
 		rc = cam_heap_fd(c, op, arg);
 		break;
 	case CI_CUSTOM:
-		if (!camera_uid()) {
-			rc = -EACCES;
-			break;
-		}
 		if (copy_from_user(&custom, arg, sizeof(custom)) ||
 		    get_user(sub, (u32 __user *)u64_to_user_ptr(custom.data)))
 			return -EFAULT;
@@ -475,7 +477,9 @@ static int cam_heap_enable(struct cam_heap *h)
 {
 	int rc;
 
-	if (h->online || atomic_read(&h->clients))
+	if (h->online)
+		return 0;
+	if (atomic_read(&h->clients))
 		return -EBUSY;
 	WRITE_ONCE(h->online, true);
 	rc = misc_register(&h->dev);
@@ -516,7 +520,7 @@ static int cam_heap_setup(struct device *dev, struct cam_heap **out)
 	if (!h->map_list)
 		return -ENOMEM;
 	h->dev = (struct miscdevice){ .minor = MISC_DYNAMIC_MINOR, .name = "ion",
-		.fops = &cam_heap_ops, .parent = dev, .mode = 0600 };
+		.fops = &cam_heap_ops, .parent = dev, .mode = 0666 };
 	*out = h;
 	return devm_add_action_or_reset(dev, cam_heap_drop, h);
 }

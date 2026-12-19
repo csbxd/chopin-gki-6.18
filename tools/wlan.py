@@ -13,10 +13,11 @@ DIGEST = '45531ddc5822f08339f4357784cc6d2576e3c5de1e9e0d3efcb85cd982b74562'
 BT_DIGEST = '690a66ab34b1798f29ba465b15bba19ee08f315f5e3af3d12818f00e6de4b337'
 GPS_DIGEST = '8ba95a716ae7eabba092a8c40a4be0b966834e0bc22abd52c22429281ca57a5f'
 FM_DIGEST = '2080fb43968c471b955854bb33629ba9007af6726e9b408b727d4336f7e57a44'
-MODEM_DIGEST = '8f9f688a4aca9a4087c00472fbcc5fde6fb532d8a247fea74ed6af05d4c51156'
-APUSYS_DIGEST='21d82c38a96ff03ffeedf108551926b920125fa61921f2d6a883a9c0750ccecd'
-MALI_DIGEST='61c170dbe79addab593c2c24d5b36f234f0fdef85cfb671d76e88b01e9324998'
-VCODEC_DIGEST = '9b611817f0ace6566297ab7baf62af08f1485c4e3174b0bcd083d82c417e1942'
+MODEM_DIGEST = '1b30472ad85dff864ffb14d00493de122b86d50ab830aa45c3b06bd2dfc51c81'
+APUSYS_DIGEST='5620a274a85b9dd76180894d0b795d8d411215d3b6a4752cf867c7023aeeb2cc'
+MALI_DIGEST='016e837fd92c1fd32e7f58d1b136236f8756c3f343a54a809e765c31064fb8df'
+VCODEC_DIGEST = '59a2b155463f5adc12319969c424a9f396fb478c2c188261494382c5a47393a1'
+DRM_DIGEST = '569becd45951cf2771951b5c1a776337b3058dfd3442a9efb063d3e8ddb66ee7'
 SUB = 'drivers/misc/mediatek'
 PARTS = [SUB + '/' + path for path in ('connectivity', 'clkbuf', 'include')]
 
@@ -156,6 +157,19 @@ def stage_wlan(common):
                         asrc.extract(item,common,filter='data')
                 with make.open('a') as out:
                     print('obj-y += mediatek/chopin_apusys/',file=out)
+            if drm:=os.getenv('CHOPIN_DRM_TAR'):
+                dpayload=Path(drm).read_bytes()
+                if hashlib.sha256(dpayload).hexdigest()!=DRM_DIGEST:
+                    raise ValueError('expected pinned MT6893 drm archive')
+                with tarfile.open(fileobj=io.BytesIO(dpayload),mode='r:') as dsrc:
+                    for item in dsrc:
+                        if item.isdir():
+                            continue
+                        if not item.isfile() or not item.name.startswith(SUB+'/chopin_drm/'):
+                            raise ValueError('unexpected drm archive path')
+                        dsrc.extract(item,common,filter='data')
+                with make.open('a') as out:
+                    print('obj-y += mediatek/chopin_drm/',file=out)
         else:
             modules.write_bytes(saved[modules].replace(rfkill, b''))
         yield

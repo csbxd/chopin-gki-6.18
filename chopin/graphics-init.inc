@@ -31,21 +31,27 @@
     close(loop);
     close(graphics_fd);
     unlink(loop_path);
-    // File-specific binds preserve normal vendor labels, in particular for
-    // the unrelated early Keymaster and Gatekeeper services.
-    for (const char* sub : {"/build.prop", "/etc/vintf/manifest.xml",
-                             "/etc/init/android.hardware.graphics.allocator@4.0-service-mediatek.rc",
-                             "/bin/hw/android.hardware.graphics.composer@2.3-service",
-                             "/bin/hw/android.hardware.graphics.allocator@4.0-service-mediatek",
-                             "/lib64/hw", "/lib64/libui.so"}) {
-        auto dest = std::string("/vendor") + sub;
-        auto src = std::string(graphic_path) + dest;
-        CHECK(mount(src.c_str(), dest.c_str(), nullptr, MS_BIND, nullptr) == 0);
-    }
-    const auto mesa_egl = std::string(graphic_path) + "/vendor/lib64/egl/libEGL_mesa.so";
-    if (access(mesa_egl.c_str(), F_OK) == 0) {
-        CHECK(mount((std::string(graphic_path) + "/vendor/lib64/egl").c_str(),
-                    "/vendor/lib64/egl", nullptr, MS_BIND, nullptr) == 0);
+    const bool native_drm = (access("/sys/module/chopin_drm", F_OK) == 0 ||
+                             access("/dev/dri/card0", F_OK) == 0);
+    if (!native_drm) {
+        // File-specific binds preserve normal vendor labels, in particular for
+        // the unrelated early Keymaster and Gatekeeper services.
+        for (const char* sub : {"/build.prop", "/etc/vintf/manifest.xml",
+                                 "/etc/init/android.hardware.graphics.allocator@4.0-service-mediatek.rc",
+                                 "/bin/hw/android.hardware.graphics.composer@2.3-service",
+                                 "/bin/hw/android.hardware.graphics.allocator@4.0-service-mediatek",
+                                 "/lib64/hw", "/lib64/libui.so"}) {
+            auto dest = std::string("/vendor") + sub;
+            auto src = std::string(graphic_path) + dest;
+            CHECK(mount(src.c_str(), dest.c_str(), nullptr, MS_BIND, nullptr) == 0);
+        }
+        const auto mesa_egl = std::string(graphic_path) + "/vendor/lib64/egl/libEGL_mesa.so";
+        if (access(mesa_egl.c_str(), F_OK) == 0) {
+            CHECK(mount((std::string(graphic_path) + "/vendor/lib64/egl").c_str(),
+                        "/vendor/lib64/egl", nullptr, MS_BIND, nullptr) == 0);
+        }
+    } else {
+        LOG(INFO) << "chopin: native MTK DRM active, keeping stock vendor HWC/Gralloc4/Mali/EGL/Vulkan/build.prop";
     }
     const auto powerhint = std::string(graphic_path) + "/vendor/etc/powerhint.json";
     if (access(powerhint.c_str(), F_OK) == 0) {
@@ -96,6 +102,9 @@
                              "/vendor/etc/init/miteelog.rc",
                              "/vendor/etc/init/camerahalserver.rc",
                              "/vendor/etc/init/vendor.mediatek.hardware.pq@2.2-service.rc"}) {
+        if (native_drm && (!strcmp(path, "/vendor/etc/ueventd.rc") ||
+                           !strcmp(path, "/vendor/etc/init/vendor.mediatek.hardware.pq@2.2-service.rc")))
+            continue;
         if (!strcmp(path, "/vendor/etc/init/vpud.rc") &&
             (!have_devices || device_list.find(" vpu\n") != std::string::npos ||
              device_list.find(" vcu\n") != std::string::npos))
@@ -110,12 +119,14 @@
         if (access(src.c_str(), F_OK) == 0)
             CHECK(mount(src.c_str(), path, nullptr, MS_BIND, nullptr) == 0);
     }
-    const char* ui = "/system/lib64/libui.so";
-    CHECK(mount((std::string(graphic_path) + ui).c_str(), ui, nullptr, MS_BIND, nullptr) == 0);
-    const char* hwui = "/system/lib64/libhwui.so";
-    auto renderer = std::string(graphic_path) + hwui;
-    if (access(renderer.c_str(), F_OK) == 0) {
-        CHECK(mount(renderer.c_str(), hwui, nullptr, MS_BIND, nullptr) == 0);
-        LOG(INFO) << "chopin: G77 scratch texture trial";
+    if (!native_drm) {
+        const char* ui = "/system/lib64/libui.so";
+        CHECK(mount((std::string(graphic_path) + ui).c_str(), ui, nullptr, MS_BIND, nullptr) == 0);
+        const char* hwui = "/system/lib64/libhwui.so";
+        auto renderer = std::string(graphic_path) + hwui;
+        if (access(renderer.c_str(), F_OK) == 0) {
+            CHECK(mount(renderer.c_str(), hwui, nullptr, MS_BIND, nullptr) == 0);
+            LOG(INFO) << "chopin: G77 scratch texture trial";
+        }
     }
     LOG(INFO) << "chopin: graphics test mounted";

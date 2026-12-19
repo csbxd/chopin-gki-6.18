@@ -209,7 +209,8 @@ static int ccu_memory_trial(struct receiver *r)
 	int i, rc;
 
 	if (!c || c->verified || r->armed || r->held || r->cam->fault ||
-	    !r->raw->routes_ok || atomic_read(&r->heap->clients))
+	    !r->raw->routes_ok || READ_ONCE(r->heap->map_count) ||
+	    (!r->heap->online && atomic_read(&r->heap->clients)))
 		return -EBUSY;
 	/* Port masks take effect on LARB resume. Finish a separate
 	 * attachment pass before the first mapping can be tested.

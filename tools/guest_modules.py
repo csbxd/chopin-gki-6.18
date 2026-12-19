@@ -69,6 +69,9 @@ MALI_MODULES=(
 APUSYS_MODULES=(
     'drivers/misc/mediatek/chopin_apusys/chopin_apusys.ko',
 )
+DRM_MODULES=(
+    'drivers/misc/mediatek/chopin_drm/chopin_drm.ko',
+)
 
 
 def inventory(original,layout=False,connectivity=False,rom=False):
@@ -109,6 +112,8 @@ def inventory(original,layout=False,connectivity=False,rom=False):
                 drivers+=MALI_MODULES
             if os.getenv('CHOPIN_APUSYS_TAR'):
                 drivers+=APUSYS_MODULES
+            if os.getenv('CHOPIN_DRM_TAR'):
+                drivers+=DRM_MODULES
             if os.getenv('CHOPIN_AUDIO_TAR'):
                 drivers+=AUDIO_MODULES
             if os.getenv('CHOPIN_MIC')=='1':
@@ -243,6 +248,8 @@ def stage_rom(common,enabled):
                 print(f'\nobj-m += {output.stem}.o',file=f)
                 if output.stem=='chopin-scp' and os.getenv('CHOPIN_HF')=='1':
                     print('CFLAGS_chopin-scp.o += -DCHOPIN_HF=1',file=f)
+                if output.stem=='chopin-camera' and os.getenv('CHOPIN_MALI_TAR'):
+                    print('CFLAGS_chopin-camera.o += -DCHOPIN_MALI_GED=1',file=f)
                 if (output.stem in ('chopin-cpu','chopin-pmu') and
                         os.getenv('CHOPIN_UNSAFE_NO_THERMAL_LIMIT')=='1'):
                     print(f'CFLAGS_{output.stem}.o += -DCHOPIN_UNSAFE_NO_THERMAL_LIMIT=1',file=f)

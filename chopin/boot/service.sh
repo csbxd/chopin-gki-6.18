@@ -33,6 +33,11 @@ if [ -n "$sf_pid" ] && [ -w /dev/cpuset/top-app/tasks ]; then
 fi
 cam=/sys/devices/platform/chopin-camera-id
 if [ -w "$cam/receiver" ] && grep -q '^armed=0 ' "$cam/receiver"; then
+    bl=/sys/class/leds/lcd-backlight/brightness
+    if [ -r "$bl" ] && [ "$(cat "$bl" 2>/dev/null)" = "0" ]; then
+        input keyevent KEYCODE_WAKEUP 2>/dev/null || true
+        sleep 1
+    fi
     (
         echo power >"$cam/receiver" &&
         echo inspect >"$cam/memory" &&
@@ -42,10 +47,9 @@ if [ -w "$cam/receiver" ] && grep -q '^armed=0 ' "$cam/receiver"; then
         for step in ispcheck imagecheck dipcheck rsccheck linkcheck ccumem ccuload ccuboot live; do
             echo "$step" >"$cam/receiver" || exit 1
         done &&
-        setprop vendor.debug.af.assist.ai.enable 0 &&
-        setprop vendor.debug.af_ai_mdla.enable 0 &&
-        setprop vendor.debug.pd.vpu.enable 0 &&
         setprop ctl.start camerahalserver &&
+        sleep 2 &&
+        setprop ctl.restart cameraserver &&
         echo 'camera live armed'
     ) || echo 'camera live init skipped'
 fi

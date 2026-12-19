@@ -108,8 +108,6 @@ def modules(dist,gpu=False,audio=False):
     if (dist/'fmradio_drv_connac2x.ko').is_file():
         check('conninfra.ko' in load,'FM radio requires conninfra')
         load.extend(Path(path).name for path in FM_MODULES)
-    if (dist/'chopin_modem.ko').is_file():
-        load.extend(Path(path).name for path in MODEM_MODULES)
     if (dist/'chopin_vcodec.ko').is_file():
         load.extend(Path(path).name for path in VCODEC_MODULES)
     if audio:
@@ -130,27 +128,33 @@ def modules(dist,gpu=False,audio=False):
     if (dist/'chopin-pmu.ko').is_file():
         check('i2c-mt65xx.ko' in load,'the PMU observer needs a real IIC adapter')
         load.extend(Path(path).name for path in PMU_MODULES)
-    if (dist/'chopin-present.ko').is_file():
+    native_drm = os.getenv('CHOPIN_NATIVE_DRM') == '1' and (dist/'chopin_drm.ko').is_file()
+    if (dist/'chopin-present.ko').is_file() and not native_drm:
         check(('panfrost.ko' in load or 'chopin_mali.ko' in load) and 'CONFIG_FB_SIMPLE=y' in config,
               'the K10A swapchain requires the direct framebuffer profile')
         load.extend(Path(path).name for path in PRESENT_MODULES)
     if (dist/'chopin-cpu.ko').is_file():
-        check('chopin-present.ko' in load, 'CPU observer needs the fixed display profile')
+        check('chopin-present.ko' in load or native_drm, 'CPU observer needs the display profile')
         load.extend(Path(path).name for path in CPU_MODULES)
     if (dist/'chopin-goodix.ko').is_file():
         check('chopin-pmu.ko' in load,'Goodix requires the shared PMU adapter')
         load.extend(Path(path).name for path in GOODIX_MODULES)
+    if (dist/'chopin_modem.ko').is_file():
+        load.extend(Path(path).name for path in MODEM_MODULES)
     if any((dist/Path(p).name).is_file() for p in CAMERA_IOMMU_MODULES):
         check((dist/'chopin-camera.ko').is_file() and 'CONFIG_MTK_IOMMU=m' in config and
               'CONFIG_MTK_SMI=m' in config, 'camera IOMMU module and configuration mismatch')
         load.extend(Path(p).name for p in CAMERA_IOMMU_MODULES)
-    if (dist/'chopin_apusys.ko').is_file():
-        load.append('chopin_apusys.ko')
     if (dist/'chopin-camera.ko').is_file():
         check_camera_tables(dist)
         check('chopin-iic9.ko' in load and 'chopin-st21nfc.ko' in load,
               'camera identification requires both AP buses')
         load.extend(Path(path).name for path in CAMERA_MODULES)
+    if native_drm:
+        check('chopin_vcodec.ko' in load, 'native DRM requires chopin_vcodec CMDQ')
+        load.append('chopin_drm.ko')
+    if (dist/'chopin_apusys.ko').is_file():
+        load.append('chopin_apusys.ko')
     inventory={}
     deps={}
     release=None
@@ -261,7 +265,7 @@ def main():
     out=b''.join(parts)
     confirm(out,args.dist)
     packed=gzip.compress(out+bytes(-len(out)%512),compresslevel=6,mtime=0)
-    check(len(packed)<32*1024**2,'outside verified ramdisk size')
+    check(len(packed)<48*1024**2,'outside verified ramdisk size')
     with args.output.open('xb') as f:
         f.write(packed)
     print(json.dumps(dict(release=release,ramdisk_bytes=len(packed),

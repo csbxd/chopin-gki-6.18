@@ -319,7 +319,8 @@ static int rsc_trial(struct receiver *r)
 	int rc;
 
 	if (!c || !r->dip || !r->dip->verified || c->verified || r->armed || r->held ||
-	    r->cam->fault || atomic_read(&r->heap->clients))
+	    r->cam->fault || READ_ONCE(r->heap->map_count) ||
+	    (!r->heap->online && atomic_read(&r->heap->clients)))
 		return -EBUSY;
 	rc = raw_session_start(r->raw, false);
 	if (rc)

@@ -41,7 +41,9 @@ if [[ -e "$dist/chopin-session.ko" ]]; then
     if [[ -e "$dist/mtk_iommu.ko" ]]; then args+=(--camera-memory); fi
     if [[ -n "${CHOPIN_CCU_FW:-}" ]]; then modules+=(--ccu "$CHOPIN_CCU_FW"); fi
     if [[ -e "$dist/chopin-cpu.ko" ]]; then args+=(--cpu-observe); fi
-    if [[ -e "$dist/chopin-present.ko" ]]; then
+    if [[ ${CHOPIN_NATIVE_DRM:-0} == 1 && -e "$dist/chopin_drm.ko" ]]; then
+        args+=(--native-drm)
+    elif [[ -e "$dist/chopin-present.ko" ]]; then
         args+=(--present --display-hz "${CHOPIN_DISPLAY_HZ:-120}")
     fi
     if [[ ${LOAD_TORCH:-0} == 1 ]]; then args+=(--torch); fi
@@ -53,6 +55,13 @@ if [[ -e "$dist/chopin-session.ko" ]]; then
     python3 "$tools/first_stage_modules.py" "$dist" "$ramdisk" "$target/ramdisk.gz" "${modules[@]}" >"$target/modules.json"
     ramdisk=$target/ramdisk.gz
     args+=(--first-stage-modules)
+fi
+if [[ ${CHOPIN_NATIVE_DRM:-0} == 1 ]]; then
+    exec python3 "$tools/pack-probe.py" "$dist/Image.gz" --ramdisk "$ramdisk" \
+        --dir "$target" --slot a --mode nvhe --io --mitee --rpmb-readonly \
+        --trial-watchdog --vm-session --lvts --power-key --gauge \
+        --usb-detect --touch --rtc --idle-wfi --light-check \
+        --light-control "${args[@]}"
 fi
 exec python3 "$tools/pack-probe.py" "$dist/Image.gz" --ramdisk "$ramdisk" \
     --dir "$target" --slot a --mode nvhe --io --mitee --rpmb-readonly \

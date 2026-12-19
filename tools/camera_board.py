@@ -133,7 +133,7 @@ def verify_camera(tree,live,get,require):
             get(tree,key,'macro-enable-gpios','u')==f'{pio} 147 0','camera device order')
 
 
-def verify_memory(tree, live, get, require):
+def verify_memory(tree, live, get, require, native_drm=False):
     """Check both camera DMA paths and protect the live display clients."""
     camera='/chopin-camera-id'
     old='/m4u@1f027000'
@@ -153,7 +153,7 @@ def verify_memory(tree, live, get, require):
     larb14='/smi_larb14@1a002000'
     raw_b='/smi_larb17@1a010000'
     ipe_larb='/smi_larb20@1b00f000'
-    display_side=[larb14,raw_b,dip_b,ipe_larb]
+    display_side=(['/smi_larb0@14118000','/smi_larb1@14119000'] if native_drm else [])+[larb14,raw_b,dip_b,ipe_larb]
     def ph(t,node):
         return get(t,node,'phandle','u')
     for t in (live,tree):
@@ -206,15 +206,16 @@ def verify_memory(tree, live, get, require):
                 get(t,'/msf@15010000','interrupts','u')=='0 346 4' and
                 get(t,'/msf@15010000','clock-names')=='MFB_CG_IMG1_LARB9 MFB_CG_IMG1_MSS MFB_CG_IMG1_MFB',
                 'IMGSYS1 MFB MSS/MSF register resources')
-        for i in range(2):
-            addr=f'1411{8+i}000'
-            scan=f'/smi_larb{i}@{addr}'
-            require(get(t,scan,'reg','x')==f'0 {addr} 0 1000' and
-                    get(t,scan,'compatible')==f'mediatek,smi_larb{i} mediatek,smi_larb' and
-                    get(t,scan,'mediatek,larb-id','u')==str(i) and
-                    get(t,scan,'clock-names')=='scp-dis' and
-                    get(t,disp,'mediatek,larbs','u').split().count(ph(t,scan))==1,
-                    'scanout client modified')
+        if not native_drm or t is live:
+            for i in range(2):
+                addr=f'1411{8+i}000'
+                scan=f'/smi_larb{i}@{addr}'
+                require(get(t,scan,'reg','x')==f'0 {addr} 0 1000' and
+                        get(t,scan,'compatible')==f'mediatek,smi_larb{i} mediatek,smi_larb' and
+                        get(t,scan,'mediatek,larb-id','u')==str(i) and
+                        get(t,scan,'clock-names')=='scp-dis' and
+                        get(t,disp,'mediatek,larbs','u').split().count(ph(t,scan))==1,
+                        'scanout client modified')
         for index,unit in enumerate('abc'):
             base=0x1a030000+index*0x20000
             n=index+1

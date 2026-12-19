@@ -213,14 +213,21 @@ static int cam_ge_setup(struct receiver *r)
 	BUILD_BUG_ON(sizeof(struct cam_ge_package) != 40);
 	BUILD_BUG_ON(sizeof(struct cam_ge_query) != 16);
 	BUILD_BUG_ON(sizeof(struct cam_ge_reply) != 68);
-	/* Full MTK GED bridge (/proc/ged) is provided by chopin_mali.ko (supports
-	 * both Arm Mali r32p1 libged.so / libgralloc_extra.so AND camera DMA-BUF).
-	 * Only register camera-only fallback if /proc/ged does not yet exist.
+#ifdef CHOPIN_MALI_GED
+	/* Full MTK GED bridge (/proc/ged) is owned by chopin_mali.ko (supports
+	 * Arm Mali r32p1 libged.so / libgralloc_extra.so AND camera DMA-BUF).
+	 * Skipping proc_create_data("ged") here avoids a duplicate-proc WARN_ON.
 	 */
+	(void)entry;
+	(void)cam_ge_ops;
+	(void)cam_ge_drop;
+	return 0;
+#else
 	entry = proc_create_data("ged", 0666, NULL, &cam_ge_ops, r);
 	if (!entry)
 		return 0;
 	proc_set_user(entry, KUIDT_INIT(1047), KGIDT_INIT(1047));
 	return devm_add_action_or_reset(r->cam->dev, cam_ge_drop, entry);
+#endif
 }
 #endif

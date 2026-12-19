@@ -10,7 +10,7 @@
 
 enum slot_phase {
     HANDOFF_INCOMING, HANDOFF_FALLBACK, HANDOFF_ACTIVE, HANDOFF_CONTROL,
-    HANDOFF_SELECTED, HANDOFF_SINGLE
+    HANDOFF_SELECTED, HANDOFF_SINGLE, HANDOFF_PERSISTENT_A, HANDOFF_A_SUCCESS_TRIES
 };
 
 struct slot_layout {
@@ -18,14 +18,16 @@ struct slot_layout {
     int active, current, ok_a;
 };
 static const struct slot_layout layouts[] = {
-    [HANDOFF_INCOMING] = {0x0f, 0x9e, 0, 0, 0},
-    [HANDOFF_FALLBACK] = {0x0e, 0xef, 1, 0, 0},
-    [HANDOFF_ACTIVE]   = {0x9e, 0xef, 1, 0, 1},
-    [HANDOFF_CONTROL]  = {0x9e, 0x9f, 1, 1, 1},
+    [HANDOFF_INCOMING]        = {0x0f, 0x9e, 0, 0, 0},
+    [HANDOFF_FALLBACK]        = {0x0e, 0xef, 1, 0, 0},
+    [HANDOFF_ACTIVE]          = {0x9e, 0xef, 1, 0, 1},
+    [HANDOFF_CONTROL]         = {0x9e, 0x9f, 1, 1, 1},
     // Android's SetActiveBootSlot keeps successful_boot intact. Only the
     // subsequent one-attempt record clears A's previous success bit.
-    [HANDOFF_SELECTED] = {0xef, 0x9e, 0, 1, 1},
-    [HANDOFF_SINGLE]   = {0x1f, 0x9e, 0, 1, 0},
+    [HANDOFF_SELECTED]        = {0xef, 0x9e, 0, 1, 1},
+    [HANDOFF_SINGLE]          = {0x1f, 0x9e, 0, 1, 0},
+    [HANDOFF_PERSISTENT_A]    = {0x9f, 0x9e, 0, 0, 1},
+    [HANDOFF_A_SUCCESS_TRIES] = {0xef, 0x9e, 0, 0, 1},
 };
 
 static inline bool exact_record(const uint8_t raw[32], enum slot_phase phase)

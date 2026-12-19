@@ -66,6 +66,9 @@ struct cpu_view {
 	int dvfsrc_dram_type;
 	bool dcm_enabled;
 	u32 lpm_smc_status;
+	u8 vmd1_vosel[3];
+	u32 vrfdig_vosel;
+	bool vmd1_recorded;
 	u32 initial[ARRAY_SIZE(cluster)];
 	unsigned int reads;
 	bool fault;
@@ -93,6 +96,8 @@ struct cpu_view {
 	unsigned int cap, ceiling;
 	int peak, cell;
 };
+
+static struct cpu_view *chopin_cpu_singleton;
 
 static u32 pll_rate_khz(u32 con1, u32 sel)
 {
@@ -147,12 +152,21 @@ static DEVICE_ATTR_RO(clocks);
  * channel 2, interface 6. The original AP bus driver is reserved by DT.
  * Do not reset or reconfigure the bus.
  */
+#define MT6315_S3			3
+#define MT6315_S3_VBUCK1_ELR0		0x1449
+#define MT6315_S3_VBUCK3_ELR4		0x144d
+#define MT6315_S3_VBUCK4_ELR6		0x144f
+#define MT6315_S3_VBUCK1_DBG0		0x1499
+#define MT6315_S3_VBUCK3_DBG0		0x1599
+#define MT6315_S3_VBUCK4_DBG0		0x1619
+#define MT6359P_BUCK_VPU_ELR0		0x14ac
+
 static int read_buck(struct cpu_view *v, u8 sid, u16 reg, u8 *value)
 {
 	u32 st;
 	int rc;
 
-	if (v->fault || (sid != 6 && sid != 7))
+	if (v->fault || (sid != 3 && sid != 6 && sid != 7))
 		return -EIO;
 	if (FIELD_GET(PMIF_STATE, readl(v->pmif + 0xca8)))
 		return -EBUSY;
@@ -171,6 +185,125 @@ static int read_buck(struct cpu_view *v, u8 sid, u16 reg, u8 *value)
 		v->reads++;
 	return rc;
 }
+
+static int write_buck_s3(struct cpu_view *v, u16 reg, u8 value)
+{
+	u32 st;
+	int rc;
+
+	lockdep_assert_held(&v->lock);
+	if (v->fault)
+		return -EIO;
+	if (FIELD_GET(PMIF_STATE, readl(v->pmif + 0xca8)))
+		return -EBUSY;
+	writel(value, v->pmif + 0xc84);
+	writel(3U << 30 | BIT(29) | (u32)MT6315_S3 << 24 | reg, v->pmif + 0xc80);
+	udelay(2);
+	rc = readl_poll_timeout_atomic(v->pmif + 0xca8, st, !FIELD_GET(PMIF_STATE, st),
+				       1, 1000);
+	if (rc)
+		v->fault = true;
+	return rc;
+}
+
+static void chopin_vmd1_dump_pmic_regs(struct cpu_view *v, const char *tag)
+{
+	unsigned int r_spar = 0, r_cw00 = 0, r_cw09 = 0, r_vpu = 0;
+	unsigned int r_vrf18 = 0, r_vrf12c = 0, r_vrf12m = 0;
+	unsigned int r_vrfckm = 0, r_vrfcko = 0, r_vbbckm = 0, r_vbbcko = 0;
+
+	if (!v || !v->pmic)
+		return;
+	regmap_read(v->pmic, 0x05b8, &r_spar);
+	regmap_read(v->pmic, 0x0788, &r_cw00);
+	regmap_read(v->pmic, 0x079e, &r_cw09);
+	regmap_read(v->pmic, 0x14ac, &r_vpu);
+	regmap_read(v->pmic, 0x1bb0, &r_vrf18);
+	regmap_read(v->pmic, 0x1bc0, &r_vrf12c);
+	regmap_read(v->pmic, 0x1bc2, &r_vrf12m);
+	regmap_read(v->pmic, 0x1d20, &r_vrfckm);
+	regmap_read(v->pmic, 0x1d22, &r_vrfcko);
+	regmap_read(v->pmic, 0x1d32, &r_vbbckm);
+	regmap_read(v->pmic, 0x1d34, &r_vbbcko);
+	dev_info(v->dev,
+		 "MD1 PMIC[%s]: spar=%04x cw00=%04x cw09=%04x vpu=%04x vrf18=%04x vrf12=%04x/%04x vrfck=%04x/%04x vbbck=%04x/%04x\n",
+		 tag, r_spar, r_cw00, r_cw09, r_vpu, r_vrf18,
+		 r_vrf12c, r_vrf12m, r_vrfckm, r_vrfcko, r_vbbckm, r_vbbcko);
+}
+
+static void chopin_vmd1_pmic_record(struct cpu_view *v)
+{
+	u32 vpu = 0;
+	int vpu_rc;
+
+	guard(mutex)(&v->lock);
+	if (v->vmd1_recorded)
+		return;
+	if (read_buck(v, MT6315_S3, MT6315_S3_VBUCK1_DBG0, &v->vmd1_vosel[0]) ||
+	    read_buck(v, MT6315_S3, MT6315_S3_VBUCK3_DBG0, &v->vmd1_vosel[1]) ||
+	    read_buck(v, MT6315_S3, MT6315_S3_VBUCK4_DBG0, &v->vmd1_vosel[2])) {
+		dev_warn(v->dev, "failed to record MT6315 S3 MD1 default VOSELs\n");
+		return;
+	}
+	vpu_rc = regmap_read(v->pmic, MT6359P_BUCK_VPU_ELR0, &vpu);
+	if (vpu_rc) {
+		dev_warn(v->dev, "failed to record MT6359P VRFDIG VOSEL (%d)\n", vpu_rc);
+		return;
+	}
+	v->vrfdig_vosel = vpu & 0x7f;
+	v->vmd1_recorded = true;
+	dev_info(v->dev,
+		 "recorded MD1 PMIC defaults: vmodem=0x%02x vnr=0x%02x vsram_md=0x%02x vrfdig=0x%02x\n",
+		 v->vmd1_vosel[0], v->vmd1_vosel[1], v->vmd1_vosel[2], v->vrfdig_vosel);
+	chopin_vmd1_dump_pmic_regs(v, "record");
+}
+
+void chopin_vmd1_pmic_restore(void);
+void chopin_vmd1_pmic_restore(void)
+{
+	struct cpu_view *v = READ_ONCE(chopin_cpu_singleton);
+	int rc = 0;
+
+	if (!v)
+		return;
+	if (!v->vmd1_recorded) {
+		chopin_vmd1_pmic_record(v);
+		return;
+	}
+	guard(mutex)(&v->lock);
+	if (v->vmd1_vosel[0])
+		rc |= write_buck_s3(v, MT6315_S3_VBUCK1_ELR0, v->vmd1_vosel[0]);
+	if (v->vmd1_vosel[1])
+		rc |= write_buck_s3(v, MT6315_S3_VBUCK3_ELR4, v->vmd1_vosel[1]);
+	if (v->vmd1_vosel[2])
+		rc |= write_buck_s3(v, MT6315_S3_VBUCK4_ELR6, v->vmd1_vosel[2]);
+	if (v->vrfdig_vosel)
+		rc |= regmap_update_bits(v->pmic, MT6359P_BUCK_VPU_ELR0, 0x7f, v->vrfdig_vosel);
+	if (rc)
+		dev_err(v->dev, "MD1 PMIC restore error (rc=%d): vmodem=0x%02x vnr=0x%02x vsram_md=0x%02x vrfdig=0x%02x\n",
+			rc, v->vmd1_vosel[0], v->vmd1_vosel[1], v->vmd1_vosel[2], v->vrfdig_vosel);
+	else
+		dev_info(v->dev,
+			 "restored MD1 PMIC defaults: vmodem=0x%02x vnr=0x%02x vsram_md=0x%02x vrfdig=0x%02x\n",
+			 v->vmd1_vosel[0], v->vmd1_vosel[1], v->vmd1_vosel[2], v->vrfdig_vosel);
+	chopin_vmd1_dump_pmic_regs(v, "restore");
+}
+EXPORT_SYMBOL_GPL(chopin_vmd1_pmic_restore);
+
+bool chopin_md_crystal_present(void);
+bool chopin_md_crystal_present(void)
+{
+	struct cpu_view *v = READ_ONCE(chopin_cpu_singleton);
+	unsigned int val = 0;
+
+	if (!v || !v->pmic || regmap_read(v->pmic, 0x05b8, &val)) {
+		pr_err("chopin-cpu: MD1 RTC SPAR0 unavailable, assuming crystal\n");
+		return true;
+	}
+	pr_info("chopin-cpu: MD1 RTC SPAR0=0x%04x crystal=%d\n", val, !!(val & BIT(6)));
+	return !!(val & BIT(6));
+}
+EXPORT_SYMBOL_GPL(chopin_md_crystal_present);
 
 static int report_buck(struct cpu_view *v, char *buf, int n, const char *name,
 		       u8 sid, u16 target, u16 monitor)
@@ -836,8 +969,6 @@ static void cool_big(struct work_struct *work)
 			   msecs_to_jiffies(peak >= 85000 ? 100 : 500));
 }
 
-static struct cpu_view *chopin_cpu_singleton;
-
 static void ppm_apply_cluster(struct cpu_view *v, int cl)
 {
 	int min_khz, max_khz;
@@ -907,54 +1038,183 @@ static const struct proc_ops ppm_proc_ops = {
 	.proc_release = single_release,
 };
 
-/* MT6893 hardware DVFSRC (0x10012000) via ATF MTK_SIP_DVFSRC_VCOREFS_CONTROL
- * (0xC2000506, INIT=0, START=1), matching upstream mtk-dvfsrc.c & stock 4.14.
- * Once started, hardware DVFSRC dynamically scales LPDDR4X up to 4266 MHz
- * (VCORE 575..750 mV) on EMI/GPU/CPU bandwidth demand, and honours PowerHAL
- * /proc/perfmgr/boost_ctrl/dram_ctrl/ddr requests via DVFSRC_SW_REQ3.
+/* MT6893 hardware DVFSRC (0x10012000) + SPM VCOREFS firmware handshake,
+ * aligned 1:1 with stock 4.14 helio-dvfsrc-mt6893.c & helio-dvfsrc-smc-control.c:
+ *   1. Kick SPM VCOREFS firmware via MTK_SIP_KERNEL_SPM_VCOREFS_ARGS (0xC2000226)
+ *      (CMD_0 + CMD_1 with SPM_FLAG_RUN_COMMON_SCENARIO + CMD_3 PWRAP VCORE cmds 16..20)
+ *      so SPM actively services DVFSRC requests from AP/GPU/MM/ISP and MD1 (Modem HRT).
+ *   2. Program the exact MT6893 DVFSRC init register table including MD_HRT_BW_0..10,
+ *      HRT1_REQ_MD_BW_0..10, 95MD_SCEN_BW0..4, DVFSRC_LEVEL_MASK=0x00CCCC80,
+ *      DVFSRC_QOS_EN=0x407C, and DVFSRC_BASIC_CONTROL=0x66F8014B.
+ *   3. Leave DVFSRC_SW_REQ3=0 at idle (OPP11: 1866 MHz / 575 mV, cur=0x800) while
+ *      honouring PowerHAL /proc/perfmgr/boost_ctrl/dram_ctrl/ddr requests.
  */
-#define MTK_SIP_DVFSRC_VCOREFS_CONTROL	0xC2000506UL
-#define MTK_SIP_DVFSRC_INIT		0x0
-#define MTK_SIP_DVFSRC_START		0x1
+#define MTK_SIP_KERNEL_SPM_VCOREFS_ARGS	0xC2000226UL
+#define VCOREFS_SMC_CMD_0		0
+#define VCOREFS_SMC_CMD_1		1
+#define VCOREFS_SMC_CMD_3		3
+#define VCOREFS_SMC_CMD_5		5
+#define SPM_FLAG_RUN_COMMON_SCENARIO	BIT(10)
 
-#define DVFSRC_BASIC_CONTROL	0x000
-#define DVFSRC_SW_REQ3		0x00c
-#define DVFSRC_CURRENT_LEVEL	0xd44
-#define DVFSRC_TARGET_LEVEL	0xd48
-#define DDR_SW_AP_SHIFT		12
-#define DDR_SW_AP_MASK		0x7U
-#define VCORE_SW_AP_SHIFT	4
-#define VCORE_SW_AP_MASK	0x7U
+#define DVFSRC_BASIC_CONTROL		0x000
+#define DVFSRC_SW_REQ3			0x00c
+#define DVFSRC_BASIC_CONTROL_3		0x310
+#define DVFSRC_LEVEL_MASK		0x318
+#define DVFSRC_RSRV_4			0x610
+#define DVFSRC_DEBUG_STA_0		0x700
+#define DVFSRC_DEBUG_STA_3		0x70c
+#define DVFSRC_CURRENT_LEVEL		0xd44
+#define DVFSRC_TARGET_LEVEL		0xd48
+#define DVFSRC_CURRENT_FORCE		0xd6c
+#define DDR_SW_AP_SHIFT			12
+#define DDR_SW_AP_MASK			0x7U
+#define VCORE_SW_AP_SHIFT		4
+#define VCORE_SW_AP_MASK		0x7U
+
+#define SPM_SW_FLAG_0			0x600
+#define SPM_DVFS_LEVEL			0x4a4
+
+static const struct {
+	u32 off;
+	u32 val;
+} mt6893_dvfsrc_init_table[] = {
+	{ 0xA60, 0x0000001E }, /* DVFSRC_HRT_REQ_UNIT */
+	{ 0x314, 0x00001965 }, /* DVFSRC_DEBOUNCE_TIME */
+	{ 0x0F8, 0x0000001E }, /* DVFSRC_TIMEOUT_NEXTREQ */
+	{ 0x318, 0x001DC000 }, /* DVFSRC_LEVEL_MASK */
+	{ 0x318, 0x00CCCC80 }, /* DVFSRC_LEVEL_MASK (MT6893 final) */
+
+	{ 0xA34, 0x00000033 }, /* DVFSRC_DDR_QOS0 */
+	{ 0xA38, 0x0000004C }, /* DVFSRC_DDR_QOS1 */
+	{ 0xA3C, 0x00000062 }, /* DVFSRC_DDR_QOS2 */
+	{ 0xA40, 0x00000077 }, /* DVFSRC_DDR_QOS3 */
+	{ 0xA44, 0x00000099 }, /* DVFSRC_DDR_QOS4 */
+	{ 0xD18, 0x000000CC }, /* DVFSRC_DDR_QOS5 */
+	{ 0xD1C, 0x000000EE }, /* DVFSRC_DDR_QOS6 */
+
+	{ 0x100, 0x60547064 }, /* DVFSRC_LEVEL_LABEL_0_1 */
+	{ 0x104, 0x50436053 }, /* DVFSRC_LEVEL_LABEL_2_3 */
+	{ 0x108, 0x40335042 }, /* DVFSRC_LEVEL_LABEL_4_5 */
+	{ 0x10C, 0x40314032 }, /* DVFSRC_LEVEL_LABEL_6_7 */
+	{ 0x110, 0x30223023 }, /* DVFSRC_LEVEL_LABEL_8_9 */
+	{ 0x114, 0x30203021 }, /* DVFSRC_LEVEL_LABEL_10_11 */
+	{ 0x118, 0x20122013 }, /* DVFSRC_LEVEL_LABEL_12_13 */
+	{ 0x11C, 0x20102011 }, /* DVFSRC_LEVEL_LABEL_14_15 */
+	{ 0xD4C, 0x10021003 }, /* DVFSRC_LEVEL_LABEL_16_17 */
+	{ 0xD50, 0x10001001 }, /* DVFSRC_LEVEL_LABEL_18_19 */
+	{ 0xD54, 0x00120013 }, /* DVFSRC_LEVEL_LABEL_20_21 */
+	{ 0xD58, 0x00100011 }, /* DVFSRC_LEVEL_LABEL_22_23 */
+
+	{ 0x30C, 0x00000040 }, /* DVFSRC_MD_LATENCY_IMPROVE */
+	{ 0xA64, 0x001AA1AA }, /* DVSFRC_HRT_REQ_MD_URG */
+	{ 0xA68, 0x00200802 }, /* DVFSRC_HRT_REQ_MD_BW_0 */
+	{ 0xA6C, 0x00200802 }, /* DVFSRC_HRT_REQ_MD_BW_1 */
+	{ 0xA70, 0x00200800 }, /* DVFSRC_HRT_REQ_MD_BW_2 */
+	{ 0xA74, 0x00400802 }, /* DVFSRC_HRT_REQ_MD_BW_3 */
+	{ 0xA78, 0x00601404 }, /* DVFSRC_HRT_REQ_MD_BW_4 */
+	{ 0xA7C, 0x00D02C09 }, /* DVFSRC_HRT_REQ_MD_BW_5 */
+	{ 0xA80, 0x00000012 }, /* DVFSRC_HRT_REQ_MD_BW_6 */
+	{ 0xA84, 0x00000024 }, /* DVFSRC_HRT_REQ_MD_BW_7 */
+	{ 0xAA8, 0x00000000 }, /* DVFSRC_HRT_REQ_MD_BW_8 */
+	{ 0xAAC, 0x00000000 }, /* DVFSRC_HRT_REQ_MD_BW_9 */
+	{ 0xAB0, 0x0006A800 }, /* DVFSRC_HRT_REQ_MD_BW_10 */
+	{ 0xA88, 0x04B12C4B }, /* DVFSRC_HRT1_REQ_MD_BW_0 */
+	{ 0xA8C, 0x04B12C4B }, /* DVFSRC_HRT1_REQ_MD_BW_1 */
+	{ 0xA90, 0x04B12C00 }, /* DVFSRC_HRT1_REQ_MD_BW_2 */
+	{ 0xA94, 0x04B12C4B }, /* DVFSRC_HRT1_REQ_MD_BW_3 */
+	{ 0xA98, 0x04B12C4B }, /* DVFSRC_HRT1_REQ_MD_BW_4 */
+	{ 0xA9C, 0x04B12C4B }, /* DVFSRC_HRT1_REQ_MD_BW_5 */
+	{ 0xAA0, 0x0000004B }, /* DVFSRC_HRT1_REQ_MD_BW_6 */
+	{ 0xAA4, 0x0000005C }, /* DVFSRC_HRT1_REQ_MD_BW_7 */
+	{ 0xAB4, 0x00000000 }, /* DVFSRC_HRT1_REQ_MD_BW_8 */
+	{ 0xAB8, 0x00000000 }, /* DVFSRC_HRT1_REQ_MD_BW_9 */
+	{ 0xABC, 0x0006A800 }, /* DVFSRC_HRT1_REQ_MD_BW_10 */
+
+	{ 0x534, 0x40444440 }, /* DVFSRC_95MD_SCEN_BW0_T */
+	{ 0x538, 0x43344444 }, /* DVFSRC_95MD_SCEN_BW1_T */
+	{ 0x53C, 0x04300444 }, /* DVFSRC_95MD_SCEN_BW2_T */
+	{ 0x540, 0x60000000 }, /* DVFSRC_95MD_SCEN_BW3_T */
+	{ 0x524, 0x20222220 }, /* DVFSRC_95MD_SCEN_BW0 */
+	{ 0x528, 0x22222222 }, /* DVFSRC_95MD_SCEN_BW1 */
+	{ 0x52C, 0x02200222 }, /* DVFSRC_95MD_SCEN_BW2 */
+	{ 0x530, 0x60000000 }, /* DVFSRC_95MD_SCEN_BW3 */
+	{ 0x544, 0x00000006 }, /* DVFSRC_95MD_SCEN_BW4 */
+
+	{ 0xA00, 0x00004321 }, /* DVFSRC_DDR_REQUEST */
+	{ 0xA08, 0x00000765 }, /* DVFSRC_DDR_REQUEST3 */
+	{ 0xAE0, 0x76543210 }, /* DVFSRC_DDR_ADD_REQUEST */
+	{ 0xD74, 0x66543210 }, /* DVFSRC_EMI_ADD_REQUEST */
+	{ 0xAC4, 0x77654321 }, /* DVFSRC_HRT_REQUEST */
+	{ 0xA10, 0x54321000 }, /* DVFSRC_DDR_REQUEST5 */
+	{ 0xA18, 0x76000000 }, /* DVFSRC_DDR_REQUEST7 */
+	{ 0x308, 0x4C2D0000 }, /* DVFSRC_EMI_MON_DEBOUNCE_TIME */
+	{ 0x078, 0x21110000 }, /* DVFSRC_VCORE_REQUEST4 */
+
+	{ 0xD38, 0x3A543A54 }, /* DVFSRC_HRT_HIGH_3 */
+	{ 0xAC8, 0x314C2306 }, /* DVFSRC_HRT_HIGH_2 */
+	{ 0xACC, 0x1AD21700 }, /* DVFSRC_HRT_HIGH_1 */
+	{ 0xAD0, 0x0E100960 }, /* DVFSRC_HRT_HIGH */
+	{ 0xD3C, 0x3A533A53 }, /* DVFSRC_HRT_LOW_3 */
+	{ 0xAD4, 0x314B2305 }, /* DVFSRC_HRT_LOW_2 */
+	{ 0xAD8, 0x1AD116FF }, /* DVFSRC_HRT_LOW_1 */
+	{ 0xADC, 0x0E0F095F }, /* DVFSRC_HRT_LOW */
+
+	{ 0x0C8, 0x00000002 }, /* DVFSRC_INT_EN */
+	{ 0x280, 0x0000407C }, /* DVFSRC_QOS_EN */
+
+	{ 0xD6C, 0x00000004 }, /* DVFSRC_CURRENT_FORCE */
+	{ 0x000, 0x66F8404B }, /* DVFSRC_BASIC_CONTROL */
+	{ 0x000, 0x66F8014B }, /* DVFSRC_BASIC_CONTROL */
+	{ 0xD6C, 0x00000000 }, /* DVFSRC_CURRENT_FORCE */
+};
 
 static void dvfsrc_apply_ddr(struct cpu_view *v, int opp);
 
 static void chopin_mtk_dvfsrc_init(struct cpu_view *v)
 {
+	static const u8 pwrap_vcore[5] = { 0x38, 0x34, 0x28, 0x20, 0x1c };
 	struct arm_smccc_res res = {};
+	u32 rsrv;
+	size_t i;
 
 	if (!v || !v->dvfsrc)
 		return;
-	arm_smccc_smc(MTK_SIP_DVFSRC_VCOREFS_CONTROL, MTK_SIP_DVFSRC_INIT,
-		      0, 0, 0, 0, 0, 0, &res);
-	if (res.a0) {
-		dev_warn(v->dev, "DVFSRC ATF init returned %ld (basic=0x%x)\n",
-			 (long)res.a0, readl(v->dvfsrc + DVFSRC_BASIC_CONTROL));
-		return;
-	}
-	v->dvfsrc_dram_type = (int)res.a1;
+
+	/* Program SPM PWRAP VCORE commands 16..20 (750/725/650/600/575 mV) */
+	for (i = 0; i < ARRAY_SIZE(pwrap_vcore); i++)
+		arm_smccc_smc(MTK_SIP_KERNEL_SPM_VCOREFS_ARGS,
+			      VCOREFS_SMC_CMD_3, 16 + i, pwrap_vcore[i],
+			      0, 0, 0, 0, &res);
+
+	/* Start SPM VCOREFS firmware if not already running */
 	memset(&res, 0, sizeof(res));
-	arm_smccc_smc(MTK_SIP_DVFSRC_VCOREFS_CONTROL, MTK_SIP_DVFSRC_START,
-		      0, 0, 0, 0, 0, 0, &res);
-	if (res.a0) {
-		dev_warn(v->dev, "DVFSRC ATF start returned %ld\n", (long)res.a0);
-		return;
+	arm_smccc_smc(MTK_SIP_KERNEL_SPM_VCOREFS_ARGS,
+		      VCOREFS_SMC_CMD_5, 0, 0, 0, 0, 0, 0, &res);
+	if (!res.a0) {
+		arm_smccc_smc(MTK_SIP_KERNEL_SPM_VCOREFS_ARGS,
+			      VCOREFS_SMC_CMD_0, 0, 0, 0, 0, 0, 0, &res);
+		arm_smccc_smc(MTK_SIP_KERNEL_SPM_VCOREFS_ARGS,
+			      VCOREFS_SMC_CMD_1, SPM_FLAG_RUN_COMMON_SCENARIO,
+			      0, 0, 0, 0, 0, &res);
 	}
+
+	/* Program exact MT6893 DVFSRC table matching 4.14 helio-dvfsrc-mt6893.c */
+	rsrv = readl(v->dvfsrc + DVFSRC_RSRV_4);
+	writel(((rsrv >> 28) & 1) ? 0xE : 0x6, v->dvfsrc + DVFSRC_BASIC_CONTROL_3);
+	for (i = 0; i < ARRAY_SIZE(mt6893_dvfsrc_init_table); i++)
+		writel(mt6893_dvfsrc_init_table[i].val,
+		       v->dvfsrc + mt6893_dvfsrc_init_table[i].off);
+
+	v->dvfsrc_dram_type = 3; /* LPDDR4X */
 	v->dvfsrc_ready = true;
 	dvfsrc_apply_ddr(v, -1);
-	dev_info(v->dev, "MT6893 DVFSRC started via ATF (dram_type=%d basic=0x%x cur=0x%x)\n",
-		 v->dvfsrc_dram_type,
+	dev_info(v->dev,
+		 "MT6893 DVFSRC+SPMFW aligned to 4.14 (basic=0x%x cur=0x%x mask=0x%x spm_sw0=0x%x spm_dvfs=0x%x)\n",
 		 readl(v->dvfsrc + DVFSRC_BASIC_CONTROL),
-		 readl(v->dvfsrc + DVFSRC_CURRENT_LEVEL));
+		 readl(v->dvfsrc + DVFSRC_CURRENT_LEVEL),
+		 readl(v->dvfsrc + DVFSRC_LEVEL_MASK),
+		 v->spm ? readl(v->spm + SPM_SW_FLAG_0) : 0,
+		 v->spm ? readl(v->spm + SPM_DVFS_LEVEL) : 0);
 }
 
 static void dvfsrc_apply_ddr(struct cpu_view *v, int opp)
@@ -964,9 +1224,9 @@ static void dvfsrc_apply_ddr(struct cpu_view *v, int opp)
 	if (!v || !v->dvfsrc || !v->dvfsrc_ready)
 		return;
 	if (opp < 0 || opp > 7) {
-		/* Match stock 4.14 active display/UI floor: DDR 2400 MHz (level=4),
-		 * VCORE 650 mV (vcore=2) — prevents VCORE 575mV brownout during
-		 * concurrent CPU/GPU/EMI launch bursts while allowing HW scaling up to 4266 MHz!
+		/* Keep a safe 600 mV VCORE / DDR floor during active UI & early boot
+		 * bursts to prevent VCORE 575 mV brownout, while hardware DVFSRC+SPMFW
+		 * scales freely up to 4266 MHz / 750 mV on AP/GPU/MM/ISP/Modem HRT.
 		 */
 		level = 1;
 		vcore = 1;
@@ -1085,19 +1345,26 @@ static ssize_t mtk_power_show(struct device *dev, struct device_attribute *attr,
 	u32 dvfsrc_basic = v->dvfsrc ? readl(v->dvfsrc + DVFSRC_BASIC_CONTROL) : 0;
 	u32 dvfsrc_cur = v->dvfsrc ? readl(v->dvfsrc + DVFSRC_CURRENT_LEVEL) : 0;
 	u32 dvfsrc_req3 = v->dvfsrc ? readl(v->dvfsrc + DVFSRC_SW_REQ3) : 0;
+	u32 dvfsrc_mask = v->dvfsrc ? readl(v->dvfsrc + DVFSRC_LEVEL_MASK) : 0;
+	u32 md_hrt = v->dvfsrc ? (readl(v->dvfsrc + DVFSRC_DEBUG_STA_3) & 0x3ff) : 0;
 	u32 srclken_cfg = v->srclken ? readl(v->srclken + 0x0) : 0;
 	u32 srclken_c1 = v->srclken ? readl(v->srclken + 0x4) : 0;
 	u32 srclken_sub = v->srclken ? readl(v->srclken + 0x18) : 0;
 	u32 spm_pwr_sta = v->spm ? readl(v->spm + 0x16c) : 0;
+	u32 spm_sw0 = v->spm ? readl(v->spm + SPM_SW_FLAG_0) : 0;
+	u32 spm_dvfs = v->spm ? readl(v->spm + SPM_DVFS_LEVEL) : 0;
 
 	u32 mcupm_pwr = v->mcupm ? readl(v->mcupm + APMCU_MCUPM_MBOX_PWR_CTRL_EN * 4) : 0;
 	u32 mcupm_sta = v->mcupm ? readl(v->mcupm + APMCU_MCUPM_MBOX_TASK_STA * 4) : 0;
 
 	return sysfs_emit(buf,
-		"dcm=%u infra=0x%x peri=0x%x dvfsrc_ready=%u dram_type=%d basic=0x%x cur=0x%x req3=0x%x srclken=0x%x,0x%x,0x%x spm_pwr=0x%x mcupm=0x%x,sta=%u lpm_smc=0x%x\n",
+		"dcm=%u infra=0x%x peri=0x%x dvfsrc_ready=%u dram_type=%d basic=0x%x cur=0x%x req3=0x%x mask=0x%x md_hrt=0x%x srclken=0x%x,0x%x,0x%x spm_pwr=0x%x spm_sw0=0x%x spm_dvfs=0x%x mcupm=0x%x,sta=%u lpm_smc=0x%x vmd1=%02x,%02x,%02x,%02x\n",
 		v->dcm_enabled, infra_dcm, peri_dcm,
 		v->dvfsrc_ready, v->dvfsrc_dram_type, dvfsrc_basic, dvfsrc_cur, dvfsrc_req3,
-		srclken_cfg, srclken_c1, srclken_sub, spm_pwr_sta, mcupm_pwr, mcupm_sta, v->lpm_smc_status);
+		dvfsrc_mask, md_hrt,
+		srclken_cfg, srclken_c1, srclken_sub, spm_pwr_sta, spm_sw0, spm_dvfs,
+		mcupm_pwr, mcupm_sta, v->lpm_smc_status,
+		v->vmd1_vosel[0], v->vmd1_vosel[1], v->vmd1_vosel[2], v->vrfdig_vosel);
 }
 static DEVICE_ATTR_RO(mtk_power);
 
@@ -1482,7 +1749,8 @@ static int observe_cpu(struct platform_device *pdev)
 
 	if (!of_machine_is_compatible("mediatek,MT6893") ||
 	    !of_property_read_bool(of_root, "xiaomi,chopin-vm-session") ||
-	    !of_property_read_bool(of_root, "xiaomi,chopin-fixed-scanout"))
+	    (!of_property_read_bool(of_root, "xiaomi,chopin-fixed-scanout") &&
+	     !of_property_read_bool(of_root, "xiaomi,chopin-native-drm")))
 		return -ENODEV;
 	v = devm_kzalloc(dev, sizeof(*v), GFP_KERNEL);
 	if (!v)
@@ -1520,10 +1788,11 @@ static int observe_cpu(struct platform_device *pdev)
 	v->top = devm_ioremap(dev, 0x10000000, 0x1000);
 	v->dvfsrc = devm_ioremap(dev, 0x10012000, 0x1000);
 	v->srclken = devm_ioremap(dev, 0x10006500, 0x200);
-	v->spm = devm_ioremap(dev, 0x10006000, 0x400);
+	v->spm = devm_ioremap(dev, 0x10006000, 0x1000);
 	v->mcupm = devm_ioremap(dev, MCUPM_MBOX3_BASE, 0xa0);
 	if (!v->pll || !v->mux || !v->infra || !v->top)
 		return -ENOMEM;
+	chopin_vmd1_pmic_record(v);
 	chopin_mtk_dcm_init(v);
 	chopin_mtk_dvfsrc_init(v);
 	for (i = 0; i < ARRAY_SIZE(cluster); i++)

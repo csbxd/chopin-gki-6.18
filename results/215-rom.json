@@ -1,0 +1,71 @@
+{
+  "rom_build": 215,
+  "kernel_build": 198,
+  "boot_sha256": "8a3103f09efff9967bcef86aed0fee671dfae8ccbb5309484c0fbbc2b514dd2d",
+  "kernel": "6.18.67-android17-6-maybe-dirty-4k",
+  "boot_slot": "A",
+  "fallback_slot": "B",
+  "selinux": "Enforcing",
+  "tainted": 0,
+  "first_stage_modules": 56,
+  "root_provider": "tiann/KernelSU v3.3.2-7-g6f02d301",
+  "kvm": "/dev/kvm (nVHE intact across cpuidle state0..4)",
+  "recovery_rec": "Native PixelOS Recovery verified on GKI 6.18 _a (misc_ro=0, chopin-session 150s timer bypassed in recovery while preserving 60C thermal guard, watchdog.open_timeout omitted for recovery compatibility)",
+  "major_upgrades": {
+    "native_mtk_drm_and_mali_r32p1": "Full zero-copy native MTK DRM (chopin_drm.ko, drm_v19.tar) + Arm Mali Valhall r32p1 (chopin_mali.ko, mali_v2.tar) + stock MTK HWC & Mali Gralloc4 + 60/90/120 Hz HFP mode switching + DIS MTCMOS sleep/wake save/restore for cam_m4u0 (1411a000) & SMI LARB0/1; 0 real OVL/DSI/IOMMU faults",
+    "cellular_modem_sim2_lte": "MT6893 MD1 cellular modem (chopin_modem.ko, modem_v3.tar) cold-boot auto-registration of SIM2 (UK CTExcel 23433 roaming on CHN-CT 46011 LTE Band 3 CA, rssi=-77..-79 dBm, rsrp=-85..-86 dBm, level=4/4), verified surviving real airplane-mode ON/OFF toggle with mobile_data=0 and empty mdee",
+    "npu_apusys_real_hardware": "MT6893 APUSYS NPU (chopin_apusys.ko, apusys_v5.tar: Midware 1.1, Reviser 1.0, 3x VPU 4.0, 2x MDLA 2.1, 2x EDMA, MNOC, dual APU IOMMU) cold-booted via first-stage init (driverless DT props stripped by fdtput -d); fixed APUSYS_MEM_DRAM_ION|VLM (0x5) allocator mask, wakeup_source_register (0 taint), and RPC MTCMOS power-off (err_cnt=0, rpc_rdy=0x0); all 6 Neuron HALs online with 2048/2048 exact hardware execution on mtk-mdla, mtk-dsp, and mtk-neuron",
+    "camera_plus_npu_under_native_drm": "All 6 cameras (ov64b40, ov16a1q, imx355, gc02m1 + logical multi-cam) armed live under native DRM (fixed raw_routes_put DISP_INFRA cap and 8 trial heap->clients checks for online /dev/ion); Aperture rear (3000x4000) & front (1728x2304) live preview & JPEG capture verified including after sleep/wake, actively executing vpu_lib_pdaf, vpu_lib_d2d_awb, aisa_nn (model_0609_v1_4), and MTK_FEATURE_AINR across all 3 VPUs + 2 MDLAs + EDMA with 0 IOMMU faults and clean APU power-down",
+    "audio_deep_sleep_and_powerhal": "CS35L41 dual speaker protection (THD 1.55~2.07% vs stock 4.14 5.53~10.04%), Mic PGA1 +24dB (-12.5 dBFS vs 4.14 -17.3 dBFS), cpuidle state0..4 (mcusysoff active), PowerHAL uclamp powerhint.json"
+  },
+  "verified_benchmarks_vs_414": {
+    "3dmark_wild_life_vulkan": {
+      "gki_618_native_drm_mali_r32p1": 4322,
+      "gki_618_old_bootfb_mali_r32p1": 4195,
+      "gki_618_old_panvk": 2625,
+      "stock_414": 4308
+    },
+    "geekbench6_cpu": {
+      "gki_618": { "single_core": 979, "multi_core": 2820 },
+      "stock_414": { "single_core": 941, "multi_core": 2794 }
+    },
+    "ui_120hz_settings_scroll": {
+      "gki_618_native_drm": { "jank_pct": 0.29, "p50_ms": 5, "p99_ms": 13, "gpu_p99_ms": 6 },
+      "stock_414": { "jank_pct": 7.37, "p99_ms": 28, "gpu_p99_ms": 8 }
+    },
+    "npu_nnapi_and_camera_ai": {
+      "mtk_mdla_quant8_conv2d": "PASS (0/2048 bad)",
+      "mtk_dsp_vpu_quant8_conv2d": "PASS (0/2048 bad)",
+      "mtk_neuron_quant8_and_fp32": "PASS (0/2048 bad)",
+      "camera_live_npu_irqs": { "vpu0": 157, "vpu1": 157, "vpu2": 156, "mdla0": 153, "mdla1": 152, "edma0": 14 },
+      "camera_live_ai_algos": ["vpu_lib_pdaf", "vpu_lib_d2d_awb", "aisa_nn model_0609_v1_4", "MTK_FEATURE_AINR"],
+      "apu_power_cycles": { "on_cnt": 2, "off_cnt": 2, "err_cnt": 0, "rpc_rdy": "0x0" },
+      "apu_iommu_faults": 0
+    },
+    "camera_aperture_native_drm": {
+      "devices_enumerated": 6,
+      "rear_photo": "3000x4000 JPEG (1.6 MB)",
+      "front_photo": "1728x2304 JPEG (351 KB)",
+      "post_sleep_wake_capture": "PASS",
+      "mdp_jobs": 181,
+      "dip_requests": 4001,
+      "ccu_ipcs": 302,
+      "errors": 0
+    },
+    "cellular_sim2_lte": {
+      "sim_state": "ABSENT,LOADED",
+      "operator": "CHN-CT (46011 roaming for UK CTExcel 23433)",
+      "network_type": "LTE (Band 3 CA 20+10 MHz)",
+      "signal": "rssi=-79 dBm, rsrp=-86 dBm, rsrq=-8, rssnr=18, level=4/4",
+      "airplane_mode_toggle": "PASS",
+      "mobile_data": 0,
+      "mdee": ""
+    },
+    "dual_phone_acoustic_rmx3701": {
+      "speaker_25_of_25_1khz_thd_pct": { "gki_618": 2.07, "stock_414": 10.04 },
+      "speaker_25_of_25_multi_thd_pct": { "gki_618": 1.55, "stock_414": 5.53 },
+      "mic_recording_rms_dbfs": { "gki_618_pga4": -12.5, "stock_414": -17.3 }
+    }
+  },
+  "remaining_known_issue": null
+}

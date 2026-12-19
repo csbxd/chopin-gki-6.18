@@ -248,7 +248,8 @@ static int controller_load_trial(struct receiver *r)
 	int rc;
 
 	if (!c || !c->verified || !c->fw || !c->core || c->core->checked ||
-	    r->armed || r->held || r->cam->fault || atomic_read(&r->heap->clients))
+	    r->armed || r->held || r->cam->fault || READ_ONCE(r->heap->map_count) ||
+	    (!r->heap->online && atomic_read(&r->heap->clients)))
 		return -EBUSY;
 	p = c->core;
 	rc = raw_session_start(r->raw, false);

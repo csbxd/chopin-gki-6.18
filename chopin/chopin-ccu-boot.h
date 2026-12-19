@@ -214,7 +214,8 @@ static int controller_boot_trial(struct receiver *r)
 	int rc;
 
 	if (!c || !c->core || !c->core->checked || r->cam->fault || r->held ||
-	    r->armed || atomic_read(&r->heap->clients))
+	    r->armed || READ_ONCE(r->heap->map_count) ||
+	    (!r->heap->online && atomic_read(&r->heap->clients)))
 		return -EBUSY;
 	p = c->core;
 	s = p->service;
