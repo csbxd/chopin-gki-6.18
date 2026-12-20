@@ -33,9 +33,16 @@ if [ -n "$sf_pid" ] && [ -w /dev/cpuset/top-app/tasks ]; then
 fi
 cam=/sys/devices/platform/chopin-camera-id
 if [ -w "$cam/receiver" ] && grep -q '^armed=0 ' "$cam/receiver"; then
+    for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+        [ "$(getprop sys.boot_completed 2>/dev/null)" = "1" ] && break
+        sleep 1
+    done
     bl=/sys/class/leds/lcd-backlight/brightness
-    if [ -r "$bl" ] && [ "$(cat "$bl" 2>/dev/null)" = "0" ]; then
-        input keyevent KEYCODE_WAKEUP 2>/dev/null || true
+    if [ -r "$bl" ] && [ "$(cat "$bl" 2>/dev/null)" = "0" ] && [ -w /dev/input/event0 ]; then
+        sendevent /dev/input/event0 1 116 1 2>/dev/null || true
+        sendevent /dev/input/event0 0 0 0 2>/dev/null || true
+        sendevent /dev/input/event0 1 116 0 2>/dev/null || true
+        sendevent /dev/input/event0 0 0 0 2>/dev/null || true
         sleep 1
     fi
     (

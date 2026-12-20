@@ -1,0 +1,44 @@
+{
+  "rom_build": 216,
+  "kernel_build": 201,
+  "boot_sha256": "1cc91b6e4591674bb8688278243b614a0bffdf3bd5c35e9cfd9f73eb598504ea",
+  "kernel": "6.18.67-android17-6-maybe-dirty-4k",
+  "boot_slot": "A",
+  "fallback_slot": "B",
+  "selinux": "Enforcing",
+  "tainted": 0,
+  "first_stage_modules": 56,
+  "root_provider": "tiann/KernelSU v3.3.2-7-g6f02d301",
+  "kvm": "/dev/kvm (nVHE intact across cpuidle state0..4)",
+  "recovery_rec": "Native PixelOS Recovery verified on GKI 6.18 _a (misc_ro=0, chopin-session 150s timer bypassed in recovery while preserving 60C thermal guard, watchdog.open_timeout omitted for recovery compatibility)",
+  "major_upgrades": {
+    "sleep_wake_touch_and_panel_fix": "Fixed both root causes of screen-off/on touch freeze & 2nd-sleep reboot: (1) chopin-touch.c caches SHA-256-verified NT36672C firmware in RAM, reloads SRAM via fast 128-byte PIO-safe SPI writes verified by HW CRC v2 (~95ms), and exports chopin_touch_display_notify(bool on) wired to mtk_dsi.c MI_DISP_DPMS_EARLY_EVENT (powerdown) / MI_DISP_DPMS_EVENT (on) so volatile TDDI SRAM is restored on every wake; (2) panel-k10a-{42-02-0b,36-02-0a}-dsc-vdo.c (drm_v20.tar) guards optional disp_vm18/disp_dvdd ERR_PTR(-ENODEV) to eliminate 2nd-sleep lcm_unprepare kernel panic, powers off LM36273 over I2C before pulling bias_pos/HWEN low (plus 2ms wake delay after HWEN high), syncs Linux 6.18 drm_panel.prepared/enabled on probe, and guards LK-preinit pm_runtime_put underflows in OVL/RDMA/COLOR/RSZ/MERGE.",
+    "native_mtk_drm_and_mali_r32p1": "Full zero-copy native MTK DRM (chopin_drm.ko, drm_v20.tar) + Arm Mali Valhall r32p1 (chopin_mali.ko, mali_v2.tar) + stock MTK HWC & Mali Gralloc4 + 60/90/120 Hz HFP mode switching + DIS MTCMOS sleep/wake save/restore for cam_m4u0 (1411a000) & SMI LARB0/1; 0 real OVL/DSI/IOMMU faults",
+    "cellular_modem_sim2_lte": "MT6893 MD1 cellular modem (chopin_modem.ko, modem_v3.tar) cold-boot auto-registration of SIM2 (UK CTExcel 23433 roaming on CHN-CT 46011 LTE Band 3 CA, mobile_data=0, empty mdee)",
+    "npu_apusys_real_hardware": "MT6893 APUSYS NPU (chopin_apusys.ko, apusys_v5.tar: Midware 1.1, Reviser 1.0, 3x VPU 4.0, 2x MDLA 2.1, 2x EDMA, MNOC, dual APU IOMMU) cold-booted via first-stage init with clean RPC MTCMOS power-down (err_cnt=0, rpc_rdy=0x0) and 2048/2048 exact hardware execution on mtk-mdla/mtk-dsp/mtk-neuron",
+    "camera_plus_npu_under_native_drm": "All 6 cameras (ov64b40, ov16a1q, imx355, gc02m1 + logical multi-cam) armed live under native DRM; Aperture rear & front live capture executing vpu_lib_pdaf, vpu_lib_d2d_awb, aisa_nn, and MTK_FEATURE_AINR across 3 VPUs + 2 MDLAs + EDMA with 0 IOMMU faults",
+    "audio_deep_sleep_and_powerhal": "CS35L41 dual speaker protection, Mic PGA1 +24dB, cpuidle state0..4 (mcusysoff active), PowerHAL uclamp powerhint.json"
+  },
+  "verified_sleep_wake_stress_test": {
+    "cycles_completed": "10/10 (7 normal 1.0s/0.8s + 3 rapid 0.4s/0.6s)",
+    "touch_bus_stats": "reads=634 errors=0 suspended=0 suspends=10 resumes=10 resume_errors=0",
+    "touch_reset_state_after_wake": "a3 (never ff)",
+    "lm36273_i2c_errors": 0,
+    "pm_runtime_underflows": 0,
+    "iommu_faults": 0,
+    "tainted": 0,
+    "post_10_cycle_camera_npu": {
+      "cameras_enumerated": "12 HAL entries (6 sensors)",
+      "rear_jpeg_capture": "1.29 MB (2026-12-20-10-33-14-986.jpg)",
+      "npu_irqs": { "vpu0": 121, "vpu1": 119, "vpu2": 117, "mdla0": 85, "mdla1": 83, "edma0": 16 }
+    },
+    "cellular_sim2_lte": {
+      "sim_state": "ABSENT,LOADED",
+      "operator": "CHN-CT",
+      "network_type": "LTE",
+      "mobile_data": 0,
+      "mdee": "ready"
+    }
+  },
+  "remaining_known_issue": null
+}

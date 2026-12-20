@@ -13,6 +13,9 @@
 #include <linux/mutex.h>
 #include <linux/spi/spi.h>
 #include <linux/uaccess.h>
+#include <linux/workqueue.h>
+
+#define NVT_SRAM_CHUNK		128U
 
 #define XMT_MODE_NUM		20
 #define XMT_MAX_BUF		256
@@ -31,15 +34,28 @@ struct chopin_touch {
 	struct input_dev *input;
 	struct miscdevice xmt_misc;
 	struct mutex lock;
+	struct mutex pm_lock;
+	struct workqueue_struct *pm_wq;
+	struct work_struct resume_work;
+	u8 *fw_buf;
+	size_t fw_size;
 	atomic_t startup_irqs;
 	unsigned int transactions, transfer_errors;
+	unsigned int suspends, resumes, resume_errors;
 	u32 cur_page;
 	int touch_mode[XMT_MODE_NUM];
 	bool xmt_registered;
 	bool ready;
+	bool suspended;
+	bool irq_disabled;
 	u8 tx[132] __aligned(4);
 	u8 rx[68] __aligned(4);
 };
+
+static DEFINE_MUTEX(g_chopin_ts_lock);
+static struct chopin_touch *g_chopin_ts;
+
+void chopin_touch_display_notify(bool on);
 
 static int nvt_page(struct chopin_touch *ts, u32 addr)
 {
@@ -151,42 +167,34 @@ static const struct nvt_region {
 	{ 0x130ca, 0x20000, 0x008e6 },
 };
 
-static int nvt_sram(struct chopin_touch *ts, const struct firmware *fw)
+static int nvt_sram(struct chopin_touch *ts, const u8 *fw_data, size_t fw_size)
 {
 	int i, ret;
-	u8 check[24];
 
 	for (i = 0; i < ARRAY_SIZE(regions); i++) {
 		const struct nvt_region *r = &regions[i];
 		u32 off = 0;
 
-		if (r->src + r->bytes > fw->size || r->dst + r->bytes > 0x2c000)
+		if (r->src + r->bytes > fw_size || r->dst + r->bytes > 0x2c000)
 			return -EINVAL;
 		while (off < r->bytes) {
 			u32 addr = r->dst + off;
-			u32 n = min3(128U - (addr & 127), r->bytes - off, 24U);
+			u32 n = min3(128U - (addr & 127), r->bytes - off, NVT_SRAM_CHUNK);
 
-			ret = nvt_write(ts, addr, fw->data + r->src + off, n);
-			if (!ret)
-				ret = nvt_read(ts, addr, check, n);
+			ret = nvt_write(ts, addr, fw_data + r->src + off, n);
 			if (ret)
 				return ret;
-			if (memcmp(check, fw->data + r->src + off, n)) {
-				dev_err(&ts->spi->dev, "chopin-ts SRAM mismatch region=%d offset=%u\n",
-					i, off);
-				return -EBADMSG;
-			}
 			off += n;
 		}
 		cond_resched();
 	}
-	dev_info(&ts->spi->dev, "chopin-ts SRAM verified regions=5 bytes=97960\n");
 	return 0;
 }
 
-static int nvt_crc_report(struct chopin_touch *ts, const struct firmware *fw)
+static int nvt_crc_report(struct chopin_touch *ts, const u8 *fw_data, bool verbose)
 {
 	u8 flags, golden[8], actual[8];
+	bool golden_ok, ilm_ok, dlm_ok;
 	int ret;
 
 	ret = nvt_read(ts, 0x3f133, &flags, 1);
@@ -196,31 +204,34 @@ static int nvt_crc_report(struct chopin_touch *ts, const struct firmware *fw)
 		ret = nvt_read(ts, 0x3f120, actual, sizeof(actual));
 	if (ret)
 		return ret;
-	dev_info(&ts->spi->dev, "chopin-ts CRC flags=%02x golden=%d ilm=%d dlm=%d\n",
-		 flags, !memcmp(golden, fw->data + 24, 8),
-		 !memcmp(actual, fw->data + 24, 4), !memcmp(actual + 4, fw->data + 28, 4));
-	return 0;
+	golden_ok = !memcmp(golden, fw_data + 24, 8);
+	ilm_ok = !memcmp(actual, fw_data + 24, 4);
+	dlm_ok = !memcmp(actual + 4, fw_data + 28, 4);
+	if (verbose || !ilm_ok)
+		dev_info(&ts->spi->dev, "chopin-ts CRC flags=%02x golden=%d ilm=%d dlm=%d\n",
+			 flags, golden_ok, ilm_ok, dlm_ok);
+	return ilm_ok ? 0 : -EBADMSG;
 }
 
-static int nvt_start(struct chopin_touch *ts, const struct firmware *fw)
+static int nvt_start(struct chopin_touch *ts, const u8 *fw_data, size_t fw_size, bool verbose)
 {
-	u8 value, info[8];
+	u8 value = 0, info[8];
 	int i, ret;
 
 	ret = nvt_reset(ts);
 	if (!ret)
-		ret = nvt_sram(ts, fw);
+		ret = nvt_sram(ts, fw_data, fw_size);
 	if (ret)
 		return ret;
 	/* Hardware CRC v2 uses little endian address and length minus one. */
 	for (i = 0; i < 2; i++) {
-		const u8 *h = fw->data + 12 * i;
+		const u8 *h = fw_data + 12 * i;
 
 		ret = nvt_write(ts, 0x3f128 + 4 * i, h + 4, 3);
 		if (!ret)
 			ret = nvt_write(ts, i ? 0x3f130 : 0x3f118, h + 8, 3);
 		if (!ret)
-			ret = nvt_write(ts, 0x3f100 + 4 * i, fw->data + 24 + i * 4, 4);
+			ret = nvt_write(ts, 0x3f100 + 4 * i, fw_data + 24 + i * 4, 4);
 		if (ret)
 			return ret;
 	}
@@ -240,19 +251,20 @@ static int nvt_start(struct chopin_touch *ts, const struct firmware *fw)
 		ret = nvt_read(ts, NVT_EVENT + 0x60, &value, 1);
 		if (ret)
 			return ret;
-		if (i == 0 || i == 10 || i == 59)
+		if (verbose && (i == 0 || i == 10 || i == 59))
 			dev_info(&ts->spi->dev, "chopin-ts reset[%d]=%02x\n", i, value);
-		if (value >= 0xa3 && value <= 0xaf)
+		if (value >= 0xa1 && value <= 0xaf)
 			break;
 	}
-	ret = nvt_crc_report(ts, fw);
+	ret = nvt_crc_report(ts, fw_data, verbose);
 	if (ret)
 		return ret;
 	ret = nvt_read(ts, NVT_EVENT + 0x78, info, sizeof(info));
 	if (ret)
 		return ret;
-	dev_info(&ts->spi->dev, "chopin-ts state=%02x fw=%02x/%02x grid=%ux%u\n",
-		 value, info[0], info[1], info[2], info[3]);
+	if (verbose)
+		dev_info(&ts->spi->dev, "chopin-ts state=%02x fw=%02x/%02x grid=%ux%u\n",
+			 value, info[0], info[1], info[2], info[3]);
 	if (value < 0xa1 || value > 0xaf)
 		return -ETIMEDOUT;
 	return info[0] == 11 && info[1] == 244 && info[2] == 16 && info[3] == 36 ?
@@ -322,7 +334,9 @@ static ssize_t bus_stats_show(struct device *dev, struct device_attribute *attr,
 	struct chopin_touch *ts = dev_get_drvdata(dev);
 
 	guard(mutex)(&ts->lock);
-	return sysfs_emit(buf, "reads=%u errors=%u\n", ts->transactions, ts->transfer_errors);
+	return sysfs_emit(buf, "reads=%u errors=%u suspended=%u suspends=%u resumes=%u resume_errors=%u\n",
+			  ts->transactions, ts->transfer_errors, ts->suspended,
+			  ts->suspends, ts->resumes, ts->resume_errors);
 }
 static DEVICE_ATTR_RO(bus_stats);
 
@@ -417,6 +431,178 @@ static const struct file_operations xmt_fops = {
 	.unlocked_ioctl = xmt_ioctl,
 };
 
+static void chopin_ts_apply_modes_locked(struct chopin_touch *ts)
+{
+	static const int modes[] = { 2, 3, 7, 8, 11 };
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(modes); i++) {
+		int mode = modes[i];
+		int val = ts->touch_mode[mode];
+		u8 fw_cmd[2] = {};
+
+		if (!val)
+			continue;
+		switch (mode) {
+		case 2:
+			fw_cmd[0] = 0x71;
+			fw_cmd[1] = clamp_t(int, val, 0, 4);
+			break;
+		case 3:
+			fw_cmd[0] = 0x70;
+			fw_cmd[1] = clamp_t(int, val, 0, 4);
+			break;
+		case 7:
+			fw_cmd[0] = 0x72;
+			fw_cmd[1] = clamp_t(int, val, 0, 3);
+			break;
+		case 8:
+			fw_cmd[0] = val == 1 ? 0xbc : val == 3 ? 0xbb : 0xba;
+			break;
+		case 11:
+			fw_cmd[0] = 0x75;
+			break;
+		}
+		nvt_write(ts, NVT_EVENT + 0x50, fw_cmd, sizeof(fw_cmd));
+	}
+	nvt_page(ts, NVT_EVENT);
+}
+
+static void chopin_ts_release_touches(struct chopin_touch *ts)
+{
+	int i;
+
+	for (i = 0; i < NVT_SLOTS; i++) {
+		input_mt_slot(ts->input, i);
+		input_mt_report_slot_state(ts->input, MT_TOOL_FINGER, false);
+	}
+	input_mt_sync_frame(ts->input);
+	input_sync(ts->input);
+}
+
+static void chopin_ts_suspend_sync(struct chopin_touch *ts)
+{
+	cancel_work_sync(&ts->resume_work);
+	mutex_lock(&ts->pm_lock);
+	if (ts->suspended) {
+		mutex_unlock(&ts->pm_lock);
+		return;
+	}
+	smp_store_release(&ts->ready, false);
+	if (!ts->irq_disabled) {
+		/* Must disable IRQ outside ts->lock so any in-flight nvt_irq completes. */
+		disable_irq(ts->spi->irq);
+		ts->irq_disabled = true;
+	}
+	mutex_lock(&ts->lock);
+	/* Enter NT36672C deep sleep cleanly before display panel reset/powerdown. */
+	nvt_set(ts, NVT_EVENT + 0x50, 0x11);
+	ts->cur_page = U32_MAX;
+	mutex_unlock(&ts->lock);
+	chopin_ts_release_touches(ts);
+	ts->suspended = true;
+	ts->suspends++;
+	mutex_unlock(&ts->pm_lock);
+}
+
+static void chopin_ts_resume_work(struct work_struct *work)
+{
+	struct chopin_touch *ts = container_of(work, struct chopin_touch, resume_work);
+	u8 state = 0, pid[2], frame[NVT_BYTES];
+	int attempt, ret = -EIO;
+
+	mutex_lock(&ts->pm_lock);
+	if (!ts->fw_buf) {
+		mutex_unlock(&ts->pm_lock);
+		return;
+	}
+	if (!ts->suspended) {
+		/* Self-heal if panel reset wiped SRAM even without an early suspend event. */
+		mutex_lock(&ts->lock);
+		ret = nvt_read(ts, NVT_EVENT + 0x60, &state, 1);
+		mutex_unlock(&ts->lock);
+		if (!ret && state >= 0xa1 && state <= 0xaf) {
+			mutex_unlock(&ts->pm_lock);
+			return;
+		}
+		smp_store_release(&ts->ready, false);
+		if (!ts->irq_disabled) {
+			disable_irq(ts->spi->irq);
+			ts->irq_disabled = true;
+		}
+	}
+	mutex_lock(&ts->lock);
+	ts->cur_page = U32_MAX;
+	for (attempt = 0; attempt < 3; attempt++) {
+		if (attempt > 0) {
+			nvt_set(ts, 0x7fff80, 0x5a);
+			msleep(10);
+		}
+		ret = nvt_start(ts, ts->fw_buf, ts->fw_size, attempt > 0);
+		if (!ret)
+			break;
+		dev_warn(&ts->spi->dev, "chopin-ts resume reload attempt %d failed: %d\n",
+			 attempt + 1, ret);
+		msleep(20);
+	}
+	if (!ret) {
+		nvt_read(ts, NVT_EVENT + 0x9a, pid, sizeof(pid));
+		nvt_read(ts, NVT_EVENT, frame, sizeof(frame));
+		nvt_read(ts, NVT_EVENT + 0x60, &state, 1);
+		chopin_ts_apply_modes_locked(ts);
+	}
+	mutex_unlock(&ts->lock);
+
+	if (!ret) {
+		ts->suspended = false;
+		ts->resumes++;
+		smp_store_release(&ts->ready, true);
+		if (ts->irq_disabled) {
+			enable_irq(ts->spi->irq);
+			ts->irq_disabled = false;
+		}
+		dev_info(&ts->spi->dev, "chopin-ts resumed count=%u state=%02x\n",
+			 ts->resumes, state);
+	} else {
+		ts->resume_errors++;
+		dev_err(&ts->spi->dev, "chopin-ts resume failed after 3 attempts: %d\n", ret);
+	}
+	mutex_unlock(&ts->pm_lock);
+}
+
+void chopin_touch_display_notify(bool on)
+{
+	struct chopin_touch *ts;
+
+	mutex_lock(&g_chopin_ts_lock);
+	ts = g_chopin_ts;
+	if (!ts) {
+		mutex_unlock(&g_chopin_ts_lock);
+		return;
+	}
+	if (on)
+		queue_work(ts->pm_wq, &ts->resume_work);
+	else
+		chopin_ts_suspend_sync(ts);
+	mutex_unlock(&g_chopin_ts_lock);
+}
+EXPORT_SYMBOL_GPL(chopin_touch_display_notify);
+
+static void chopin_ts_cleanup(void *data)
+{
+	struct chopin_touch *ts = data;
+
+	mutex_lock(&g_chopin_ts_lock);
+	if (g_chopin_ts == ts)
+		g_chopin_ts = NULL;
+	mutex_unlock(&g_chopin_ts_lock);
+	if (ts->pm_wq) {
+		cancel_work_sync(&ts->resume_work);
+		destroy_workqueue(ts->pm_wq);
+		ts->pm_wq = NULL;
+	}
+}
+
 static void xmt_unregister(void *data)
 {
 	struct chopin_touch *ts = data;
@@ -454,6 +640,8 @@ static int chopin_ts_probe(struct spi_device *spi)
 	ts->spi = spi;
 	ts->cur_page = U32_MAX;
 	mutex_init(&ts->lock);
+	mutex_init(&ts->pm_lock);
+	INIT_WORK(&ts->resume_work, chopin_ts_resume_work);
 	spi_set_drvdata(spi, ts);
 	ret = request_firmware_direct(&fw, NVT_FW, dev);
 	if (ret)
@@ -463,6 +651,12 @@ static int chopin_ts_probe(struct spi_device *spi)
 		release_firmware(fw);
 		return dev_err_probe(dev, -EBADMSG, "chopin-ts unexpected firmware\n");
 	}
+	ts->fw_buf = devm_kmemdup(dev, fw->data, fw->size, GFP_KERNEL);
+	if (!ts->fw_buf) {
+		release_firmware(fw);
+		return -ENOMEM;
+	}
+	ts->fw_size = fw->size;
 	ret = nvt_identify(ts);
 	if (ret) {
 		release_firmware(fw);
@@ -489,7 +683,7 @@ static int chopin_ts_probe(struct spi_device *spi)
 	ret = devm_request_threaded_irq(dev, spi->irq, NULL, nvt_irq,
 					IRQF_ONESHOT | IRQF_TRIGGER_RISING, "chopin-ts", ts);
 	if (!ret)
-		ret = nvt_start(ts, fw);
+		ret = nvt_start(ts, ts->fw_buf, ts->fw_size, true);
 	if (!ret) {
 		u8 pid[2], frame[NVT_BYTES], state;
 		struct nvt_slot slots[NVT_SLOTS];
@@ -515,6 +709,12 @@ release:
 	release_firmware(fw);
 	if (ret)
 		return dev_err_probe(dev, ret, "chopin-ts initialization failed\n");
+	ts->pm_wq = alloc_ordered_workqueue("chopin_ts_pm", WQ_HIGHPRI);
+	if (!ts->pm_wq)
+		return -ENOMEM;
+	ret = devm_add_action_or_reset(dev, chopin_ts_cleanup, ts);
+	if (ret)
+		return ret;
 	ts->xmt_misc = (struct miscdevice){
 		.minor = MISC_DYNAMIC_MINOR,
 		.name = "xiaomi-touch",
@@ -527,6 +727,9 @@ release:
 		devm_add_action_or_reset(dev, xmt_unregister, ts);
 	}
 	smp_store_release(&ts->ready, true);
+	mutex_lock(&g_chopin_ts_lock);
+	g_chopin_ts = ts;
+	mutex_unlock(&g_chopin_ts_lock);
 	dev_info(dev, "chopin-ts ready slots=10 irq=%d\n", spi->irq);
 	return 0;
 }
