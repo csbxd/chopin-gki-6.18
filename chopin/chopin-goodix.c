@@ -195,7 +195,7 @@ static irqreturn_t side_irq(int irq, void *data)
 	struct sk_buff *skb;
 	struct nlmsghdr *nlh;
 
-	pm_wakeup_event(&client->dev, 500);
+	pm_wakeup_event(&client->dev, 2000);
 	if (!port)
 		return IRQ_HANDLED;
 	skb = nlmsg_new(16, GFP_KERNEL);

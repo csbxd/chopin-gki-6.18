@@ -1,0 +1,58 @@
+--- a/drivers/usb/typec/tcpm/tcpm.c
++++ b/drivers/usb/typec/tcpm/tcpm.c
+@@ -15,6 +15,9 @@
+ #include <linux/math64.h>
+ #include <linux/minmax.h>
+ #include <linux/module.h>
++#include <linux/of.h>
++#include <linux/of_platform.h>
++#include <linux/platform_device.h>
+ #include <linux/mutex.h>
+ #include <linux/power_supply.h>
+ #include <linux/proc_fs.h>
+@@ -8671,6 +8674,11 @@
+ 	}
+ }
+ 
++static void chopin_tcpm_unreg_psy(void *data)
++{
++	power_supply_unregister(data);
++}
++
+ static const char *tcpm_psy_name_prefix = "tcpm-source-psy-";
+ 
+ static int devm_tcpm_psy_register(struct tcpm_port *port)
+@@ -8704,10 +8712,29 @@
+ 
+ 	port->usb_type = POWER_SUPPLY_USB_TYPE_C;
+ 
+-	port->psy = devm_power_supply_register(port->dev, &port->psy_desc,
+-					       &psy_cfg);
+-
+-	return PTR_ERR_OR_ZERO(port->psy);
++	{
++		struct device *psy_parent = port->dev;
++		struct device_node *bat_np = of_find_node_by_path("/battery");
++		struct platform_device *bat_pdev = NULL;
++
++		if (bat_np) {
++			bat_pdev = of_find_device_by_node(bat_np);
++			of_node_put(bat_np);
++			if (bat_pdev)
++				psy_parent = &bat_pdev->dev;
++		}
++		if (psy_parent != port->dev) {
++			port->psy = power_supply_register(psy_parent, &port->psy_desc, &psy_cfg);
++			put_device(psy_parent);
++			if (IS_ERR(port->psy))
++				return PTR_ERR(port->psy);
++			return devm_add_action_or_reset(port->dev,
++					chopin_tcpm_unreg_psy, port->psy);
++		}
++		port->psy = devm_power_supply_register(port->dev, &port->psy_desc,
++						       &psy_cfg);
++		return PTR_ERR_OR_ZERO(port->psy);
++	}
+ }
+ 
+ static enum hrtimer_restart state_machine_timer_handler(struct hrtimer *timer)

@@ -33,7 +33,11 @@ def select_clocks(name,text):
         b=text.index('\tPLL(CLK_APMIXED_APLL1,',a)
         c=text.index('\tPLL(CLK_APMIXED_MPLL,',b)
         d=text.index('};',c)
-        text=text[:a]+'static const struct mtk_pll_data plls[] = {\n'+text[b:c]+text[d:]
+        extra = ''
+        if os.getenv('CHOPIN_AUDIO_V2_TAR'):
+            start=text.index('\tPLL(CLK_APMIXED_ADSPPLL,',a)
+            extra=text[start:text.index('\tPLL(CLK_APMIXED_MFGPLL,',start)]
+        text=text[:a]+'static const struct mtk_pll_data plls[] = {\n'+extra+text[b:c]+text[d:]
         text=text.replace('mtk_devm_alloc_clk_data(&pdev->dev, ARRAY_SIZE(plls))',
                           'mtk_devm_alloc_clk_data(&pdev->dev, CLK_APMIXED_APLL2 + 1)')
         return text.replace('mediatek,mt6893-apmixedsys','xiaomi,chopin-audio-plls').replace(
@@ -56,6 +60,11 @@ def select_clocks(name,text):
                      block('struct mtk_mux top_mtk_muxes'))
     if len(muxes)!=7:
         raise ValueError('expected seven audio muxes')
+    if os.getenv('CHOPIN_AUDIO_V2_TAR'):
+        output.append(block('char * const adsp_parents'))
+        source=block('struct mtk_mux top_mtk_muxes')
+        start=source.index('\tMUX_GATE_CLR_SET_UPD(CLK_TOP_ADSP_SEL,')
+        muxes.append(source[start:source.index('),',start)+2])
     output+=['static const struct mtk_mux top_mtk_muxes[] = {',*muxes,'};\n',
              block('struct mtk_clk_divider top_adj_divs'),
              block('struct mtk_composite top_composites'),
@@ -166,7 +175,7 @@ def verify_audio(tree,live,get,require):
                         ('/apmixed@1000c000','0 1000c000 0 e00')):
         require(get(tree,path,'reg','x')==get(live,path,'reg','x')==region,
                 'wrong audio register block '+path)
-    afe='/audio@11210000/audio-controller'
+    afe='/mt6885-afe-pcm@11210000'
     require(get(tree,afe,'interrupts','u')==get(live,'/mt6885-afe-pcm@11210000','interrupts','u')
             =='0 202 4' and len(get(tree,afe,'clock-names').split())==56 and
             get(tree,'/sound','mediatek,platform','u')==get(tree,afe,'phandle','u'),

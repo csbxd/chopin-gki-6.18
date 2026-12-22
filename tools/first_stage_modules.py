@@ -95,6 +95,39 @@ def modules(dist,gpu=False,audio=False):
             check('CONFIG_DRM_PANFROST=m' in config,'need the ROM driver profile')
             load.extend(('gpu-sched.ko','chopin-mfg.ko','panfrost.ko'))
     load.extend(('8021q.ko','zsmalloc.ko','zram.ko'))
+    native_drm = os.getenv('CHOPIN_NATIVE_DRM') == '1' and (dist/'chopin_drm.ko').is_file()
+    if (dist/'chopin_vcodec.ko').is_file():
+        load.extend(Path(path).name for path in VCODEC_MODULES)
+    stock_audio = audio and (dist/'chopin_audio.ko').is_file()
+    if stock_audio:
+        # Keep the three CCF providers. The stock module supplies all codecs.
+        load.extend(Path(p).name for p in AUDIO_MODULES if p.startswith('drivers/clk/'))
+    elif audio:
+        check('CONFIG_SND_SOC_CS35L41_I2C=m' in config,'need the audio profile')
+        if (dist/'snd-soc-mt6359.ko').is_file():
+            check('CONFIG_SND_SOC_MT6359=m' in config, 'need the PMIC codec')
+            load.append('snd-soc-mt6359.ko')
+        load.extend(Path(path).name for path in AUDIO_MODULES)
+    if (dist/'chopin-st21nfc.ko').is_file():
+        check(audio and 'CONFIG_I2C_MT65XX=m' in config,'need the audio and IIC7 profile')
+        load.extend(Path(path).name for path in ST21_MODULES)
+    if (dist/'chopin-aw8697.ko').is_file():
+        check('chopin-st21nfc.ko' in load,'missing shared IIC clocks')
+        load.extend(Path(path).name for path in MOTOR_MODULES)
+    if any((dist/Path(p).name).is_file() for p in CAMERA_IOMMU_MODULES):
+        check((dist/'chopin-camera.ko').is_file() and 'CONFIG_MTK_IOMMU=m' in config and
+              'CONFIG_MTK_SMI=m' in config, 'camera IOMMU module and configuration mismatch')
+        load.extend(Path(p).name for p in CAMERA_IOMMU_MODULES)
+    if (dist/'chopin-camera.ko').is_file():
+        check_camera_tables(dist)
+        check('chopin-iic9.ko' in load and 'chopin-st21nfc.ko' in load,
+              'camera identification requires both AP buses')
+        load.extend(Path(path).name for path in CAMERA_MODULES)
+    if native_drm:
+        check(('panfrost.ko' in load or 'chopin_mali.ko' in load) and 'CONFIG_FB_SIMPLE=y' in config,
+              'the native DRM profile requires GPU and simplefb')
+        check('chopin_vcodec.ko' in load, 'native DRM requires chopin_vcodec CMDQ')
+        load.append('chopin_drm.ko')
     if 'CONFIG_MTK_COMBO_WIFI=y' in config:
         load.append('rfkill.ko')
         load.extend(Path(path).name for path in CONNECTION_MODULES)
@@ -108,27 +141,16 @@ def modules(dist,gpu=False,audio=False):
     if (dist/'fmradio_drv_connac2x.ko').is_file():
         check('conninfra.ko' in load,'FM radio requires conninfra')
         load.extend(Path(path).name for path in FM_MODULES)
-    if (dist/'chopin_vcodec.ko').is_file():
-        load.extend(Path(path).name for path in VCODEC_MODULES)
-    if audio:
-        check('CONFIG_SND_SOC_CS35L41_I2C=m' in config,'need the audio profile')
-        if (dist/'snd-soc-mt6359.ko').is_file():
-            check('CONFIG_SND_SOC_MT6359=m' in config, 'need the PMIC codec')
-            load.append('snd-soc-mt6359.ko')
-        load.extend(Path(path).name for path in AUDIO_MODULES)
-    if (dist/'chopin-st21nfc.ko').is_file():
-        check(audio and 'CONFIG_I2C_MT65XX=m' in config,'need the audio and IIC7 profile')
-        load.extend(Path(path).name for path in ST21_MODULES)
-    if (dist/'chopin-aw8697.ko').is_file():
-        check('chopin-st21nfc.ko' in load,'missing shared IIC clocks')
-        load.extend(Path(path).name for path in MOTOR_MODULES)
     if (dist/'chopin-scp.ko').is_file():
         check('chopin-keypad.ko' in load,'SCP requires the ROM profile')
         load.extend(Path(path).name for path in SCP_MODULES)
+    if stock_audio:
+        check(all(n in load for n in ('chopin-et7480.ko','chopin-scp.ko','chopin-iic9.ko')),
+              'stock audio needs the AP switch and Core0 transport')
+        load.append('chopin_audio.ko')
     if (dist/'chopin-pmu.ko').is_file():
         check('i2c-mt65xx.ko' in load,'the PMU observer needs a real IIC adapter')
         load.extend(Path(path).name for path in PMU_MODULES)
-    native_drm = os.getenv('CHOPIN_NATIVE_DRM') == '1' and (dist/'chopin_drm.ko').is_file()
     if (dist/'chopin-present.ko').is_file() and not native_drm:
         check(('panfrost.ko' in load or 'chopin_mali.ko' in load) and 'CONFIG_FB_SIMPLE=y' in config,
               'the K10A swapchain requires the direct framebuffer profile')
@@ -141,18 +163,6 @@ def modules(dist,gpu=False,audio=False):
         load.extend(Path(path).name for path in GOODIX_MODULES)
     if (dist/'chopin_modem.ko').is_file():
         load.extend(Path(path).name for path in MODEM_MODULES)
-    if any((dist/Path(p).name).is_file() for p in CAMERA_IOMMU_MODULES):
-        check((dist/'chopin-camera.ko').is_file() and 'CONFIG_MTK_IOMMU=m' in config and
-              'CONFIG_MTK_SMI=m' in config, 'camera IOMMU module and configuration mismatch')
-        load.extend(Path(p).name for p in CAMERA_IOMMU_MODULES)
-    if (dist/'chopin-camera.ko').is_file():
-        check_camera_tables(dist)
-        check('chopin-iic9.ko' in load and 'chopin-st21nfc.ko' in load,
-              'camera identification requires both AP buses')
-        load.extend(Path(path).name for path in CAMERA_MODULES)
-    if native_drm:
-        check('chopin_vcodec.ko' in load, 'native DRM requires chopin_vcodec CMDQ')
-        load.append('chopin_drm.ko')
     if (dist/'chopin_apusys.ko').is_file():
         load.append('chopin_apusys.ko')
     inventory={}
@@ -213,7 +223,7 @@ def order_modules(load,known,deps):
 def confirm(ram,dist):
     content,_,_=read_cpio(ram)
     release,expected=modules(dist,('lib/modules/panfrost.ko' in content or 'lib/modules/chopin_mali.ko' in content),
-                             'lib/modules/mt6893-mt6359.ko' in content)
+                             any('lib/modules/'+n in content for n in ('mt6893-mt6359.ko','chopin_audio.ko')))
     names={n[len('lib/modules/'):]:payload for n,(mode,payload) in content.items()
            if n.startswith('lib/modules/') and stat.S_ISREG(mode)}
     check(names==expected,'packed modules differ from Kleaf dist')

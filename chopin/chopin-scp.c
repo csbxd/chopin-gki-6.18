@@ -8,10 +8,12 @@
 #include <linux/mfd/syscon.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/notifier.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
 #include <linux/of_reserved_mem.h>
 #include <linux/platform_device.h>
+#include <linux/pm.h>
 #include <linux/regmap.h>
 #include <linux/sizes.h>
 #include <linux/unaligned.h>
@@ -38,9 +40,37 @@
 #define LOGGER_TX	BIT(3)
 #define LOGGER_INIT	0x4c4f4701
 
+/* mt6885/scp_ipi_table.h uses 64-bit slots, count rounded up per pin.
+ * MBOX1 TX: APCCCI 0, DVFS 1, SLEEP 2, TEST 3, ULTRA 4, CONNSYS 9.
+ * RX: APCCCI 14, ERROR 15, READY 20, DUMP 21, ACK 22, ULTRA 23.
+ * Elliptic uses legacy pool ID 4 in MBOX2, never the direct sound pin.
+ */
+#define ULTRA_TX	BIT(4)
+#define ULTRA_ACK	BIT(22)
+#define ULTRA_RX	BIT(23)
+#define IPI_ELLIPTIC	4
+#define ELLIPTIC_BYTES	40
+/* VOW, sensors, logger, audio IPI, barge-in. No SCP_PARAMS on MT6885. */
+#define ULTRA_BASE	(LOGGER_ADDR + LOGGER_SIZE + 0x19000 + 0x4600)
+#define ULTRA_SIZE	0x19000
+#define ELLIPTIC_BASE	(ULTRA_BASE + ULTRA_SIZE)
+#define ELLIPTIC_SIZE	0x8000
+static_assert(ELLIPTIC_BASE + ELLIPTIC_SIZE <= SCP_SHARED + SCP_BYTES);
+
+static ATOMIC_NOTIFIER_HEAD(elliptic_chain);
+static DEFINE_MUTEX(audio_bind_lock);
+static struct scp_k10a *audio_scp;
+
+int chopin_scp_audio_register(struct notifier_block *nb);
+int chopin_scp_audio_unregister(struct notifier_block *nb);
+int chopin_scp_audio_region(bool debug, phys_addr_t *base, size_t *size);
+int chopin_scp_audio_send(unsigned int id, const void *data, size_t len);
+int chopin_scp_audio_receive(unsigned int id, u32 *words, size_t count);
+
 struct scp_k10a {
 	struct device *dev;
 	void __iomem *clk, *core[2], *tcm;
+	void __iomem *m1_tx;
 	void __iomem *m1, *m1_rx, *m2, *m2_tx, *m2_rx, *fifo;
 	void __iomem *m3, *m3_rx, *m4, *m4_rx;
 	void __iomem *cfg, *m3_tx, *logger;
@@ -188,6 +218,8 @@ static void hub_pool(struct scp_k10a *s, void __iomem *base, void __iomem *rx)
 	writel(MPOOL_IN, rx);
 	s->packets++;
 	s->id_mask |= BIT(id);
+	if (id == IPI_ELLIPTIC && base == s->m2 && len >= 8 && len <= ELLIPTIC_BYTES)
+		atomic_notifier_call_chain(&elliptic_chain, len, packet);
 	if (id == 3 && len >= 4) {
 #ifdef CHOPIN_HF
 		if (s->hf)
@@ -246,8 +278,8 @@ static void hub_rx(struct scp_k10a *s)
 		writel(READY_PIN1, s->m3_rx);
 	}
 	s->ready = s->ready_size == SCP_TCM_BYTES || s->ready_size1 == SCP_TCM_BYTES;
-	if (s->ready && !s->spm_acked) {
-		writel(0xff, s->cfg + 0x94); /* MT6885 SCP_TO_SPM_REG */
+	if (s->ready && (!s->spm_acked || a || b || c || d)) {
+		writel(0x1, s->cfg + 0x94); /* MT6885 SCP_TO_SPM_REG bit 0 clear */
 		s->spm_acked = true;
 	}
 	if (c & LOGGER_RX) {
@@ -577,15 +609,194 @@ static DEVICE_ATTR_ADMIN_RO(result);
 #include "chopin-hf.inc"
 #endif
 
+/* The atomic callback may only consume/copy the transient frame. All
+ * exported I/O is process-context only, serialized with the HF owner.
+ */
+int chopin_scp_audio_register(struct notifier_block *nb)
+{
+	return atomic_notifier_chain_register(&elliptic_chain, nb);
+}
+EXPORT_SYMBOL_GPL(chopin_scp_audio_register);
+
+int chopin_scp_audio_unregister(struct notifier_block *nb)
+{
+	return atomic_notifier_chain_unregister(&elliptic_chain, nb);
+}
+EXPORT_SYMBOL_GPL(chopin_scp_audio_unregister);
+
+int chopin_scp_elliptic_fusion_enable(bool enable);
+int chopin_scp_elliptic_fusion_enable(bool enable)
+{
+#ifdef CHOPIN_HF
+	struct scp_k10a *s;
+	int pos, ret = 0;
+
+	guard(mutex)(&audio_bind_lock);
+	s = audio_scp;
+	if (!s || !s->hf)
+		return -ENODEV;
+	guard(mutex)(&s->lock);
+	if (s->hf->stopped || !s->hf->started)
+		return -EAGAIN;
+	pos = hf_index(89);
+	if (pos < 0 || !(s->hf->present & BIT(pos)))
+		return -ENODEV;
+	if (enable) {
+		s->hf->elliptic_refs++;
+		ret = hf_apply(s, pos);
+		if (ret)
+			s->hf->elliptic_refs--;
+	} else if (s->hf->elliptic_refs) {
+		s->hf->elliptic_refs--;
+		ret = hf_apply(s, pos);
+		if (ret)
+			s->hf->elliptic_refs++;
+	}
+	return ret;
+#else
+	return -ENODEV;
+#endif
+}
+EXPORT_SYMBOL_GPL(chopin_scp_elliptic_fusion_enable);
+
+int chopin_scp_audio_region(bool debug, phys_addr_t *base, size_t *size)
+{
+	guard(mutex)(&audio_bind_lock);
+	if (!audio_scp || !audio_scp->share_reserved)
+		return -ENODEV;
+	if (!base || !size)
+		return -EINVAL;
+	*base = debug ? ELLIPTIC_BASE : ULTRA_BASE;
+	*size = debug ? ELLIPTIC_SIZE : ULTRA_SIZE;
+	return 0;
+}
+EXPORT_SYMBOL_GPL(chopin_scp_audio_region);
+
+static bool audio_core_ready(struct scp_k10a *s)
+{
+#ifdef CHOPIN_HF
+	if (s->hf && (!s->hf->started || s->hf->stopped))
+		return false;
+#endif
+	return s->owned && s->ready_size == SCP_TCM_BYTES && s->configured &&
+		!s->last_result && s->share_reserved;
+}
+
+int chopin_scp_audio_send(unsigned int id, const void *data, size_t len)
+{
+	struct scp_k10a *s;
+	u32 pending;
+	int ret, i, unlock;
+
+	if (!data || !((id == 26 && len == 36) ||
+		       (id == IPI_ELLIPTIC && len == ELLIPTIC_BYTES)))
+		return -EINVAL;
+	guard(mutex)(&audio_bind_lock);
+	s = audio_scp;
+	if (!s)
+		return -ENODEV;
+	guard(mutex)(&s->lock);
+	if (!audio_core_ready(s))
+		return -EAGAIN;
+	ret = hub_awake(s, true);
+	if (ret)
+		return ret;
+	if (id == IPI_ELLIPTIC) {
+		ret = hub_tx(s, id, data, len);
+	} else if (!s->m1_tx) {
+		ret = -ENODEV;
+	} else if (readl_poll_timeout(s->m1_tx, pending, !(pending & ULTRA_TX),
+				      100, 20000)) {
+		ret = -EBUSY;
+	} else {
+		for (i = 0; i < 9; ++i)
+			writel_relaxed(get_unaligned_le32(data + 4 * i),
+				       s->m1 + 4 * 8 + 4 * i);
+		wmb();
+		writel(ULTRA_TX, s->m1_tx);
+	}
+	if (!ret)
+		ret = readl_poll_timeout(id == 26 ? s->m1_tx : s->m2_tx, pending,
+					 !(pending & (id == 26 ? ULTRA_TX : MPOOL_OUT)),
+					 50, 20000);
+	unlock = hub_awake(s, false);
+	return ret ?: unlock;
+}
+EXPORT_SYMBOL_GPL(chopin_scp_audio_send);
+
+/* Only acknowledge the pin whose payload was copied. HF keeps sole
+ * ownership of its level IRQs and all of its FIFO and batching state.
+ */
+int chopin_scp_audio_receive(unsigned int id, u32 *words, size_t count)
+{
+	struct scp_k10a *s;
+	u32 mask = id == 27 ? ULTRA_ACK : ULTRA_RX;
+	int i;
+
+	if (!words || !((id == 27 && count == 2) || (id == 28 && count == 5)))
+		return -EINVAL;
+	guard(mutex)(&audio_bind_lock);
+	s = audio_scp;
+	if (!s)
+		return -ENODEV;
+	guard(mutex)(&s->lock);
+	if (!audio_core_ready(s) || !(readl(s->m1_rx) & mask))
+		return -EAGAIN;
+	for (i = 0; i < count; ++i)
+		words[i] = readl(s->m1 + __ffs(mask) * 8 + 4 * i);
+	writel(mask, s->m1_rx);
+	writel(0x1, s->cfg + 0x94); /* MT6885 SCP_TO_SPM_REG bit 0 clear */
+	return 0;
+}
+EXPORT_SYMBOL_GPL(chopin_scp_audio_receive);
+
+static void audio_unbind(void *data)
+{
+	guard(mutex)(&audio_bind_lock);
+	if (audio_scp == data)
+		audio_scp = NULL;
+}
+
+static int audio_bind(struct scp_k10a *s)
+{
+	struct device_node *node __free(device_node) =
+		of_parse_phandle(s->dev->of_node, "xiaomi,lk-scp", 0);
+	struct resource res;
+	int index, ret;
+
+	/* Reuse the verified LK resource list without extending the HF DT ABI. */
+	if (!node || !s->share_reserved)
+		return 0;
+	index = of_property_match_string(node, "reg-names", "mbox1_set");
+	if (index >= 0 && !of_address_to_resource(node, index, &res) &&
+	    res.start == 0x107fc100 && resource_size(&res) == 4) {
+		s->m1_tx = devm_ioremap_resource(s->dev, &res);
+		if (IS_ERR(s->m1_tx))
+			s->m1_tx = NULL;
+	}
+	ret = devm_add_action_or_reset(s->dev, audio_unbind, s);
+	if (ret)
+		return ret;
+	guard(mutex)(&audio_bind_lock);
+	audio_scp = s;
+	return 0;
+}
+
 static struct attribute *scp_k10a_attrs[] = {
 	&dev_attr_handoff.attr, &dev_attr_measure.attr, &dev_attr_result.attr, NULL,
 };
 static const struct attribute_group scp_k10a_group = { .attrs = scp_k10a_attrs };
 
+static void scp_disable_wakeup(void *data)
+{
+	device_init_wakeup(data, false);
+}
+
 static int scp_k10a_probe(struct platform_device *pdev)
 {
 	struct scp_k10a *s;
 	struct device *dev = &pdev->dev;
+	int ret;
 
 	s = devm_kzalloc(dev, sizeof(*s), GFP_KERNEL);
 	if (!s)
@@ -626,11 +837,22 @@ static int scp_k10a_probe(struct platform_device *pdev)
 	    IS_ERR(s->cfg) || IS_ERR(s->m3_tx))
 		return dev_err_probe(dev, -ENODEV, "SCP mailbox mapping\n");
 	platform_set_drvdata(pdev, s);
+	device_init_wakeup(dev, true);
+	ret = devm_add_action_or_reset(dev, scp_disable_wakeup, dev);
+	if (ret)
+		return ret;
 #ifdef CHOPIN_HF
 	if (of_property_read_bool(dev->of_node, "xiaomi,android-sensors"))
-		return hf_bind(pdev, s);
+		ret = hf_bind(pdev, s);
+	else
 #endif
-	return devm_device_add_group(dev, &scp_k10a_group);
+		ret = devm_device_add_group(dev, &scp_k10a_group);
+	if (ret)
+		return ret;
+	/* Publish only after HF is fully bound. Unpublish before its teardown. */
+	if (audio_bind(s))
+		dev_warn(dev, "SCP audio bridge unavailable\n");
+	return 0;
 }
 
 static const struct of_device_id scp_k10a_of[] = {
@@ -639,11 +861,30 @@ static const struct of_device_id scp_k10a_of[] = {
 };
 MODULE_DEVICE_TABLE(of, scp_k10a_of);
 
+static int scp_k10a_suspend_noirq(struct device *dev)
+{
+	struct scp_k10a *s = dev_get_drvdata(dev);
+
+	if (s && s->cfg) {
+		/* Abort suspend if SCP posted an unconsumed mailbox wake payload */
+		if ((s->m1_rx && readl(s->m1_rx)) || (s->m2_rx && readl(s->m2_rx)) ||
+		    (s->m3_rx && readl(s->m3_rx)) || (s->m4_rx && readl(s->m4_rx)))
+			return -EBUSY;
+		writel(0x1, s->cfg + 0x94); /* Match stock MT6885 scp_clr_spm_reg bit 0 */
+	}
+	return 0;
+}
+
+static const struct dev_pm_ops scp_k10a_pm_ops = {
+	NOIRQ_SYSTEM_SLEEP_PM_OPS(scp_k10a_suspend_noirq, NULL)
+};
+
 static struct platform_driver scp_k10a_driver = {
 	.probe = scp_k10a_probe,
 	.driver = {
 		.name = "chopin-scp",
 		.of_match_table = scp_k10a_of,
+		.pm = pm_sleep_ptr(&scp_k10a_pm_ops),
 		.suppress_bind_attrs = true,
 	},
 };

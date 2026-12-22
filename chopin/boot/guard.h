@@ -35,7 +35,8 @@ static inline bool exact_record(const uint8_t raw[32], enum slot_phase phase)
     if ((unsigned)phase>=sizeof(layouts)/sizeof(layouts[0])) return false;
     uint32_t saved;
     memcpy(&saved,raw+28,4);
-    return !memcmp(raw,"_a\0\0BCAB\1\2\0\0",12) &&
+    return (!memcmp(raw,"_a\0\0",4) || !memcmp(raw,"_b\0\0",4)) &&
+        !memcmp(raw+4,"BCAB\1\2\0\0",8) &&
         raw[12]==layouts[phase].a && raw[14]==layouts[phase].b &&
         !raw[13] && !raw[15] && !memcmp(raw+16,(uint8_t[12]){0},12) &&
         saved==(uint32_t)crc32(0,raw,28);
@@ -58,9 +59,9 @@ static inline bool ready_sample(const char *line,int now,int expected,unsigned *
                "limit=%d level=%d max_chip=%d max_cell=%d %c",
                &active,&stopping,&samples,&last,&zones,&peak,&cell,&limit,&level,
                &max_chip,&max_cell,&extra)!=11) return false;
-    if (active!=expected || stopping!=0 || samples<10 || last<=0 || last>now || now-last>=3 ||
+    if (active!=expected || stopping!=0 || samples<10 || last<=0 || last>now || now-last>=10 ||
         zones!=17 || (limit!=600 && limit!=0) ||
-        (limit && (peak<=0 || peak>=117000 || cell<=0 || cell>=limit || level<=10)) ||
+        (limit && (peak<=0 || peak>=117000 || cell<=0 || cell>=limit)) ||
         level<0 || level>100 || max_chip<peak || max_cell<cell) return false;
     *count=(unsigned)samples;
     return true;

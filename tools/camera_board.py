@@ -147,13 +147,13 @@ def verify_memory(tree, live, get, require, native_drm=False):
     dip_b='/smi_larb11@1582e000'
     even='/smi_larb2@1f003000'
     odd='/smi_larb3@1f004000'
-    mdp_larbs=[larb,raw_a,raw_c,dip_a,even,odd]
+    mdp_larbs=[larb,raw_a,raw_c,dip_a,even,odd]+(['/smi_larb4@1602e000','/smi_larb8@17810000'] if native_drm else [])
     mmu0='/camera-mmu@1411a000'
     smi0='/smi_common@1411f000'
     larb14='/smi_larb14@1a002000'
     raw_b='/smi_larb17@1a010000'
     ipe_larb='/smi_larb20@1b00f000'
-    display_side=(['/smi_larb0@14118000','/smi_larb1@14119000'] if native_drm else [])+[larb14,raw_b,dip_b,ipe_larb]
+    display_side=(['/smi_larb0@14118000','/smi_larb1@14119000','/smi_larb5@1600d000','/smi_larb7@17010000'] if native_drm else [])+[larb14,raw_b,dip_b,ipe_larb]
     def ph(t,node):
         return get(t,node,'phandle','u')
     for t in (live,tree):

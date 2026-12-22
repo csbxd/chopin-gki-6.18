@@ -9,7 +9,6 @@
 	status = "okay";
 };
 
-/* Limited to brief, monitored suspend trials. Not for unattended sleep. */
-&toprgu {
-	xiaomi,chopin-short-suspend;
-};
+/* Match stock 4.14: stop the hardware watchdog during suspend instead of
+ * keeping a short-suspend diagnostic timeout armed across deep sleep.
+ */

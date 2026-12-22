@@ -127,13 +127,26 @@ static long chopin_irtx_ioctl(struct file *file, unsigned int cmd, unsigned long
 			return -EINVAL;
 		ir->carrier_freq = val;
 		return 0;
-	case IRTX_IOC_SET_DUTY_CYCLE:
+	case IRTX_IOC_SET_DUTY_CYCLE: {
+		u32 duty;
+
 		if (get_user(val, (u32 __user *)arg))
 			return -EFAULT;
-		if (!val || val >= 100)
-			return -EINVAL;
-		ir->duty_cycle = val;
+		/* Accept either plain percentage (1..99) or stock 4.14 packed (duty<<16)|cycle */
+		if (val > 0xffff) {
+			u32 cycle = val & 0xffff;
+
+			duty = val >> 16;
+			if (!cycle || !duty || duty >= cycle)
+				return -EINVAL;
+			ir->duty_cycle = clamp_t(u32, DIV_ROUND_CLOSEST(duty * 100U, cycle), 1, 99);
+		} else {
+			if (!val || val >= 100)
+				return -EINVAL;
+			ir->duty_cycle = val;
+		}
 		return 0;
+	}
 	case IRTX_IOC_SET_IRTX_LED_EN:
 		return 0;
 	default:

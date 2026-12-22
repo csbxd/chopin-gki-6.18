@@ -236,7 +236,8 @@ static int iic9_xfer(struct i2c_adapter *bus, struct i2c_msg *m, int n)
 		       (m[1].flags & ~I2C_M_DMA_SAFE) != I2C_M_RD))
 		return -EOPNOTSUPP;
 	if (!standby_message(iic, m, n) && !cal_message(iic, m, n) &&
-	    ((n == 2 && m[1].len != 1) ||
+	    ((n == 2 && m[1].len != 1 &&
+	      !(iic->index == 9 && m[0].addr == 0x65 && m[1].len == 2)) ||
 	     (!(iic->index == 9 &&
 		(m[0].addr == 0x5a || m[0].addr == 0x42 || m[0].addr == 0x65) &&
 		m[0].len == (n == 2 ? 1 : 2)) &&
@@ -322,7 +323,7 @@ out:
 
 static u32 iic9_caps(struct i2c_adapter *adap)
 {
-	return I2C_FUNC_I2C | I2C_FUNC_SMBUS_BYTE_DATA;
+	return I2C_FUNC_I2C | I2C_FUNC_SMBUS_BYTE_DATA | I2C_FUNC_SMBUS_WORD_DATA;
 }
 
 static const struct i2c_algorithm iic9_algo = {

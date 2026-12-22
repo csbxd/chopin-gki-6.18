@@ -116,6 +116,8 @@ def inventory(original,layout=False,connectivity=False,rom=False):
                 drivers+=DRM_MODULES
             if os.getenv('CHOPIN_AUDIO_TAR'):
                 drivers+=AUDIO_MODULES
+                if os.getenv('CHOPIN_AUDIO_V2_TAR'):
+                    drivers+=('drivers/misc/mediatek/chopin_audio/chopin_audio.ko',)
             if os.getenv('CHOPIN_MIC')=='1':
                 from mic_board import CODEC
                 drivers+=(CODEC,)

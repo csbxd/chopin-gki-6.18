@@ -113,6 +113,19 @@ static void mdp_endpoint_drop(void *arg)
 	}
 }
 
+static bool mdp_handoff_ok(const struct cam_mdp *m)
+{
+	/* VCodec may have initialized the shared MMU, but the camera
+	 * port must still be in bank 0 with its LARB initially gated.
+	 */
+	if (m->port != 1 || !(m->before[2] & BIT(0)) || m->tvd_khz != 594000)
+		return false;
+	if (!m->preexisting)
+		return !m->irq && !m->bus && m->ctl == 0x1000;
+	return of_property_read_bool(of_root, "xiaomi,chopin-native-drm") &&
+	       m->irq == 0x3fff && m->bus == 0x4514 && m->ctl == 0x1020;
+}
+
 static int mdp_endpoint_start(struct cam_mdp *m)
 {
 	struct device *parent = m->r->cam->dev;
@@ -124,11 +137,7 @@ static int mdp_endpoint_start(struct cam_mdp *m)
 		return -EHOSTDOWN;
 	m->stage = 11;
 	if (!m->endpoint) {
-		/* Match the observed K10A cold state. Port enable defaults
-		 * high, bank 0, with the LARB gated and no translation table.
-		 */
-		if (m->preexisting || m->port != 1 || !(m->before[2] & BIT(0)) ||
-		    m->irq || m->bus || m->ctl != 0x1000 || m->tvd_khz != 594000)
+		if (!mdp_handoff_ok(m))
 			return -EBUSY;
 		node = of_get_child_by_name(parent->of_node, "camera-dma");
 		if (!node)

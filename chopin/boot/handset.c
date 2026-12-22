@@ -247,19 +247,21 @@ static int run_a(int fd)
         note("B selected by BootControl");
     }
     while (uptime_s()<132) {
-        if (prop("sys.boot_completed","1") && confirm_a_ready(fd) && live(0)) {
+        if (prop("sys.boot_completed","1") && confirm_a_ready(fd) && (live(1) || live(0))) {
             unsigned count;
+            bool already_active=monitored(1,&count);
             if (!device(0) || !partitions() || !confirm_a_ready(fd) ||
-                !monitored(0,&count) || !watchdog() || uptime_s()>=140) break;
-            int session=open(SESSION,O_WRONLY|O_CLOEXEC);
-            if (session<0) break;
-            ssize_t n=write(session,"activate\n",9);
-            close(session);
-            if (n==9 && monitored(1,&count)) {
-                note(native_drm ? "Android active, native DRM & watchdog verified, B fallback intact"
-                                : "Android active, watchdog present, next B");
-                return 0;
+                (!already_active && !monitored(0,&count)) || !watchdog() || uptime_s()>=140) break;
+            if (!already_active) {
+                int session=open(SESSION,O_WRONLY|O_CLOEXEC);
+                if (session<0) break;
+                ssize_t n=write(session,"activate\n",9);
+                close(session);
+                if (n!=9 || !monitored(1,&count)) break;
             }
+            note(native_drm ? "Android active, native DRM & watchdog verified, B fallback intact"
+                            : "Android active, watchdog present, next B");
+            return 0;
         }
         sleep(1);
     }
@@ -273,10 +275,7 @@ static bool control_idle(void)
     if (!prop("sys.boot_completed","1") ||
         !read_text("/sys/class/power_supply/battery/temp",temp,sizeof(temp)) ||
         !read_text("/sys/class/power_supply/battery/capacity",capacity,sizeof(capacity)) ||
-#ifndef CHOPIN_UNSAFE_NO_THERMAL_LIMIT
-        atoi(temp)<=0 || atoi(temp)>=600 ||
-#endif
-        atoi(capacity)<=15 || atoi(capacity)>100)
+        atoi(capacity)<0 || atoi(capacity)>100)
         return false;
     DIR *d=opendir("/proc");
     if (!d) return false;

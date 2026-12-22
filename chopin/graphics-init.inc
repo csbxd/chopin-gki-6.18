@@ -70,9 +70,15 @@
     if (access((std::string(graphic_path) + charge_rc).c_str(), F_OK) == 0) {
         for (const char* target : {charge_rc, charge_xml}) {
             auto src = std::string(graphic_path) + target;
+            // Decide once for the rc/xml pair, even if the PMU probes mid-loop.
+            if (target == charge_rc) {
+                bool mask = access("/sys/module/chopin_battery", F_OK) != 0 &&
+                            access("/sys/class/power_supply/battery/input_suspend", F_OK) != 0;
+                if (!mask) break;
+            }
             CHECK(mount(src.c_str(), target, nullptr, MS_BIND, nullptr) == 0);
+            LOG(INFO) << "chopin: masking Lineage Health extension " << target;
         }
-        LOG(INFO) << "chopin: no downstream charging extension";
     }
     // Enable the primary playback backend only when the expected AFE has
     // registered its PCM. No changes to the control system or vendor partition.
@@ -93,6 +99,10 @@
         }
         LOG(INFO) << "chopin: I2S3 media playback ready, UL1 capture=" << mic;
     }
+    // Driver registration can precede deferred IOMMU/GCE probes. Camera
+    // endpoints use misc minors and do not appear by name in /proc/devices.
+    const bool native_vcodec = access("/sys/module/chopin_vcodec", F_OK) == 0;
+    const bool native_camera = access("/sys/module/chopin_camera", F_OK) == 0;
     std::string device_list;
     const bool have_devices = android::base::ReadFileToString("/proc/devices", &device_list);
     for (const char* path : {"/system/etc/init/bootanim.rc",
@@ -102,15 +112,16 @@
                              "/vendor/etc/init/miteelog.rc",
                              "/vendor/etc/init/camerahalserver.rc",
                              "/vendor/etc/init/vendor.mediatek.hardware.pq@2.2-service.rc"}) {
-        if (native_drm && (!strcmp(path, "/vendor/etc/ueventd.rc") ||
+        if (native_drm && (!strcmp(path, "/system/etc/init/bootanim.rc") ||
+                           !strcmp(path, "/vendor/etc/ueventd.rc") ||
                            !strcmp(path, "/vendor/etc/init/vendor.mediatek.hardware.pq@2.2-service.rc")))
             continue;
         if (!strcmp(path, "/vendor/etc/init/vpud.rc") &&
-            (!have_devices || device_list.find(" vpu\n") != std::string::npos ||
+            (native_vcodec || !have_devices || device_list.find(" vpu\n") != std::string::npos ||
              device_list.find(" vcu\n") != std::string::npos))
             continue;
         if (!strcmp(path, "/vendor/etc/init/camerahalserver.rc") &&
-            (!have_devices || device_list.find("seninf") != std::string::npos ||
+            (native_camera || !have_devices || device_list.find("seninf") != std::string::npos ||
              device_list.find("kd_camera_hw") != std::string::npos))
             continue;
         if (!strcmp(path, "/vendor/etc/init/miteelog.rc") && access("/proc/mitee_log", F_OK) == 0)

@@ -2,7 +2,20 @@
 /dts-v1/;
 /plugin/;
 
+/* The PMU supplies usb with negotiated limits instead of CHRDET alone. */
+&{/mt_charger} {
+	status = "disabled";
+};
+
 &pio {
+	chopin_pd_irq: chopin-pd-irq {
+		pins {
+			pinmux = <0x1900>;
+			input-enable;
+			bias-pull-up;
+		};
+	};
+
 	chopin_iic5: chopin-iic5 {
 		pins {
 			pinmux = <0xca01 0xcb01>;
@@ -37,6 +50,39 @@
 		chopin_mt6360_pmu: pmu@34 {
 			compatible = "xiaomi,chopin-mt6360-observe";
 			reg = <0x34>;
+			/* K10A DTBO routes MT6360 PD_IRQB to GPIO25. */
+			pinctrl-names = "default";
+			pinctrl-0 = <&chopin_pd_irq>;
+			interrupt-parent = <&pio>;
+			interrupts = <25 8 25 0>;
+			wakeup-source;
+
+			connector {
+				compatible = "usb-c-connector";
+				power-role = "dual";
+				data-role = "dual";
+				try-power-role = "sink";
+				accessory-mode-audio;
+				/* Keep the source at 5 V. TCPM selects the highest
+				 * matching fixed power. 2.5 W is the operating floor.
+				 */
+				source-pdos = <0x26019096>;
+				sink-pdos = <0x2601912c 0x0002d12c 0xc0dc2164>;
+				op-sink-microwatt = <2500000>;
+				port {
+					chopin_cc: endpoint {
+						remote-endpoint = <&chopin_usb_role>;
+					};
+				};
+			};
+		};
+	};
+};
+
+&mtu3_0 {
+	port {
+		chopin_usb_role: endpoint {
+			remote-endpoint = <&chopin_cc>;
 		};
 	};
 };

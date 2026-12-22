@@ -34,7 +34,7 @@ def stage_board(common):
         if os.getenv("VARIANT") == "trial":
             target.write(b"\n")
             target.write((source.parent / "trial.c").read_bytes())
-    patches = [source.parents[1] / "patches" / name for name in ("chopin-usb-sleep.patch","chopin-rtc.patch","chopin-spi.patch","chopin-keys.patch","f2fs-shutdown.patch","mt6893-lvts.patch","bootfb.patch","phy-chopin.patch","chopin-udc-name.patch","mitee-static.patch")]
+    patches = [source.parents[1] / "patches" / name for name in ("chopin-usb-sleep.patch","chopin-rtc.patch","chopin-spi.patch","chopin-keys.patch","chopin-ufs-fix.patch","chopin-tcpm-psy.patch","f2fs-shutdown.patch","mt6893-lvts.patch","bootfb.patch","phy-chopin.patch","chopin-udc-name.patch","mitee-static.patch")]
     modular = os.getenv('CHOPIN_GUESTS') == 'layout'
     obj = 'obj-m' if modular else 'obj-$(CONFIG_COMMON_CLK_CHOPIN)'
     if modular:

@@ -1,0 +1,173 @@
+diff --git a/drivers/ufs/host/ufs-mediatek.c b/drivers/ufs/host/ufs-mediatek.c
+index 1306cf040..251c17578 100644
+--- a/drivers/ufs/host/ufs-mediatek.c
++++ b/drivers/ufs/host/ufs-mediatek.c
+@@ -715,21 +715,29 @@ static void ufs_mtk_scale_perf(struct ufs_hba *hba, bool scale_up)
+ 	ufs_mtk_boost_crypt(hba, scale_up);
+ }
+ 
+-static void ufs_mtk_pwr_ctrl(struct ufs_hba *hba, bool on)
++static int ufs_mtk_pwr_ctrl(struct ufs_hba *hba, bool on)
+ {
+ 	struct ufs_mtk_host *host = ufshcd_get_variant(hba);
++	int ret = 0;
+ 
+ 	if (on) {
+-		phy_power_on(host->mphy);
+-		ufs_mtk_setup_ref_clk(hba, on);
++		ret = phy_power_on(host->mphy);
++		if (ret)
++			return ret;
++		ret = ufs_mtk_setup_ref_clk(hba, on);
++		if (ret) {
++			phy_power_off(host->mphy);
++			return ret;
++		}
+ 		if (!ufshcd_is_clkscaling_supported(hba))
+ 			ufs_mtk_scale_perf(hba, on);
+ 	} else {
+ 		if (!ufshcd_is_clkscaling_supported(hba))
+ 			ufs_mtk_scale_perf(hba, on);
+-		ufs_mtk_setup_ref_clk(hba, on);
++		ret = ufs_mtk_setup_ref_clk(hba, on);
+ 		phy_power_off(host->mphy);
+ 	}
++	return ret;
+ }
+ 
+ static void ufs_mtk_mcq_disable_irq(struct ufs_hba *hba)
+@@ -813,7 +821,10 @@ static int ufs_mtk_setup_clocks(struct ufs_hba *hba, bool on,
+ 		}
+ 
+ 		if (clk_pwr_off) {
+-			ufs_mtk_pwr_ctrl(hba, false);
++			int pwr_ret = ufs_mtk_pwr_ctrl(hba, false);
++
++			if (pwr_ret)
++				dev_err(hba->dev, "ufs_mtk_pwr_ctrl(off) failed: %d\n", pwr_ret);
+ 		} else {
+ 			dev_warn(hba->dev, "Clock is not turned off, hba->ahit = 0x%x, AHIT = 0x%x\n",
+ 				hba->ahit,
+@@ -822,8 +833,31 @@ static int ufs_mtk_setup_clocks(struct ufs_hba *hba, bool on,
+ 		}
+ 		ufs_mtk_mcq_disable_irq(hba);
+ 	} else if (on && status == POST_CHANGE) {
+-		ufs_mtk_pwr_ctrl(hba, true);
+-		ufs_mtk_mcq_enable_irq(hba);
++		int pwr_ret = ufs_mtk_pwr_ctrl(hba, true);
++
++		if (pwr_ret) {
++			dev_err(hba->dev, "ufs_mtk_pwr_ctrl(on) failed: %d, triggering recovery\n",
++				pwr_ret);
++			if (cpu_latency_qos_request_active(&host->req_cpu_dma_latency))
++				cpu_latency_qos_update_request(&host->req_cpu_dma_latency,
++							       PM_QOS_DEFAULT_VALUE);
++			if (hba->eh_wq)
++				ufshcd_force_error_recovery(hba);
++			else
++				ret = pwr_ret;
++		} else {
++			/* Match stock 4.14 ufs-mtk.c: hold CPU DMA latency = 0 only
++			 * after UFS clocks and PHY/refclk are up, preventing MCUSYS
++			 * power-down during active UFS DMA without leaking on clk fail.
++			 */
++			if (cpu_latency_qos_request_active(&host->req_cpu_dma_latency))
++				cpu_latency_qos_update_request(&host->req_cpu_dma_latency, 0);
++			ufs_mtk_mcq_enable_irq(hba);
++		}
++	} else if (!on && status == POST_CHANGE) {
++		if (cpu_latency_qos_request_active(&host->req_cpu_dma_latency))
++			cpu_latency_qos_update_request(&host->req_cpu_dma_latency,
++						       PM_QOS_DEFAULT_VALUE);
+ 	}
+ 
+ 	return ret;
+@@ -1213,6 +1247,14 @@ static void ufs_mtk_init_mcq_irq(struct ufs_hba *hba)
+  * Return: -EPROBE_DEFER if binding fails, returns negative error
+  * on phy power up failure and returns zero on success.
+  */
++static void ufs_mtk_remove_qos(void *data)
++{
++	struct ufs_mtk_host *host = data;
++
++	if (cpu_latency_qos_request_active(&host->req_cpu_dma_latency))
++		cpu_latency_qos_remove_request(&host->req_cpu_dma_latency);
++}
++
+ static int ufs_mtk_init(struct ufs_hba *hba)
+ {
+ 	const struct of_device_id *id;
+@@ -1232,6 +1274,12 @@ static int ufs_mtk_init(struct ufs_hba *hba)
+ 	host->hba = hba;
+ 	ufshcd_set_variant(hba, host);
+ 
++	cpu_latency_qos_add_request(&host->req_cpu_dma_latency,
++				    PM_QOS_DEFAULT_VALUE);
++	err = devm_add_action_or_reset(dev, ufs_mtk_remove_qos, host);
++	if (err)
++		goto out_variant_clear;
++
+ 	id = of_match_device(ufs_mtk_of_match, dev);
+ 	if (!id) {
+ 		err = -EINVAL;
+@@ -1295,7 +1343,9 @@ static int ufs_mtk_init(struct ufs_hba *hba)
+ 	 *
+ 	 * Enable phy clocks specifically here.
+ 	 */
+-	ufs_mtk_mphy_power_on(hba, true);
++	err = ufs_mtk_mphy_power_on(hba, true);
++	if (err)
++		goto out_variant_clear;
+ 
+ 	if (ufs_mtk_is_rtff_mtcmos(hba)) {
+ 		/* First Restore here, to avoid backup unexpected value */
+@@ -1305,12 +1355,16 @@ static int ufs_mtk_init(struct ufs_hba *hba)
+ 		ufs_mtk_mtcmos_ctrl(true, res);
+ 	}
+ 
+-	ufs_mtk_setup_clocks(hba, true, POST_CHANGE);
++	err = ufs_mtk_setup_clocks(hba, true, POST_CHANGE);
++	if (err)
++		goto out_phy_off;
+ 
+ 	ufs_mtk_get_hw_ip_version(hba);
+ 
+ 	goto out;
+ 
++out_phy_off:
++	ufs_mtk_mphy_power_on(hba, false);
+ out_variant_clear:
+ 	ufshcd_set_variant(hba, NULL);
+ out:
+@@ -1821,6 +1875,11 @@ static int ufs_mtk_resume(struct ufs_hba *hba, enum ufs_pm_op pm_op)
+ 	 */
+ 	err = ufshcd_link_recovery(hba);
+ 	if (err) {
++		struct ufs_mtk_host *host = ufshcd_get_variant(hba);
++
++		if (host && cpu_latency_qos_request_active(&host->req_cpu_dma_latency))
++			cpu_latency_qos_update_request(&host->req_cpu_dma_latency,
++						       PM_QOS_DEFAULT_VALUE);
+ 		dev_err(hba->dev, "Device PM: req=%d, status:%d, err:%d\n",
+ 			hba->dev->power.request,
+ 			hba->dev->power.runtime_status,
+diff --git a/drivers/ufs/host/ufs-mediatek.h b/drivers/ufs/host/ufs-mediatek.h
+index dfbf78bd8..a9861d847 100644
+--- a/drivers/ufs/host/ufs-mediatek.h
++++ b/drivers/ufs/host/ufs-mediatek.h
+@@ -7,6 +7,7 @@
+ #define _UFS_MEDIATEK_H
+ 
+ #include <linux/bitops.h>
++#include <linux/pm_qos.h>
+ 
+ /*
+  * MCQ define and struct
+@@ -179,6 +180,7 @@ struct ufs_mtk_host {
+ 	struct ufs_mtk_crypt_cfg *crypt;
+ 	struct ufs_mtk_clk mclk;
+ 	struct ufs_mtk_hw_ver hw_ver;
++	struct pm_qos_request req_cpu_dma_latency;
+ 	enum ufs_mtk_host_caps caps;
+ 	bool mphy_powered_on;
+ 	bool unipro_lpm;

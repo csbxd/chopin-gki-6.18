@@ -1,21 +1,99 @@
-diff --git a/drivers/misc/mediatek/connectivity/bt/mt66xx/btif/Makefile b/drivers/misc/mediatek/connectivity/bt/mt66xx/btif/Makefile
-index a270f65..41f2a10 100644
---- a/drivers/misc/mediatek/connectivity/bt/mt66xx/btif/Makefile
-+++ b/drivers/misc/mediatek/connectivity/bt/mt66xx/btif/Makefile
-@@ -8,7 +8,7 @@ ccflags-y += -D FW_LOG_DEFAULT_ON=0
- ccflags-y += -D BUILD_QA_DBG=0
- ccflags-y += -D CONNAC20_CHIPID=$(BT_PLATFORM)
- ccflags-y += -D CHIP_IF_BTIF
--ccflags-y += -D USE_DEVICE_NODE=0
-+ccflags-y += -D USE_DEVICE_NODE=1
- ccflags-y += -D CUSTOMER_FW_UPDATE=0
- ccflags-y += -D PM_QOS_CONTROL=0
- ccflags-y += -D CONFIG_MP_WAKEUP_SOURCE_SYSFS_STAT=1
-diff --git a/drivers/misc/mediatek/connectivity/bt/mt66xx/btif/btmtk_char_dev.c b/drivers/misc/mediatek/connectivity/bt/mt66xx/btif/btmtk_char_dev.c
-index c60af3c..0a64903 100644
+--- a/drivers/misc/mediatek/connectivity/bt/mt66xx/btif/btmtk_btif_main.c
++++ b/drivers/misc/mediatek/connectivity/bt/mt66xx/btif/btmtk_btif_main.c
+@@ -5,6 +5,7 @@
+ 
+ 
+ #include <linux/kthread.h>
++static DEFINE_SPINLOCK(btmtk_vnd_evt_lock);
+ #include <linux/of_irq.h>
+ #include <linux/of_address.h>
+ #include <linux/of.h>
+@@ -1348,7 +1349,20 @@
+ 	int ret = 0;
+ 	int tx_state = pkt_type; // use for tx_state control
+ 
+-	set_bit(tx_state, &bdev->tx_state);
++	if (tx_state == BTMTK_TX_WAIT_VND_EVT) {
++		unsigned long flags;
++		struct sk_buff *stale;
++
++		spin_lock_irqsave(&btmtk_vnd_evt_lock, flags);
++		stale = bdev->evt_skb;
++		bdev->evt_skb = NULL;
++		set_bit(tx_state, &bdev->tx_state);
++		spin_unlock_irqrestore(&btmtk_vnd_evt_lock, flags);
++		if (stale)
++			kfree_skb(stale);
++	} else {
++		set_bit(tx_state, &bdev->tx_state);
++	}
+ #if SUPPORT_BT_THREAD
+ 	skb_queue_tail(&cif_dev->tx_queue, skb);
+ 	wake_up_interruptible(&cif_dev->tx_waitq);
+@@ -1356,13 +1370,20 @@
+ 	btmtk_btif_send_cmd_if(bdev, skb, 0, 5, (int)BTMTK_TX_CMD_FROM_DRV);
+ #endif
+ 	ret = wait_event_timeout(bdev->p_wait_event_q,
+-				bdev->evt_skb != NULL || tx_state == BTMTK_TX_SKIP_VENDOR_EVT, 2*HZ);
++				READ_ONCE(bdev->evt_skb) != NULL || tx_state == BTMTK_TX_SKIP_VENDOR_EVT, 2*HZ);
+ 	BTMTK_INFO("%s, ret = %d", __func__, ret);
+ 
+ 	if (tx_state == BTMTK_TX_WAIT_VND_EVT) {
+-		if (bdev->evt_skb)
+-			kfree_skb(bdev->evt_skb);
++		unsigned long flags;
++		struct sk_buff *ev;
++
++		spin_lock_irqsave(&btmtk_vnd_evt_lock, flags);
++		clear_bit(tx_state, &bdev->tx_state);
++		ev = bdev->evt_skb;
+ 		bdev->evt_skb = NULL;
++		spin_unlock_irqrestore(&btmtk_vnd_evt_lock, flags);
++		if (ev)
++			kfree_skb(ev);
+ 	}
+ 	return ret;
+ }
+@@ -1501,21 +1522,29 @@
+ 	if (test_bit(BTMTK_TX_WAIT_VND_EVT, &bdev->tx_state)) {
+ 		/* check is corresponding wmt event */
+ 		if (btmtk_dispatch_event(skb) != WMT_EVT_SKIP) {
+-			bdev->evt_skb = skb_copy(skb, GFP_KERNEL);
+-			if (!bdev->evt_skb) {
++			struct sk_buff *copy = skb_copy(skb, GFP_KERNEL);
++			unsigned long flags;
++			bool delivered = false;
++
++			if (!copy) {
+ 				BTMTK_ERR("%s: WMT event copy to evt_skb failed", __func__);
+ 				return 1; // this event is filtered
+ 			}
+ 
++			spin_lock_irqsave(&btmtk_vnd_evt_lock, flags);
+ 			if (test_and_clear_bit(BTMTK_TX_WAIT_VND_EVT, &bdev->tx_state)) {
+-				BTMTK_DBG("%s: clear bit BTMTK_TX_WAIT_VND_EVT", __func__);
++				if (bdev->evt_skb)
++					kfree_skb(bdev->evt_skb);
++				bdev->evt_skb = copy;
++				delivered = true;
++			}
++			spin_unlock_irqrestore(&btmtk_vnd_evt_lock, flags);
++
++			if (delivered) {
+ 				wake_up(&bdev->p_wait_event_q);
+-				BTMTK_DBG("%s: wake_up p_wait_event_q", __func__);
+ 			} else {
+ 				BTMTK_ERR("%s: test_and_clear_bit(BTMTK_TX_WAIT_VND_EVT) fail", __func__);
+-				if (bdev->evt_skb)
+-					kfree_skb(bdev->evt_skb);
+-				bdev->evt_skb = NULL;
++				kfree_skb(copy);
+ 			}
+ 			return 1; // this event is filtered
+ 		} else {
 --- a/drivers/misc/mediatek/connectivity/bt/mt66xx/btif/btmtk_char_dev.c
 +++ b/drivers/misc/mediatek/connectivity/bt/mt66xx/btif/btmtk_char_dev.c
-@@ -137,6 +137,7 @@ static void bt_state_cb(u_int8_t state)
+@@ -137,6 +137,7 @@
  			rstflag = CHIP_RESET_NONE;
  			break;
  		}
@@ -23,7 +101,7 @@ index c60af3c..0a64903 100644
  	case RESET_END:
  		rstflag = CHIP_RESET_END;
  		rd_offset = 0;
-@@ -361,7 +362,7 @@ static ssize_t BT_read(struct file *filp, char __user *buf, size_t count, loff_t
+@@ -361,7 +362,7 @@
  	do {
  		retval = btmtk_receive_data(g_sbdev->hdev, i_buf, count);
  		if (retval < 0) {
@@ -32,10 +110,10 @@ index c60af3c..0a64903 100644
  			goto OUT;
  		} else if (retval == 0) { /* Got nothing, wait for RX queue's signal */
  			/*
-@@ -408,8 +409,10 @@ OUT:
+@@ -408,8 +409,10 @@
  	return retval;
  }
-
+ 
 -int _ioctl_copy_evt_to_buf(uint8_t *buf, int len)
 +static int _ioctl_copy_evt_to_buf(uint8_t *buf, int len)
  {
@@ -44,140 +122,263 @@ index c60af3c..0a64903 100644
  	BTMTK_INFO("%s", __func__);
  	memset(ioc_buf, 0x00, sizeof(ioc_buf));
  	ioc_buf[0] = 0x04; // evt packet type
-diff --git a/drivers/misc/mediatek/connectivity/bt/mt66xx/btmtk_main.c b/drivers/misc/mediatek/connectivity/bt/mt66xx/btmtk_main.c
-index 4d1d7fb..8cdb5d0 100644
+--- a/drivers/misc/mediatek/connectivity/bt/mt66xx/btif/btmtk_mt66xx.c
++++ b/drivers/misc/mediatek/connectivity/bt/mt66xx/btif/btmtk_mt66xx.c
+@@ -489,36 +489,43 @@
+ 	patch_emi_offset = (p_patch_hdr->emi_addr[2] << 16) |
+ 		(p_patch_hdr->emi_addr[1] << 8);
+ 
+-	conninfra_get_phy_addr(&emi_ap_phy_base, NULL);
++	{
++		unsigned int emi_total_size = 0;
+ 
+-	//if ((patch_emi_offset >= emi_start) &&
+-	//    (patch_emi_offset + patch_size < emi_start + emi_size)) {
++		conninfra_get_phy_addr(&emi_ap_phy_base, &emi_total_size);
++		if (!emi_ap_phy_base || !emi_total_size ||
++		    patch_emi_offset < emi_start ||
++		    patch_size > emi_size ||
++		    (patch_emi_offset - emi_start) > (emi_size - patch_size) ||
++		    patch_emi_offset >= emi_total_size ||
++		    patch_size > emi_total_size - patch_emi_offset) {
++			BTMTK_ERR("Patch overflow on EMI, offset=0x%x size=0x%x start=0x%x sub=0x%x total=0x%x",
++				  patch_emi_offset, patch_size, emi_start, emi_size, emi_total_size);
++			ret = -EINVAL;
++			goto done;
++		}
+ 		remap_addr = ioremap(emi_ap_phy_base + patch_emi_offset, patch_size);
+-		BTMTK_INFO("emi_ap_phy_base[0x%pa], remap_addr[0x%08x]", &emi_ap_phy_base, *remap_addr);
+ 		BTMTK_INFO("patch_emi_offset[0x%08x], patch_size[0x%08x]", patch_emi_offset, patch_size);
+-
+ 		if (remap_addr) {
+ 			memcpy_toio(remap_addr, p_buf, patch_size);
+ 			iounmap(remap_addr);
+ 		} else {
+ 			BTMTK_ERR("ioremap fail!");
+ 			ret = -EFAULT;
++			goto done;
+ 		}
+-	//} else {
+-	//	BTMTK_ERR("emi_start =0x%x size=0x%x", emi_start, emi_size);
+-	//	BTMTK_ERR("Patch overflow on EMI, offset=0x%x size=0x%x",
+-	//			  patch_emi_offset, patch_size);
+-	//	ret = -EINVAL;
+-	//}
+-
+ #if SUPPORT_COREDUMP
+-	remap_addr = ioremap(emi_ap_phy_base + fwdate_offset, sizeof(p_patch_hdr->date_time));
+-	if (remap_addr) {
+-		memcpy_toio(remap_addr, p_patch_hdr->date_time, sizeof(p_patch_hdr->date_time));
+-		iounmap(remap_addr);
+-	} else
+-		BTMTK_ERR("ioremap coredump data field fail");
++		if (fwdate_offset < emi_total_size &&
++		    sizeof(p_patch_hdr->date_time) <= emi_total_size - fwdate_offset) {
++			remap_addr = ioremap(emi_ap_phy_base + fwdate_offset, sizeof(p_patch_hdr->date_time));
++			if (remap_addr) {
++				memcpy_toio(remap_addr, p_patch_hdr->date_time, sizeof(p_patch_hdr->date_time));
++				iounmap(remap_addr);
++			} else
++				BTMTK_ERR("ioremap coredump data field fail");
++		}
+ #endif
++	}
+ 
+ done:
+ 	if (p_img)
+@@ -1620,6 +1627,7 @@
+ 		if (conninfra_pwr_on(CONNDRV_TYPE_BT)) {
+ 			BTMTK_ERR("connInfra power on failed!");
+ 			ret = -EIO;
++			skip_up_sem = TRUE;
+ 			goto conninfra_error;
+ 		}
+ 	}
+@@ -1816,8 +1824,8 @@
+ 		bt_pwrctrl_post_off();
+ 	}
+ 
+-	if (!is_wmt_power_on_error)
+-		up(&cif_dev->halt_sem);
++	if (is_wmt_power_on_error)
++		skip_up_sem = TRUE;
+ 
+ conninfra_error:
+ 	cif_dev->bt_state = FUNC_OFF;
+--- a/drivers/misc/mediatek/connectivity/bt/mt66xx/btif/Makefile
++++ b/drivers/misc/mediatek/connectivity/bt/mt66xx/btif/Makefile
+@@ -8,7 +8,7 @@
+ ccflags-y += -D BUILD_QA_DBG=0
+ ccflags-y += -D CONNAC20_CHIPID=$(BT_PLATFORM)
+ ccflags-y += -D CHIP_IF_BTIF
+-ccflags-y += -D USE_DEVICE_NODE=0
++ccflags-y += -D USE_DEVICE_NODE=1
+ ccflags-y += -D CUSTOMER_FW_UPDATE=0
+ ccflags-y += -D PM_QOS_CONTROL=0
+ ccflags-y += -D CONFIG_MP_WAKEUP_SOURCE_SYSFS_STAT=1
 --- a/drivers/misc/mediatek/connectivity/bt/mt66xx/btmtk_main.c
 +++ b/drivers/misc/mediatek/connectivity/bt/mt66xx/btmtk_main.c
-@@ -1640,7 +1640,7 @@ exit:
+@@ -1640,7 +1640,7 @@
  	return ret;
  }
-
+ 
 -int btmtk_load_rom_patch_79xx(struct btmtk_dev *bdev, bool patch_flag)
 +static int btmtk_load_rom_patch_79xx(struct btmtk_dev *bdev, bool patch_flag)
  {
  	int ret = 0;
  	u8 *rom_patch = NULL;
-@@ -1808,7 +1808,7 @@ __weak int32_t btmtk_set_sleep(struct hci_dev *hdev, u_int8_t need_wait)
+@@ -1808,7 +1808,7 @@
  	return -1;
  }
-
+ 
 -int btmtk_load_rom_patch_66xx(struct btmtk_dev *bdev)
 +static int btmtk_load_rom_patch_66xx(struct btmtk_dev *bdev)
  {
  	return bgfsys_bt_patch_dl();
  }
-@@ -1879,7 +1879,7 @@ struct btmtk_dev *btmtk_get_dev(void)
+@@ -1879,7 +1879,7 @@
  	return tmp_bdev;
  }
-
+ 
 -void btmtk_release_dev(struct btmtk_dev *bdev)
 +static __maybe_unused void btmtk_release_dev(struct btmtk_dev *bdev)
  {
  	int i = 0;
  	struct btmtk_dev *tmp_bdev = NULL;
-@@ -1908,7 +1908,7 @@ void btmtk_release_dev(struct btmtk_dev *bdev)
-
+@@ -1908,7 +1908,7 @@
+ 
  }
-
+ 
 -struct btmtk_dev *btmtk_allocate_dev_memory(struct device *dev)
 +static struct btmtk_dev *btmtk_allocate_dev_memory(struct device *dev)
  {
  	struct btmtk_dev *bdev = NULL;
  	size_t len = sizeof(*bdev);
-@@ -1928,7 +1928,7 @@ struct btmtk_dev *btmtk_allocate_dev_memory(struct device *dev)
+@@ -1928,7 +1928,7 @@
  	return bdev;
  }
-
+ 
 -void btmtk_free_dev_memory(struct device *dev, struct btmtk_dev *bdev)
 +static void btmtk_free_dev_memory(struct device *dev, struct btmtk_dev *bdev)
  {
  	BTMTK_INFO("%s", __func__);
-
-@@ -2005,7 +2005,7 @@ int btmtk_send_wmt_reset(struct btmtk_dev *bdev)
+ 
+@@ -2005,7 +2005,7 @@
  	return ret;
  }
-
+ 
 -int btmtk_send_wmt_power_on_cmd(struct btmtk_dev *bdev)
 +static int btmtk_send_wmt_power_on_cmd(struct btmtk_dev *bdev)
  {
  	/* Support 7668 and 7663 and 7961 */
  	u8 cmd[WMT_POWER_ON_CMD_LEN] = { 0x01, 0x6F, 0xFC, 0x06, 0x01, 0x06, 0x02, 0x00, 0x00, 0x01 };
-@@ -2053,7 +2053,7 @@ retry_again:
+@@ -2053,7 +2053,7 @@
  	return ret;
  }
-
+ 
 -int btmtk_send_wmt_power_off_cmd(struct btmtk_dev *bdev)
 +static int btmtk_send_wmt_power_off_cmd(struct btmtk_dev *bdev)
  {
  	/* Support 7668 and 7663 and 7961 */
  	u8 cmd[WMT_POWER_OFF_CMD_LEN] = { 0x01, 0x6F, 0xFC, 0x06, 0x01, 0x06, 0x02, 0x00, 0x00, 0x00 };
-@@ -2113,7 +2113,7 @@ int btmtk_reset_power_on(struct btmtk_dev *bdev)
+@@ -2113,7 +2113,7 @@
  	return 0;
  }
-
+ 
 -int btmtk_picus_enable(struct btmtk_dev *bdev)
 +static int btmtk_picus_enable(struct btmtk_dev *bdev)
  {
  	u8 dft_enable_cmd[PICUS_ENABLE_CMD_LEN] = { 0x01, 0x5D, 0xFC, 0x04, 0x00, 0x00, 0x02, 0x02 };
  	u8 *enable_cmd = NULL;
-@@ -2148,7 +2148,7 @@ int btmtk_picus_enable(struct btmtk_dev *bdev)
+@@ -2148,7 +2148,7 @@
  	return ret;
  }
-
+ 
 -int btmtk_picus_disable(struct btmtk_dev *bdev)
 +static int btmtk_picus_disable(struct btmtk_dev *bdev)
  {
  	u8 dft_disable_cmd[PICUS_DISABLE_CMD_LEN] = { 0x01, 0x5D, 0xFC, 0x04, 0x00, 0x00, 0x02, 0x00 };
  	u8 dft_disable_event[PICUS_DISABLE_EVT_HDR_LEN] = { 0x04, 0x0E, 0x08, 0x01, 0x5D, 0xFC, 0x00, 0x00, 0x00 };
-@@ -3372,12 +3372,14 @@ err:
+@@ -3372,12 +3372,14 @@
  	return 0;
  }
-
+ 
 -unsigned long dummy_func(const char *ptr) {
 +static unsigned long dummy_func(const char *ptr) {
  	return 0;
  }
-
+ 
 +#if USE_DEVICE_NODE == 0
  static void bt_schedule_bdaddr_reapply(void);
  static int btmtk_set_bdaddr_vendor(struct btmtk_dev *bdev);
 +#endif
-
+ 
  static int bt_open(struct hci_dev *hdev)
  {
-@@ -3457,6 +3459,7 @@ static int bt_open(struct hci_dev *hdev)
+@@ -3414,22 +3416,23 @@
+ 		goto failed;
+ 	}
+ 
+-	fstate = btmtk_fops_get_state(bdev);
++	FOPS_MUTEX_LOCK();
++	fstate = bdev->fops_state;
+ 	if (fstate == BTMTK_FOPS_STATE_OPENED) {
++		FOPS_MUTEX_UNLOCK();
+ 		BTMTK_WARN("%s: fops opened!", __func__);
+-		ret = -EIO;
+-		goto failed;
++		return -EIO;
+ 	}
+-
+ 	if ((fstate == BTMTK_FOPS_STATE_CLOSING) ||
+ 		(fstate == BTMTK_FOPS_STATE_OPENING)) {
++		FOPS_MUTEX_UNLOCK();
+ 		BTMTK_WARN("%s: fops open/close is on-going !", __func__);
+-		ret = -EAGAIN;
+-		goto failed;
++		return -EAGAIN;
+ 	}
++	bdev->fops_state = BTMTK_FOPS_STATE_OPENING;
++	FOPS_MUTEX_UNLOCK();
+ 
+ 	BTMTK_INFO("%s", __func__);
+-	btmtk_fops_set_state(bdev, BTMTK_FOPS_STATE_OPENING);
+ 	ret = main_info.hif_hook.open(hdev);
+ 	if (ret < 0) {
+ 		BTMTK_ERR("%s, cif_open failed", __func__);
+@@ -3457,6 +3460,7 @@
  	btmtk_fops_set_state(bdev, BTMTK_FOPS_STATE_OPENED);
  	main_info.reset_stack_flag = HW_ERR_NONE;
-
+ 
 +#if USE_DEVICE_NODE == 0
  	/* Prevent the kernel from auto-powering off a freshly opened
  	 * controller.  On this port HCI_AUTO_OFF is still set when BlueZ
  	 * powers on via mgmt, which would close hci0 again after ~5s.
-@@ -3471,6 +3474,7 @@ static int bt_open(struct hci_dev *hdev)
+@@ -3471,6 +3475,7 @@
  		btmtk_set_bdaddr_vendor(bdev);
-
+ 
  	bt_schedule_bdaddr_reapply();
 +#endif
-
+ 
  	if (bdev->bt_cfg.support_bt_single_sku) {
  		// todo: need to unmask, kernel-5.10 not export, submit request to google
-@@ -3502,10 +3506,12 @@ failed:
+@@ -3502,10 +3507,12 @@
  	return ret;
  }
-
+ 
 +#if USE_DEVICE_NODE == 0
  static int btmtk_read_bdaddr(struct btmtk_dev *bdev);
  static int btmtk_set_bdaddr_vendor(struct btmtk_dev *bdev);
  static int btmtk_load_bdaddr(struct btmtk_dev *bdev);
  static void bt_schedule_bdaddr_reapply(void);
 +#endif
-
+ 
  static int bt_setup(struct hci_dev *hdev)
  {
-@@ -3521,11 +3527,13 @@ static int bt_setup(struct hci_dev *hdev)
+@@ -3521,11 +3528,13 @@
  			return ret;
  		}
-
+ 
 +#if USE_DEVICE_NODE == 0
  		ret = btmtk_load_bdaddr(bdev);
  		if (ret)
@@ -185,45 +386,43 @@ index 4d1d7fb..8cdb5d0 100644
  		else
  			bt_schedule_bdaddr_reapply();
 +#endif
-
+ 
  		return ret;
  	}
-@@ -4130,6 +4138,7 @@ static int main_exit(void)
+@@ -4130,6 +4139,7 @@
   */
-
-
+ 
+ 
 +#if USE_DEVICE_NODE == 0
  /*
   * Mainline xaga: the Bluetooth address is stored in the nvdata partition as
   * APCFG/APRDEB/BT_Addr.  The initramfs copies it to
-@@ -4289,6 +4298,8 @@ schedule_delayed_work(&bt_bdaddr_defer_work,
+@@ -4289,6 +4299,8 @@
        msecs_to_jiffies(BT_ADDR_RETRY_MS));
  }
-
+ 
 +#endif
 +
  int __init main_driver_init(void)
  {
  	int ret = 0;
-@@ -4311,7 +4322,9 @@ int __init main_driver_init(void)
+@@ -4311,7 +4323,9 @@
  		return ret;
  	}
-
+ 
 +#if USE_DEVICE_NODE == 0
  	btmtk_schedule_bdaddr_load();
 +#endif
-
+ 
  	ret = btmtk_schedule_fwlog_init();
  	if (ret < 0) {
-diff --git a/drivers/misc/mediatek/connectivity/bt/mt66xx/include/btmtk_chip_if.h b/drivers/misc/mediatek/connectivity/bt/mt66xx/include/btmtk_chip_if.h
-index 2469c2a..27a940d 100644
 --- a/drivers/misc/mediatek/connectivity/bt/mt66xx/include/btmtk_chip_if.h
 +++ b/drivers/misc/mediatek/connectivity/bt/mt66xx/include/btmtk_chip_if.h
 @@ -32,6 +32,7 @@
  #endif
-
+ 
  int btmtk_cif_register(void);
 +int btmtk_cif_rx_packet_handler(struct hci_dev *hdev, struct sk_buff *skb);
  int btmtk_cif_deregister(void);
-
+ 
  #endif /* __BTMTK_CHIP_IF_H__ */

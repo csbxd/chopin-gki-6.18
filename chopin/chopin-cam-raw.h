@@ -338,6 +338,13 @@ static int raw_display_check(struct cam_raw *s, bool attached)
 	u32 table;
 
 	s->display_sampled = false;
+	/* When DIS MTCMOS is powered off (screen off / suspend), never touch
+	 * 0x1411xxxx display registers or fail teardown.
+	 */
+	if (of_property_read_bool(of_root, "xiaomi,chopin-native-drm") &&
+	    (!(readl(s->r->spm + 0x16c) & BIT(20)) ||
+	     !(readl(s->r->spm + 0x170) & BIT(20))))
+		return 0;
 	if (!display_bus_ready(m))
 		return -EHOSTDOWN;
 	s->display_gates = readl(m->display + 0x110) &

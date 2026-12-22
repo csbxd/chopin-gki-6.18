@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/*
- * K10A sensor identification. The four chip IDs, rails and order are
- * taken from the paired MT6893 v1_1 sensor sources. There is no streaming,
- * arbitrary chip command, calibration write or ISP DMA interface here.
- */
+/* K10A camera, verified ISP6s/CCU bring-up and native sensor ABI. */
 #include <linux/bitfield.h>
 #include <linux/capability.h>
+#include <linux/completion.h>
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
@@ -18,9 +15,12 @@
 #include <linux/of.h>
 #include <linux/pinctrl/consumer.h>
 #include <linux/platform_device.h>
+#include <linux/pm.h>
+#include <linux/suspend.h>
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
 #include <linux/uaccess.h>
+#include <linux/workqueue.h>
 
 #define CAM_IO_UV	1800000
 #define WL_EN		0x0e
@@ -75,7 +75,10 @@ struct cam {
 	void __iomem *pll;
 	struct device *dev;
 	struct receiver *receiver;
-	bool fault, occupied;
+	struct cam_boot *boot;
+	bool fault, occupied, pm_suspended_live;
+	struct notifier_block pm_nb;
+	bool pm_nb_registered;
 	struct id_result sample[ARRAY_SIZE(sensors)];
 };
 
@@ -91,6 +94,7 @@ struct attempt {
 	struct i2c_client *cal;
 	u16 cal_offset, cal_size;
 	u8 *cal_data;
+	u32 video_mode, min_lines;
 };
 
 static struct i2c_client *find_client(struct cam *cam, const char *prop, int i)
@@ -499,18 +503,498 @@ static ssize_t identify_show(struct device *dev, struct device_attribute *attr, 
 	return n;
 }
 static struct device_attribute dev_attr_identify = __ATTR(identify, 0600, identify_show, identify_store);
+
+/* The receiver and all its subdevices are compiled into this module. Install
+ * the HAL open gate before misc_register() publishes any of their minors.
+ */
+static int cam_pm_restore_locked(struct cam *cam);
+
+static int cam_register_node(struct miscdevice *node);
+#define misc_register(node) cam_register_node(node)
 #include "chopin-receiver.h"
+#undef misc_register
+
+struct cam_boot {
+	struct cam *cam;
+	struct delayed_work work;
+	struct completion done;
+	unsigned long deadline;
+};
+
+struct cam_node_ops {
+	struct file_operations ops;
+	int (*open)(struct inode *, struct file *);
+};
+
+static int cam_node_open(struct inode *inode, struct file *file)
+{
+	const struct cam_node_ops *ops = container_of(file->f_op, struct cam_node_ops, ops);
+	struct miscdevice *node = file->private_data;
+	struct cam *cam = dev_get_drvdata(node->parent);
+
+	/* misc_open holds misc_mtx. The worker never registers a device on
+	 * that bus or waits for userspace. Bound the early-open wait anyway.
+	 */
+	if (camera_uid() && !completion_done(&cam->boot->done)) {
+		long rc = wait_for_completion_killable_timeout(&cam->boot->done,
+							      msecs_to_jiffies(15000));
+
+		if (rc <= 0)
+			return rc ?: -EAGAIN;
+	}
+	if (camera_uid() && READ_ONCE(cam->pm_suspended_live)) {
+		guard(mutex)(&cam->lock);
+		if (cam->pm_suspended_live) {
+			int rc = cam_pm_restore_locked(cam);
+
+			if (rc)
+				return rc;
+		}
+	}
+	return ops->open(inode, file);
+}
+
+/* The paired sensor tables select the CSI PLL, lanes, binning and line
+ * length. SET_MAX_FRAME_RATE_BY_SCENARIO adjusts frame length in tenths
+ * of fps, e.g. 120 fps in the OV64B40 240 fps mode needs 2500 lines.
+ * Keep the requested floor with this open sensor, never across sessions.
+ */
+static int cam_video_floor(struct receiver *r, const struct camera_feature *q)
+{
+	const struct sensor_scenario *mode;
+	u64 args[2];
+	u32 size, lines, line_length;
+	int rc;
+
+	if (get_user(size, (u32 __user *)u64_to_user_ptr(q->size)))
+		return -EFAULT;
+	if (size < sizeof(args))
+		return -EMSGSIZE;
+	if (copy_from_user(args, u64_to_user_ptr(q->result), sizeof(args)))
+		return -EFAULT;
+	if (args[0] >= ARRAY_SIZE(sensor_modes[0]) || args[1] > 2400)
+		return -EINVAL;
+	r->scalars++;
+	mode = &sensor_modes[q->slot][args[0]];
+	if (mode->fps10 < 600 && args[0] != 2)
+		return 0;
+	line_length = mode->period & 0xffff;
+	if (!line_length || !mode->fps10)
+		return -EINVAL;
+	lines = mode->period >> 16;
+	if (args[1])
+		lines = max(lines, (mode->pclk / (u32)args[1]) * 10 / line_length);
+	lines = ALIGN(lines, 2);
+	if (lines > (q->slot ? 0x7fe9 : 0xffffe9))
+		return -ERANGE;
+
+	/* A shorter frame must wait for AE to supply a safe shutter. */
+	if (r->mode_set && r->scenario[q->slot] == args[0] && lines > r->frame_lines) {
+		rc = ov_group(r, lines, 0);
+		if (rc)
+			return rc;
+		r->frame_lines = lines;
+	}
+	r->held->video_mode = args[0];
+	r->held->min_lines = lines;
+	return 0;
+}
+
+static int cam_video_exposure(struct receiver *r, const struct camera_feature *q)
+{
+	u32 size, exposure, lines;
+	int rc;
+
+	if (get_user(size, (u32 __user *)u64_to_user_ptr(q->size)) || size < sizeof(u32) ||
+	    get_user(exposure, (u32 __user *)u64_to_user_ptr(q->result)))
+		return -EFAULT;
+	/* Preserve the stock sensor margins and the OV16 long-shutter path. */
+	if (q->slot && exposure > 0x2000)
+		return ov_exposure(r, exposure);
+	exposure = clamp_t(u32, exposure, 8, 0xffffe9 - 24);
+	if (!q->slot)
+		exposure &= ~1U;
+	lines = max(r->held->min_lines, ALIGN(exposure + (q->slot ? 8 : 24), 2));
+	rc = ov_group(r, lines, 0);
+	if (!rc)
+		rc = ov_group(r, lines, exposure);
+	if (!rc) {
+		r->frame_lines = lines;
+		r->exposures++;
+	}
+	return rc;
+}
+
+static long cam_video_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+{
+	struct receiver *r = file->private_data;
+	struct camera_feature q;
+	int rc;
+
+	if (cmd != KD_FEATURE || !camera_uid())
+		return kd_ioctl(file, cmd, arg);
+	if (copy_from_user(&q, (void __user *)arg, sizeof(q)))
+		return -EFAULT;
+	if (q.slot >= 2 || (q.number != KD_SET_MAX_FPS && q.number != KD_EXPOSURE))
+		return kd_ioctl(file, cmd, arg);
+
+	scoped_guard(mutex, &r->cam->lock) {
+		if (r->held && r->owner == file && r->held_slot == q.slot &&
+		    (r->visible & BIT(q.slot)) && r->live && !r->cam->fault && sen_live(r)) {
+			r->last_kd = _IOC_NR(cmd);
+			r->last_feature = q.number;
+			if (q.number == KD_SET_MAX_FPS)
+				return cam_video_floor(r, &q);
+			if (r->held->video_mode != r->scenario[q.slot] ||
+			    r->held->min_lines <= (sensor_modes[q.slot][r->scenario[q.slot]].period >> 16))
+				return ov_set_control(r, file, &q);
+			r->last_control = q.number;
+			rc = cam_video_exposure(r, &q);
+			if (rc)
+				r->output_error = rc;
+			return rc;
+		}
+	}
+	return kd_ioctl(file, cmd, arg);
+}
+
+static int cam_register_node(struct miscdevice *node)
+{
+	struct cam *cam = dev_get_drvdata(node->parent);
+	struct cam_node_ops *ops;
+
+	/* /dev/ion is shared with non-camera clients and is also registered
+	 * again by explicit diagnostic sessions after "off".
+	 */
+	if (!cam->boot || node->fops == &cam_heap_ops || !node->fops->open)
+		return misc_register(node);
+	ops = devm_kzalloc(node->parent, sizeof(*ops), GFP_KERNEL);
+	if (!ops)
+		return -ENOMEM;
+	ops->ops = *node->fops;
+	ops->open = ops->ops.open;
+	ops->ops.open = cam_node_open;
+	if (node->fops == &kd_ops)
+		ops->ops.unlocked_ioctl = cam_video_ioctl;
+	node->fops = &ops->ops;
+	return misc_register(node);
+}
+
+static bool cam_supplier_bound(const char *path)
+{
+	struct device_node *np = of_find_node_by_path(path);
+	struct platform_device *pdev;
+	bool bound = false;
+
+	if (!np)
+		return false;
+	pdev = of_find_device_by_node(np);
+	of_node_put(np);
+	if (!pdev)
+		return false;
+	if (device_trylock(&pdev->dev)) {
+		bound = device_is_bound(&pdev->dev);
+		device_unlock(&pdev->dev);
+	}
+	put_device(&pdev->dev);
+	return bound;
+}
+
+static int cam_boot_ready(struct receiver *r)
+{
+	struct cam_control *c = r->ccu;
+	struct dma_heap *heap;
+	int rc;
+
+	lockdep_assert_held(&r->cam->lock);
+	/* Normally ccu_setup() already pinned the authenticated ramdisk
+	 * image. Retry only absence, never a malformed or mismatched image.
+	 */
+	if (!c->fw) {
+		if (c->load_error != -ENOENT)
+			return c->load_error ?: -ENODATA;
+		rc = request_firmware_direct(&c->fw, K10A_CCU_FW, r->cam->dev);
+		if (rc == -ENOENT)
+			rc = request_firmware_direct(&c->fw, "lib3a.ccu", r->cam->dev);
+		if (rc)
+			return rc == -ENOENT ? -EAGAIN : rc;
+		rc = ccu_verify_blob(c->fw);
+		if (rc)
+			ccu_free_fw(c);
+		else
+			rc = devm_add_action_or_reset(r->cam->dev, ccu_free_fw, c);
+		c->load_error = rc;
+		if (rc)
+			return rc;
+		c->bytes = c->fw->size;
+	}
+	heap = dma_heap_find("system");
+	if (!heap)
+		return -EAGAIN;
+	dma_heap_put(heap);
+
+	/* Only sample the always-on SPM and PLL here. The normal RAW route
+	 * checks verify the display gates and shared page table under power.
+	 */
+	if (!domain_is(r, CAM_PARENTS | CAM_MAIN | CAM_RAW, CAM_PARENTS) ||
+	    (readl(r->spm + 0x350) & 0x111f) != 0xd ||
+	    (readl(r->spm + 0x34c) & 0x111f) != 0xd ||
+	    tvd_rate_khz(r->cam) != 594000 || mclk_parent_khz(r->cam) != 2496000)
+		return -EAGAIN;
+	return 0;
+}
+
+/* Run the same cold inspection and two RAW power cycles as the diagnostic
+ * attributes. No access to the display or an endpoint precedes its vote.
+ */
+static int cam_boot_memory(struct receiver *r)
+{
+	struct cam_mdp *m = r->mdp;
+	struct cam_raw *s = r->raw;
+	int rc;
+
+	rc = receiver_vote(r, true);
+	if (!rc)
+		rc = receiver_vote(r, false);
+	if (rc)
+		return rc;
+	r->proven = true;
+
+	rc = mdp_wake(m);
+	if (!rc)
+		rc = mdp_quiesce(m);
+	if (rc)
+		return m->last = rc;
+	m->inspected = true;
+	rc = mdp_wake(m);
+	if (rc)
+		return m->last = rc;
+	rc = mdp_endpoint_start(m);
+	if (!rc)
+		rc = mdp_selftest(m);
+	rc = mdp_endpoint_stop(m) ?: rc;
+	rc = mdp_quiesce(m) ?: rc;
+	m->last = rc;
+	if (rc)
+		return rc;
+	m->test_ok = true;
+
+	rc = raw_trial(s);
+	if (!rc)
+		rc = raw_trial(s);
+	s->last = rc;
+	if (rc)
+		return rc;
+	s->qualified = true;
+	rc = raw_route_trial(s);
+	s->route_error = rc;
+	s->routes_ok = !rc;
+	return rc;
+}
+
+static int cam_boot_live(struct receiver *r)
+{
+	int rc;
+
+	if (!r->irq->checked || !r->images->verified || !r->dip->verified ||
+	    !r->rsc->verified || !r->link->verified || r->link->on ||
+	    !r->ccu->core->service->complete || !r->heap->online)
+		return -EHOSTDOWN;
+	rc = raw_session_start(r->raw, false);
+	if (rc)
+		return rc;
+	rc = image_start(r->images, false);
+	if (rc)
+		goto stop_raw;
+	rc = ccu_attach(r->ccu, false);
+	if (!rc)
+		rc = isp_irq_open(r, false);
+	if (rc) {
+		if (!r->cam->fault && r->ccu->refs)
+			rc = ccu_detach(r->ccu) ?: rc;
+		if (!r->cam->fault)
+			rc = image_stop(r->images) ?: rc;
+		goto stop_raw;
+	}
+
+	/* receiver_register already brought the heap online. Don't re-enter
+	 * misc_register here. The HAL still owns sensor power and stream-on.
+	 */
+	r->heap->mdp = r->mdp;
+	r->visible = GENMASK(3, 0);
+	r->isp_enabled = true;
+	r->dip->enabled = true;
+	WRITE_ONCE(r->rsc->enabled, true);
+	if (r->mfb)
+		WRITE_ONCE(r->mfb->enabled, true);
+	r->provider->active = true;
+	r->live = true;
+	r->execute = true;
+	r->armed = true;
+	return 0;
+
+stop_raw:
+	return r->cam->fault ? rc : raw_session_stop(r->raw) ?: rc;
+}
+
+static void cam_boot_work(struct work_struct *work)
+{
+	static const struct {
+		const char *name;
+		int (*run)(struct receiver *);
+	} steps[] = {
+		{ "power/memory/raw", cam_boot_memory },
+		{ "ispcheck", isp_irq_trial },
+		{ "imagecheck", image_trial },
+		{ "dipcheck", dip_trial },
+		{ "rsccheck", rsc_trial },
+		{ "linkcheck", preview_trial },
+		{ "ccumem", ccu_memory_trial },
+		{ "ccuload", controller_load_trial },
+		{ "ccuboot", controller_boot_trial },
+		{ "live", cam_boot_live },
+	};
+	struct cam_boot *boot = container_of(to_delayed_work(work), struct cam_boot, work);
+	struct cam *cam = boot->cam;
+	struct receiver *r = cam->receiver;
+	const char *stage = "suppliers";
+	int rc = -EAGAIN, i;
+
+	/* Never sleep on a supplier's probe mutex or wait with cam->lock held. */
+	if (!cam_supplier_bound("/chopin-camera-id") ||
+	    !cam_supplier_bound("/camera-mmu@1f027000") ||
+	    !cam_supplier_bound("/camera-mmu@1411a000") ||
+	    !cam_supplier_bound("/dispsys_config@14116000")) {
+		dev_info_ratelimited(cam->dev, "camera auto-arm waiting suppliers: id=%d m4u=%d m4u0=%d disp=%d\n",
+				     cam_supplier_bound("/chopin-camera-id"),
+				     cam_supplier_bound("/camera-mmu@1f027000"),
+				     cam_supplier_bound("/camera-mmu@1411a000"),
+				     cam_supplier_bound("/dispsys_config@14116000"));
+		goto retry;
+	}
+
+	scoped_guard(mutex, &cam->lock) {
+		/* A manual power/arm/off before readiness owns this session. */
+		if (r->proven || r->armed || !r->heap->online || cam->fault ||
+		    r->held || r->domain_owned || r->discovery->users || r->ge_users)
+			goto done;
+		rc = cam_boot_ready(r);
+		if (rc) {
+			dev_info_ratelimited(cam->dev, "camera auto-arm waiting ready (%d): fw=%d sts=%x,%x spm=%x/%x tvd=%u mclk=%u\n",
+					     rc, !!r->ccu->fw,
+					     readl(r->spm + 0x16c), readl(r->spm + 0x170),
+					     readl(r->spm + 0x350), readl(r->spm + 0x34c),
+					     tvd_rate_khz(cam), mclk_parent_khz(cam));
+			goto retry;
+		}
+		for (i = 0; i < ARRAY_SIZE(steps); i++) {
+			stage = steps[i].name;
+			rc = steps[i].run(r);
+			if (rc || cam->fault) {
+				rc = rc ?: -EIO;
+				goto failed;
+			}
+		}
+	}
+	dev_info(cam->dev, "camera live, all sensor slots ready\n");
+	goto done;
+
+retry:
+	if (rc == -EAGAIN && time_before(jiffies, boot->deadline)) {
+		queue_delayed_work(system_freezable_wq, &boot->work, msecs_to_jiffies(100));
+		return;
+	}
+failed:
+	dev_err(cam->dev, "camera auto-arm stopped at %s (%d)\n", stage, rc);
+done:
+	complete_all(&boot->done);
+}
+
+static DEFINE_MUTEX(g_chopin_cam_lock);
+static struct cam *g_chopin_cam;
+
+int chopin_wl2866d2_dvdd2_set(bool on);
+int chopin_wl2866d2_dvdd2_set(bool on)
+{
+	struct i2c_client *rail;
+	int val, rc;
+
+	guard(mutex)(&g_chopin_cam_lock);
+	if (!g_chopin_cam)
+		return -ENODEV;
+	guard(mutex)(&g_chopin_cam->lock);
+	rail = find_client(g_chopin_cam, "xiaomi,regulators", 1);
+	if (!rail)
+		return -ENODEV;
+	val = i2c_smbus_read_byte_data(rail, WL_EN);
+	if (val < 0) {
+		put_device(&rail->dev);
+		return val;
+	}
+	if (on)
+		val |= BIT(1);
+	else
+		val &= ~BIT(1);
+	rc = i2c_smbus_write_byte_data(rail, WL_EN, val);
+	if (!rc && g_chopin_cam->receiver && g_chopin_cam->receiver->held &&
+	    g_chopin_cam->receiver->held->sensor->wl) {
+		if (on)
+			g_chopin_cam->receiver->held->original_en |= BIT(1);
+		else
+			g_chopin_cam->receiver->held->original_en &= ~BIT(1);
+	}
+	put_device(&rail->dev);
+	return rc;
+}
+EXPORT_SYMBOL_GPL(chopin_wl2866d2_dvdd2_set);
+
+static void cam_remove(struct platform_device *pdev)
+{
+	struct cam *cam = platform_get_drvdata(pdev);
+
+	scoped_guard(mutex, &g_chopin_cam_lock) {
+		if (g_chopin_cam == cam)
+			g_chopin_cam = NULL;
+	}
+	if (cam->pm_nb_registered) {
+		unregister_pm_notifier(&cam->pm_nb);
+		cam->pm_nb_registered = false;
+	}
+	if (cam->boot) {
+		cancel_delayed_work_sync(&cam->boot->work);
+		complete_all(&cam->boot->done);
+	}
+	scoped_guard(mutex, &cam->lock) {
+		struct receiver *r = cam->receiver;
+
+		if (r && r->live && !cam->pm_suspended_live && !cam->fault) {
+			r->armed = false;
+			if (!isp_irq_close(r)) {
+				if (!cam->fault && r->ccu && r->ccu->refs)
+					ccu_detach(r->ccu);
+				if (!cam->fault && r->images)
+					image_stop(r->images);
+				if (!cam->fault && r->raw)
+					raw_session_stop(r->raw);
+				r->live = false;
+			}
+		}
+	}
+}
+
 static struct attribute *cam_attrs[] = {
 	&dev_attr_identify.attr, &dev_attr_receiver.attr, &dev_attr_memory.attr,
 	&dev_attr_raw.attr, &dev_attr_mdp_plan.attr, &dev_attr_mdp_input.attr, NULL
 };
 ATTRIBUTE_GROUPS(cam);
 
+static int cam_pm_notify(struct notifier_block *nb, unsigned long event, void *unused);
+
 static int cam_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct cam *cam;
-	int i;
+	int i, rc;
 
 	if (!of_machine_is_compatible("mediatek,MT6893") ||
 	    !of_property_read_bool(of_root, "xiaomi,chopin-vm-session"))
@@ -552,7 +1036,128 @@ static int cam_probe(struct platform_device *pdev)
 	if (IS_ERR(cam->macro))
 		return PTR_ERR(cam->macro);
 	platform_set_drvdata(pdev, cam);
-	return receiver_register(cam);
+	/* Keep isolated identity and non-DRM diagnostic profiles manual. */
+	if (of_property_read_bool(of_root, "xiaomi,chopin-native-drm") &&
+	    of_property_read_bool(dev->of_node, "xiaomi,k10a-camera-mdp")) {
+		cam->boot = devm_kzalloc(dev, sizeof(*cam->boot), GFP_KERNEL);
+		if (!cam->boot)
+			return -ENOMEM;
+		cam->boot->cam = cam;
+		init_completion(&cam->boot->done);
+		INIT_DELAYED_WORK(&cam->boot->work, cam_boot_work);
+	}
+	rc = receiver_register(cam);
+	if (!rc) {
+		scoped_guard(mutex, &g_chopin_cam_lock)
+			g_chopin_cam = cam;
+	}
+	if (cam->boot) {
+		if (rc || !cam->receiver->raw) {
+			complete_all(&cam->boot->done);
+		} else {
+			cam->pm_nb.notifier_call = cam_pm_notify;
+			if (!register_pm_notifier(&cam->pm_nb))
+				cam->pm_nb_registered = true;
+			cam->boot->deadline = jiffies + msecs_to_jiffies(30000);
+			queue_delayed_work(system_freezable_wq, &cam->boot->work, 0);
+		}
+	}
+	return rc;
+}
+
+static bool cam_dis_mtcmos_on(struct receiver *r)
+{
+	/* Verify DIS MTCMOS power status, SRAM/RST/ISO/CLK_DIS completion (0x0d),
+	 * and DIS MM bus de-isolation (0x2d0 BIT(10) clear) before restoring camera.
+	 */
+	return r && r->spm && r->infra &&
+	       (readl(r->spm + 0x16c) & BIT(20)) &&
+	       (readl(r->spm + 0x170) & BIT(20)) &&
+	       (readl(r->spm + 0x350) & 0x111f) == 0x0d &&
+	       !(readl(r->infra + 0x2d0) & BIT(10));
+}
+
+static int cam_pm_restore_locked(struct cam *cam)
+{
+	struct receiver *r = cam->receiver;
+	int rc;
+
+	if (!cam->pm_suspended_live || !r || cam->fault)
+		return 0;
+	if (!cam_dis_mtcmos_on(r))
+		return -EAGAIN;
+	rc = raw_session_start(r->raw, false);
+	if (!rc)
+		rc = image_start(r->images, false);
+	if (!rc)
+		rc = ccu_attach(r->ccu, false);
+	if (!rc)
+		rc = isp_irq_open(r, false);
+	if (rc) {
+		dev_err(cam->dev, "camera resume restore failed: %d\n", rc);
+		if (!cam->fault && r->ccu->refs)
+			ccu_detach(r->ccu);
+		if (!cam->fault)
+			image_stop(r->images);
+		if (!cam->fault)
+			raw_session_stop(r->raw);
+		return rc;
+	}
+	WRITE_ONCE(cam->pm_suspended_live, false);
+	r->armed = true;
+	return 0;
+}
+
+static int cam_pm_notify(struct notifier_block *nb, unsigned long event, void *unused)
+{
+	struct cam *cam = container_of(nb, struct cam, pm_nb);
+	struct receiver *r;
+	int rc = 0;
+
+	if (event == PM_SUSPEND_PREPARE) {
+		scoped_guard(mutex, &cam->lock) {
+			r = cam->receiver;
+			if (!r || !r->live || cam->fault || cam->pm_suspended_live ||
+			    r->link->on || r->discovery->users || r->ge_users ||
+			    r->isp_users || r->held || r->sen_users || r->kd_users ||
+			    r->cal_users ||
+			    (r->dip && r->dip->users) ||
+			    (r->rsc && r->rsc->users) ||
+			    (r->mfb && r->mfb->users) ||
+			    (r->af && r->af->users) ||
+			    (r->provider && (r->provider->users || r->provider->running)) ||
+			    (r->ccu && r->ccu->core && r->ccu->core->awake))
+				return NOTIFY_DONE;
+			rc = isp_irq_close(r);
+			if (rc) {
+				dev_err(cam->dev, "camera suspend aborted: isp_irq_close=%d\n", rc);
+				return NOTIFY_BAD;
+			}
+			r->armed = false;
+			if (!cam->fault && r->ccu->refs)
+				rc = ccu_detach(r->ccu) ?: rc;
+			if (!cam->fault)
+				rc = image_stop(r->images) ?: rc;
+			if (!cam->fault)
+				rc = raw_session_stop(r->raw) ?: rc;
+			if (rc || cam->fault) {
+				cam->fault = true;
+				dev_err(cam->dev, "camera suspend teardown failed (%d), faulted\n", rc);
+				return NOTIFY_BAD;
+			}
+			WRITE_ONCE(cam->pm_suspended_live, true);
+			dev_info(cam->dev, "camera suspended: ISP/IPE/MDP/CAM MTCMOS & CCU off (0)\n");
+		}
+	} else if (event == PM_POST_SUSPEND) {
+		scoped_guard(mutex, &cam->lock) {
+			/* If DIS MTCMOS is still off (background screen-off wake), stay suspended
+			 * until DIS powers on or a camera open triggers lazy restore.
+			 */
+			if (cam->pm_suspended_live && cam_dis_mtcmos_on(cam->receiver))
+				cam_pm_restore_locked(cam);
+		}
+	}
+	return NOTIFY_DONE;
 }
 
 static const struct of_device_id cam_ids[] = {
@@ -561,6 +1166,7 @@ static const struct of_device_id cam_ids[] = {
 MODULE_DEVICE_TABLE(of, cam_ids);
 static struct platform_driver cam_driver = {
 	.probe = cam_probe,
+	.remove = cam_remove,
 	.driver = { .name = "chopin-camera-id", .of_match_table = cam_ids,
 		    .dev_groups = cam_groups, .suppress_bind_attrs = true },
 };
@@ -578,4 +1184,4 @@ static void __exit camera_exit(void)
 }
 module_exit(camera_exit);
 MODULE_LICENSE("GPL");
-MODULE_DESCRIPTION("K10A bounded camera power and chip identification");
+MODULE_DESCRIPTION("K10A native camera and ISP6s/CCU bring-up");

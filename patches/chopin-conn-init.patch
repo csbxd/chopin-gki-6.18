@@ -29,3 +29,45 @@ index 4eba35b..d433798 100644
  	((MTK_WCN_HIF_AXI == 1) && (CFG_BUILT_IN_DRIVER == 1))
 
  int mtk_wcn_wlan_gen4_init(void)
+diff --git a/drivers/misc/mediatek/connectivity/conninfra/platform/mt6893/mt6893_pos.c b/drivers/misc/mediatek/connectivity/conninfra/platform/mt6893/mt6893_pos.c
+--- a/drivers/misc/mediatek/connectivity/conninfra/platform/mt6893/mt6893_pos.c
++++ b/drivers/misc/mediatek/connectivity/conninfra/platform/mt6893/mt6893_pos.c
+@@ -251,7 +251,7 @@
+ 		 */
+ 		CONSYS_REG_WRITE(
+ 			CON_REG_INFRACFG_AO_ADDR + INFRA_TOPAXI_PROTECTEN2_CLR_OFFSET,
+-			0x00000002);
++			0x00000004);
+ 
+ #ifndef CONFIG_FPGA_EARLY_PORTING
+ 		/* Check AXI RX bus sleep protect turn off
+@@ -388,7 +388,7 @@
+ 		 */
+ 		CONSYS_REG_WRITE(
+ 			CON_REG_INFRACFG_AO_ADDR + INFRA_TOPAXI_PROTECTEN2_SET_OFFSET,
+-			0x00000002);
++			0x00000004);
+ 		/* check AXI RX bus sleep protect turn on (polling "10 times")
+ 		 * Address: 0x1000_1724[2] (INFRA_TOPAXI_PROTECTEN2_STA1[2])
+ 		 * Value: 1'b1
+diff --git a/drivers/misc/mediatek/connectivity/conninfra/platform/mt6885/mt6885_pos.c b/drivers/misc/mediatek/connectivity/conninfra/platform/mt6885/mt6885_pos.c
+--- a/drivers/misc/mediatek/connectivity/conninfra/platform/mt6885/mt6885_pos.c
++++ b/drivers/misc/mediatek/connectivity/conninfra/platform/mt6885/mt6885_pos.c
+@@ -271,7 +271,7 @@
+ 		 */
+ 		CONSYS_REG_WRITE(
+ 			CON_REG_INFRACFG_AO_ADDR + INFRA_TOPAXI_PROTECTEN2_CLR_OFFSET,
+-			0x00000002);
++			0x00000004);
+ 
+ #ifndef CONFIG_FPGA_EARLY_PORTING
+ 		/* Check AHB RX bus sleep protect turn off
+@@ -409,7 +409,7 @@
+ 		 */
+ 		CONSYS_REG_WRITE(
+ 			CON_REG_INFRACFG_AO_ADDR + INFRA_TOPAXI_PROTECTEN2_SET_OFFSET,
+-			0x00000002);
++			0x00000004);
+ 		/* check AHB RX bus sleep protect turn on (polling "10 times")
+ 		 * Address: 0x1000_1724[2] (INFRA_TOPAXI_PROTECTEN2_STA1[2])
+ 		 * Value: 1'b1

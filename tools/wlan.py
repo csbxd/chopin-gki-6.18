@@ -13,11 +13,13 @@ DIGEST = '45531ddc5822f08339f4357784cc6d2576e3c5de1e9e0d3efcb85cd982b74562'
 BT_DIGEST = '690a66ab34b1798f29ba465b15bba19ee08f315f5e3af3d12818f00e6de4b337'
 GPS_DIGEST = '8ba95a716ae7eabba092a8c40a4be0b966834e0bc22abd52c22429281ca57a5f'
 FM_DIGEST = '2080fb43968c471b955854bb33629ba9007af6726e9b408b727d4336f7e57a44'
-MODEM_DIGEST = '1b30472ad85dff864ffb14d00493de122b86d50ab830aa45c3b06bd2dfc51c81'
+MODEM_DIGEST = 'd437760b5ff23ab9fa520b6302075d2746840bc6965f8cb081ddff5d238cc522'
 APUSYS_DIGEST='5620a274a85b9dd76180894d0b795d8d411215d3b6a4752cf867c7023aeeb2cc'
-MALI_DIGEST='016e837fd92c1fd32e7f58d1b136236f8756c3f343a54a809e765c31064fb8df'
-VCODEC_DIGEST = '59a2b155463f5adc12319969c424a9f396fb478c2c188261494382c5a47393a1'
-DRM_DIGEST = '63e438442497636d269935142cde50ff6b8886bd1d69099ec3d9c42b494e9641'
+MALI_DIGEST='8b3abbecbf9ff4d64ca0d50e708df25a39fae7f0f830b4a458588538b0e7ffcd'
+VCODEC_DIGEST = '4518bbfbfcdb589dac9ff3ec4150612b50e3a0003f3c5c687ada58b0d503ae0c'
+DRM_ARCHIVE = 'drm_v35.tar'
+DRM_DIGEST = '082f43de06593c2a97824bc12cc0b89164d521531d4b15edef6627a189045a88'
+AUDIO_V2_DIGEST = '9fa717e09b6a00bf8adc3f5144c413ffa106c0e405c4c58520be4a3041d35e65'
 SUB = 'drivers/misc/mediatek'
 PARTS = [SUB + '/' + path for path in ('connectivity', 'clkbuf', 'include')]
 
@@ -157,10 +159,25 @@ def stage_wlan(common):
                         asrc.extract(item,common,filter='data')
                 with make.open('a') as out:
                     print('obj-y += mediatek/chopin_apusys/',file=out)
+            if audio:=os.getenv('CHOPIN_AUDIO_V2_TAR'):
+                if not os.getenv('CHOPIN_AUDIO_TAR') or any(
+                        os.getenv('CHOPIN_'+key) != '1'
+                        for key in ('ROM','MIC','HAPTIC','SCP','HF','PMU')):
+                    raise ValueError('stock audio requires clocks, codec, Type-C and HF')
+                payload=Path(audio).read_bytes()
+                if hashlib.sha256(payload).hexdigest()!=AUDIO_V2_DIGEST:
+                    raise ValueError('expected pinned audio_v2.tar')
+                with tarfile.open(fileobj=io.BytesIO(payload),mode='r:') as src:
+                    for item in src:
+                        if not item.isfile() or not item.name.startswith(SUB+'/chopin_audio/'):
+                            raise ValueError('unexpected audio archive path')
+                        src.extract(item,common,filter='data')
+                with make.open('a') as out:
+                    print('obj-y += mediatek/chopin_audio/',file=out)
             if drm:=os.getenv('CHOPIN_DRM_TAR'):
                 dpayload=Path(drm).read_bytes()
                 if hashlib.sha256(dpayload).hexdigest()!=DRM_DIGEST:
-                    raise ValueError('expected pinned MT6893 drm archive')
+                    raise ValueError(f'expected pinned MT6893 DRM archive {DRM_ARCHIVE}')
                 with tarfile.open(fileobj=io.BytesIO(dpayload),mode='r:') as dsrc:
                     for item in dsrc:
                         if item.isdir():

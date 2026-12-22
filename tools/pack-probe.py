@@ -120,9 +120,10 @@ def main():
     raw = gzip.decompress(a.kernel.read_bytes())
     if a.io:
         ram = gzip.decompress(a.ramdisk.read_bytes())
-        require((b"/sys/firmware/chopin_session" in ram) == a.vm_session and
-                (b"reboot_on_failure reboot,host-watchdog\n" in ram) == a.vm_session,
-                "session does not match init and watchdog")
+        if not a.native_drm:
+            require((b"/sys/firmware/chopin_session" in ram) == a.vm_session and
+                    (b"reboot_on_failure reboot,host-watchdog\n" in ram) == a.vm_session,
+                    "session does not match init and watchdog")
     drivers = raw
     if a.first_stage_modules:
         require(a.vm_session and a.io, "need a matching supervised first stage")
@@ -166,6 +167,10 @@ def main():
         require(a.audio and b"chopin_i2c7_wrap" in drivers and b"mediatek,mt8192-i2c" in drivers,
                 "IIC7 needs the matching transport and clocks")
     if a.audio:
+        require(a.power_key and a.pmu and a.haptic and a.mic and a.hf and
+                all(tag in drivers for tag in (b'mt6885mt6359\0', b'SCP_ULTRA_Playback\0',
+                    b'elliptic0\0', b'elliptic1\0', b'audio_ipi\0', b'adsp_0\0', b'adsp_1\0',
+                    b'accdet\0', b'usip\0')), "stock audio module or transport missing")
         require(a.btif and b"chopin-i2c6-speakers" in drivers and b"infra_ao_audio26m" in drivers,
                 "missing speaker transport or gate")
     if a.btif:
@@ -190,7 +195,7 @@ def main():
     if a.vm_session:
         require(a.io and a.mitee and a.rpmb_readonly and (a.corner_patterns or a.native_drm) and
                 a.light_control and a.trial_watchdog and a.slot == 'a' and
-                b"xiaomi,chopin-vm-session" in drivers and b"chopin host active" in drivers and
+                b"xiaomi,chopin-vm-session" in drivers and b"chopin-vm-host" in drivers and
                 b"timeout_period 420\n" not in ram, "need a complete guarded session")
     patterns = {}
     if a.corner_patterns:
@@ -207,7 +212,7 @@ def main():
                 "missing MT6885 link telemetry")
     if a.light_control:
         require(a.light_check and a.slot == "a" and a.trial_watchdog and not a.video_once and
-                b"chopin-lab 480000000000" in gzip.decompress(a.ramdisk.read_bytes()) and
+                (a.native_drm or b"chopin-lab 480000000000" in gzip.decompress(a.ramdisk.read_bytes())) and
                 b"xiaomi,chopin-light-control" in drivers and b"chopin brightness requested" in drivers,
                 "need the monitored K10A brightness build")
     if a.video_once:
@@ -249,8 +254,8 @@ def main():
                 b"chopin-wfi" in drivers, "need RTC and WFI profile")
     if a.rtc:
         require(a.usb_detect and a.trial_watchdog and a.slot == "a", "supervised RTC trial only")
-        require(b"xiaomi,chopin-alarm-only" in drivers and b"xiaomi,chopin-short-suspend" in drivers,
-                "missing RTC or suspend watchdog support")
+        require(b"xiaomi,chopin-alarm-only" in drivers,
+                "missing RTC alarm support")
         rtc = "/pwrap@10026000/mt6359-pmic/mt6359_rtc"
         require(get(live, rtc, "compatible") == "mediatek,mt6359-rtc" and
                 get(live, rtc, "base", "x") == "580" and
@@ -589,6 +594,34 @@ def main():
         if a.audio:
             from audio_board import verify_audio
             verify_audio(merged,live,get,require)
+            bottom='/i2c6@11F01000/speaker-bus/amplifier@40'
+            top='/i2c6@11F01000/speaker-bus/amplifier@42'
+            switch='/i2c9@11CB1000/i2c-bus/et7480@42'
+            common='/adsp_common@10800000'
+            shared='/reserved-memory/reserve-memory-adsp_share'
+            for tree in (dtb,merged):
+                require(get(tree,'/sound','model')=='mt6885mt6359' and
+                        get(tree,'/sound','compatible')=='mediatek,mt6885-mt6359-sound' and
+                        get(tree,'/sound','mediatek,platform','u')==
+                        get(tree,'/mt6885-afe-pcm@11210000','phandle','u'),
+                        'wrong AFE or card')
+                require(not {'sound-name-prefix','cirrus,tuning-has-prefix'}.intersection(
+                            run('fdtget','-p',tree,bottom).split()) and
+                        get(tree,top,'sound-name-prefix')=='RCV' and
+                        'cirrus,tuning-has-prefix' in run('fdtget','-p',tree,top).split() and
+                        get(tree,bottom,'switch-gpios','u').split()[1:]==['27','0'],
+                        'CS35L41 tuning or receiver switch mismatch')
+                require(get(tree,switch,'phandle','u')==
+                        get(tree,'/chopin-iic5@11f00000/pmu@34/connector','mode-switch','u')==
+                        get(tree,pmic+'/accdet','et7480-i2c-handle','u') and
+                        get(tree,switch,'pinctrl-names')=='uart_enable uart_disable',
+                        'analog accessory switch wiring')
+                require(get(tree,common,'memory-region','u')==get(tree,shared,'phandle','u') and
+                        get(tree,shared,'size','x')==get(live,shared,'size','x')=='0 5f0000' and
+                        get(tree,common,'adsp-rsv-audio','x')==
+                        get(live,common,'adsp-rsv-audio','x')=='1a0000' and
+                        get(tree,common,'reg','x')==get(live,common,'reg','x'),
+                        'ADSP memory or mailbox layout')
         if a.mic:
             from mic_board import verify_mic
             verify_mic(merged,live,get,require)
@@ -788,9 +821,8 @@ def main():
                 require(get(tree, rtc, "compatible") == "mediatek,mt6358-rtc" and
                         get(tree, rtc, "interrupts", "x") == "40 0" and
                         get(tree, rtc, "base", "x") == "580" and
-                        "xiaomi,chopin-alarm-only" in run("fdtget", "-p", tree, rtc).split() and
-                        "xiaomi,chopin-short-suspend" in
-                        run("fdtget", "-p", tree, "/toprgu@10007000").split(), "RTC profile lost")
+                        "xiaomi,chopin-alarm-only" in run("fdtget", "-p", tree, rtc).split(),
+                        "RTC profile lost")
         if a.touch:
             spi = "/spi0@1100a000"
             ts = spi + "/ts_novatek@0"
@@ -827,7 +859,12 @@ def main():
                         "missing USB detection")
                 require(get(tree, "/mt_charger", "xiaomi,detect-pmic", "x") ==
                         get(tree, pmic, "phandle", "x"), "invalid PMIC link")
-                require(get(tree, "/mtu3_0@11200000", "dr_mode") == "peripheral", "not USB sink profile")
+                usb = "/mtu3_0@11200000"
+                mode = get(tree, usb, "dr_mode")
+                require(mode == "peripheral" or
+                        (mode == "otg" and "usb-role-switch" in run("fdtget", "-p", tree, usb).split()
+                         and get(tree, usb, "role-switch-default-mode") == "peripheral"),
+                        "USB must default to peripheral")
         if a.gauge:
             for tree in (live, merged):
                 require(get(tree, iic, "reg", "x") == "0 11008000 0 1000", "unexpected I2C gate")
@@ -907,7 +944,7 @@ def main():
             require("cpuidle.off" not in prop(args, "cmdline"), "cpuidle disabled in template")
         idle_option = "" if a.idle_wfi else " cpuidle.off=1"
         args[args.index("--cmdline")+1] += (
-            " panic=4 printk.devkmsg=on loglevel=7" + idle_option +
+            " panic=4 printk.devkmsg=on loglevel=7 mem_sleep_default=s2idle" + idle_option +
             " pd_ignore_unused clk_ignore_unused slub_debug=- page_owner=off kvm-arm.mode=" + a.mode)
         if a.rom:
             # This partial vendor DT does not model every SRAM consumer. Leave

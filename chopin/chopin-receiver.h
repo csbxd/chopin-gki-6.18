@@ -1122,10 +1122,43 @@ static int sen_mmap(struct file *file, struct vm_area_struct *area)
 		r->map_kind = 3;
 		return r->last_result = -EINVAL;
 	}
-	if (size != region->bytes || !r->armed)
+	if (size != region->bytes)
 		return r->last_result = -EINVAL;
-	if (!r->proven || !r->domain_owned || !sen_live(r))
+	if (READ_ONCE(r->cam->pm_suspended_live)) {
+		rc = cam_pm_restore_locked(r->cam);
+		if (rc)
+			return r->last_result = rc;
+	}
+	if (!r->armed)
+		return r->last_result = -EINVAL;
+	if (!r->proven || !r->domain_owned) {
+		dev_warn(r->cam->dev, "sen_mmap EHOSTDOWN: proven=%u owned=%u armed=%u pm_susp=%u\n",
+			 r->proven, r->domain_owned, r->armed, r->cam->pm_suspended_live);
 		return r->last_result = -EHOSTDOWN;
+	}
+	/* Tolerate brief DIS/MM protect transition during fast cold-boot modeset. */
+	if (!sen_live(r)) {
+		int wait_i;
+
+		for (wait_i = 0; wait_i < 200 && !sen_live(r); wait_i++)
+			usleep_range(5000, 6000);
+		if (!sen_live(r)) {
+			u32 s0 = readl(r->spm + 0x16c), s1 = readl(r->spm + 0x170);
+			u32 cam_pwr = readl(r->spm + 0x35c);
+			u32 i710 = readl(r->infra + 0x710);
+			u32 i250 = readl(r->infra + 0x250);
+			u32 i2d0 = readl(r->infra + 0x2d0);
+			bool cam_safe = ((s0 & s1) & (BIT(19) | BIT(23))) == (BIT(19) | BIT(23)) &&
+					(cam_pwr & 0x111f) == 0x0d &&
+					!(i710 & BIT(1)) && !(i250 & BIT(22)) && !(i2d0 & 0x3f);
+
+			dev_warn(r->cam->dev,
+				 "sen_mmap !sen_live: sts=%x,%x cam=%x i710=%x i250=%x i2d0=%x cg=%x\n",
+				 s0, s1, cam_pwr, i710, i250, i2d0,
+				 cam_safe ? readl(r->cg) : 0xdeadbeefU);
+			return r->last_result = -EHOSTDOWN;
+		}
+	}
 	vm_flags_clear(area, VM_MAYEXEC);
 	vm_flags_set(area, VM_IO | VM_DONTEXPAND | VM_DONTDUMP | VM_DONTCOPY);
 	area->vm_page_prot = pgprot_device(area->vm_page_prot);

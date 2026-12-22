@@ -10,14 +10,10 @@
 &main_pmic {
 	xiaomi,chopin-mfg-supplies;
 	regulators {
-		chopin_vgpu11: buck_vgpu11 {
-			regulator-name = "vgpu11";
-			regulator-min-microvolt = <550000>;
-			regulator-max-microvolt = <750000>;
-			regulator-enable-ramp-delay = <200>;
-		};
 		chopin_vsram: ldo_vsram_others {
 			regulator-name = "vsram_others";
+			regulator-min-microvolt = <500000>;
+			regulator-max-microvolt = <750000>;
 			regulator-enable-ramp-delay = <240>;
 		};
 	};
@@ -27,43 +23,61 @@
 	compatible = "xiaomi,chopin-mfg";
 	xiaomi,scpsys = <&scpsys>;
 	sram-supply = <&chopin_vsram>;
-	core-supply = <&chopin_vgpu11>;
+	core-supply = <&chopin_vgpu>;
 };
 
 &{/} {
+	#address-cells = <2>;
+	#size-cells = <2>;
+
+	/* The CPU driver owns PMIF channel 2, including the SP GPU buck.
+	 * Merge into the cpu.dtso node without enabling a second SPMI user.
+	 */
+	chopin-cpu@10027000 {
+		reg = <0 0x10027000 0 0xe00>;
+		chopin_vgpu: buck-vgpu {
+			regulator-name = "7_vbuck1";
+			regulator-min-microvolt = <550000>;
+			regulator-max-microvolt = <750000>;
+			regulator-enable-ramp-delay = <256>;
+		};
+	};
+
 	gpu_opp_table: gpu-opp-table {
 		compatible = "operating-points-v2";
-		opp-390000000 { opp-hz = /bits/ 64 <390000000>; };
-		opp-410000000 { opp-hz = /bits/ 64 <410000000>; };
-		opp-431000000 { opp-hz = /bits/ 64 <431000000>; };
-		opp-451000000 { opp-hz = /bits/ 64 <451000000>; };
-		opp-471000000 { opp-hz = /bits/ 64 <471000000>; };
-		opp-492000000 { opp-hz = /bits/ 64 <492000000>; };
-		opp-512000000 { opp-hz = /bits/ 64 <512000000>; };
-		opp-532000000 { opp-hz = /bits/ 64 <532000000>; };
-		opp-553000000 { opp-hz = /bits/ 64 <553000000>; };
-		opp-573000000 { opp-hz = /bits/ 64 <573000000>; };
-		opp-593000000 { opp-hz = /bits/ 64 <593000000>; };
-		opp-614000000 { opp-hz = /bits/ 64 <614000000>; };
-		opp-634000000 { opp-hz = /bits/ 64 <634000000>; };
-		opp-654000000 { opp-hz = /bits/ 64 <654000000>; };
-		opp-675000000 { opp-hz = /bits/ 64 <675000000>; };
-		opp-685000000 { opp-hz = /bits/ 64 <685000000>; };
-		opp-695000000 { opp-hz = /bits/ 64 <695000000>; };
-		opp-705000000 { opp-hz = /bits/ 64 <705000000>; };
-		opp-715000000 { opp-hz = /bits/ 64 <715000000>; };
-		opp-725000000 { opp-hz = /bits/ 64 <725000000>; };
-		opp-735000000 { opp-hz = /bits/ 64 <735000000>; };
-		opp-745000000 { opp-hz = /bits/ 64 <745000000>; };
-		opp-755000000 { opp-hz = /bits/ 64 <755000000>; };
-		opp-765000000 { opp-hz = /bits/ 64 <765000000>; };
-		opp-775000000 { opp-hz = /bits/ 64 <775000000>; };
-		opp-785000000 { opp-hz = /bits/ 64 <785000000>; };
-		opp-795000000 { opp-hz = /bits/ 64 <795000000>; };
-		opp-805000000 { opp-hz = /bits/ 64 <805000000>; };
-		opp-815000000 { opp-hz = /bits/ 64 <815000000>; };
-		opp-825000000 { opp-hz = /bits/ 64 <825000000>; };
-		opp-836000000 { opp-hz = /bits/ 64 <836000000>; };
+		opp-350000000 { opp-hz = /bits/ 64 <350000000>; opp-microvolt = <550000>; };
+		opp-370000000 { opp-hz = /bits/ 64 <370000000>; opp-microvolt = <556250>; };
+		opp-390000000 { opp-hz = /bits/ 64 <390000000>; opp-microvolt = <556250>; };
+		opp-410000000 { opp-hz = /bits/ 64 <410000000>; opp-microvolt = <562500>; };
+		opp-431000000 { opp-hz = /bits/ 64 <431000000>; opp-microvolt = <568750>; };
+		opp-451000000 { opp-hz = /bits/ 64 <451000000>; opp-microvolt = <575000>; };
+		opp-471000000 { opp-hz = /bits/ 64 <471000000>; opp-microvolt = <575000>; };
+		opp-492000000 { opp-hz = /bits/ 64 <492000000>; opp-microvolt = <581250>; };
+		opp-512000000 { opp-hz = /bits/ 64 <512000000>; opp-microvolt = <581250>; };
+		opp-532000000 { opp-hz = /bits/ 64 <532000000>; opp-microvolt = <587500>; };
+		opp-553000000 { opp-hz = /bits/ 64 <553000000>; opp-microvolt = <587500>; };
+		opp-573000000 { opp-hz = /bits/ 64 <573000000>; opp-microvolt = <593750>; };
+		opp-593000000 { opp-hz = /bits/ 64 <593000000>; opp-microvolt = <593750>; };
+		opp-614000000 { opp-hz = /bits/ 64 <614000000>; opp-microvolt = <600000>; };
+		opp-634000000 { opp-hz = /bits/ 64 <634000000>; opp-microvolt = <600000>; };
+		opp-654000000 { opp-hz = /bits/ 64 <654000000>; opp-microvolt = <606250>; };
+		opp-675000000 { opp-hz = /bits/ 64 <675000000>; opp-microvolt = <606250>; };
+		opp-685000000 { opp-hz = /bits/ 64 <685000000>; opp-microvolt = <612500>; };
+		opp-695000000 { opp-hz = /bits/ 64 <695000000>; opp-microvolt = <618750>; };
+		opp-705000000 { opp-hz = /bits/ 64 <705000000>; opp-microvolt = <625000>; };
+		opp-715000000 { opp-hz = /bits/ 64 <715000000>; opp-microvolt = <625000>; };
+		opp-725000000 { opp-hz = /bits/ 64 <725000000>; opp-microvolt = <631250>; };
+		opp-735000000 { opp-hz = /bits/ 64 <735000000>; opp-microvolt = <631250>; };
+		opp-745000000 { opp-hz = /bits/ 64 <745000000>; opp-microvolt = <631250>; };
+		opp-755000000 { opp-hz = /bits/ 64 <755000000>; opp-microvolt = <637500>; };
+		opp-765000000 { opp-hz = /bits/ 64 <765000000>; opp-microvolt = <643750>; };
+		opp-775000000 { opp-hz = /bits/ 64 <775000000>; opp-microvolt = <643750>; };
+		opp-785000000 { opp-hz = /bits/ 64 <785000000>; opp-microvolt = <650000>; };
+		opp-795000000 { opp-hz = /bits/ 64 <795000000>; opp-microvolt = <650000>; };
+		opp-805000000 { opp-hz = /bits/ 64 <805000000>; opp-microvolt = <650000>; };
+		opp-815000000 { opp-hz = /bits/ 64 <815000000>; opp-microvolt = <656250>; };
+		opp-825000000 { opp-hz = /bits/ 64 <825000000>; opp-microvolt = <662500>; };
+		opp-836000000 { opp-hz = /bits/ 64 <836000000>; opp-microvolt = <662500>; };
 	};
 };
 

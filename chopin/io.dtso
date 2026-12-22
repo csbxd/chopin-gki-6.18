@@ -29,6 +29,16 @@
 		regulator-max-microvolt = <3300000>;
 	};
 
+	/* MTU3 and xHCI request a supply even during initial host setup.
+	 * This fixed supply has no GPIO. Only the TCPC may drive real VBUS.
+	 */
+	usb_host_supply: regulator-usb-host {
+		compatible = "regulator-fixed";
+		regulator-name = "chopin-usb-host";
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+	};
+
 	boot_ufs_phy: ufs_mphy@11fa0000 {
 		compatible = "mediatek,mt8183-ufsphy";
 		reg = <0 0x11fa0000 0 0xc000>;
@@ -63,9 +73,34 @@
 		phy-names = "usb2";
 		maximum-speed = "high-speed";
 		mediatek,u3p-dis-msk = <1>;
-		dr_mode = "peripheral";
+		dr_mode = "otg";
+		usb-role-switch;
+		role-switch-default-mode = "peripheral";
+		vbus-supply = <&usb_host_supply>;
 		status = "okay";
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		usb-host@11200000 {
+			compatible = "mediatek,mt8173-xhci";
+			reg = <0 0x11200000 0 0x1000>;
+			reg-names = "mac";
+			interrupt-parent = <&gic>;
+			interrupts = <0 97 4>;
+			interrupt-names = "host";
+			clocks = <&infracfg_ao 4>;
+			clock-names = "sys_ck";
+			vusb33-supply = <&boot_vusb>;
+			vbus-supply = <&usb_host_supply>;
+			mediatek,u3p-dis-msk = <1>;
+		};
 	};
+};
+
+/* The vendor sibling is superseded by the MTU3-managed child. */
+&xhci0 {
+	status = "disabled";
 };
 
 &infracfg_ao {
@@ -77,6 +112,10 @@
 	compatible = "mediatek,mt8183-ufshci";
 	/* Single legacy doorbell, no per-queue interrupts. */
 	mediatek,ufs-disable-mcq;
+	/* Match stock 4.14 MT6893 UFSHCD_QUIRK_UFS_HCI_DISABLE_AH8_BEFORE_RDB:
+	 * avoid hardware Auto-Hibern8 races during doorbell/DMA transitions.
+	 */
+	mediatek,ufs-disable-ah8;
 	clocks = <&infracfg_ao 0>;
 	clock-names = "ufs";
 	freq-table-hz = <0 0>;

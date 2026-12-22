@@ -31,6 +31,7 @@ struct cam_gate {
 struct cam_mdp {
 	struct receiver *r;
 	struct cam_gate gates[K10A_CAMERA_CLOCKS];
+	struct mutex gate_lock;
 	void __iomem *mdp, *common, *iommu, *larb, *display;
 	void __iomem *image_cg[3];
 	struct platform_device *post[3];
@@ -38,7 +39,7 @@ struct cam_mdp {
 	struct platform_device **controller_clients;
 	u32 post_refs;
 	struct platform_device *endpoint;
-	bool allowed, inspected, bound, test_ok, pm_on;
+	bool allowed, inspected, bound, test_ok, pm_on, gate_fault;
 	int last, probe_result;
 	u32 geometry, probes;
 	u32 stage, enabled, before[3], after[3], protection[4], bus, ctl, irq, port;
@@ -55,6 +56,34 @@ static u32 tvd_rate_khz(struct cam *cam)
 	return ((word & GENMASK(21, 0)) * 26000ULL) >> (14 + post);
 }
 
+/* VDE/VDE2/VEN/VEN_CORE1 are sibling MTCMOS domains managed by chopin_vcodec.
+ * When any of them is powered OFF (PWR_CON & 0x111f == 0x1112), its own
+ * INFRA_TOPAXI_PROTECTEN_MM / MM_2 bits are legitimately asserted.
+ */
+static u32 chopin_vcodec_mm_mask(struct receiver *r)
+{
+	u32 mask = 0;
+
+	if ((readl(r->spm + 0x33c) & 0x111f) == 0x1112)
+		mask |= BIT(24) | BIT(25);
+	if ((readl(r->spm + 0x344) & 0x111f) == 0x1112)
+		mask |= BIT(26) | BIT(27);
+	if ((readl(r->spm + 0x348) & 0x111f) == 0x1112)
+		mask |= GENMASK(31, 28);
+	return mask;
+}
+
+static u32 chopin_vcodec_mm2_mask(struct receiver *r)
+{
+	u32 mask = 0;
+
+	if ((readl(r->spm + 0x344) & 0x111f) == 0x1112)
+		mask |= BIT(0) | BIT(1);
+	if ((readl(r->spm + 0x340) & 0x111f) == 0x1112)
+		mask |= BIT(6) | BIT(7);
+	return mask;
+}
+
 /* The board stays in the LK clock profile. Never change a parent PLL
  * or touch the display controller. Check the MDP control island first.
  */
@@ -62,13 +91,15 @@ static bool mdp_powered(struct receiver *r)
 {
 	u32 mux;
 	u32 isol = READ_ONCE(r->raw_isolation);
+	u32 vc_mm = chopin_vcodec_mm_mask(r);
+	u32 vc_mm2 = chopin_vcodec_mm2_mask(r);
 
 	return domain_is(r, CAM_PARENTS | CAM_MAIN | CAM_RAW,
 			 CAM_PARENTS | CAM_MAIN | READ_ONCE(r->owned_raw)) &&
 	       (readl(r->spm + 0x34c) & 0x111f) == 0xd &&
 	       !(readl(r->infra + 0x220) & (BIT(10) | BIT(23))) &&
-	       (readl(r->infra + 0x2d0) & 0xf0fc03fc) == isol &&
-	       (readl(r->infra + 0xdc8) & 0xbd7) == READ_ONCE(r->image_isolation[0]) &&
+	       ((readl(r->infra + 0x2d0) & ~vc_mm) & 0xf0fc03fc) == isol &&
+	       ((readl(r->infra + 0xdc8) & ~vc_mm2) & 0xbd7) == READ_ONCE(r->image_isolation[0]) &&
 	       !(readl(r->infra + 0xbb4) & BIT(20)) &&
 	       !regmap_read(r->cam->top, 0x20, &mux) && (mux >> 8 & 0x8f) == 8 &&
 	       sen_live(r);
@@ -80,13 +111,15 @@ static bool mdp_powered(struct receiver *r)
 static bool display_bus_ready(struct cam_mdp *m)
 {
 	struct receiver *r = m->r;
-	u32 mux, req, ack, aux, img1, img2, iso;
+	u32 mux, req, ack, aux, img1, img2, iso, vc_mm, vc_mm2;
 
 	if (!m->display || !mdp_powered(r) || r->owned_raw != CAM_RAW)
 		return false;
-	req = readl(r->infra + 0x2d0);
-	ack = readl(r->infra + 0x2ec);
-	aux = readl(r->infra + 0xdc8);
+	vc_mm = chopin_vcodec_mm_mask(r);
+	vc_mm2 = chopin_vcodec_mm2_mask(r);
+	req = readl(r->infra + 0x2d0) & ~vc_mm;
+	ack = readl(r->infra + 0x2ec) & ~vc_mm;
+	aux = readl(r->infra + 0xdc8) & ~vc_mm2;
 	img1 = readl(r->spm + 0x330);
 	img2 = readl(r->spm + 0x334);
 	iso = READ_ONCE(r->image_isolation[1]) | READ_ONCE(r->image_isolation[2]);
@@ -100,13 +133,41 @@ static bool display_bus_ready(struct cam_mdp *m)
 	       !(readl(m->display + 0x110) & (BIT(19) | BIT(23) | BIT(27) | BIT(31)));
 }
 
+static int cam_ungate(struct cam_gate *g, bool shared)
+{
+	u32 val;
+	int rc;
+
+	if (!g->mask || !(readl(g->reg) & g->mask))
+		return 0;
+	writel(g->mask, g->reg + 8);
+	rc = readl_poll_timeout(g->reg, val, !(val & g->mask), 5, 5000);
+	if (rc) {
+		writel(g->mask, g->reg + 4);
+		return rc;
+	}
+	if (shared)
+		WRITE_ONCE(g->voting, true);
+	else
+		WRITE_ONCE(g->owned, true);
+	return 0;
+}
+
 static int cam_gate_prepare(struct clk_hw *hw)
 {
 	struct cam_gate *g = container_of(hw, struct cam_gate, hw);
 	struct cam_mdp *m = g->mdp;
-	u32 val;
-	int rc;
 
+	/* CCF calls prepare only on the first reference. A camera-first
+	 * prepare can also outlive the camera via M4U or a codec.
+	 */
+	if (g->index <= MDP_GALS && of_property_read_bool(of_root, "xiaomi,chopin-native-drm")) {
+		guard(mutex)(&m->gate_lock);
+		if ((readl(m->r->spm + 0x34c) & 0x111f) != 0xd ||
+		    (READ_ONCE(m->allowed) && !mdp_powered(m->r)))
+			return -EHOSTDOWN;
+		return cam_ungate(g, true);
+	}
 	if (g->index >= DISP_INFRA && g->index <= DISP_MMU &&
 	    of_property_read_bool(of_root, "xiaomi,chopin-native-drm")) {
 		/* Native MTK DRM manages DIS MTCMOS & MMSYS SMI/IOMMU clocks directly. */
@@ -148,16 +209,7 @@ static int cam_gate_prepare(struct clk_hw *hw)
 	}
 	if (g->index >= CAM14_APB && !display_bus_ready(m))
 		return -EHOSTDOWN;
-	if (!g->mask || !(readl(g->reg) & g->mask))
-		return 0;
-	writel(g->mask, g->reg + 8);
-	rc = readl_poll_timeout(g->reg, val, !(val & g->mask), 5, 5000);
-	if (rc) {
-		writel(g->mask, g->reg + 4);
-		return rc;
-	}
-	WRITE_ONCE(g->owned, true);
-	return 0;
+	return cam_ungate(g, false);
 }
 
 static void cam_gate_unprepare(struct clk_hw *hw)
@@ -165,6 +217,16 @@ static void cam_gate_unprepare(struct clk_hw *hw)
 	struct cam_gate *g = container_of(hw, struct cam_gate, hw);
 	u32 val;
 
+	if (g->index <= MDP_GALS && g->voting) {
+		guard(mutex)(&g->mdp->gate_lock);
+		if ((readl(g->mdp->r->spm + 0x34c) & 0x111f) == 0xd) {
+			writel(g->mask, g->reg + 4);
+			if (readl_poll_timeout(g->reg, val, val & g->mask, 5, 5000))
+				WRITE_ONCE(g->mdp->gate_fault, true);
+		}
+		WRITE_ONCE(g->voting, false);
+		return;
+	}
 	if (g->index >= RAW_A_APB && g->index != CAM14_SMI) {
 		WRITE_ONCE(g->voting, false);
 		return;
@@ -228,6 +290,7 @@ static int mdp_setup(struct receiver *r)
 	if (!m || !provider)
 		return -ENOMEM;
 	m->r = r;
+	mutex_init(&m->gate_lock);
 	m->mdp = devm_ioremap(dev, 0x1f000000, 0x1000);
 	m->common = devm_ioremap(dev, 0x1f002000, 0x1000);
 	m->iommu = devm_ioremap(dev, 0x1f027000, 0x1000);
@@ -278,6 +341,31 @@ static void mdp_snapshot(struct cam_mdp *m, u32 *out)
 	out[2] = readl(m->r->cg);
 }
 
+/* Compare the underlying handoff state even if a shared CCF reference
+ * arrived or disappeared during the camera session. Only votes that
+ * actually cleared a gate change its expected idle bit.
+ */
+static bool mdp_idle_snapshot(struct cam_mdp *m, u32 *out)
+{
+	int i;
+
+	guard(mutex)(&m->gate_lock);
+	if (m->gate_fault)
+		return false;
+	mdp_snapshot(m, out);
+	for (i = MDP_APB; i <= MDP_GALS; i++) {
+		struct cam_gate *g = &m->gates[i];
+		u32 *word = &out[i == MDP_APB ? 0 : 1];
+
+		if (g->voting) {
+			if (*word & g->mask)
+				return false;
+			*word |= g->mask;
+		}
+	}
+	return true;
+}
+
 static int mdp_quiesce(struct cam_mdp *m)
 {
 	struct receiver *r = m->r;
@@ -298,9 +386,8 @@ static int mdp_quiesce(struct cam_mdp *m)
 		if (READ_ONCE(m->gates[i].owned))
 			goto fault;
 	}
-	if (!mdp_powered(r))
+	if (!mdp_powered(r) || !mdp_idle_snapshot(m, state))
 		goto fault;
-	mdp_snapshot(m, state);
 	if (((state[0] ^ m->before[0]) & BIT(31)) ||
 	    ((state[1] ^ m->before[1]) & 0x1102) ||
 	    ((state[2] ^ m->before[2]) & (BIT(0) | BIT(2))))
@@ -332,7 +419,8 @@ static int mdp_wake(struct cam_mdp *m)
 	m->tvd_khz = tvd_rate_khz(r->cam);
 	if (!mdp_powered(r) || !m->tvd_khz)
 		return receiver_vote(r, false) ?: -EHOSTDOWN;
-	mdp_snapshot(m, m->before);
+	if (!mdp_idle_snapshot(m, m->before))
+		return receiver_vote(r, false) ?: -EIO;
 	WRITE_ONCE(m->allowed, true);
 	for (i = 0; i < K10A_GATE_COUNT; ++i) {
 		m->stage = 3 + i;
