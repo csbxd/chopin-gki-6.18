@@ -8,9 +8,7 @@ valid = runpy.run_path(str(root/'test/camera-valid.py'))
 prefix = valid['code'].split('int main(void)')[0]
 source = (root/'chopin/chopin-cam-run.h').read_text()
 code = prefix + r'''
-#define __iomem
 #define readl_poll_timeout(p,v,c,delay,limit) ({(v)=readl(p);(c)?0:-ETIMEDOUT;})
-struct preview_link {void *unit[MDP_UNIT_COUNT],*gce;u32 sw_gate;bool on;};
 static int fault, nstart, nend;
 static u32 engines[MDP_UNIT_COUNT][1024],gce[1024],events[1024],saved[1024];
 static int preview_open(struct preview_link *l){assert(!l->on);l->on=true;return 0;}

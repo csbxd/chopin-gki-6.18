@@ -30,12 +30,21 @@ static int dip_cq_thread(u16 offset)
 	return -1;
 }
 
+/* Compressed MTK video carries two length tables in the source
+ * DMA-BUF. These are addresses, not ordinary configuration words.
+ */
+static bool mdp_rdma_ufo_base(u16 off)
+{
+	return off == 0xf20 || off == 0xf28;
+}
+
 static bool mdp_is_dma_addr_reg(u16 engine, u16 offset)
 {
 	if (engine >= 1 && engine <= 4)
 		return offset == 0x040 || offset == 0x048 || offset == 0x050 ||
 		       offset == 0x100 || offset == 0x108 || offset == 0x110 ||
 		       offset == 0xf00 || offset == 0xf08 || offset == 0xf10 ||
+		       mdp_rdma_ufo_base(offset) ||
 		       (offset >= 0xf30 && offset <= 0xf3c);
 	if (engine >= 17 && engine <= 20)
 		return offset == 0x028 || offset == 0xf00 || offset == 0xf04 ||
@@ -146,7 +155,15 @@ static int mdp_validate_write(struct cam_heap *h, const struct mdp_op *op,
 	if (eng >= 1 && eng <= 4) {
 		struct mdp_rdma_state *s = &rdma[eng - 1];
 
-		if (off == 0xf00 || off == 0xf08 || off == 0xf10 ||
+		if (mdp_rdma_ufo_base(off)) {
+			/* WRITE_FD has already resolved the per-job mapping.
+			 * Reject partial or out-of-buffer addresses, including
+			 * a length word straddling the end of a DMA-BUF.
+			 */
+			if (mask != U32_MAX ||
+			    (val && !preview_span(h, val, 0, sizeof(u32))))
+				return -ERANGE;
+		} else if (off == 0xf00 || off == 0xf08 || off == 0xf10 ||
 		    off == 0x040 || off == 0x048 || off == 0x050) {
 			u32 p = (off >= 0xf00) ? ((off - 0xf00) >> 3) : ((off - 0x040) >> 3);
 
@@ -303,7 +320,7 @@ static int mdp_validate_write(struct cam_heap *h, const struct mdp_op *op,
 static int mdp_validate_job(struct mdp_file *f, const struct mdp_submit *s,
 			    const struct mdp_op *ops, u32 *rejected)
 {
-	struct cam_heap *h = f->m->r->heap;
+	struct cam_heap *h = f->media ? f->codec_job : f->m->r->heap;
 	struct mdp_rdma_state rdma[4] = {};
 	struct mdp_wrot_state wrot[4] = {};
 	u32 dip_cq_ok[2] = {};
@@ -312,7 +329,7 @@ static int mdp_validate_job(struct mdp_file *f, const struct mdp_submit *s,
 	int rc;
 
 	*rejected = 0;
-	if (!ops || s->secure || !s->count || s->count > MDP_MAX_OPS ||
+	if (!h || !ops || s->secure || !s->count || s->count > MDP_MAX_OPS ||
 	    (s->flags & ~MDP_ALLOWED_FLAGS) || s->reads || s->extension)
 		return -EOPNOTSUPP;
 	guard(mutex)(&h->map_lock);

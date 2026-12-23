@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
-/* Validated MT6893 MDP/DIP execution using real GCE-M hardware events and
- * ordered CPU register writes. No raw GCE command buffers, no physical
- * address input, no display register or display event access.
+/* MT6893 MDP/DIP execution. FD-backed video jobs use the GCE-M queue
+ * when present. Sensor jobs retain their ordered register sequence.
+ * Both paths validate before execution and exclude the display engine.
  */
 #ifndef CHOPIN_CAM_RUN_H
 #define CHOPIN_CAM_RUN_H
@@ -161,6 +161,10 @@ static int preview_run(struct preview_link *l, struct mdp_file *f,
 	return preview_close(l);
 }
 
+#ifdef CHOPIN_MDP_GCE
+#include "chopin-cam-async.h"
+#endif
+
 static int preview_submit(struct mdp_file *f, const struct mdp_submit *s,
 			  const struct mdp_op *ops, void __user *data)
 {
@@ -174,8 +178,8 @@ static int preview_submit(struct mdp_file *f, const struct mdp_submit *s,
 	int i, rc;
 
 	if (!r->execute || (!r->chart && !r->live) || !l || !l->verified || l->on || m->aborted ||
-	    !r->held || r->held_slot >= ARRAY_SIZE(sensors) || !r->stream_on ||
-	    !isp_ready(r) || !dip_live(r->dip) || !r->provider->running)
+	    (!f->media && (!r->held || r->held_slot >= ARRAY_SIZE(sensors) || !r->stream_on ||
+			   !isp_ready(r) || !dip_live(r->dip) || !r->provider->running)))
 		return -EHOSTDOWN;
 	m->attempts++;
 	m->phase = 1;
@@ -187,6 +191,10 @@ static int preview_submit(struct mdp_file *f, const struct mdp_submit *s,
 			break;
 	if (i == ARRAY_SIZE(f->completed))
 		return -EAGAIN;
+#ifdef CHOPIN_MDP_GCE
+	if (f->media && l->client)
+		return mdp_async_submit(f, u, ops, s->count, i);
+#endif
 	for (k = 0; k < s->count; k++) {
 		u8 op = ops[k].op;
 
@@ -220,15 +228,173 @@ static int preview_submit(struct mdp_file *f, const struct mdp_submit *s,
 	return 0;
 }
 
+/* MediaCodec supplies independent source/destination DMA-BUF descriptors.
+ * Validate only those mappings, never the global camera IOVA cache. The
+ * caller holds the camera lock throughout the synchronous transaction.
+ */
+static int mdp_codec_submit(struct mdp_file *f, const struct mdp_submit *s,
+			    struct mdp_op *ops, void __user *data)
+{
+	struct mdp_discovery *m = f->m;
+	struct cam_heap *h;
+	struct cam_iova_item *e;
+	struct {
+		struct dma_buf *y, *c;
+	} ufo[4] = {};
+	bool rdma = false, wrot = false, eof = false;
+	u32 i, j;
+	int ret = -EINVAL;
+
+	m->phase = 0;
+	m->bad_step = 0;
+	if (!m->r->live || !m->r->armed || !m->r->execute || m->aborted ||
+	    m->r->cam->fault || !m->r->link || m->r->link->on || m->r->held)
+		return -EBUSY;
+	h = kzalloc(sizeof(*h), GFP_KERNEL);
+	if (!h)
+		return -ENOMEM;
+	mutex_init(&h->map_lock);
+	h->map_list = kcalloc(16, sizeof(*e), GFP_KERNEL);
+	if (!h->map_list) {
+		kfree(h);
+		return -ENOMEM;
+	}
+	f->codec_job = h;
+	for (i = 0; i < s->count; i++) {
+		struct mdp_op *op = &ops[i];
+		u16 eng = op->engine, off = op->offset;
+		struct dma_buf *buf;
+
+		m->bad_step = i + 1;
+		ret = -EOPNOTSUPP;
+		if (op->op == 14)
+			continue;
+		if (op->op >= 3 && op->op <= 5) {
+			if (off > 61 || !mdp_event_allowed(off))
+				goto out;
+			if (op->op != 5 && mdp_event_is_eof(off))
+				eof = true;
+			continue;
+		}
+		if (eng > 31 || !m->r->link->unit[eng])
+			goto out;
+		if (op->op == 2)
+			continue;
+		if (op->op == 0) {
+			if (mdp_is_dma_addr_reg(eng, off) && (op->value & op->mask))
+				goto out;
+			continue;
+		}
+		if (op->op != 8 || !mdp_is_dma_addr_reg(eng, off) ||
+		    off >= 0xf30 || (eng > 4 && (eng < 17 || eng > 20)))
+			goto out;
+		buf = dma_buf_get(op->value);
+		if (IS_ERR(buf)) {
+			ret = PTR_ERR(buf);
+			goto out;
+		}
+		/* SRC_END is an exclusive limit, never a fetch address. On
+		 * MTK UFO the two planes alias a single DMA-BUF, and DpDriver
+		 * may use the padded luma length for the chroma limit too.
+		 * Bound only that limit to the end of the imported allocation.
+		 * No source base, metadata pointer or WROT offset is relaxed.
+		 */
+		if (eng >= 1 && eng <= 4 && (off == 0x100 || off == 0x108 || off == 0x110)) {
+			if (off == 0x108 && op->mask > buf->size &&
+			    ufo[eng - 1].y == buf && ufo[eng - 1].c == buf &&
+			    (u64)op->mask < 2ULL * buf->size)
+				op->mask = buf->size;
+			if (op->mask > buf->size) {
+				dma_buf_put(buf);
+				ret = -ERANGE;
+				goto out;
+			}
+		} else if (op->mask >= buf->size) {
+			dma_buf_put(buf);
+			ret = -ERANGE;
+			goto out;
+		}
+		for (j = 0; j < h->map_count; j++)
+			if (h->map_list[j].buf == buf)
+				break;
+		if (j == h->map_count) {
+			if (j >= 16 || buf->size > SZ_64M ||
+			    h->map_bytes > SZ_256M - buf->size) {
+				dma_buf_put(buf);
+				ret = -E2BIG;
+				goto out;
+			}
+			e = &h->map_list[j];
+			ret = mdp_map_buf(m->r->mdp, buf, &e->map);
+			if (ret) {
+				dma_buf_put(buf);
+				goto out;
+			}
+			e->buf = buf;
+			h->map_bytes += buf->size;
+			h->map_count++;
+		} else {
+			dma_buf_put(buf);
+			e = &h->map_list[j];
+		}
+		if (lower_32_bits(e->map.start) > U32_MAX - op->mask) {
+			ret = -ERANGE;
+			goto out;
+		}
+		if (eng >= 1 && eng <= 4) {
+			if (off == 0xf20)
+				ufo[eng - 1].y = e->buf;
+			else if (off == 0xf28)
+				ufo[eng - 1].c = e->buf;
+		}
+		rdma |= eng >= 1 && eng <= 4;
+		wrot |= eng >= 17 && eng <= 20;
+		op->op = 0;
+		op->value = lower_32_bits(e->map.start) + op->mask;
+		op->mask = U32_MAX;
+	}
+	ret = -EINVAL;
+	if (rdma && wrot && eof)
+		ret = preview_submit(f, s, ops, data);
+out:
+	if (ret) {
+		i = m->bad_step && m->bad_step <= s->count ? m->bad_step - 1 : 0;
+		dev_warn_ratelimited(m->r->cam->dev,
+			"codec mdp rc=%d phase=%u step=%u/%u op=%u eng=%u off=%x maps=%u flags=%llx reads=%u ext=%u\n",
+			ret, m->phase, i + 1, s->count, ops[i].op, ops[i].engine,
+			ops[i].offset, h->map_count, s->flags, s->reads, !!s->extension);
+	}
+	/* A queued job retains all DMA mappings until WAIT or file close. */
+	if (!f->codec_job)
+		return ret;
+	f->codec_job = NULL;
+	if (m->aborted && m->r->link->on) {
+		/* Timed-out DMA must never be detached while hardware is live. */
+		m->stalled_codec = h;
+		return ret;
+	}
+	cam_heap_unmap(h);
+	kfree(h->map_list);
+	kfree(h);
+	return ret;
+}
+
 static int preview_result(struct receiver *r, char *buf, int n)
 {
 	struct mdp_discovery *m = r->discovery;
+	int start = n;
 
 	if (!m)
 		return 0;
-	return sysfs_emit_at(buf, n, "mdp_run=%u attempts=%u phase=%u status=%d step=%u steps=%u started=%u eof=%u event=%u aborted=%u consumed=%u reads=%u ext=%u\n",
+#ifdef CHOPIN_MDP_GCE
+	n += sysfs_emit_at(buf, n, "mdp_gce=%u queued=%u done=%u live=%u peak=%u failed=%u\n",
+			   !!r->link->client, m->async_queued, m->async_done, m->async_live,
+			   m->async_peak, m->async_failed);
+#endif
+	n += sysfs_emit_at(buf, n, "mdp_run=%u attempts=%u phase=%u status=%d step=%u steps=%u started=%u eof=%u event=%u aborted=%u consumed=%u reads=%u ext=%u\n",
 			     r->execute, m->attempts, m->phase, m->status, m->bad_step, m->executed,
 			     m->started, m->presented, m->event, m->aborted, m->waits,
 			     m->read_count, m->extension);
+	return n - start;
 }
 #endif

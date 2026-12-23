@@ -8,6 +8,12 @@
 #define MDP_UNIT_COUNT 42
 
 struct preview_link {
+#ifdef CHOPIN_MDP_GCE
+	const struct chopin_mdp_gce_ops *queue;
+	struct cmdq_client *client;
+	struct workqueue_struct *worker;
+	const u32 *bases;
+#endif
 	struct receiver *r;
 	void __iomem *unit[MDP_UNIT_COUNT], *gce;
 	u32 held[5], infra, initial[5], saved_infra;
@@ -123,6 +129,11 @@ static int preview_close(struct preview_link *l)
 			goto stuck;
 		l->held[i] = 0;
 	}
+#ifdef CHOPIN_MDP_GCE
+	if (l->client)
+		l->queue->disable(l->client);
+	else
+#endif
 	if (l->infra) {
 		writel(l->infra, r->infra + 0x80);
 		rc = readl_poll_timeout(r->infra + 0x90, val, (val & l->infra) == l->infra,
@@ -150,6 +161,11 @@ static int preview_open(struct preview_link *l)
 	l->on = true;
 	l->infra = readl(r->infra + 0x90) & LINK_INFRA;
 	l->saved_infra = l->infra;
+#ifdef CHOPIN_MDP_GCE
+	if (l->client)
+		l->queue->enable(l->client);
+	else
+#endif
 	if (l->infra) {
 		writel(l->infra, r->infra + 0x84);
 		rc = readl_poll_timeout(r->infra + 0x90, val, !(val & LINK_INFRA), 5, 5000);
@@ -244,9 +260,53 @@ static int preview_trial(struct receiver *r)
 	return rc;
 }
 
+#ifdef CHOPIN_MDP_GCE
+static void mdp_gce_release(void *data)
+{
+	struct preview_link *l = data;
+
+	if (l->worker)
+		destroy_workqueue(l->worker);
+	if (l->client)
+		l->queue->destroy(l->client);
+	if (l->queue)
+		symbol_put(chopin_mdp_gce);
+}
+
+static int mdp_gce_setup(struct preview_link *l)
+{
+	struct device *dev = l->r->cam->dev;
+	struct cmdq_client *cl;
+	int rc;
+
+	if (!of_property_present(dev->of_node, "mboxes"))
+		return 0;
+	l->queue = symbol_get(chopin_mdp_gce);
+	if (!l->queue)
+		return -EPROBE_DEFER;
+	cl = l->queue->create(dev, 0);
+	if (IS_ERR_OR_NULL(cl)) {
+		rc = cl ? PTR_ERR(cl) : -EPROBE_DEFER;
+		goto fail;
+	}
+	l->client = cl;
+	l->worker = alloc_ordered_workqueue("chopin_mdp", WQ_HIGHPRI | WQ_MEM_RECLAIM);
+	if (!l->worker) {
+		rc = -ENOMEM;
+		goto fail;
+	}
+	dev_info(dev, "MDP using GCE-M mailbox with ordered job completion\n");
+	return devm_add_action_or_reset(dev, mdp_gce_release, l);
+fail:
+	mdp_gce_release(l);
+	return rc;
+}
+#endif
+
 static int preview_setup(struct receiver *r)
 {
 	static const u32 bases[MDP_UNIT_COUNT] = {
+		[0] = 0x1f000000,
 		[1] = 0x1f006000, [2] = 0x1f007000, [3] = 0x1f008000, [4] = 0x1f009000,
 		[5] = 0x1f00a000, [6] = 0x1f00b000, [7] = 0x1f00c000, [8] = 0x1f00d000,
 		[9] = 0x1f00e000, [10] = 0x1f00f000, [11] = 0x1f010000, [12] = 0x1f011000,
@@ -270,7 +330,8 @@ static int preview_setup(struct receiver *r)
 	l->gce = devm_ioremap(dev, 0x10318000, 0x4000);
 	if (!l->gce)
 		return -ENOMEM;
-	for (i = 0; i < ARRAY_SIZE(bases); i++) {
+	/* Unit zero uses the existing MDPSYS mapping. */
+	for (i = 1; i < ARRAY_SIZE(bases); i++) {
 		if (!bases[i])
 			continue;
 		l->unit[i] = devm_ioremap(dev, bases[i], 0x1000);
@@ -284,7 +345,12 @@ static int preview_setup(struct receiver *r)
 	l->unit[38] = r->images->unit[1].cg;
 	l->unit[39] = r->images->unit[1].core;
 	l->unit[40] = l->unit[39] + 0x1000;
+#ifdef CHOPIN_MDP_GCE
+	l->bases = bases;
+	return mdp_gce_setup(l);
+#else
 	return 0;
+#endif
 }
 
 static int preview_stats(struct receiver *r, char *buf, int n)

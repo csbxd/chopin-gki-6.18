@@ -1,0 +1,124 @@
+--- a/drivers/misc/mediatek/chopin_vcodec/mtk-vcodec/mtk_vcodec_dec.c
++++ b/drivers/misc/mediatek/chopin_vcodec/mtk-vcodec/mtk_vcodec_dec.c
+@@ -24,6 +24,7 @@
+ #include "mtk_vcodec_util.h"
+ #include "mtk_vcodec_dec_pm.h"
+ #include "vdec_drv_if.h"
++#include "chopin-vdec-dpb.h"
+
+ #define MTK_VDEC_MIN_W  64U
+ #define MTK_VDEC_MIN_H  64U
+@@ -204,7 +205,6 @@
+ {
+ 	struct mtk_video_dec_buf *dstbuf;
+ 	struct vdec_fb *free_frame_buffer = NULL;
+-	int i;
+
+ 	mutex_lock(&ctx->buf_lock);
+ 	if (vdec_if_get_param(ctx,
+@@ -234,12 +234,7 @@
+
+ 	mutex_lock(&ctx->buf_lock);
+ 	if (dstbuf->used) {
+-		for (i = 0; i < free_frame_buffer->num_planes; i++) {
+-			fput(free_frame_buffer->fb_base[i].dmabuf->file);
+-			mtk_v4l2_debug(4, "[Ref cnt] id=%d Ref put dma %p",
+-				free_frame_buffer->index, free_frame_buffer->fb_base[i].dmabuf);
+-		}
+-		dstbuf->used = false;
++		chopin_dpb_drop(dstbuf);
+ 		if ((dstbuf->queued_in_vb2) &&
+ 			(dstbuf->queued_in_v4l2) &&
+ 			(free_frame_buffer->status == FB_ST_FREE)) {
+@@ -628,11 +623,7 @@
+ 			pfb->fb_base[i].length = dst_buf->planes[i].length;
+ 			pfb->fb_base[i].dmabuf = dst_buf->planes[i].dbuf;
+
+-			if (dst_buf_info->used == false) {
+-				get_file(dst_buf->planes[i].dbuf->file);
+-				mtk_v4l2_debug(4, "[Ref cnt] id=%d Ref get dma %p", dst_buf->index,
+-					dst_buf->planes[i].dbuf);
+-			}
++			chopin_dpb_hold(dst_buf_info, i);
+ 		}
+ 		pfb->status = 0;
+ 		dst_buf_info->used = true;
+@@ -2579,7 +2570,6 @@
+
+ static void vb2ops_vdec_buf_cleanup(struct vb2_buffer *vb)
+ {
+-	int i;
+ 	struct mtk_vcodec_ctx *ctx;
+ 	struct vb2_v4l2_buffer *vb2_v4l2 = container_of(vb,
+ 		struct vb2_v4l2_buffer, vb2_buf);
+@@ -2591,14 +2581,7 @@
+ 	if (vb->vb2_queue->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE &&
+ 		!vb2_is_streaming(vb->vb2_queue)) {
+ 		mutex_lock(&ctx->buf_lock);
+-		if (buf->used == true) {
+-			for (i = 0; i < buf->frame_buffer.num_planes; i++) {
+-				fput(buf->frame_buffer.fb_base[i].dmabuf->file);
+-				mtk_v4l2_debug(4, "[Ref cnt] id=%d Ref put dma %p",
+-					buf->frame_buffer.index,
+-					buf->frame_buffer.fb_base[i].dmabuf);
+-			}
+-		}
++		chopin_dpb_drop(buf);
+ 		mutex_unlock(&ctx->buf_lock);
+ 	}
+ }
+@@ -2624,9 +2607,9 @@
+ 		if (buf->used == false) {
+ 			buf->ready_to_display = false;
+ 			buf->queued_in_v4l2 = false;
++			for (i = 0; i < VIDEO_MAX_PLANES; i++)
++				buf->frame_buffer.fb_base[i].buf_fd = -1;
+ 		}
+-		for (i = 0; i < VIDEO_MAX_PLANES; i++)
+-			buf->frame_buffer.fb_base[i].buf_fd = -1;
+ 	} else if (vb->vb2_queue->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
+ 		/* Do not reset EOS for 1st buffer with Early EOS*/
+ 		/* buf->lastframe = NON_EOS; */
+@@ -3215,7 +3198,7 @@
+ 	dst_vq->mem_ops         = &vdec_ion_dma_contig_memops;
+ 	mtk_v4l2_debug(4, "dst_vq use mtk_dma_contig_memops");
+ #else
+-	dst_vq->mem_ops         = &vb2_dma_contig_memops;
++	dst_vq->mem_ops         = &chopin_capture_ops;
+ 	mtk_v4l2_debug(4, "dst_vq use vb2_dma_contig_memops");
+ #endif
+ 	dst_vq->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_COPY;
+--- a/drivers/misc/mediatek/chopin_vcodec/mtk-vcodec/mtk_vcodec_dec.h
++++ b/drivers/misc/mediatek/chopin_vcodec/mtk-vcodec/mtk_vcodec_dec.h
+@@ -92,6 +92,7 @@
+ 	struct mtk_vcodec_mem bs_buffer;
+ 	dma_addr_t bs_iova;
+ 	struct vdec_fb  frame_buffer;
++	struct chopin_capture *dpb[VIDEO_MAX_PLANES];
+ 	int     flags;
+ 	int     general_user_fd;
+ 	struct chopin_sideband sideband;
+@@ -99,6 +100,8 @@
+ 	struct mtk_vcodec_ctx *general_owner;
+ };
+
++void chopin_dpb_hold(struct mtk_video_dec_buf *slot, unsigned int i);
++
+ extern const struct v4l2_ioctl_ops mtk_vdec_ioctl_ops;
+ extern const struct v4l2_m2m_ops mtk_vdec_m2m_ops;
+
+--- a/drivers/misc/mediatek/chopin_vcodec/mtk-vcodec/mtk_vcodec_util.c
++++ b/drivers/misc/mediatek/chopin_vcodec/mtk-vcodec/mtk_vcodec_util.c
+@@ -186,11 +186,7 @@
+ 			pfb->fb_base[i].size = ctx->picinfo.fb_sz[i];
+ 			pfb->fb_base[i].length = dst_buf->planes[i].length;
+ 			pfb->fb_base[i].dmabuf = dst_buf->planes[i].dbuf;
+-			if (dst_buf_info->used == false) {
+-				get_file(dst_buf->planes[i].dbuf->file);
+-				mtk_v4l2_debug(4, "[Ref cnt] id=%d Ref get dma %p", dst_buf->index,
+-					dst_buf->planes[i].dbuf);
+-			}
++			chopin_dpb_hold(dst_buf_info, i);
+ 		}
+ 		pfb->status = 0;
+ 		dst_buf_info->used = true;

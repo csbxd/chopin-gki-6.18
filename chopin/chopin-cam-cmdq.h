@@ -80,10 +80,20 @@ struct preview_input {
 	u32 count, linked, output, separate;
 };
 
+#ifdef CHOPIN_MDP_GCE
+#include "chopin-mdp-gce.h"
+struct mdp_async_job;
+#endif
+
 struct mdp_discovery {
+#ifdef CHOPIN_MDP_GCE
+	u32 async_queued, async_done, async_failed, async_live, async_peak;
+	struct mdp_async_job *stalled_job;
+#endif
+	struct cam_heap *stalled_codec;
 	struct miscdevice misc;
 	struct receiver *r;
-	u32 opens, users, caps, reads, denied, last;
+	u32 opens, users, media_users, caps, reads, denied, last;
 	u64 requests;
 	u32 allocated, freed, live, max_words, failures;
 	u32 submitted, meta_count, op_mask, rejected, job_size;
@@ -100,6 +110,12 @@ struct mdp_discovery {
 };
 
 struct mdp_file {
+#ifdef CHOPIN_MDP_GCE
+	struct mdp_async_job *pending[32];
+#endif
+	bool media;
+	u32 display_sid;
+	struct cam_heap *codec_job;
 	struct mdp_discovery *m;
 	u64 completed[32];
 	u32 last_output, produced[32], next;
@@ -371,6 +387,11 @@ static void preview_source(struct mdp_file *f, struct preview_input *b,
 static int preview_submit(struct mdp_file *f, const struct mdp_submit *s,
 			  const struct mdp_op *ops, void __user *data);
 
+#ifdef CHOPIN_MDP_GCE
+static int mdp_async_wait(struct mdp_file *f, unsigned int i);
+static void mdp_async_drain(struct mdp_file *f);
+#endif
+
 static int mdp_wait_done(struct mdp_file *f, void __user *data)
 {
 	struct mdp_wait w;
@@ -383,6 +404,13 @@ static int mdp_wait_done(struct mdp_file *f, void __user *data)
 	for (i = 0; i < ARRAY_SIZE(f->completed); ++i) {
 		if (f->completed[i] != w.job)
 			continue;
+#ifdef CHOPIN_MDP_GCE
+		if (f->pending[i]) {
+			rc = mdp_async_wait(f, i);
+			if (rc)
+				return rc;
+		}
+#endif
 		if (w.count) {
 			rc = mdp_copy_readback(f, w.count, w.ids, w.values);
 			if (rc)
@@ -394,6 +422,11 @@ static int mdp_wait_done(struct mdp_file *f, void __user *data)
 	}
 	return -ENOENT;
 }
+
+extern struct mutex *chopin_codec_transition_mutex(void);
+
+static int mdp_codec_submit(struct mdp_file *f, const struct mdp_submit *s,
+			    struct mdp_op *ops, void __user *data);
 
 /* Snapshot the job once. Validation and execution use the same immutable
  * copy, and no caller pointers or register data survive it.
@@ -417,6 +450,24 @@ static int mdp_inspect(struct mdp_file *f, void __user *data)
 		return -ENOMEM;
 	if (copy_from_user(ops, u64_to_user_ptr(s.records), s.count * sizeof(*ops))) {
 		rc = -EFAULT;
+		goto done;
+	}
+	if (f->media) {
+		struct mutex *(*get_lock)(void) = symbol_get(chopin_codec_transition_mutex);
+		struct mutex *transition;
+
+		if (!get_lock) {
+			rc = -ENODEV;
+			goto done;
+		}
+		transition = get_lock();
+		mutex_lock(transition);
+		m->submitted++;
+		m->meta_count = s.count;
+		m->flags = s.flags;
+		rc = mdp_codec_submit(f, &s, ops, data);
+		mutex_unlock(transition);
+		symbol_put(chopin_codec_transition_mutex);
 		goto done;
 	}
 	m->plan_count = 0;
@@ -477,14 +528,27 @@ done:
 	return rc;
 }
 
+static bool mdp_media_uid(void)
+{
+	return uid_eq(current_euid(), KUIDT_INIT(1046));
+}
+
 static int mdp_info_open(struct inode *inode, struct file *file)
 {
 	struct mdp_discovery *m = container_of(file->private_data, struct mdp_discovery, misc);
 	struct mdp_file *f;
+	u32 display_sid = mdp_display_sid();
+	bool media = mdp_media_uid() || display_sid;
 
-	if (!camera_uid() && !capable(CAP_SYS_ADMIN))
+	if (!camera_uid() && !media && !capable(CAP_SYS_ADMIN))
 		return -EACCES;
 	guard(mutex)(&m->r->cam->lock);
+	if (media && m->r->cam->pm_suspended_live) {
+		int ret = cam_pm_restore_locked(m->r->cam);
+
+		if (ret)
+			return ret;
+	}
 	if (!mdp_stream_open_ok(m->r) && !capable(CAP_SYS_ADMIN))
 		return -EHOSTDOWN;
 	if (m->users >= 64)
@@ -492,8 +556,13 @@ static int mdp_info_open(struct inode *inode, struct file *file)
 	f = kzalloc(sizeof(*f), GFP_KERNEL);
 	if (!f)
 		return -ENOMEM;
+	/* Display shares only the FD-validated media path. */
+	f->media = media;
+	f->display_sid = display_sid;
 	f->m = m;
 	m->users++;
+	if (f->media)
+		m->media_users++;
 	m->opens++;
 	file->private_data = f;
 	return 0;
@@ -506,9 +575,14 @@ static int mdp_info_release(struct inode *inode, struct file *file)
 	u32 i;
 
 	guard(mutex)(&m->r->cam->lock);
+#ifdef CHOPIN_MDP_GCE
+	mdp_async_drain(f);
+#endif
 	for (i = 0; i < ARRAY_SIZE(f->slots); ++i)
 		mdp_drop_slot(f, &f->slots[i]);
 	m->users--;
+	if (f->media)
+		m->media_users--;
 	kfree(f);
 	return 0;
 }
@@ -521,8 +595,15 @@ static long mdp_info_ioctl(struct file *file, unsigned int cmd, unsigned long ar
 	unsigned int nr = _IOC_NR(cmd);
 	int rc;
 
-	if (!camera_uid() && !capable(CAP_SYS_ADMIN))
+	if (f->display_sid) {
+		u32 sid;
+
+		security_cred_getsecid(current_cred(), &sid);
+		if (!uid_eq(current_euid(), KUIDT_INIT(1000)) || sid != f->display_sid)
+			return -EACCES;
+	} else if (f->media ? !mdp_media_uid() : (!camera_uid() && !capable(CAP_SYS_ADMIN))) {
 		return -EACCES;
+	}
 	if (_IOC_TYPE(cmd) != 'x')
 		return -ENOTTY;
 	guard(mutex)(&m->r->cam->lock);
@@ -533,7 +614,7 @@ static long mdp_info_ioctl(struct file *file, unsigned int cmd, unsigned long ar
 	switch (cmd) {
 	case MDP_RB_ALLOC:
 	case MDP_RB_FREE:
-		if (!camera_uid() || !mdp_stream_open_ok(m->r))
+		if (!f->media && (!camera_uid() || !mdp_stream_open_ok(m->r)))
 			return -EACCES;
 		rc = mdp_readback_slot(f, data, cmd == MDP_RB_ALLOC);
 		if (rc)
@@ -542,14 +623,22 @@ static long mdp_info_ioctl(struct file *file, unsigned int cmd, unsigned long ar
 	case MDP_RB_READ: {
 		struct mdp_read_readback req;
 
-		if (!camera_uid() || !mdp_stream_open_ok(m->r))
+		if (!f->media && (!camera_uid() || !mdp_stream_open_ok(m->r)))
 			return -EACCES;
 		if (copy_from_user(&req, data, sizeof(req)))
 			return -EFAULT;
 		return mdp_copy_readback(f, req.count, req.ids, req.values);
 	}
 	case MDP_SUBMIT:
-		if (!camera_uid() || !mdp_stream_open_ok(m->r))
+		/* The media HAL keeps its file across suspend. This path owns
+		 * cam->lock until synchronous completion and all DMA teardown.
+		 */
+		if (f->media && m->r->cam->pm_suspended_live) {
+			rc = cam_pm_restore_locked(m->r->cam);
+			if (rc)
+				return rc;
+		}
+		if ((!f->media && !camera_uid()) || !mdp_stream_open_ok(m->r))
 			return -EACCES;
 		rc = mdp_inspect(f, data);
 		if (rc)
@@ -557,7 +646,7 @@ static long mdp_info_ioctl(struct file *file, unsigned int cmd, unsigned long ar
 		m->status = rc;
 		return rc;
 	case MDP_WAIT:
-		if (!camera_uid() || !m->r->armed || !m->r->execute)
+		if (!f->media && (!camera_uid() || !m->r->armed || !m->r->execute))
 			return -EACCES;
 		return mdp_wait_done(f, data);
 	case MDP_GET_CAPS:

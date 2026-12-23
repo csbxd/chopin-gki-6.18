@@ -5,6 +5,29 @@
  */
 #ifndef CHOPIN_CAM_IOVA_H
 #define CHOPIN_CAM_IOVA_H
+#include <linux/security.h>
+
+/* Only the three graphics domains on K10A use the display-side DpDriver.
+ * UID 1000 alone would include unrelated framework and system apps.
+ */
+static u32 mdp_display_sid(void)
+{
+	struct lsm_context ctx = {};
+	u32 sid = 0;
+	bool allowed;
+
+	if (!uid_eq(current_euid(), KUIDT_INIT(1000)))
+		return 0;
+	security_cred_getsecid(current_cred(), &sid);
+	if (!sid || security_secid_to_secctx(sid, &ctx) < 0)
+		return 0;
+	allowed = ctx.context && (!strcmp(ctx.context, "u:r:surfaceflinger:s0") ||
+				  !strcmp(ctx.context, "u:r:hal_graphics_composer_default:s0") ||
+				  !strcmp(ctx.context, "u:r:mtk_hal_mms:s0"));
+	security_release_secctx(&ctx);
+	return allowed ? sid : 0;
+}
+
 struct cam_iova_request {
 	u32 code, pad;
 	s32 handle;
@@ -13,6 +36,35 @@ struct cam_iova_request {
 	u32 security, coherent, lower, upper, pad2;
 	u64 address, length;
 };
+
+struct compat_cam_iova_request {
+	u32 code, pad;
+	s32 handle;
+	u32 port;
+	u32 security, coherent, lower, upper;
+	u64 address;
+	u32 length, pad2;
+};
+static_assert(offsetof(struct compat_cam_iova_request, handle) == 8);
+static_assert(offsetof(struct compat_cam_iova_request, port) == 12);
+static_assert(offsetof(struct compat_cam_iova_request, security) == 16);
+static_assert(offsetof(struct compat_cam_iova_request, coherent) == 20);
+static_assert(offsetof(struct compat_cam_iova_request, lower) == 24);
+static_assert(offsetof(struct compat_cam_iova_request, upper) == 28);
+static_assert(offsetof(struct compat_cam_iova_request, address) == 32);
+static_assert(offsetof(struct compat_cam_iova_request, length) == 40);
+static_assert(sizeof(struct compat_cam_iova_request) == 48);
+
+static bool vcodec_uid(void)
+{
+	return uid_eq(current_euid(), KUIDT_INIT(1013)) ||
+	       uid_eq(current_euid(), KUIDT_INIT(1046));
+}
+
+static bool vcodec_port_allowed(int port)
+{
+	return port == 0 || port == 64 || port == 66 || (port >= 128 && port <= 191) || (port >= 224 && port <= 287);
+}
 
 struct cam_iova_item {
 	struct dma_buf *buf;
@@ -84,33 +136,132 @@ static u32 cam_heap_reclaim(struct cam_heap *h, bool include_ccu)
 	return cam_heap_reclaim_locked(h, include_ccu);
 }
 
-static int cam_heap_iova(struct cam_heap_client *c, void __user *data)
+/* The video LARBs select bank 1. A bank-2 camera address truncated by
+ * the 32-bit firmware would point at unrelated memory. Pin the VCU
+ * attachment with the ION handle and keep it out of camera teardown.
+ */
+static int codec_handle_map(struct cam_ion_handle *ref, bool post)
+{
+	struct device_node *np;
+	struct platform_device *vcu;
+	struct iommu_domain *domain;
+	struct dma_buf_attachment *a;
+	struct sg_table *sgt;
+	struct scatterlist *sg;
+	struct camera_mapping *map = post ? &ref->post : &ref->codec;
+	u64 start = post ? CAM_DMA_START : SZ_4G;
+	u64 limit = start + SZ_4G - SZ_8M;
+	size_t pos = 0;
+	unsigned int i;
+	int ret = -EXDEV;
+
+	if (map->attachment)
+		return 0;
+	/* DpIonHandler configures RDMA0 and WROT0 for MDP in region 2.
+	 * VDEC/VENC still use region 1 even for the same imported fd.
+	 */
+	np = of_find_node_by_path(post ? "/chopin-camera-id/mdp-even-dma" : "/vcu@16000000");
+	if (!np)
+		return -ENODEV;
+	vcu = of_find_device_by_node(np);
+	of_node_put(np);
+	if (!vcu)
+		return -ENODEV;
+	domain = iommu_get_domain_for_dev(&vcu->dev);
+	if (!domain || !iommu_is_dma_domain(domain) || !domain->geometry.force_aperture ||
+	    domain->geometry.aperture_start != start ||
+	    domain->geometry.aperture_end != limit - 1)
+		goto put;
+	a = dma_buf_attach(ref->buf, &vcu->dev);
+	if (IS_ERR(a)) {
+		ret = PTR_ERR(a);
+		goto put;
+	}
+	sgt = dma_buf_map_attachment_unlocked(a, DMA_BIDIRECTIONAL);
+	if (IS_ERR(sgt)) {
+		ret = PTR_ERR(sgt);
+		dma_buf_detach(ref->buf, a);
+		goto put;
+	}
+	map->attachment = a;
+	map->sgt = sgt;
+	ret = -ERANGE;
+	if (!sgt->nents || !sgt->sgl)
+		goto unmap;
+	map->start = sg_dma_address(sgt->sgl);
+	if (ref->buf->size > limit - start || map->start < start ||
+	    map->start > limit - ref->buf->size ||
+	    (post && !mdp_iova_ok(map->start, ref->buf->size)))
+		goto unmap;
+	for_each_sgtable_dma_sg(sgt, sg, i) {
+		if (sg_dma_address(sg) != map->start + pos ||
+		    sg_dma_len(sg) > ref->buf->size - pos)
+			goto unmap;
+		pos += sg_dma_len(sg);
+	}
+	if (pos == ref->buf->size)
+		return 0;
+unmap:
+	mdp_unmap_buf(map);
+put:
+	put_device(&vcu->dev);
+	return ret;
+}
+
+static int cam_heap_iova_core(struct cam_heap_client *c, struct cam_iova_request *req)
 {
 	struct cam_heap *h = c->heap;
-	struct cam_iova_request req;
 	struct cam_ion_handle *ref;
 	struct cam_iova_item *item;
 	struct platform_device *client = NULL;
 	unsigned int i;
 	int rc, index;
-	bool ccu;
+	bool ccu, vcodec;
+	bool display = !!mdp_display_sid();
 
-	if (!h->mdp)
-		return -EOPNOTSUPP;
-	if (copy_from_user(&req, data, sizeof(req)))
-		return -EFAULT;
-	index = cam_memory_endpoint(req.port);
-	ccu = index == 7 || index == 8;
-	if (req.code != 8 || req.handle < 1 || req.security || req.coherent > ccu) {
-		atomic_or((!!req.security) | (!!req.coherent << 1) | ((req.handle < 1) << 2),
+	if (display) {
+		/* Only the four RDMA/WROT ports of mdp-even-dma. No VCU,
+		 * CCU or global camera mapping is exposed to this client.
+		 */
+		if (req->port < 64 || req->port > 67) {
+			pr_warn_ratelimited("chopin-ion: display rejected port=%d\n", req->port);
+			return -EOPNOTSUPP;
+		}
+		vcodec = true;
+		index = 0;
+	} else if (vcodec_uid()) {
+		if (!vcodec_port_allowed(req->port)) {
+			pr_warn_ratelimited("chopin-ion: vcodec rejected port=%d\n", req->port);
+			return -EOPNOTSUPP;
+		}
+		vcodec = true;
+		index = 0;
+	} else {
+		vcodec = false;
+		index = cam_memory_endpoint(req->port);
+	}
+	ccu = !vcodec && (index == 7 || index == 8);
+	if (req->code != 8 || req->handle < 1 || req->security || req->coherent > ccu) {
+		atomic_or((!!req->security) | (!!req->coherent << 1) | ((req->handle < 1) << 2),
 			  &h->rejected_flags);
 		return -EOPNOTSUPP;
 	}
 	if (index < 0)
 		return index;
-	ref = idr_find(&c->handles, req.handle);
+	ref = idr_find(&c->handles, req->handle);
 	if (!ref)
 		return -EINVAL;
+	if (vcodec) {
+		bool post = display || req->port == 64 || req->port == 66;
+
+		rc = codec_handle_map(ref, post);
+		if (rc)
+			return rc;
+		req->address = post ? ref->post.start : ref->codec.start;
+		req->length = ref->buf->size;
+		atomic_inc(&h->iovas);
+		return 0;
+	}
 	guard(mutex)(&h->map_lock);
 	if (!READ_ONCE(h->online) || !h->mdp || !h->mdp->test_ok || !h->mdp->pm_on)
 		return -EHOSTDOWN;
@@ -166,10 +317,8 @@ static int cam_heap_iova(struct cam_heap_client *c, void __user *data)
 		if (h->map_count > h->peak_count)
 			h->peak_count = h->map_count;
 	}
-	req.address = h->map_list[i].map.start;
-	req.length = ref->buf->size;
-	if (copy_to_user(data, &req, sizeof(req)))
-		return -EFAULT;
+	req->address = h->map_list[i].map.start;
+	req->length = ref->buf->size;
 	atomic_inc(&h->iovas);
 	if (ccu)
 		atomic_inc(&h->ccu_iovas);
@@ -179,6 +328,48 @@ static int cam_heap_iova(struct cam_heap_client *c, void __user *data)
 		atomic_inc(&h->raw_iovas);
 	return 0;
 }
+
+static int cam_heap_iova(struct cam_heap_client *c, void __user *data)
+{
+	struct cam_iova_request req;
+	int rc;
+
+	if (copy_from_user(&req, data, sizeof(req)))
+		return -EFAULT;
+	rc = cam_heap_iova_core(c, &req);
+	if (rc)
+		return rc;
+	if (copy_to_user(data, &req, sizeof(req)))
+		return -EFAULT;
+	return 0;
+}
+
+#ifdef CONFIG_COMPAT
+static int cam_heap_compat_iova(struct cam_heap_client *c, void __user *data)
+{
+	struct compat_cam_iova_request creq;
+	struct cam_iova_request req = {};
+	int rc;
+
+	if (copy_from_user(&creq, data, sizeof(creq)))
+		return -EFAULT;
+	req.code = creq.code;
+	req.handle = creq.handle;
+	req.port = (s32)creq.port;
+	req.security = creq.security;
+	req.coherent = creq.coherent;
+	req.lower = creq.lower;
+	req.upper = creq.upper;
+	rc = cam_heap_iova_core(c, &req);
+	if (rc)
+		return rc;
+	creq.address = req.address;
+	creq.length = (u32)req.length;
+	if (copy_to_user(data, &creq, sizeof(creq)))
+		return -EFAULT;
+	return 0;
+}
+#endif
 
 static void cam_heap_unmap(struct cam_heap *h)
 {

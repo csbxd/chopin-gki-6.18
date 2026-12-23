@@ -213,7 +213,7 @@ def stage_rom(common,enabled):
                              'chopin-cam-isp.h','chopin-cam-image.h','chopin-cam-event.h',
                              'chopin-cam-dip.h','chopin-dip-settings.h','chopin-cam-queue.h',
                              'chopin-cam-cmdq.h','chopin-cmdq-data.h','chopin-cam-meta.h',
-                             'chopin-cam-rsc.h','chopin-cam-af.h','chopin-cam-link.h',
+                             'chopin-cam-rsc.h','chopin-cam-af.h','chopin-cam-link.h','chopin-mdp-gce.h','chopin-cam-async.h',
                              'chopin-cam-mfb.h','chopin-cam-apu.h',
                              'chopin-cam-order.h','chopin-cam-valid.h','chopin-cam-run.h',
                              'chopin-cam-ccu.h','chopin-ccu-loader.h','chopin-ccu-boot.h',
@@ -250,6 +250,8 @@ def stage_rom(common,enabled):
                 print(f'\nobj-m += {output.stem}.o',file=f)
                 if output.stem=='chopin-scp' and os.getenv('CHOPIN_HF')=='1':
                     print('CFLAGS_chopin-scp.o += -DCHOPIN_HF=1',file=f)
+                if output.stem=='chopin-camera' and os.getenv('CHOPIN_VCODEC_TAR') and os.getenv('CHOPIN_CAM_MM')=='1':
+                    print('CFLAGS_chopin-camera.o += -DCHOPIN_MDP_GCE=1',file=f)
                 if output.stem=='chopin-camera' and os.getenv('CHOPIN_MALI_TAR'):
                     print('CFLAGS_chopin-camera.o += -DCHOPIN_MALI_GED=1',file=f)
                 if (output.stem in ('chopin-cpu','chopin-pmu') and

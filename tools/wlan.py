@@ -15,10 +15,10 @@ GPS_DIGEST = '8ba95a716ae7eabba092a8c40a4be0b966834e0bc22abd52c22429281ca57a5f'
 FM_DIGEST = '2080fb43968c471b955854bb33629ba9007af6726e9b408b727d4336f7e57a44'
 MODEM_DIGEST = 'd437760b5ff23ab9fa520b6302075d2746840bc6965f8cb081ddff5d238cc522'
 APUSYS_DIGEST='5620a274a85b9dd76180894d0b795d8d411215d3b6a4752cf867c7023aeeb2cc'
-MALI_DIGEST='8b3abbecbf9ff4d64ca0d50e708df25a39fae7f0f830b4a458588538b0e7ffcd'
-VCODEC_DIGEST = '4518bbfbfcdb589dac9ff3ec4150612b50e3a0003f3c5c687ada58b0d503ae0c'
-DRM_ARCHIVE = 'drm_v35.tar'
-DRM_DIGEST = '082f43de06593c2a97824bc12cc0b89164d521531d4b15edef6627a189045a88'
+MALI_DIGEST='4aba2962fd9a69ce422b43b1a4e324fed75ecaab83d5e72a1106251bf3db910f'
+VCODEC_DIGEST = '3a3da40aeab03bc57589a3fa15bb8d8ad44be064e35bd88f4da8afc133efada2'
+DRM_ARCHIVE = 'drm_v39.tar'
+DRM_DIGEST = '23cce19af73b4f3b6fec6f6b0d3141dfb1e411596a436803a467da0ad9f5e257'
 AUDIO_V2_DIGEST = '9fa717e09b6a00bf8adc3f5144c413ffa106c0e405c4c58520be4a3041d35e65'
 SUB = 'drivers/misc/mediatek'
 PARTS = [SUB + '/' + path for path in ('connectivity', 'clkbuf', 'include')]
@@ -131,6 +131,18 @@ def stage_wlan(common):
                         if not item.isfile() or not item.name.startswith(SUB+'/chopin_vcodec/'):
                             raise ValueError('unexpected vcodec archive path')
                         vsrc.extract(item,common,filter='data')
+                # Preserve VB2 capture mappings until the VDEC reference is released.
+                subprocess.run(['git', 'apply', patch.with_name('chopin-vcodec-dpb.patch')],
+                               cwd=common, check=True)
+                shutil.copyfile(Path(__file__).resolve().parents[1]/'chopin/chopin-vdec-dpb.h',
+                                common/SUB/'chopin_vcodec/mtk-vcodec/chopin-vdec-dpb.h')
+                # Build against the paired mailbox headers, not upstream CMDQ.
+                if os.getenv('CHOPIN_CAM_MM') == '1':
+                    provider = common / SUB / 'chopin_vcodec'
+                    for name in ('chopin-mdp-gce.c', 'chopin-mdp-gce.h'):
+                        shutil.copyfile(Path(__file__).resolve().parents[1]/'chopin'/name, provider/name)
+                    with (provider/'Makefile').open('a') as out:
+                        print('\nchopin_vcodec-y += chopin-mdp-gce.o',file=out)
                 with make.open('a') as out:
                     print('obj-y += mediatek/chopin_vcodec/',file=out)
             if mali:=os.getenv('CHOPIN_MALI_TAR'):

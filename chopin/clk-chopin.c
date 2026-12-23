@@ -150,6 +150,7 @@ static const struct mtk_gate gates[] = {
 	/* GCE (0x10228000) clock gates for VCU/VCodec CMDQ mailbox. */
 	GATE_MTK(28, "chopin_gce", NULL, &bank0, 8, &mtk_clk_gate_ops_setclr),
 	GATE_MTK(29, "chopin_gce_26m", NULL, &bank0, 27, &mtk_clk_gate_ops_setclr),
+	GATE_MTK(30, "chopin_gce2", NULL, &bank0, 9, &mtk_clk_gate_ops_setclr),
 #endif
 #endif
 };

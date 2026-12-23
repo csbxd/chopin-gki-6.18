@@ -5,6 +5,7 @@
  */
 #ifndef CHOPIN_CAM_HEAP_H
 #define CHOPIN_CAM_HEAP_H
+#include <linux/compat.h>
 #include <linux/dma-buf.h>
 #include <linux/dma-heap.h>
 #include <linux/file.h>
@@ -19,6 +20,10 @@ struct cam_ion_alloc {
 	s32 handle;
 	u32 pad;
 };
+struct compat_cam_ion_alloc {
+	u32 length, align, heaps, flags;
+	s32 handle;
+};
 struct cam_ion_fd {
 	s32 handle, fd;
 };
@@ -26,6 +31,42 @@ struct cam_ion_custom {
 	u32 type, pad;
 	u64 data;
 };
+struct compat_cam_ion_custom {
+	u32 type;
+	u32 data;
+};
+/* Stock MTK compat_ion.c puts compat_u64 (8-byte aligned on arm64) inside both
+ * compat_ion_sys_data and compat_ion_mm_data unions, so each union starts at
+ * offset 8 immediately after the 4-byte command field.
+ */
+struct compat_cam_ion_name {
+	u32 code, pad;
+	char name[48];
+};
+struct compat_cam_ion_label {
+	u32 code, pad;
+	s32 handle;
+	char name[48];
+	u32 values[4];
+};
+struct compat_cam_cache_range {
+	u32 code, pad;
+	s32 handle;
+	u32 address;
+	u32 length;
+	u32 op;
+	u64 iova;
+};
+static_assert(offsetof(struct compat_cam_ion_name, name) == 8);
+static_assert(offsetof(struct compat_cam_ion_label, handle) == 8);
+static_assert(offsetof(struct compat_cam_ion_label, name) == 12);
+static_assert(offsetof(struct compat_cam_ion_label, values) == 60);
+static_assert(offsetof(struct compat_cam_cache_range, handle) == 8);
+static_assert(offsetof(struct compat_cam_cache_range, address) == 12);
+static_assert(offsetof(struct compat_cam_cache_range, length) == 16);
+static_assert(offsetof(struct compat_cam_cache_range, op) == 20);
+static_assert(offsetof(struct compat_cam_cache_range, iova) == 24);
+static_assert(sizeof(struct compat_cam_cache_range) == 32);
 struct cam_ion_heap {
 	char name[32];
 	u32 type, id, reserved[3];
@@ -47,6 +88,7 @@ struct cam_ion_label {
 	u32 values[4];
 };
 struct cam_ion_handle {
+	struct camera_mapping codec, post;
 	struct dma_buf *buf;
 	struct cam_ion_label label;
 	unsigned int refs;
@@ -68,6 +110,8 @@ struct cam_cache_range {
 #define CI_CUSTOM	_IOWR('I', 6, struct cam_ion_custom)
 #define CI_SYNC		_IOWR('I', 7, struct cam_ion_fd)
 #define CI_QUERY	_IOWR('I', 8, struct cam_ion_query)
+#define COMPAT_CI_ALLOC		_IOWR('I', 0, struct compat_cam_ion_alloc)
+#define COMPAT_CI_CUSTOM	_IOWR('I', 6, struct compat_cam_ion_custom)
 #define CAM_IOVA_LIMIT	1024
 /* The ISP and app streams share the session, but have separate ion
  * clients. The mapping budget covers their union, including imports.
@@ -159,6 +203,18 @@ static int cam_heap_free(struct cam_heap_client *c, int id)
 	c->bytes -= ref->buf->size;
 	if (ref->local)
 		c->local_bytes -= ref->buf->size;
+	if (ref->post.attachment) {
+		struct device *dev = ref->post.attachment->dev;
+
+		mdp_unmap_buf(&ref->post);
+		put_device(dev);
+	}
+	if (ref->codec.attachment) {
+		struct device *dev = ref->codec.attachment->dev;
+
+		mdp_unmap_buf(&ref->codec);
+		put_device(dev);
+	}
 	dma_buf_put(ref->buf);
 	kfree_sensitive(ref);
 	atomic_dec(&c->heap->active);
@@ -228,41 +284,51 @@ static int cam_heap_take(struct cam_heap_client *c, struct dma_buf *buf, bool lo
 	return id;
 }
 
-static int cam_heap_alloc(struct cam_heap_client *c, void __user *arg)
+static int cam_heap_alloc_core(struct cam_heap_client *c, struct cam_ion_alloc *a)
 {
-	struct cam_ion_alloc a;
 	struct dma_heap *heap;
 	struct dma_buf *buf;
 	size_t local_cap = SZ_2G;
 	u32 allowed_heaps = BIT(0) | BIT(10) | BIT(12);
 	int id;
 
-	if (copy_from_user(&a, arg, sizeof(a)))
-		return -EFAULT;
-	atomic_set(&c->heap->mask, a.heaps);
-	atomic_set(&c->heap->flags, a.flags);
-	if (!a.length || a.length > SZ_256M || a.length > local_cap - c->local_bytes ||
-	    a.align > SZ_2M || (a.align && !is_power_of_2(a.align)))
+	atomic_set(&c->heap->mask, a->heaps);
+	atomic_set(&c->heap->flags, a->flags);
+	if (!a->length || a->length > SZ_256M || a->length > local_cap - c->local_bytes ||
+	    a->align > SZ_2M || (a->align && !is_power_of_2(a->align)))
 		return -EINVAL;
 	/* Android C2AllocatorIon probes/allocates with U32_MAX mask and BIT(16) cache hint. */
-	if (a.heaps == U32_MAX)
-		a.heaps = BIT(0);
-	if (!a.heaps || (a.heaps & ~allowed_heaps))
+	if (a->heaps == U32_MAX)
+		a->heaps = BIT(0);
+	if (!a->heaps || (a->heaps & ~allowed_heaps))
 		return -EOPNOTSUPP;
-	heap = dma_heap_find(a.flags & 1 ? "system" : "system-uncached");
+	heap = dma_heap_find(a->flags & 1 ? "system" : "system-uncached");
 	if (!heap)
 		return -ENODEV;
-	buf = dma_heap_buffer_alloc(heap, a.length, O_RDWR | O_CLOEXEC, 0);
+	buf = dma_heap_buffer_alloc(heap, a->length, O_RDWR | O_CLOEXEC, 0);
 	dma_heap_put(heap);
 	id = cam_heap_take(c, buf, true);
 	if (id < 0)
 		return id;
-	a.handle = id;
+	a->handle = id;
+	atomic_inc(&c->heap->allocs);
+	return 0;
+}
+
+static int cam_heap_alloc(struct cam_heap_client *c, void __user *arg)
+{
+	struct cam_ion_alloc a;
+	int rc;
+
+	if (copy_from_user(&a, arg, sizeof(a)))
+		return -EFAULT;
+	rc = cam_heap_alloc_core(c, &a);
+	if (rc)
+		return rc;
 	if (copy_to_user(arg, &a, sizeof(a))) {
-		cam_heap_free(c, id);
+		cam_heap_free(c, a.handle);
 		return -EFAULT;
 	}
-	atomic_inc(&c->heap->allocs);
 	return 0;
 }
 
@@ -328,6 +394,14 @@ static int cam_heap_fd(struct cam_heap_client *c, unsigned int op, void __user *
  * Resolve only its owned handle and synchronize the full backing
  * DMA-BUF. Supplied addresses are never followed in the kernel.
  */
+/* Stock ION permits size 0 for ordinary clean, invalidate, and
+ * flush-by-range requests. Synchronize the owned DMA-BUF in full.
+ */
+static bool cam_cache_valid(const struct cam_ion_handle *ref, u32 op, u32 length)
+{
+	return ref && (op >= 6 || ((length || op <= 2) && length <= ref->buf->size));
+}
+
 static int cam_cache_sync(struct cam_heap_client *c, void __user *data)
 {
 	struct cam_cache_range req;
@@ -339,7 +413,7 @@ static int cam_cache_sync(struct cam_heap_client *c, void __user *data)
 	if (req.code || req.op > 8 || req.handle <= 0)
 		return -EINVAL;
 	ref = idr_find(&c->handles, req.handle);
-	if (!ref || (req.op < 6 && (!req.length || req.length > ref->buf->size)))
+	if (!cam_cache_valid(ref, req.op, req.length))
 		return -EINVAL;
 	rc = dma_buf_begin_cpu_access(ref->buf, DMA_BIDIRECTIONAL);
 	if (!rc)
@@ -380,7 +454,7 @@ static int cam_heap_info(struct cam_heap_client *c, u32 type, u32 sub, void __us
 		atomic_set(&c->heap->last_port, port);
 		if (sub == 0 || sub == 5)
 			return 0;
-		if (!camera_uid())
+		if (!camera_uid() && !vcodec_uid() && !mdp_display_sid())
 			return -EACCES;
 		rc = sub == 8 ? cam_heap_iova(c, data) : -EOPNOTSUPP;
 		if (rc) {
@@ -468,9 +542,148 @@ static long cam_heap_ioctl(struct file *file, unsigned int op, unsigned long add
 	return rc;
 }
 
+#ifdef CONFIG_COMPAT
+static int cam_heap_compat_custom(struct cam_heap_client *c, u32 type, u32 sub, void __user *data)
+{
+	struct cam_ion_handle *ref;
+
+	if (type == 0 && sub == 0) {
+		struct compat_cam_cache_range req;
+		int rc;
+
+		if (copy_from_user(&req, data, sizeof(req)))
+			return -EFAULT;
+		if (req.code || req.op > 8 || req.handle <= 0)
+			return -EINVAL;
+		ref = idr_find(&c->handles, req.handle);
+		if (!cam_cache_valid(ref, req.op, req.length))
+			return -EINVAL;
+		rc = dma_buf_begin_cpu_access(ref->buf, DMA_BIDIRECTIONAL);
+		if (!rc)
+			rc = dma_buf_end_cpu_access(ref->buf, DMA_BIDIRECTIONAL);
+		if (!rc)
+			atomic_inc(&c->heap->syncs);
+		return rc;
+	}
+	if (type == 0 && sub == 4) {
+		struct compat_cam_ion_name client;
+
+		if (copy_from_user(&client, data, sizeof(client)))
+			return -EFAULT;
+		if (client.code != sub)
+			return -EINVAL;
+		memcpy(c->name, client.name, sizeof(c->name));
+		c->name[sizeof(c->name) - 1] = 0;
+		atomic_inc(&c->heap->named);
+		return 0;
+	}
+	if (type == 1 && (sub == 0 || sub == 5))
+		return 0;
+	if (type == 1 && sub == 8) {
+		if (!camera_uid() && !vcodec_uid() && !mdp_display_sid())
+			return -EACCES;
+		return cam_heap_compat_iova(c, data);
+	}
+	if (type == 1 && (sub == 1 || sub == 2)) {
+		struct compat_cam_ion_label cl;
+
+		if (copy_from_user(&cl, data, sizeof(cl)))
+			return -EFAULT;
+		if (cl.code != sub || cl.handle < 1)
+			return -EINVAL;
+		ref = idr_find(&c->handles, cl.handle);
+		if (!ref)
+			return -EINVAL;
+		if (sub == 1) {
+			ref->label.code = cl.code;
+			ref->label.pad = 0;
+			ref->label.handle = cl.handle;
+			ref->label.reserved = 0;
+			memcpy(ref->label.name, cl.name, sizeof(cl.name));
+			ref->label.name[sizeof(ref->label.name) - 1] = 0;
+			memcpy(ref->label.values, cl.values, sizeof(cl.values));
+			atomic_inc(&c->heap->labeled);
+			return 0;
+		}
+		memcpy(cl.name, ref->label.name, sizeof(cl.name));
+		memcpy(cl.values, ref->label.values, sizeof(cl.values));
+		return copy_to_user(data, &cl, sizeof(cl)) ? -EFAULT : 0;
+	}
+	return -EOPNOTSUPP;
+}
+
+static long cam_heap_compat_ioctl(struct file *file, unsigned int op, unsigned long addr)
+{
+	struct cam_heap_client *c = file->private_data;
+	struct cam_heap *h = c->heap;
+	void __user *arg = compat_ptr(addr);
+	int rc;
+
+	if (!READ_ONCE(h->online))
+		return -ENODEV;
+	switch (op) {
+	case CI_FREE:
+	case CI_MAP:
+	case CI_SHARE:
+	case CI_IMPORT:
+	case CI_SYNC:
+	case CI_QUERY:
+		return cam_heap_ioctl(file, op, (unsigned long)arg);
+	case COMPAT_CI_ALLOC: {
+		struct compat_cam_ion_alloc ca;
+		struct cam_ion_alloc a = {};
+
+		guard(mutex)(&c->lock);
+		if (copy_from_user(&ca, arg, sizeof(ca)))
+			return -EFAULT;
+		a.length = ca.length;
+		a.align = ca.align;
+		a.heaps = ca.heaps;
+		a.flags = ca.flags;
+		rc = cam_heap_alloc_core(c, &a);
+		if (!rc) {
+			ca.handle = a.handle;
+			if (copy_to_user(arg, &ca, sizeof(ca))) {
+				cam_heap_free(c, a.handle);
+				rc = -EFAULT;
+			}
+		}
+		break;
+	}
+	case COMPAT_CI_CUSTOM: {
+		struct compat_cam_ion_custom cc;
+		u32 sub;
+
+		guard(mutex)(&c->lock);
+		if (copy_from_user(&cc, arg, sizeof(cc)) ||
+		    get_user(sub, (u32 __user *)compat_ptr(cc.data)))
+			return -EFAULT;
+		if (cc.type == 0 && sub < 32)
+			atomic_or(BIT(sub), &h->system_ops);
+		if (cc.type == 1 && sub < 32)
+			atomic_or(BIT(sub), &h->mm_ops);
+		rc = cam_heap_compat_custom(c, cc.type, sub, compat_ptr(cc.data));
+		break;
+	}
+	default:
+		rc = -ENOTTY;
+		break;
+	}
+	if (rc < 0) {
+		atomic_inc(&h->failures);
+		atomic_set(&h->bad_op, _IOC_NR(op));
+		atomic_set(&h->error, rc);
+	}
+	return rc;
+}
+#endif
+
 static const struct file_operations cam_heap_ops = {
 	.owner = THIS_MODULE, .open = cam_heap_open, .release = cam_heap_close,
 	.unlocked_ioctl = cam_heap_ioctl,
+#ifdef CONFIG_COMPAT
+	.compat_ioctl = cam_heap_compat_ioctl,
+#endif
 };
 
 static int cam_heap_enable(struct cam_heap *h)

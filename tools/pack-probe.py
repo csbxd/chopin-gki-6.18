@@ -522,6 +522,12 @@ def main():
                 drm = Path(td) / "native-drm.dtbo"
                 run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", drm, board / "native-drm.dtso")
                 overlays.append(drm)
+            if a.camera_memory and b"MDP using GCE-M mailbox" in drivers:
+                require(b"chopin_gce2" in drivers and b"chopin_mdp_gce" in drivers,
+                        "missing paired GCE-M clock or provider")
+                mdp = Path(td) / "mdp-gce.dtbo"
+                run("dtc", "-@", "-I", "dts", "-O", "dtb", "-o", mdp, board / "mdp-gce.dtso")
+                overlays.append(mdp)
             run("fdtoverlay", "-i", dtb, "-o", merged_io, *overlays)
             if a.wlan:
                 for prop_name in ("clocks", "clock-names"):
@@ -649,6 +655,16 @@ def main():
         if a.camera_memory:
             from camera_board import verify_memory
             verify_memory(merged,live,get,require,native_drm=a.native_drm)
+            if b"MDP using GCE-M mailbox" in drivers:
+                gce = "/gce_mbox_m@10318000"
+                infra = get(merged,get(merged,"/__symbols__","infracfg_ao"),"phandle","u")
+                channel = get(merged,gce,"phandle","u") + " 12 0 1"
+                require(get(merged,gce,"status") == "okay" and
+                        get(merged,gce,"clocks","u") == f"{infra} 30 {infra} 29" and
+                        get(merged,gce,"interrupts","u") == "0 205 4" and
+                        get(merged,"/chopin-camera-id","mboxes","u") == channel and
+                        get(merged,"/chopin-camera-id","mbox-names") == "mdp",
+                        "disabled or misrouted GCE-M on final camera tree")
         if a.pmu:
             from periph_board import verify_pmu
             verify_pmu(merged,live,get,require)

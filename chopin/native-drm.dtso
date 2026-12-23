@@ -120,6 +120,91 @@
 	gce-client-names = "CLIENT_CFG0", "CLIENT_CFG1", "CLIENT_CFG2",
 			   "CLIENT_TRIG_LOOP0", "CLIENT_TRIG_LOOP1",
 			   "CLIENT_SUB_CFG0", "CLIENT_DSI_CFG0";
+	/* Match the 42 helper options exposed by the running K10A 4.14 DT. */
+	helper-name = "MTK_DRM_OPT_STAGE",
+		      "MTK_DRM_OPT_USE_CMDQ",
+		      "MTK_DRM_OPT_USE_M4U",
+		      "MTK_DRM_OPT_SODI_SUPPORT",
+		      "MTK_DRM_OPT_IDLE_MGR",
+		      "MTK_DRM_OPT_IDLEMGR_SWTCH_DECOUPLE",
+		      "MTK_DRM_OPT_IDLEMGR_BY_REPAINT",
+		      "MTK_DRM_OPT_IDLEMGR_ENTER_ULPS",
+		      "MTK_DRM_OPT_IDLEMGR_KEEP_LP11",
+		      "MTK_DRM_OPT_DYNAMIC_RDMA_GOLDEN_SETTING",
+		      "MTK_DRM_OPT_IDLEMGR_DISABLE_ROUTINE_IRQ",
+		      "MTK_DRM_OPT_MET_LOG",
+		      "MTK_DRM_OPT_USE_PQ",
+		      "MTK_DRM_OPT_ESD_CHECK_RECOVERY",
+		      "MTK_DRM_OPT_ESD_CHECK_SWITCH",
+		      "MTK_DRM_OPT_PRESENT_FENCE",
+		      "MTK_DRM_OPT_RDMA_UNDERFLOW_AEE",
+		      "MTK_DRM_OPT_DSI_UNDERRUN_AEE",
+		      "MTK_DRM_OPT_HRT",
+		      "MTK_DRM_OPT_HRT_MODE",
+		      "MTK_DRM_OPT_DELAYED_TRIGGER",
+		      "MTK_DRM_OPT_OVL_EXT_LAYER",
+		      "MTK_DRM_OPT_AOD",
+		      "MTK_DRM_OPT_RPO",
+		      "MTK_DRM_OPT_DUAL_PIPE",
+		      "MTK_DRM_OPT_DC_BY_HRT",
+		      "MTK_DRM_OPT_OVL_WCG",
+		      "MTK_DRM_OPT_OVL_SBCH",
+		      "MTK_DRM_OPT_COMMIT_NO_WAIT_VBLANK",
+		      "MTK_DRM_OPT_MET",
+		      "MTK_DRM_OPT_REG_PARSER_RAW_DUMP",
+		      "MTK_DRM_OPT_VP_PQ",
+		      "MTK_DRM_OPT_GAME_PQ",
+		      "MTK_DRM_OPT_MMPATH",
+		      "MTK_DRM_OPT_HBM",
+		      "MTK_DRM_OPT_VDS_PATH_SWITCH",
+		      "MTK_DRM_OPT_LAYER_REC",
+		      "MTK_DRM_OPT_CLEAR_LAYER",
+		      "MTK_DRM_OPT_LFR",
+		      "MTK_DRM_OPT_SF_PF",
+		      "MTK_DRM_OPT_DYN_MIPI_CHANGE",
+		      "MTK_DRM_OPT_PRIM_DUAL_PIPE";
+	helper-value = <0>, /* MTK_DRM_OPT_STAGE */
+		       <1>, /* MTK_DRM_OPT_USE_CMDQ */
+		       <1>, /* MTK_DRM_OPT_USE_M4U */
+		       <0>, /* MTK_DRM_OPT_SODI_SUPPORT */
+		       <1>, /* MTK_DRM_OPT_IDLE_MGR */
+		       <0>, /* MTK_DRM_OPT_IDLEMGR_SWTCH_DECOUPLE */
+		       <1>, /* MTK_DRM_OPT_IDLEMGR_BY_REPAINT */
+		       <0>, /* MTK_DRM_OPT_IDLEMGR_ENTER_ULPS */
+		       <0>, /* MTK_DRM_OPT_IDLEMGR_KEEP_LP11 */
+		       <0>, /* MTK_DRM_OPT_DYNAMIC_RDMA_GOLDEN_SETTING */
+		       <1>, /* MTK_DRM_OPT_IDLEMGR_DISABLE_ROUTINE_IRQ */
+		       <0>, /* MTK_DRM_OPT_MET_LOG */
+		       <1>, /* MTK_DRM_OPT_USE_PQ */
+		       <1>, /* MTK_DRM_OPT_ESD_CHECK_RECOVERY */
+		       <1>, /* MTK_DRM_OPT_ESD_CHECK_SWITCH */
+		       <1>, /* MTK_DRM_OPT_PRESENT_FENCE */
+		       <1>, /* MTK_DRM_OPT_RDMA_UNDERFLOW_AEE */
+		       <1>, /* MTK_DRM_OPT_DSI_UNDERRUN_AEE */
+		       <1>, /* MTK_DRM_OPT_HRT */
+		       <1>, /* MTK_DRM_OPT_HRT_MODE */
+		       <0>, /* MTK_DRM_OPT_DELAYED_TRIGGER */
+		       <1>, /* MTK_DRM_OPT_OVL_EXT_LAYER */
+		       <0>, /* MTK_DRM_OPT_AOD */
+		       <1>, /* MTK_DRM_OPT_RPO */
+		       <0>, /* MTK_DRM_OPT_DUAL_PIPE */
+		       <0>, /* MTK_DRM_OPT_DC_BY_HRT */
+		       <0>, /* MTK_DRM_OPT_OVL_WCG */
+		       <0>, /* MTK_DRM_OPT_OVL_SBCH */
+		       <1>, /* MTK_DRM_OPT_COMMIT_NO_WAIT_VBLANK */
+		       <0>, /* MTK_DRM_OPT_MET */
+		       <0>, /* MTK_DRM_OPT_REG_PARSER_RAW_DUMP */
+		       <0>, /* MTK_DRM_OPT_VP_PQ */
+		       <0>, /* MTK_DRM_OPT_GAME_PQ */
+		       <0>, /* MTK_DRM_OPT_MMPATH */
+		       <0>, /* MTK_DRM_OPT_HBM */
+		       <0>, /* MTK_DRM_OPT_VDS_PATH_SWITCH */
+		       <0>, /* MTK_DRM_OPT_LAYER_REC */
+		       <1>, /* MTK_DRM_OPT_CLEAR_LAYER */
+		       <0>, /* MTK_DRM_OPT_LFR */
+		       <0>, /* MTK_DRM_OPT_SF_PF */
+		       <1>, /* MTK_DRM_OPT_DYN_MIPI_CHANGE */
+		       <1>; /* MTK_DRM_OPT_PRIM_DUAL_PIPE */
 	status = "okay";
 };
 

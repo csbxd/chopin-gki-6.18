@@ -188,12 +188,14 @@ static int raw_up(struct cam_raw *s)
 {
 	struct receiver *r = s->r;
 	bool cold = r->raw_isolation == 0;
+	bool dis_resumed = r->cam->pm_suspended_live &&
+			   r->raw_isolation == (RAW_ISOLATE & ~GENMASK(21, 20));
 	int i, j, rc;
 
 	s->mask = 0;
 	s->stage = 2;
 	if (!r->mdp->test_ok || !r->mdp->pm_on || r->owned_raw || !mdp_powered(r) ||
-	    (!cold && r->raw_isolation != RAW_ISOLATE))
+	    (!cold && !dis_resumed && r->raw_isolation != RAW_ISOLATE))
 		return -EBUSY;
 	for (i = 0; i < ARRAY_SIZE(s->pipe); i++) {
 		s->pipe[i].initial = readl(s->pipe[i].pwr);

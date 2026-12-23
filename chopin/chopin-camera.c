@@ -76,7 +76,7 @@ struct cam {
 	struct device *dev;
 	struct receiver *receiver;
 	struct cam_boot *boot;
-	bool fault, occupied, pm_suspended_live;
+	bool fault, occupied, pm_suspended_live, suspend_preparing;
 	struct notifier_block pm_nb;
 	bool pm_nb_registered;
 	struct id_result sample[ARRAY_SIZE(sensors)];
@@ -964,6 +964,13 @@ static void cam_remove(struct platform_device *pdev)
 		cancel_delayed_work_sync(&cam->boot->work);
 		complete_all(&cam->boot->done);
 	}
+#ifdef CHOPIN_MDP_GCE
+	if (cam->receiver && cam->receiver->link && cam->receiver->link->worker) {
+		scoped_guard(mutex, &cam->lock)
+			cam->suspend_preparing = true;
+		flush_workqueue(cam->receiver->link->worker);
+	}
+#endif
 	scoped_guard(mutex, &cam->lock) {
 		struct receiver *r = cam->receiver;
 
@@ -1077,15 +1084,63 @@ static bool cam_dis_mtcmos_on(struct receiver *r)
 	       !(readl(r->infra + 0x2d0) & BIT(10));
 }
 
+/* A full DIS off/on cycle releases the shared RAW-B, IMG2 and IPE
+ * protections during display bring-up. Accept exactly that observed
+ * signature, with all child power domains still down. Never reassert
+ * shared bits under live scanout, or discard unrelated protection.
+ */
+static int cam_resume_isolation(struct receiver *r)
+{
+	u32 mm, raw, img;
+	int i;
+
+	if (!domain_is(r, CAM_MAIN | CAM_RAW | IMAGE_DOMAINS, 0) ||
+	    r->domain_owned || r->owned_raw || r->owned_img || !r->raw || !r->images)
+		return -EBUSY;
+	if ((readl(r->spm + CAM_POWER_REG) & 0x111f) != 0x1112)
+		return -EAGAIN;
+	for (i = 0; i < 3; i++) {
+		if ((readl(r->raw->pipe[i].pwr) & 0x111f) != 0x1112 ||
+		    (readl(r->images->unit[i].pwr) & 0x111f) != 0x1112)
+			return -EAGAIN;
+	}
+	mm = readl(r->infra + 0x2d0);
+	raw = mm & RAW_ISOLATE;
+	img = mm & GENMASK(17, 14);
+	if (raw == r->raw_isolation && img == (r->image_isolation[1] | r->image_isolation[2]))
+		return 0;
+	if (r->raw_isolation != RAW_ISOLATE || raw != (RAW_ISOLATE & ~GENMASK(21, 20)) ||
+	    r->image_isolation[0] != 0x300 || r->image_isolation[1] != 0xc000 ||
+	    r->image_isolation[2] != 0x30000 || img ||
+	    (readl(r->infra + 0xdc8) & 0x300) != 0x300)
+		return -EHOSTDOWN;
+	WRITE_ONCE(r->raw_isolation, raw);
+	WRITE_ONCE(r->image_isolation[1], 0);
+	WRITE_ONCE(r->image_isolation[2], 0);
+	dev_info(r->cam->dev, "camera resume: reconciled DIS shared protection MM=%x\n", mm);
+	return 0;
+}
+
 static int cam_pm_restore_locked(struct cam *cam)
 {
 	struct receiver *r = cam->receiver;
 	int rc;
 
-	if (!cam->pm_suspended_live || !r || cam->fault)
+	lockdep_assert_held(&cam->lock);
+	if (cam->suspend_preparing)
+		return -EAGAIN;
+	if (cam->fault || !r)
+		return -EIO;
+	if (!cam->pm_suspended_live)
 		return 0;
 	if (!cam_dis_mtcmos_on(r))
 		return -EAGAIN;
+	rc = cam_resume_isolation(r);
+	if (rc) {
+		dev_warn_ratelimited(cam->dev, "camera resume: isolation mismatch %d MM=%x MM2=%x\n",
+				     rc, readl(r->infra + 0x2d0), readl(r->infra + 0xdc8));
+		return rc;
+	}
 	rc = raw_session_start(r->raw, false);
 	if (!rc)
 		rc = image_start(r->images, false);
@@ -1094,7 +1149,9 @@ static int cam_pm_restore_locked(struct cam *cam)
 	if (!rc)
 		rc = isp_irq_open(r, false);
 	if (rc) {
-		dev_err(cam->dev, "camera resume restore failed: %d\n", rc);
+		dev_err(cam->dev, "camera resume restore failed: %d mdp=%u raw=%u image=%u MM=%x MM2=%x raw_iso=%x\n",
+			rc, r->mdp->stage, r->raw->stage, r->images->stage,
+			r->mdp->protection[1], r->mdp->protection[2], r->raw_isolation);
 		if (!cam->fault && r->ccu->refs)
 			ccu_detach(r->ccu);
 		if (!cam->fault)
@@ -1108,6 +1165,44 @@ static int cam_pm_restore_locked(struct cam *cam)
 	return 0;
 }
 
+/* VDEC/VENC share M4U page tables with the image and display paths.
+ * After a real MDP power collapse the decode engine must not DMA until
+ * the MDP supplier and both IOMMUs are live. Opening mtk_mdp to convert
+ * the first decoded frame is already too late.
+ */
+int chopin_cam_prepare_codec(void);
+int chopin_cam_prepare_codec(void)
+{
+	struct cam *cam;
+	struct receiver *r;
+	int ret;
+
+	guard(mutex)(&g_chopin_cam_lock);
+	cam = g_chopin_cam;
+	if (!cam)
+		return -ENODEV;
+	guard(mutex)(&cam->lock);
+	if (cam->fault)
+		return -EIO;
+	if (cam->suspend_preparing)
+		return -EAGAIN;
+	if (!cam->pm_suspended_live)
+		return 0;
+	ret = cam_pm_restore_locked(cam);
+	if (ret)
+		return ret;
+	r = cam->receiver;
+	if (!r->armed || !r->mdp->pm_on || !r->raw->display_sampled ||
+	    !r->raw->shared_table || !r->raw->display_table) {
+		/* A later open must not skip a failed post-restore check. */
+		cam->fault = true;
+		return -EHOSTDOWN;
+	}
+	dev_info(cam->dev, "codec: MDP and shared M4U tables restored before DMA\n");
+	return 0;
+}
+EXPORT_SYMBOL_GPL(chopin_cam_prepare_codec);
+
 static int cam_pm_notify(struct notifier_block *nb, unsigned long event, void *unused)
 {
 	struct cam *cam = container_of(nb, struct cam, pm_nb);
@@ -1117,8 +1212,34 @@ static int cam_pm_notify(struct notifier_block *nb, unsigned long event, void *u
 	if (event == PM_SUSPEND_PREPARE) {
 		scoped_guard(mutex, &cam->lock) {
 			r = cam->receiver;
-			if (!r || !r->live || cam->fault || cam->pm_suspended_live ||
-			    r->link->on || r->discovery->users || r->ge_users ||
+#ifdef CHOPIN_MDP_GCE
+			if (r && r->link && r->link->worker) {
+				struct mdp_discovery *m = r->discovery;
+
+				/* Serialize admission first. Workers already accepted
+				 * must finish before the mailbox's suspend callback.
+				 * Completed mappings awaiting WAIT do not run DMA.
+				 */
+				cam->suspend_preparing = true;
+				mutex_unlock(&cam->lock);
+				flush_workqueue(r->link->worker);
+				mutex_lock(&cam->lock);
+				if (m->async_queued != m->async_done || m->stalled_job) {
+					cam->suspend_preparing = false;
+					return NOTIFY_BAD;
+				}
+			}
+#endif
+			/* A background wake can leave DIS and CAM off. Re-arm the
+			 * gate even if there is no new shutdown work this cycle.
+			 */
+			if (cam->pm_suspended_live) {
+				cam->suspend_preparing = true;
+				return NOTIFY_DONE;
+			}
+			if (!r || !r->live || cam->fault ||
+			    r->link->on || r->discovery->stalled_codec ||
+			    r->discovery->users != r->discovery->media_users || r->ge_users ||
 			    r->isp_users || r->held || r->sen_users || r->kd_users ||
 			    r->cal_users ||
 			    (r->dip && r->dip->users) ||
@@ -1131,6 +1252,7 @@ static int cam_pm_notify(struct notifier_block *nb, unsigned long event, void *u
 			rc = isp_irq_close(r);
 			if (rc) {
 				dev_err(cam->dev, "camera suspend aborted: isp_irq_close=%d\n", rc);
+				cam->suspend_preparing = false;
 				return NOTIFY_BAD;
 			}
 			r->armed = false;
@@ -1143,13 +1265,16 @@ static int cam_pm_notify(struct notifier_block *nb, unsigned long event, void *u
 			if (rc || cam->fault) {
 				cam->fault = true;
 				dev_err(cam->dev, "camera suspend teardown failed (%d), faulted\n", rc);
+				cam->suspend_preparing = false;
 				return NOTIFY_BAD;
 			}
+			cam->suspend_preparing = true;
 			WRITE_ONCE(cam->pm_suspended_live, true);
 			dev_info(cam->dev, "camera suspended: ISP/IPE/MDP/CAM MTCMOS & CCU off (0)\n");
 		}
 	} else if (event == PM_POST_SUSPEND) {
 		scoped_guard(mutex, &cam->lock) {
+			cam->suspend_preparing = false;
 			/* If DIS MTCMOS is still off (background screen-off wake), stay suspended
 			 * until DIS powers on or a camera open triggers lazy restore.
 			 */

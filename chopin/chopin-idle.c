@@ -188,7 +188,7 @@ struct chopin_lpm {
 	struct mutex auxadc_lock;
 	struct chopin_ntc_zone ntc[6];
 	bool mdp_suspended;
-	bool gce2_gated;
+	bool gce2_gated, gce2_managed;
 	u8 plls_suspended; /* bit0=MSDCPLL, bit1=TVDPLL, bit2=MMPLL */
 	u32 mdp_prot_s1_0;
 	u32 mdp_prot_s1_1;
@@ -598,8 +598,9 @@ static int chopin_lpm_suspend_noirq(struct device *dev)
 	lpm->gce2_gated = false;
 	lpm->plls_suspended = 0;
 
-	/* Gate GCE2 during suspend if idle (restored on resume) */
-	if (lpm->infra_base && !(readl(lpm->infra_base + INFRA_CG0_STA) & INFRA_CG0_GCE2_BIT)) {
+	/* The GCE-M mailbox owns GCE2 whenever it is enabled in the DT. */
+	if (!lpm->gce2_managed && lpm->infra_base &&
+	    !(readl(lpm->infra_base + INFRA_CG0_STA) & INFRA_CG0_GCE2_BIT)) {
 		writel(INFRA_CG0_GCE2_BIT, lpm->infra_base + INFRA_CG0_SET);
 		lpm->gce2_gated = true;
 	}
@@ -914,6 +915,12 @@ static int chopin_lpm_probe(struct platform_device *pdev)
 	chopin_lpm_parse_irq_remain(pdev->dev.of_node, lpm);
 	chopin_lpm_parse_res_rc(pdev->dev.of_node, lpm);
 	chopin_ntc_init(&pdev->dev, lpm);
+	{
+		struct device_node *gce = of_find_node_by_path("/gce_mbox_m@10318000");
+
+		lpm->gce2_managed = gce && of_device_is_available(gce);
+		of_node_put(gce);
+	}
 
 	platform_set_drvdata(pdev, lpm);
 	g_lpm = lpm;

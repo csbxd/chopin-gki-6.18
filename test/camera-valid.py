@@ -6,16 +6,15 @@ import runpy
 root = Path(__file__).resolve().parents[1]
 api = runpy.run_path(str(root/'test/camera-mdp.py'))
 prefix = api['code'].split('int main(void)')[0]
-link_src = (root/'chopin/chopin-cam-link.h').read_text()
-event_helpers = link_src[link_src.index('#define MDP_UNIT_COUNT'):link_src.index('struct preview_link')]
-event_helpers += link_src[link_src.index('static bool mdp_event_allowed('):link_src.index('static void __iomem *link_gate(')]
-checks = (root/'chopin/chopin-cam-valid.h').read_text()
+checks = api['valid'].replace(api['registers'], '')
 order = (root/'chopin/chopin-cam-order.h').read_text()
 code = prefix + r'''
 #define BUILD_BUG_ON(c) _Static_assert(!(c),"shape")
-''' + event_helpers + order + checks + r'''
+#define pr_warn_ratelimited(...) ((void)0)
+''' + order + checks + r'''
 int main(void){
- struct cam_heap h={.map_count=2};
+ struct cam_iova_item maps[2]={};
+ struct cam_heap h={.map_count=2,.map_list=maps};
  struct dma_buf buf={.size=640*720}, big={.size=4624*3472*3/2};
  h.map_list[0].buf=&buf;h.map_list[0].map.start=0x250000000ULL;
  h.map_list[1].buf=&big;h.map_list[1].map.start=0x260000000ULL;
@@ -26,6 +25,26 @@ int main(void){
  f.slots[0]=(struct mdp_slot){.count=16,.data=slot_data};
  u32 stop=0;
 
+ /* Display RDMA0 and RDMA2 consume Y and C compression metadata.
+  * The command validator sees only the resolved full-width address. */
+ for (int engine=1; engine<=4; ++engine) {
+  for (int reg=0xf20; reg<=0xf28; reg+=8) {
+   assert(mdp_is_dma_addr_reg(engine,reg));
+   struct mdp_submit single={.count=1};
+   struct mdp_op meta={.engine=engine,.offset=reg,.value=0x50000000+640*720-4,.mask=U32_MAX};
+   assert(!mdp_validate_job(&f,&single,&meta,&stop));
+   meta.value++;
+   assert(mdp_validate_job(&f,&single,&meta,&stop)==-ERANGE&&stop==1);
+   meta.value=0x50000000;meta.mask=0xffff;
+   assert(mdp_validate_job(&f,&single,&meta,&stop)==-ERANGE);
+   meta.mask=U32_MAX;h.map_list[0].region=7;
+   assert(mdp_validate_job(&f,&single,&meta,&stop)==-ERANGE);
+   h.map_list[0].region=0;
+   meta.op=9;
+   assert(mdp_validate_job(&f,&single,&meta,&stop)==-EPROTO);
+  }
+  assert(!mdp_is_dma_addr_reg(engine,0xf24));
+ }
  /* 1. Existing 421-op DIP_A + WROT0 preview recipe passes. */
  struct mdp_submit job={.count=PV_COUNT,.flags=0x11110440110ULL};
  struct mdp_op items[PV_COUNT]={};

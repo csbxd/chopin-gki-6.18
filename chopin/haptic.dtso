@@ -81,7 +81,7 @@
 	status = "okay";
 };
 
-/* Keep camera GCE (0x10318000) owned solely by chopin-camera. */
+/* Leave GCE-M off unless the matched mdp-gce overlay is applied. */
 &{/gce_mbox_m@10318000} {
 	status = "disabled";
 };
