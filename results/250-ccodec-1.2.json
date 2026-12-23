@@ -1,0 +1,228 @@
+{
+  "device": "chopin",
+  "kernel": "Build 250, 6.18.67",
+  "module": "chopin_ccodec 1.2",
+  "stock_vendor": "985a2986c30024aedec39f7674f71dbfd6022040e3cb9fb95b599bdf4b4290af",
+  "overlay_vendor": "ce6c31c9f960bbb4df375485c5fedb7418f32fa75b3d5d5d65364fa041786ed7",
+  "module_zip_sha256": "03c9f339defec77f60bd54d8547cfae87fa695be46a6ab68818fa58ec1163c10",
+  "adapter_bytes": 172,
+  "prior_414_three_clips": {
+    "switch": {
+      "not_ready": 333,
+      "stale": 28
+    },
+    "b4": {
+      "not_ready": 1073,
+      "stale": 33
+    },
+    "b8": {
+      "not_ready": 859,
+      "stale": 42
+    }
+  },
+  "matched_sweeps": {
+    "v1_1": {
+      "straight": {
+        "changes": 7,
+        "frames": 480,
+        "not_ready": 569,
+        "stale": 0
+      },
+      "b4": {
+        "changes": 7,
+        "frames": 480,
+        "not_ready": 1105,
+        "stale": 0
+      },
+      "b8": {
+        "changes": 7,
+        "frames": 480,
+        "not_ready": 45,
+        "stale": 0
+      },
+      "retained": {
+        "changes": 19,
+        "frames": 1200,
+        "not_ready": 33,
+        "stale": 0
+      },
+      "unchanged": {
+        "changes": 0,
+        "frames": 480,
+        "not_ready": 2,
+        "stale": 0
+      }
+    },
+    "v1_2_temporary": {
+      "straight": {
+        "changes": 7,
+        "frames": 480,
+        "not_ready": 0,
+        "stale": 0
+      },
+      "b4": {
+        "changes": 7,
+        "frames": 480,
+        "not_ready": 0,
+        "stale": 0
+      },
+      "b8": {
+        "changes": 7,
+        "frames": 480,
+        "not_ready": 0,
+        "stale": 0
+      },
+      "retained": {
+        "changes": 19,
+        "frames": 1200,
+        "not_ready": 0,
+        "stale": 0
+      },
+      "unchanged": {
+        "changes": 0,
+        "frames": 480,
+        "not_ready": 0,
+        "stale": 0
+      }
+    },
+    "v1_2_boot": {
+      "straight": {
+        "changes": 7,
+        "frames": 480,
+        "not_ready": 0,
+        "stale": 0
+      },
+      "b4": {
+        "changes": 7,
+        "frames": 480,
+        "not_ready": 0,
+        "stale": 0
+      },
+      "b8": {
+        "changes": 7,
+        "frames": 480,
+        "not_ready": 0,
+        "stale": 0
+      },
+      "retained": {
+        "changes": 19,
+        "frames": 1200,
+        "not_ready": 0,
+        "stale": 0
+      },
+      "unchanged": {
+        "changes": 0,
+        "frames": 480,
+        "not_ready": 0,
+        "stale": 0
+      }
+    }
+  },
+  "bili_prior": {
+    "cold": {
+      "not_ready": 248,
+      "stale": 0
+    },
+    "held": {
+      "not_ready": 2,
+      "stale": 0
+    }
+  },
+  "bili_temporary": {
+    "not_ready": 0,
+    "stale": 0,
+    "sizes": [
+      "960x720",
+      "1440x1080"
+    ],
+    "flushes": 1,
+    "pids_stable": true,
+    "video_buffers_at_exit": [
+      0,
+      0
+    ],
+    "peak_1080p_sampled": 33,
+    "median_1080p_sampled": 28,
+    "instances_at_exit": 0
+  },
+  "bili_boot_full": {
+    "not_ready": 0,
+    "stale": 0,
+    "sizes": [
+      "960x720",
+      "1440x1080"
+    ],
+    "flushes": 1,
+    "pids_stable": true,
+    "video_buffers_at_exit": [
+      0,
+      0
+    ],
+    "peak_1080p_sampled": 33,
+    "median_1080p_sampled": 28.0,
+    "instances_at_exit": 0
+  },
+  "bili_boot_seek": {
+    "not_ready": 0,
+    "stale": 0,
+    "sizes": [
+      "960x720",
+      "1440x1080"
+    ],
+    "flushes": 3,
+    "pids_stable": true,
+    "video_buffers_at_exit": [
+      0,
+      0
+    ],
+    "peak_1080p_sampled": 33,
+    "median_1080p_sampled": 28.0,
+    "instances_at_exit": 0
+  },
+  "bili_boot_full_display": {
+    "snapshots": 351,
+    "presents": 2705,
+    "duration_s": 90.448,
+    "fps": 29.9,
+    "median_ms": 32.94,
+    "p95_ms": 41.182,
+    "p99_ms": 49.906,
+    "max_ms": 247.071,
+    "over_50ms": 26,
+    "over_100ms": 1
+  },
+  "render_test": {
+    "hd60": {
+      "callbacks": 1440,
+      "screen": {
+        "snapshots": 43,
+        "presents": 1439,
+        "duration_s": 23.963,
+        "fps": 60.01,
+        "median_ms": 16.47,
+        "p95_ms": 24.71,
+        "p99_ms": 24.741,
+        "max_ms": 32.947,
+        "over_50ms": 0,
+        "over_100ms": 0
+      }
+    },
+    "hevc": {
+      "callbacks": 360,
+      "screen": {
+        "snapshots": 20,
+        "presents": 360,
+        "duration_s": 11.957,
+        "fps": 30.02,
+        "median_ms": 32.939,
+        "p95_ms": 41.174,
+        "p99_ms": 41.185,
+        "max_ms": 41.215,
+        "over_50ms": 0,
+        "over_100ms": 0
+      }
+    }
+  },
+  "stall_rounds": 4,
+  "stall_frames": 720
+}

@@ -1,0 +1,114 @@
+{
+  "version": "1.1",
+  "guest": "6.18 Build 250",
+  "stock": "4.14.357",
+  "vendor_vdec_sha256": "985a2986c30024aedec39f7674f71dbfd6022040e3cb9fb95b599bdf4b4290af",
+  "library_sha256": "72cd1ece60227d66db04380975c27def9f663d463f7a34a90f7f2ce9af25bf78",
+  "fixture_order": [
+    "no B frames",
+    "4 B frames",
+    "8 B frames"
+  ],
+  "comparison": {
+    "stock": {
+      "errors": [
+        28,
+        33,
+        42
+      ],
+      "total": 103,
+      "switches": 21,
+      "frames": 1440
+    },
+    "before": {
+      "errors": [
+        2,
+        13,
+        11
+      ],
+      "total": 26,
+      "switches": 21,
+      "frames": 1440
+    },
+    "final": {
+      "errors": [
+        0,
+        0,
+        0
+      ],
+      "total": 0,
+      "switches": 21,
+      "frames": 1440
+    }
+  },
+  "stress": {
+    "includes_final_comparison": true,
+    "decodes": 10,
+    "switches": 80,
+    "frames": 6240,
+    "stale_returns": 0,
+    "timestamp_mismatches": 0
+  },
+  "replays": [
+    {
+      "test": "cold",
+      "switches": 1,
+      "sampled_1080p_peak": 32,
+      "release_errors": 0,
+      "flushes": 1,
+      "bm_not_ready": 248,
+      "instances_after": 0,
+      "exit_video_fds": [
+        0,
+        0
+      ],
+      "live_iovas": 0,
+      "ion_handles_before_after": [
+        1,
+        1
+      ]
+    },
+    {
+      "test": "held",
+      "switches": 1,
+      "sampled_1080p_peak": 32,
+      "release_errors": 0,
+      "flushes": 3,
+      "bm_not_ready": 2,
+      "instances_after": 0,
+      "exit_video_fds": [
+        0,
+        0
+      ],
+      "live_iovas": 0,
+      "ion_handles_before_after": [
+        1,
+        1
+      ]
+    }
+  ],
+  "rendered_movie": {
+    "snapshots": 349,
+    "presents": 2704,
+    "duration_s": 90.14,
+    "fps": 29.99,
+    "median_ms": 32.94,
+    "p95_ms": 41.179,
+    "p99_ms": 49.412,
+    "max_ms": 75.234,
+    "over_50ms": 20,
+    "over_100ms": 0
+  },
+  "including_fullscreen_exit": {
+    "snapshots": 352,
+    "presents": 2708,
+    "duration_s": 92.357,
+    "fps": 29.31,
+    "median_ms": 32.94,
+    "p95_ms": 41.179,
+    "p99_ms": 49.413,
+    "max_ms": 2117.665,
+    "over_50ms": 22,
+    "over_100ms": 1
+  }
+}

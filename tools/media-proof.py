@@ -16,7 +16,7 @@ values = dict(re.findall(r'^INSTRUMENTATION_RESULT: (\w+)=(.+)$', report, re.M))
 if values.get('mode') != 'default' or 'INSTRUMENTATION_CODE: -1' not in report:
     raise SystemExit('expected a successful default-codec run')
 tracks = {}
-for key in ('avc', 'vp9', 'aac', 'hevc', 'av1'):
+for key in ('avc', 'vp9', 'aac', 'hevc', 'av1', 'hd60'):
     data = {k[len(key)+1:]: v for k,v in values.items() if k.startswith(key+'_')}
     if not data:
         continue
@@ -30,12 +30,14 @@ for key in ('avc', 'vp9', 'aac', 'hevc', 'av1'):
         if row['pcm_bytes'] < 360000:
             raise SystemExit('short AAC')
     else:
-        if data['changed'] != 'true' or row['buffers'] != 60 or int(data['rendered']) < 50:
+        loops=int(data.get('loops','1'))
+        expected=(720 if key=='hd60' else 60)*loops
+        if not 1<=loops<=30 or data['changed']!='true' or row['buffers']!=expected or int(data['rendered'])*6<expected*5:
             raise SystemExit('incomplete video track')
         row.update(rendered_callbacks=int(data['rendered']), late_over_50ms=int(data['late']),
                    pattern_changed=True)
     tracks[key] = row
 if not tracks:
     raise SystemExit('no tracks')
-print(json.dumps(dict(selection='default', stable_services=True, video_source_fps=30,
+print(json.dumps(dict(selection='default', stable_services=True, video_source_fps=60 if 'hd60' in tracks else 30,
                       selinux='Enforcing', tracks=tracks), indent=2))
