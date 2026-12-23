@@ -50,7 +50,7 @@ description=B 槽点击操作会立即重启，尝试一次 6.18 A 槽。A 槽�
         archive.writestr('module.prop',prop)
         archive.writestr('boot.sha256',new+'\n')
         archive.writestr('skip_mount',b'')
-        for f in ('customize.sh','service.sh','action.sh','panel.sh',
+        for f in ('customize.sh','service.sh','action.sh','panel.sh','sepolicy.rule',
                   'webroot/index.html','webroot/control.js','webroot/control.css'):
             archive.write(SOURCE/f,f)
         archive.write(out/'handset','handset')

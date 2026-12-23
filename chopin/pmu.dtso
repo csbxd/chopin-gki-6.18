@@ -4,7 +4,8 @@
 
 /* The PMU supplies usb with negotiated limits instead of CHRDET alone. */
 &{/mt_charger} {
-	status = "disabled";
+	compatible = "xiaomi,chopin-pmu-usb";
+	status = "okay";
 };
 
 &pio {
@@ -68,6 +69,10 @@
 				 */
 				source-pdos = <0x26019096>;
 				sink-pdos = <0x2601912c 0x0002d12c 0xc0dc2164>;
+				/* K10A usbpd_pm bus limit, only after Xiaomi authentication.
+				 * Keep ordinary USB-PD sink capabilities unchanged.
+				 */
+				xiaomi,verified-pps-max-microamp = <6200000>;
 				op-sink-microwatt = <2500000>;
 				port {
 					chopin_cc: endpoint {

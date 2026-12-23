@@ -23,6 +23,7 @@
 #include <linux/of_irq.h>
 #include <linux/platform_device.h>
 #include <linux/pm.h>
+#include <linux/power_supply.h>
 #include <linux/thermal.h>
 #include <asm/barrier.h>
 #include <asm/cpuidle.h>
@@ -187,6 +188,21 @@ struct chopin_lpm {
 	void __iomem *mdpsys_base;
 	struct mutex auxadc_lock;
 	struct chopin_ntc_zone ntc[6];
+	struct device *tm_dev;
+	struct mutex tm_lock;
+	int tm_sconfig;
+	int tm_balance_mode;
+	int tm_charge_control;
+	int tm_temp_state;
+	int tm_voice_receiver;
+	int tm_screen_state;
+	bool tm_psy_registered;
+	int tm_board_temp_override;
+	bool tm_board_temp_set;
+	int tm_charger_temp_override;
+	bool tm_charger_temp_set;
+	char tm_boost[64];
+	char tm_cpu_limits[64];
 	bool mdp_suspended;
 	bool gce2_gated, gce2_managed;
 	u8 plls_suspended; /* bit0=MSDCPLL, bit1=TVDPLL, bit2=MMPLL */
@@ -886,6 +902,370 @@ static void chopin_ntc_init(struct device *dev, struct chopin_lpm *lpm)
 	dev_info(dev, "registered %d/6 AUXADC NTC thermal zones (mtktsAP/mdpa/nrpa/quiet/charger/lcd)\n", ok);
 }
 
+/* ========================================================================
+ * Stock 4.14 Xiaomi /sys/class/thermal/thermal_message interface
+ * Used by mi_thermald & Android PowerKeeper/Framework for scene & screen state.
+ * ======================================================================== */
+static ssize_t sconfig_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct chopin_lpm *lpm = dev_get_drvdata(dev);
+	return sysfs_emit(buf, "%d\n", READ_ONCE(lpm->tm_sconfig));
+}
+static ssize_t sconfig_store(struct device *dev, struct device_attribute *attr,
+			     const char *buf, size_t count)
+{
+	struct chopin_lpm *lpm = dev_get_drvdata(dev);
+	int val;
+
+	if (kstrtoint(buf, 10, &val))
+		return -EINVAL;
+	WRITE_ONCE(lpm->tm_sconfig, val);
+	sysfs_notify(&dev->kobj, NULL, "sconfig");
+	return count;
+}
+static DEVICE_ATTR(sconfig, 0664, sconfig_show, sconfig_store);
+
+static ssize_t balance_mode_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct chopin_lpm *lpm = dev_get_drvdata(dev);
+	return sysfs_emit(buf, "%d\n", READ_ONCE(lpm->tm_balance_mode));
+}
+static ssize_t balance_mode_store(struct device *dev, struct device_attribute *attr,
+				  const char *buf, size_t count)
+{
+	struct chopin_lpm *lpm = dev_get_drvdata(dev);
+	int val;
+
+	if (kstrtoint(buf, 10, &val))
+		return -EINVAL;
+	WRITE_ONCE(lpm->tm_balance_mode, val);
+	return count;
+}
+static DEVICE_ATTR(balance_mode, 0664, balance_mode_show, balance_mode_store);
+
+static ssize_t boost_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct chopin_lpm *lpm = dev_get_drvdata(dev);
+
+	guard(mutex)(&lpm->tm_lock);
+	return sysfs_emit(buf, "%s\n", lpm->tm_boost);
+}
+static ssize_t boost_store(struct device *dev, struct device_attribute *attr,
+			   const char *buf, size_t count)
+{
+	struct chopin_lpm *lpm = dev_get_drvdata(dev);
+	size_t n = min(count, sizeof(lpm->tm_boost) - 1);
+
+	guard(mutex)(&lpm->tm_lock);
+	memcpy(lpm->tm_boost, buf, n);
+	lpm->tm_boost[n] = '\0';
+	strim(lpm->tm_boost);
+	return count;
+}
+static DEVICE_ATTR(boost, 0664, boost_show, boost_store);
+
+static int chopin_charge_scene;
+int chopin_thermal_scene(void);
+int chopin_thermal_scene(void)
+{
+	return READ_ONCE(chopin_charge_scene);
+}
+EXPORT_SYMBOL_GPL(chopin_thermal_scene);
+
+static ssize_t charge_control_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct chopin_lpm *lpm = dev_get_drvdata(dev);
+	return sysfs_emit(buf, "%d\n", READ_ONCE(lpm->tm_charge_control));
+}
+static ssize_t charge_control_store(struct device *dev, struct device_attribute *attr,
+				    const char *buf, size_t count)
+{
+	struct chopin_lpm *lpm = dev_get_drvdata(dev);
+	int val;
+
+	if (kstrtoint(buf, 10, &val))
+		return -EINVAL;
+	WRITE_ONCE(lpm->tm_charge_control, val);
+	WRITE_ONCE(chopin_charge_scene, val);
+	return count;
+}
+static DEVICE_ATTR(charge_control, 0664, charge_control_show, charge_control_store);
+
+static ssize_t temp_state_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct chopin_lpm *lpm = dev_get_drvdata(dev);
+	return sysfs_emit(buf, "%d\n", READ_ONCE(lpm->tm_temp_state));
+}
+static ssize_t temp_state_store(struct device *dev, struct device_attribute *attr,
+				const char *buf, size_t count)
+{
+	struct chopin_lpm *lpm = dev_get_drvdata(dev);
+	int val;
+
+	if (kstrtoint(buf, 10, &val))
+		return -EINVAL;
+	WRITE_ONCE(lpm->tm_temp_state, val);
+	return count;
+}
+static DEVICE_ATTR(temp_state, 0664, temp_state_show, temp_state_store);
+
+static ssize_t voice_receiver_state_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct chopin_lpm *lpm = dev_get_drvdata(dev);
+	return sysfs_emit(buf, "%d\n", READ_ONCE(lpm->tm_voice_receiver));
+}
+static ssize_t voice_receiver_state_store(struct device *dev, struct device_attribute *attr,
+					  const char *buf, size_t count)
+{
+	struct chopin_lpm *lpm = dev_get_drvdata(dev);
+	int val;
+
+	if (kstrtoint(buf, 10, &val))
+		return -EINVAL;
+	WRITE_ONCE(lpm->tm_voice_receiver, val);
+	return count;
+}
+static DEVICE_ATTR(voice_receiver_state, 0664, voice_receiver_state_show, voice_receiver_state_store);
+
+extern int chopin_cpu_set_cluster_max(int cluster, int max_khz);
+
+static ssize_t cpu_limits_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct chopin_lpm *lpm = dev_get_drvdata(dev);
+
+	guard(mutex)(&lpm->tm_lock);
+	return sysfs_emit(buf, "%s\n", lpm->tm_cpu_limits);
+}
+static ssize_t cpu_limits_store(struct device *dev, struct device_attribute *attr,
+				const char *buf, size_t count)
+{
+	struct chopin_lpm *lpm = dev_get_drvdata(dev);
+	char kbuf[64];
+	size_t n = min(count, sizeof(kbuf) - 1);
+	unsigned int cpu = 0;
+	int max_khz = -1, cluster, ret = 0;
+	int (*set_max)(int, int);
+
+	memcpy(kbuf, buf, n);
+	kbuf[n] = '\0';
+	strim(kbuf);
+	if (sscanf(kbuf, "cpu%u %d", &cpu, &max_khz) != 2 || cpu > 7 || max_khz < -1)
+		return -EINVAL;
+	cluster = (cpu < 4) ? 0 : (cpu < 7 ? 1 : 2);
+	set_max = symbol_get(chopin_cpu_set_cluster_max);
+	if (!set_max)
+		return -ENODEV;
+	ret = set_max(cluster, max_khz);
+	symbol_put(chopin_cpu_set_cluster_max);
+	if (ret)
+		return ret;
+	guard(mutex)(&lpm->tm_lock);
+	strscpy(lpm->tm_cpu_limits, kbuf, sizeof(lpm->tm_cpu_limits));
+	return count;
+}
+static DEVICE_ATTR(cpu_limits, 0664, cpu_limits_show, cpu_limits_store);
+
+static ssize_t screen_state_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct chopin_lpm *lpm = dev_get_drvdata(dev);
+	return sysfs_emit(buf, "%d\n", READ_ONCE(lpm->tm_screen_state));
+}
+static ssize_t screen_state_store(struct device *dev, struct device_attribute *attr,
+				  const char *buf, size_t count)
+{
+	struct chopin_lpm *lpm = dev_get_drvdata(dev);
+	int val;
+
+	if (kstrtoint(buf, 10, &val))
+		return -EINVAL;
+	WRITE_ONCE(lpm->tm_screen_state, val ? 1 : 0);
+	sysfs_notify(&dev->kobj, NULL, "screen_state");
+	return count;
+}
+static DEVICE_ATTR(screen_state, 0664, screen_state_show, screen_state_store);
+
+static ssize_t board_sensor_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "VIRTUAL-SENSOR\n");
+}
+static DEVICE_ATTR(board_sensor, 0444, board_sensor_show, NULL);
+
+static ssize_t board_sensor_temp_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct chopin_lpm *lpm = dev_get_drvdata(dev);
+	int temp = 0;
+	bool overridden;
+
+	scoped_guard(mutex, &lpm->tm_lock) {
+		overridden = lpm->tm_board_temp_set;
+		temp = lpm->tm_board_temp_override;
+	}
+	if (overridden)
+		return sysfs_emit(buf, "%d\n", temp);
+	if (lpm->ntc[3].tzd && !chopin_ntc_get_temp(lpm->ntc[3].tzd, &temp))
+		return sysfs_emit(buf, "%d\n", temp);
+	return -ENODATA;
+}
+static ssize_t board_sensor_temp_store(struct device *dev, struct device_attribute *attr,
+				       const char *buf, size_t count)
+{
+	struct chopin_lpm *lpm = dev_get_drvdata(dev);
+	int val;
+
+	if (kstrtoint(buf, 10, &val))
+		return -EINVAL;
+	guard(mutex)(&lpm->tm_lock);
+	lpm->tm_board_temp_override = val;
+	lpm->tm_board_temp_set = (val != 0);
+	return count;
+}
+static DEVICE_ATTR(board_sensor_temp, 0664, board_sensor_temp_show, board_sensor_temp_store);
+
+static ssize_t charger_temp_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct chopin_lpm *lpm = dev_get_drvdata(dev);
+	int temp = 0;
+	bool overridden;
+
+	scoped_guard(mutex, &lpm->tm_lock) {
+		overridden = lpm->tm_charger_temp_set;
+		temp = lpm->tm_charger_temp_override;
+	}
+	if (overridden)
+		return sysfs_emit(buf, "%d\n", temp);
+	if (lpm->ntc[4].tzd && !chopin_ntc_get_temp(lpm->ntc[4].tzd, &temp))
+		return sysfs_emit(buf, "%d\n", temp);
+	return -ENODATA;
+}
+static ssize_t charger_temp_store(struct device *dev, struct device_attribute *attr,
+				  const char *buf, size_t count)
+{
+	struct chopin_lpm *lpm = dev_get_drvdata(dev);
+	int val;
+
+	if (kstrtoint(buf, 10, &val))
+		return -EINVAL;
+	guard(mutex)(&lpm->tm_lock);
+	lpm->tm_charger_temp_override = val;
+	lpm->tm_charger_temp_set = (val != 0);
+	return count;
+}
+static DEVICE_ATTR(charger_temp, 0664, charger_temp_show, charger_temp_store);
+
+static ssize_t usb_online_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct power_supply *psy = power_supply_get_by_name("usb");
+	union power_supply_propval val = {};
+	int online = 0;
+
+	if (psy) {
+		if (!power_supply_get_property(psy, POWER_SUPPLY_PROP_ONLINE, &val))
+			online = val.intval ? 1 : 0;
+		power_supply_put(psy);
+	}
+	return sysfs_emit(buf, "%d\n", online);
+}
+static DEVICE_ATTR(usb_online, 0444, usb_online_show, NULL);
+
+static struct attribute *chopin_tm_attrs[] = {
+	&dev_attr_sconfig.attr,
+	&dev_attr_balance_mode.attr,
+	&dev_attr_boost.attr,
+	&dev_attr_charge_control.attr,
+	&dev_attr_temp_state.attr,
+	&dev_attr_voice_receiver_state.attr,
+	&dev_attr_cpu_limits.attr,
+	&dev_attr_screen_state.attr,
+	&dev_attr_board_sensor.attr,
+	&dev_attr_board_sensor_temp.attr,
+	&dev_attr_charger_temp.attr,
+	&dev_attr_usb_online.attr,
+	NULL,
+};
+ATTRIBUTE_GROUPS(chopin_tm);
+
+/* Lifetime of the notification target is independent of the touch and
+ * charger modules. Do not call back into either driver under this mutex.
+ */
+static DEFINE_MUTEX(chopin_tm_notify_lock);
+static struct chopin_lpm *chopin_tm_live;
+
+void chopin_thermal_display_notify(bool on);
+void chopin_thermal_display_notify(bool on)
+{
+	struct chopin_lpm *lpm;
+
+	guard(mutex)(&chopin_tm_notify_lock);
+	lpm = chopin_tm_live;
+	if (!lpm || READ_ONCE(lpm->tm_screen_state) == on)
+		return;
+	WRITE_ONCE(lpm->tm_screen_state, on);
+	sysfs_notify(&lpm->tm_dev->kobj, NULL, "screen_state");
+}
+EXPORT_SYMBOL_GPL(chopin_thermal_display_notify);
+
+static int chopin_tm_usb_notify(struct notifier_block *nb, unsigned long action, void *data)
+{
+	struct power_supply *psy = data;
+
+	if (action != PSY_EVENT_PROP_CHANGED || strcmp(psy->desc->name, "usb"))
+		return NOTIFY_DONE;
+	guard(mutex)(&chopin_tm_notify_lock);
+	if (chopin_tm_live)
+		sysfs_notify(&chopin_tm_live->tm_dev->kobj, NULL, "usb_online");
+	return NOTIFY_OK;
+}
+
+static struct notifier_block chopin_tm_psy_nb = {
+	.notifier_call = chopin_tm_usb_notify,
+};
+
+static void chopin_tm_unregister(void *data)
+{
+	struct chopin_lpm *lpm = data;
+
+	mutex_lock(&chopin_tm_notify_lock);
+	if (chopin_tm_live == lpm)
+		chopin_tm_live = NULL;
+	mutex_unlock(&chopin_tm_notify_lock);
+	if (lpm->tm_psy_registered)
+		power_supply_unreg_notifier(&chopin_tm_psy_nb);
+	if (lpm->tm_dev) {
+		device_unregister(lpm->tm_dev);
+		lpm->tm_dev = NULL;
+	}
+}
+
+static void chopin_thermal_message_init(struct device *dev, struct chopin_lpm *lpm)
+{
+	struct device *tz_dev;
+
+	if (!lpm->ntc[0].tzd)
+		return;
+	tz_dev = thermal_zone_device(lpm->ntc[0].tzd);
+	if (!tz_dev || !tz_dev->class)
+		return;
+	mutex_init(&lpm->tm_lock);
+	lpm->tm_sconfig = 0;
+	lpm->tm_screen_state = 1;
+	lpm->tm_dev = device_create_with_groups(tz_dev->class, NULL, 0, lpm,
+						chopin_tm_groups, "thermal_message");
+	if (IS_ERR(lpm->tm_dev)) {
+		dev_warn(dev, "failed to create thermal_message: %ld\n", PTR_ERR(lpm->tm_dev));
+		lpm->tm_dev = NULL;
+		return;
+	}
+	if (devm_add_action_or_reset(dev, chopin_tm_unregister, lpm)) {
+		dev_warn(dev, "failed to register thermal_message cleanup\n");
+		return;
+	}
+	mutex_lock(&chopin_tm_notify_lock);
+	chopin_tm_live = lpm;
+	mutex_unlock(&chopin_tm_notify_lock);
+	lpm->tm_psy_registered = !power_supply_reg_notifier(&chopin_tm_psy_nb);
+	dev_info(dev, "registered /sys/class/thermal/thermal_message\n");
+}
+
 static int chopin_lpm_probe(struct platform_device *pdev)
 {
 	struct chopin_lpm *lpm;
@@ -921,6 +1301,7 @@ static int chopin_lpm_probe(struct platform_device *pdev)
 		lpm->gce2_managed = gce && of_device_is_available(gce);
 		of_node_put(gce);
 	}
+	chopin_thermal_message_init(&pdev->dev, lpm);
 
 	platform_set_drvdata(pdev, lpm);
 	g_lpm = lpm;

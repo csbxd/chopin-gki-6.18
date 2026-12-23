@@ -871,8 +871,9 @@ def main():
                     and get(merged, spi, "clock-names") == "spi-clk", "SPI0 clock lost")
         if a.usb_detect:
             for tree in (dtb, merged):
-                require(get(tree, "/mt_charger", "compatible") == "xiaomi,chopin-usb-detect",
-                        "missing USB detection")
+                owner = "xiaomi,chopin-pmu-usb" if a.pmu else "xiaomi,chopin-usb-detect"
+                require(get(tree, "/mt_charger", "compatible") == owner,
+                        "incorrect USB power-supply owner")
                 require(get(tree, "/mt_charger", "xiaomi,detect-pmic", "x") ==
                         get(tree, pmic, "phandle", "x"), "invalid PMIC link")
                 usb = "/mtu3_0@11200000"

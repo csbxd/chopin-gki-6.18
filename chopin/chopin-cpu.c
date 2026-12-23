@@ -1037,6 +1037,23 @@ static ssize_t ppm_write(struct file *file, const char __user *ubuf,
 	return count;
 }
 
+int chopin_cpu_set_cluster_max(int cluster, int max_khz);
+int chopin_cpu_set_cluster_max(int cluster, int max_khz)
+{
+	struct cpu_view *v = READ_ONCE(chopin_cpu_singleton);
+
+	if (!v)
+		return -ENODEV;
+	if (cluster < 0 || cluster > 2 || max_khz < -1)
+		return -EINVAL;
+	scoped_guard(mutex, &v->qos_lock) {
+		v->ppm_max[cluster] = max_khz;
+		ppm_apply_cluster(v, cluster);
+	}
+	return 0;
+}
+EXPORT_SYMBOL_GPL(chopin_cpu_set_cluster_max);
+
 static const struct proc_ops ppm_proc_ops = {
 	.proc_open = ppm_open,
 	.proc_read = seq_read,

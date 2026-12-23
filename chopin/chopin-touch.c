@@ -914,9 +914,17 @@ static void chopin_ts_resume_work(struct work_struct *work)
 	mutex_unlock(&ts->pm_lock);
 }
 
+extern void chopin_thermal_display_notify(bool on);
+
 void chopin_touch_display_notify(bool on)
 {
 	struct chopin_touch *ts;
+	void (*notify)(bool) = symbol_get(chopin_thermal_display_notify);
+
+	if (notify) {
+		notify(on);
+		symbol_put(chopin_thermal_display_notify);
+	}
 
 	mutex_lock(&g_chopin_ts_lock);
 	ts = g_chopin_ts;

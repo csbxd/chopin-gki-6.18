@@ -17,6 +17,7 @@
 #include <linux/platform_device.h>
 #include <linux/sizes.h>
 #include <linux/power_supply.h>
+#include <linux/thermal.h>
 #include <linux/workqueue.h>
 #include "chopin-bl-remap.h"
 
@@ -75,6 +76,8 @@ struct chopin_gauge {
 	u32 design_uah;
 	bool valid;
 	bool has_notified;
+	bool digest_valid, digest_read, authenticated;
+	u8 digest[32];
 	bool xm350_present;
 	bool hvdcp, qc_requested, slave_valid;
 	u8 xm350_chgt;
@@ -87,7 +90,6 @@ struct chopin_gauge {
 	int bq_slave_ibus_ma;
 	int bq_slave_vbat_mv;
 	int bq_slave_tdie_dc;
-	int charge_control_limit;
 };
 
 static int chopin_fifo_prepare(void __iomem *b)
@@ -183,10 +185,12 @@ static bool pumping;
 
 int chopin_cp_adc(u8 part, u8 reg, u16 word);
 int chopin_cp_master(struct i2c_client *client);
-int chopin_cp_control(int mv, int vbat, bool dual, bool start, int *ibus, int *ibat);
+int chopin_cp_control(int mv, int vbat, bool dual, bool start, int max_ibat,
+		       int *ibus, int *ibat, int *min_ibus, bool *reduce);
 int chopin_battery_sample(int *mv, int *ma, int *soc, int *temp);
 int chopin_hvdcp(bool allow);
-int chopin_charge_bind(int (*suspend)(void *, bool), void *data);
+int chopin_charge_bind(int (*suspend)(void *, bool), void *data,
+		       struct delayed_work *policy);
 
 static bool southchip(u8 part)
 {
@@ -303,7 +307,7 @@ static int cp_configure(struct chopin_gauge *fg)
 }
 
 static int cp_check(struct chopin_gauge *fg, int mv, int vbat, bool start,
-		    int *ibus, int *ibat)
+		    int *ibus, int *ibat, int *min_ibus, bool *reduce)
 {
 	static const u8 regs[] = { 0x16, 0x18, 0x1e, 0x20, 0x26 };
 	enum { IBUS, VBUS, VBAT, IBAT, TDIE };
@@ -320,7 +324,8 @@ static int cp_check(struct chopin_gauge *fg, int mv, int vbat, bool start,
 	alarm = cp_read(fg, 0x0d);
 	if (ctrl < 0 || (ctrl & 0xe7) != (start ? 6 : 0x86) ||
 	    status < 0 || (status & 0xfb) || (!start && !(status & BIT(2))) ||
-	    wd < 0 || (wd & 0x8f) != 2 || alarm < 0 || (alarm & 0xf0) ||
+	    wd < 0 || (wd & 0x8f) != 2 || alarm < 0 || (alarm & BIT(7)) ||
+	    (start && (alarm & 0x70)) ||
 	    cp_read(fg, 0x10) || cp_read(fg, 0x11) ||
 	    cp_read(fg, 0x14) != 0x80 || cp_read(fg, 0x15) != 0)
 		return -EIO;
@@ -331,13 +336,32 @@ static int cp_check(struct chopin_gauge *fg, int mv, int vbat, bool start,
 			return raw;
 		sample[i] = chopin_cp_adc(part, regs[i], raw);
 	}
-	if (sample[IBUS] < 0 || sample[IBUS] >= 3500 || abs(sample[VBUS] - mv) > 250 ||
-	    sample[VBUS] < 2 * sample[VBAT] || sample[VBUS] > 2 * sample[VBAT] + 900 ||
-	    sample[VBAT] < 3400 || sample[VBAT] >= 4450 || abs(sample[VBAT] - vbat) > 150 ||
-	    sample[IBAT] < 0 || sample[IBAT] >= 6000 || sample[TDIE] <= 0 || sample[TDIE] > 750)
+	if (sample[IBUS] < 0 || sample[IBUS] >= 3750 || abs(sample[VBUS] - mv) > 250 ||
+	    sample[VBUS] < 2 * sample[VBAT] || sample[VBUS] > 2 * sample[VBAT] + 950 ||
+	    sample[VBAT] < 3400 || sample[VBAT] >= 4460 || abs(sample[VBAT] - vbat) > 150 ||
+	    sample[IBAT] < 0 || sample[IBAT] >= 7000 || sample[TDIE] <= 0 || sample[TDIE] > 850)
 		return -ERANGE;
+	/* A regulation alarm calls for a lower PPS voltage. A latched
+	 * overcurrent/overvoltage fault above still shuts down both pumps.
+	 */
+	if ((alarm & 0x70) || sample[IBUS] >= 3500 || sample[IBAT] >= 6000)
+		*reduce = true;
+	*min_ibus = min(*min_ibus, sample[IBUS]);
 	*ibus += sample[IBUS];
 	*ibat += sample[IBAT];
+	return 0;
+}
+
+static int cp_start(struct chopin_gauge *fg)
+{
+	int status, ret = cp_write(fg, 0x0c, BIT(7), BIT(7));
+
+	if (ret)
+		return ret;
+	msleep(30);
+	status = cp_read(fg, 0x0a);
+	if (status != BIT(2) || cp_read(fg, 0x10) || cp_read(fg, 0x11))
+		return -EIO;
 	return 0;
 }
 
@@ -347,6 +371,8 @@ static int pumps_off(void)
 	struct chopin_gauge *fg = gauge;
 
 	lockdep_assert_held(&power_lock);
+	/* mi,cp-master-disable-fisrt: disable physical 0x65 first. */
+	err = master ? cp_off(NULL) : 0;
 	if (fg && fg->bq_slave_present) {
 		guard(mutex)(&fg->lock);
 		ret = clk_prepare_enable(fg->clk);
@@ -355,7 +381,6 @@ static int pumps_off(void)
 			clk_disable_unprepare(fg->clk);
 		}
 	}
-	err = master ? cp_off(NULL) : 0;
 	if (!ret && !err)
 		pumping = false;
 	return ret ?: err;
@@ -378,10 +403,12 @@ int chopin_cp_master(struct i2c_client *client)
 EXPORT_SYMBOL_GPL(chopin_cp_master);
 
 /* mv == 0 always attempts both disables, including after partial startup. */
-int chopin_cp_control(int mv, int vbat, bool dual, bool start, int *ibus, int *ibat)
+int chopin_cp_control(int mv, int vbat, bool dual, bool start, int max_ibat,
+		       int *ibus, int *ibat, int *min_ibus, bool *reduce)
 {
 	struct chopin_gauge *fg;
 	int ret;
+	int ibat_ceil = min(max_ibat, dual ? 12400 : 6000);
 
 	guard(mutex)(&power_lock);
 	fg = gauge;
@@ -395,27 +422,47 @@ int chopin_cp_control(int mv, int vbat, bool dual, bool start, int *ibus, int *i
 	ret = clk_prepare_enable(fg->clk);
 	if (!ret) {
 		*ibus = *ibat = 0;
-		ret = cp_check(NULL, mv, vbat, start, ibus, ibat);
+		*min_ibus = INT_MAX;
+		*reduce = false;
+		ret = cp_check(fg, mv, vbat, start, ibus, ibat, min_ibus, reduce);
 		if (!ret && dual)
-			ret = cp_check(fg, mv, vbat, start, ibus, ibat);
+			ret = cp_check(NULL, mv, vbat, start, ibus, ibat, min_ibus, reduce);
 		if (!ret && !dual) {
-			int ctrl = cp_read(fg, 0x0c);
+			int ctrl = cp_read(NULL, 0x0c);
 
 			if (ctrl < 0 || (ctrl & BIT(7)))
 				ret = -EIO;
 		}
-		if (!ret && (*ibat > 4800 || (start && (*ibus > 100 || *ibat > 200))))
+		if (!ret && (*ibat > ibat_ceil || (start && (*ibus > 100 || *ibat > 200))))
 			ret = -ERANGE;
 		if (!ret && start) {
 			pumping = true;
-			ret = cp_write(NULL, 0x0c, BIT(7), BIT(7));
-			if (!ret && dual)
-				ret = cp_write(fg, 0x0c, BIT(7), BIT(7));
+			if (dual) {
+				ret = cp_start(NULL);
+				*ibus = *ibat = 0;
+				if (!ret)
+					ret = cp_check(NULL, mv, vbat, false, ibus, ibat,
+						       min_ibus, reduce);
+				if (!ret && (*reduce || *ibat > ibat_ceil))
+					ret = -ERANGE;
+			}
+			if (!ret)
+				ret = cp_start(fg);
+			if (!ret) {
+				*ibus = *ibat = 0;
+				*min_ibus = INT_MAX;
+				ret = cp_check(fg, mv, vbat, false, ibus, ibat, min_ibus, reduce);
+				if (!ret && dual)
+					ret = cp_check(NULL, mv, vbat, false, ibus, ibat,
+						       min_ibus, reduce);
+				if (!ret && (*reduce || *ibat > ibat_ceil))
+					ret = -ERANGE;
+			}
 		} else if (!ret) {
 			/* Force a watchdog write, even if the period is unchanged. */
-			ret = cp_write(NULL, 0x0b, 0x87, 2);
+			ret = cp_write(fg, 0x0b, 0x87, 2);
 			if (!ret && dual)
-				ret = cp_write(fg, 0x0b, 0x87, 2);
+				ret = cp_write(NULL, 0x0b, 0x87, 2);
 		}
 		clk_disable_unprepare(fg->clk);
 	}
@@ -534,6 +581,7 @@ static void sample_i2c0_aux(struct chopin_gauge *fg)
 static DEFINE_MUTEX(suspend_lock);
 static int (*suspend_input)(void *, bool);
 static void *suspend_data;
+static struct delayed_work *charge_policy;
 static struct power_supply *health_psy;
 static bool suspended;
 
@@ -565,7 +613,8 @@ static ssize_t input_suspend_store(struct device *dev, struct device_attribute *
 }
 static DEVICE_ATTR(input_suspend, 0660, input_suspend_show, input_suspend_store);
 
-int chopin_charge_bind(int (*suspend)(void *, bool), void *data)
+int chopin_charge_bind(int (*suspend)(void *, bool), void *data,
+		       struct delayed_work *policy)
 {
 	struct power_supply *psy = NULL;
 	int ret = 0;
@@ -574,6 +623,7 @@ int chopin_charge_bind(int (*suspend)(void *, bool), void *data)
 	if (!suspend) {
 		/* Drain active stores outside the lock they take. */
 		suspend_input = NULL;
+		charge_policy = NULL;
 		suspend_data = NULL;
 		psy = health_psy;
 		if (psy)
@@ -588,6 +638,7 @@ int chopin_charge_bind(int (*suspend)(void *, bool), void *data)
 		if (!ret) {
 			suspend_input = suspend;
 			suspend_data = data;
+			charge_policy = policy;
 		}
 	}
 	mutex_unlock(&suspend_lock);
@@ -968,6 +1019,24 @@ static void gauge_stop(void *data)
 }
 
 static atomic_t chopin_chg_limit = ATOMIC_INIT(0);
+static int chopin_bl_level;
+extern int chopin_thermal_scene(void);
+
+int chopin_pump_ibus_threshold(void);
+int chopin_pump_ibus_threshold(void)
+{
+	int (*read_scene)(void) = symbol_get(chopin_thermal_scene);
+	int scene = 0;
+
+	if (read_scene) {
+		scene = read_scene();
+		symbol_put(chopin_thermal_scene);
+	}
+	/* mtk_charger_intf_mi.h: GAME and GAME_HIGHLOAD. */
+	return scene == 2 || (scene == 1 && READ_ONCE(chopin_bl_level) > 1900) ?
+		3350 : 2500;
+}
+EXPORT_SYMBOL_GPL(chopin_pump_ibus_threshold);
 
 int chopin_battery_charge_limit(void);
 int chopin_battery_charge_limit(void)
@@ -976,33 +1045,52 @@ int chopin_battery_charge_limit(void)
 }
 EXPORT_SYMBOL_GPL(chopin_battery_charge_limit);
 
-static ssize_t charge_control_limit_show(struct device *dev,
-					 struct device_attribute *attr, char *buf)
-{
-	struct chopin_gauge *fg = power_supply_get_drvdata(dev_get_drvdata(dev));
+/* 4.14 power_supply_core registered a thermal cooling device for the
+ * battery. GKI 6.18 no longer does this. mi_thermald writes cur_state,
+ * while the battery sysfs attributes expose the same vote read-only.
+ */
+#define CHOPIN_COOLING_MAX 16
 
-	return sysfs_emit(buf, "%d\n", READ_ONCE(fg->charge_control_limit));
+static int charge_get_max_state(struct thermal_cooling_device *cdev, unsigned long *state)
+{
+	*state = CHOPIN_COOLING_MAX;
+	return 0;
 }
 
-static ssize_t charge_control_limit_store(struct device *dev,
-					  struct device_attribute *attr,
-					  const char *buf, size_t len)
+static int charge_get_cur_state(struct thermal_cooling_device *cdev, unsigned long *state)
 {
-	struct chopin_gauge *fg = power_supply_get_drvdata(dev_get_drvdata(dev));
-	int val;
+	*state = chopin_battery_charge_limit();
+	return 0;
+}
 
-	if (kstrtoint(buf, 10, &val) || val < 0 || val > 16)
+static int charge_set_cur_state(struct thermal_cooling_device *cdev, unsigned long state)
+{
+	if (state > CHOPIN_COOLING_MAX)
 		return -EINVAL;
-	WRITE_ONCE(fg->charge_control_limit, val);
-	atomic_set(&chopin_chg_limit, val);
-	return len;
+	/* Unbind drops this pointer before cancelling the policy worker. */
+	guard(mutex)(&suspend_lock);
+	if (atomic_xchg(&chopin_chg_limit, state) != state && charge_policy)
+		mod_delayed_work(system_freezable_wq, charge_policy, 0);
+	return 0;
 }
-static DEVICE_ATTR_RW(charge_control_limit);
+
+static const struct thermal_cooling_device_ops charge_cooling_ops = {
+	.get_max_state = charge_get_max_state,
+	.get_cur_state = charge_get_cur_state,
+	.set_cur_state = charge_set_cur_state,
+};
+
+static ssize_t charge_control_limit_show(struct device *dev,
+					struct device_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%d\n", chopin_battery_charge_limit());
+}
+static DEVICE_ATTR_RO(charge_control_limit);
 
 static ssize_t charge_control_limit_max_show(struct device *dev,
 					     struct device_attribute *attr, char *buf)
 {
-	return sysfs_emit(buf, "16\n");
+	return sysfs_emit(buf, "%d\n", CHOPIN_COOLING_MAX);
 }
 static DEVICE_ATTR_RO(charge_control_limit_max);
 
@@ -1090,11 +1178,173 @@ static ssize_t fastcharge_mode_show(struct device *dev, struct device_attribute 
 }
 static DEVICE_ATTR_RO(fastcharge_mode);
 
+/* The vendor verifier supplies a fresh challenge. Only the gauge computes
+ * the response. Use the same byte transactions as battery_ares/bq27z561_fg.
+ * No general register access is exposed to userspace.
+ */
+static int gauge_challenge(struct chopin_gauge *fg, const u8 *challenge)
+{
+	u8 sum = 0;
+	int i, ret;
+	u16 val;
+
+	lockdep_assert_held(&fg->lock);
+	ret = clk_prepare_enable(fg->clk);
+	if (ret)
+		return ret;
+	for (i = 0; i < 2; i++) {
+		ret = chopin_fifo_write8(fg->dev, fg->base, FG_ADDR, 0x3e + i, 0);
+		if (ret)
+			goto out;
+	}
+	msleep(2);
+	for (i = 0; i < sizeof(fg->digest); i++) {
+		sum += challenge[i];
+		ret = chopin_fifo_write8(fg->dev, fg->base, FG_ADDR, 0x40 + i, challenge[i]);
+		if (ret)
+			goto out;
+	}
+	ret = chopin_fifo_write8(fg->dev, fg->base, FG_ADDR, 0x60, 0xff - sum);
+	if (!ret)
+		ret = chopin_fifo_write8(fg->dev, fg->base, FG_ADDR, 0x61, 0x24);
+	if (ret)
+		goto out;
+	msleep(300);
+	for (i = 0; i < sizeof(fg->digest); i++) {
+		ret = chopin_fifo_read(fg->dev, fg->base, FG_ADDR, 0x40 + i, false, &val);
+		if (ret)
+			goto out;
+		fg->digest[i] = val;
+	}
+	if (!memcmp(challenge, fg->digest, sizeof(fg->digest)))
+		ret = -EIO;
+out:
+	clk_disable_unprepare(fg->clk);
+	return ret;
+}
+
+static ssize_t verify_digest_store(struct device *dev, struct device_attribute *attr,
+				   const char *buf, size_t count)
+{
+	struct chopin_gauge *fg = dev_get_drvdata(dev);
+	u8 challenge[sizeof(fg->digest)];
+	size_t len = count;
+	int ret;
+
+	guard(mutex)(&fg->lock);
+	fg->digest_valid = false;
+	fg->digest_read = false;
+	fg->authenticated = false;
+	memzero_explicit(fg->digest, sizeof(fg->digest));
+	if (len && (buf[len - 1] == '\n' || !buf[len - 1]))
+		len--;
+	if (len != sizeof(challenge) * 2 || hex2bin(challenge, buf, sizeof(challenge)))
+		return -EINVAL;
+	ret = gauge_challenge(fg, challenge);
+	memzero_explicit(challenge, sizeof(challenge));
+	if (ret) {
+		memzero_explicit(fg->digest, sizeof(fg->digest));
+		return ret;
+	}
+	fg->digest_valid = true;
+	return count;
+}
+
+static ssize_t verify_digest_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct chopin_gauge *fg = dev_get_drvdata(dev);
+
+	guard(mutex)(&fg->lock);
+	if (!fg->digest_valid)
+		return -ENODATA;
+	fg->digest_read = true;
+	return sysfs_emit(buf, "%*phN", (int)sizeof(fg->digest), fg->digest);
+}
+static DEVICE_ATTR(verify_digest, 0660, verify_digest_show, verify_digest_store);
+
+static ssize_t authentic_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct chopin_gauge *fg = power_supply_get_drvdata(dev_get_drvdata(dev));
+
+	guard(mutex)(&fg->lock);
+	return sysfs_emit(buf, "%d\n", fg->authenticated);
+}
+
+static ssize_t authentic_store(struct device *dev, struct device_attribute *attr,
+			       const char *buf, size_t count)
+{
+	struct chopin_gauge *fg = power_supply_get_drvdata(dev_get_drvdata(dev));
+	int val;
+
+	if (kstrtoint(buf, 10, &val) || (val != 0 && val != 1))
+		return -EINVAL;
+	mutex_lock(&fg->lock);
+	if (val && !fg->digest_read) {
+		mutex_unlock(&fg->lock);
+		return -ESTALE;
+	}
+	fg->authenticated = val;
+	fg->digest_read = false;
+	fg->digest_valid = false;
+	memzero_explicit(fg->digest, sizeof(fg->digest));
+	mutex_unlock(&fg->lock);
+	power_supply_changed(dev_get_drvdata(dev));
+	return count;
+}
+static DEVICE_ATTR_RW(authentic);
+
+bool chopin_battery_authenticated(void);
+bool chopin_battery_authenticated(void)
+{
+	guard(mutex)(&power_lock);
+	if (!gauge)
+		return false;
+	guard(mutex)(&gauge->lock);
+	return gauge->authenticated;
+}
+EXPORT_SYMBOL_GPL(chopin_battery_authenticated);
+
+/* Reproduce the stock sysfs path used by batterysecret and vendor genfscon
+ * while the single FIFO driver retains exclusive ownership of I2C0.
+ */
+static void gauge_unregister_node(void *node)
+{
+	platform_device_unregister(node);
+}
+
+static struct device *gauge_register_path(struct chopin_gauge *fg)
+{
+	static const char * const names[] = { "11015000.i2c0", "i2c-0", "0-0055" };
+	struct device *parent = NULL;
+	struct platform_device *node;
+	int i, ret;
+
+	for (i = 0; i < ARRAY_SIZE(names); i++) {
+		node = platform_device_register_data(parent, names[i], PLATFORM_DEVID_NONE,
+						     NULL, 0);
+		if (IS_ERR(node))
+			return ERR_CAST(node);
+		ret = devm_add_action_or_reset(fg->dev, gauge_unregister_node, node);
+		if (ret)
+			return ERR_PTR(ret);
+		parent = &node->dev;
+	}
+	dev_set_drvdata(parent, fg);
+	ret = device_create_file(parent, &dev_attr_verify_digest);
+	return ret ? ERR_PTR(ret) : parent;
+}
+
+static void gauge_unregister_bms(void *psy)
+{
+	power_supply_unregister(psy);
+}
+
 static struct attribute *bms_extra_attrs[] = {
 	&dev_attr_soh.attr,
 	&dev_attr_soc_decimal.attr,
 	&dev_attr_soc_decimal_rate.attr,
 	&dev_attr_fastcharge_mode.attr,
+	&dev_attr_authentic.attr,
 	NULL,
 };
 ATTRIBUTE_GROUPS(bms_extra);
@@ -1105,6 +1355,8 @@ static int gauge_probe(struct platform_device *pdev)
 	struct power_supply_config cfg = {};
 	struct chopin_gauge *fg;
 	struct device_node *node, *bus;
+	struct device *bms_parent;
+	struct thermal_cooling_device *cooler;
 	struct resource res;
 	u32 addr;
 	int ret;
@@ -1177,10 +1429,20 @@ static int gauge_probe(struct platform_device *pdev)
 	fg->psy = devm_power_supply_register(dev, &gauge_desc, &cfg);
 	if (IS_ERR(fg->psy))
 		return PTR_ERR(fg->psy);
+	cooler = devm_thermal_of_cooling_device_register(dev, NULL, gauge_desc.name,
+						       fg, &charge_cooling_ops);
+	if (IS_ERR(cooler))
+		return dev_err_probe(dev, PTR_ERR(cooler), "battery cooling device\n");
 	cfg.attr_grp = bms_extra_groups;
-	fg->bms_psy = devm_power_supply_register(dev, &bms_desc, &cfg);
+	bms_parent = gauge_register_path(fg);
+	if (IS_ERR(bms_parent))
+		return PTR_ERR(bms_parent);
+	fg->bms_psy = power_supply_register(bms_parent, &bms_desc, &cfg);
 	if (IS_ERR(fg->bms_psy))
-		fg->bms_psy = NULL;
+		return PTR_ERR(fg->bms_psy);
+	ret = devm_add_action_or_reset(dev, gauge_unregister_bms, fg->bms_psy);
+	if (ret)
+		return ret;
 	cfg.attr_grp = NULL;
 	if (fg->xm350_present) {
 		fg->xm350_psy = devm_power_supply_register(dev, &xm350_desc, &cfg);
@@ -1445,6 +1707,7 @@ static int chopin_light_set(struct led_classdev *led, enum led_brightness value)
 	guard(mutex)(&l->lock);
 	if (hw_target == l->hw_level && (!!value) == l->bl_enabled) {
 		l->applied = value;
+		WRITE_ONCE(chopin_bl_level, value);
 		return 0;
 	}
 	ret = clk_prepare_enable(l->clk);
@@ -1479,6 +1742,7 @@ static int chopin_light_set(struct led_classdev *led, enum led_brightness value)
 	}
 	if (!ret) {
 		l->applied = value;
+		WRITE_ONCE(chopin_bl_level, value);
 		dev_info_ratelimited(l->dev, "chopin brightness requested=%u verified=%u\n",
 			value, l->hw_level);
 	}
@@ -1571,6 +1835,7 @@ static int chopin_bl_probe(struct platform_device *pdev)
 		l->led.name = "lcd-backlight";
 		l->led.max_brightness = CHOPIN_BL_LEVEL_MAX;
 		l->led.brightness = l->applied;
+		WRITE_ONCE(chopin_bl_level, l->applied);
 		l->led.brightness_set_blocking = chopin_light_set;
 		l->led.brightness_get = chopin_light_get;
 		l->led.flags = LED_RETAIN_AT_SHUTDOWN;
