@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Kleaf stages generated .rs files only inside the consuming DDK package.
+# Give rustc exactly one of its two source module paths in each sandbox.
+filegroup(
+    name = "profile",
+    srcs = select({
+        "//chopin/drivers/rust:is_lab": ["profile/mod.rs", "profile_lab.rs"],
+        "//conditions:default": ["profile.rs", "profile_release.rs"],
+    }),
+)
+
+filegroup(
+    name = "kmi",
+    srcs = glob(["*.rs"], exclude = ["profile*.rs"]) + [":profile"],
+    visibility = ["//visibility:public"],
+)

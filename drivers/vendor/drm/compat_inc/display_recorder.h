@@ -1,0 +1,3 @@
+#ifndef _CHOPIN_STUB_display_recorder_h_
+#define _CHOPIN_STUB_display_recorder_h_
+#endif

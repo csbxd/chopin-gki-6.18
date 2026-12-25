@@ -1,0 +1,14 @@
+diff --git a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/common/wlan_lib.c b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/common/wlan_lib.c
+--- a/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/common/wlan_lib.c
++++ b/drivers/misc/mediatek/connectivity/wlan_drv_gen4m/common/wlan_lib.c
+@@ -9433,8 +9433,10 @@ uint32_t wlanCfgParseToFW(int8_t **args, int8_t *args_size,
+ 	for (i = cmd_v1.itemValueLength - 1; i >= 0; i--)
+ 		DBGLOG(INIT, ERROR, "%d,", cmd_v1.itemValue[i]);
+ 	DBGLOG(INIT, INFO, "\n");
+-	memcpy(((struct CMD_FORMAT_V1 *)buffer) + times, &cmd_v1,
+-	       sizeof(struct CMD_FORMAT_V1));
++	/* The caller supplies a byte buffer. Avoid fortify's inferred
++	 * struct-array bound for this byte-offset destination.
++	 */
++	memcpy((uint8_t *)buffer + times * sizeof(struct CMD_FORMAT_V1),
++	       &cmd_v1, sizeof(struct CMD_FORMAT_V1));

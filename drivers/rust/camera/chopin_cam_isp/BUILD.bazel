@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: GPL-2.0-only
+load("@kleaf//build/kernel/kleaf:kernel.bzl", "ddk_module")
+
+ddk_module(
+    name = "chopin_cam_isp",
+    srcs = [
+        "lib.rs",
+        "abi.rs",
+        "power.rs",
+        "isp.rs",
+        "seninf.rs",
+        "dip.rs",
+        "mdp.rs",
+        "cmdq.rs",
+        "iova.rs",
+        "tables.rs",
+        "//chopin/drivers/rust/core/chopin_bus:api.rs",
+        "//chopin/drivers/rust/kmi",
+        "//chopin/drivers/rust/hw:hw_traits",
+        "//chopin/drivers/rust/hw:cam_isp",
+    ],
+    out = "chopin_cam_isp.ko",
+    crate_root = "lib.rs",
+    kernel_build = "//common:kernel_aarch64",
+    deps = [
+        "//chopin/drivers/rust/core/chopin_bus",
+        "//chopin/drivers/rust/camera/chopin_cam_sensor",
+        "//chopin/drivers/vendor/cmdq:mtk_cmdq",
+    ],
+    visibility = ["//visibility:public"],
+)

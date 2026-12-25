@@ -1,8 +1,0 @@
-{
-  "device_present": false,
-  "firmware_service": "running",
-  "vendor": "none",
-  "ldo_client_created": true,
-  "pinctrl_rejected_gpio": 15,
-  "pull_selection_missing": true
-}

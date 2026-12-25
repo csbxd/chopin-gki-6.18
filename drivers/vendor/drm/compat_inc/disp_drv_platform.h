@@ -1,0 +1,3 @@
+#ifndef _CHOPIN_STUB_disp_drv_platform_h_
+#define _CHOPIN_STUB_disp_drv_platform_h_
+#endif

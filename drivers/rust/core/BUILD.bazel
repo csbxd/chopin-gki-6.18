@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-2.0-only
+load("@kleaf//build/kernel/kleaf:kernel.bzl", "kernel_module_group")
+
+kernel_module_group(
+    name = "tier0",
+    srcs = [
+        "//chopin/drivers/rust/core/chopin_bus",
+        "//chopin/drivers/rust/core/chopin_irq",
+        "//chopin/drivers/rust/core/chopin_rpmb",
+    ],
+    visibility = ["//visibility:public"],
+)

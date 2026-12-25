@@ -1,0 +1,278 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+/plugin/;
+
+
+/* Source: chopin/touch.dtso */
+/* MT6893 SPI0_B CLK, CS, MI, MO. Configure IRQ input before volatile firmware startup. */
+&pio {
+	chopin_ts_bus: chopin-ts-bus {
+		irq-pins {
+			pinmux = <0x1300>;
+			input-enable;
+			bias-disable;
+		};
+		pins {
+			pinmux = <0xa802 0xa902 0xaa02 0xab02>;
+			input-enable;
+		};
+	};
+};
+
+&spi0 {
+	#address-cells = <1>;
+	#size-cells = <0>;
+	xiaomi,chopin-touch-spi;
+	clocks = <&topckgen 9>, <&topckgen 111>, <&infracfg_ao 7>;
+	clock-names = "parent-clk", "sel-clk", "spi-clk";
+	pinctrl-names = "default";
+	pinctrl-0 = <&chopin_ts_bus>;
+	ts_novatek@0 {
+		reg = <0>;
+		spi-max-frequency = <9600000>;
+		/* 25 setup and 22 hold/idle ticks with the 208 MHz divisor bound. */
+		spi-cs-setup-delay-ns = <121>;
+		spi-cs-hold-delay-ns = <106>;
+		spi-cs-inactive-delay-ns = <106>;
+		interrupt-parent = <&pio>;
+		interrupts = <19 1 19 0>;
+	};
+};
+
+
+/* Source: chopin/goodix.dtso */
+/* The trusted application is the only SPI1 bus user. */
+&spi1 { status = "reserved"; };
+&pio {
+	chopin_fp_pins: chopin-fp-pins {
+		pins {
+			pinmux = <0x9c01 0x9d01 0x9e01 0x9f01>;
+			input-enable;
+			bias-disable;
+		};
+		interrupt-pin {
+			pinmux = <0x0f00>;
+			input-enable;
+			bias-pull-up = <102>;
+			input-schmitt-enable;
+		};
+	};
+};
+&{/chopin-iic5@11f00000} {
+	#address-cells = <1>;
+	#size-cells = <0>;
+	vfp@64 {
+		compatible = "xiaomi,chopin-goodix-controls";
+		reg = <0x64>;
+		xiaomi,pmu = <&chopin_mt6360_pmu>;
+		clocks = <&infracfg_ao 13>;
+		clock-names = "spi1";
+		pinctrl-names = "default";
+		pinctrl-0 = <&chopin_fp_pins>;
+		reset-gpios = <&pio 14 1>;
+		interrupt-parent = <&pio>;
+		interrupts = <15 1 15 0>;
+	};
+};
+
+
+/* Source: chopin/st21.dtso */
+&imp_iic_wrap_s {
+	compatible = "xiaomi,chopin-iic-wrap-s", "syscon";
+	#clock-cells = <1>;
+	xiaomi,iic-top = <&topckgen>;
+	status = "okay";
+};
+
+&pio {
+	chopin_scl7: chopin-iic7 {
+		pins {
+			pinmux = <0x7c01 0x7d01>;
+			input-enable;
+		};
+	};
+	chopin_st21_pins: chopin-st21 {
+		pins-irq {
+			pinmux = <0xb00>;
+			input-enable;
+			input-schmitt-enable;
+			/* GPIO11 uses R1:R0, not a Boolean pull field. */
+			bias-pull-up = <101>;
+		};
+		pins-reset {
+			pinmux = <0xa00>;
+			bias-pull-up = <103>;
+		};
+	};
+};
+
+&i2c7 {
+	compatible = "mediatek,mt8192-i2c";
+	clock-names = "main", "dma";
+	clocks = <&imp_iic_wrap_s 0>, <&infracfg_ao 10>;
+	/* The ACK controller computes and programs the divider itself. */
+	clock-div = <1>;
+	clock-frequency = <400000>;
+	mediatek,use-open-drain;
+	pinctrl-names = "default";
+	pinctrl-0 = <&chopin_scl7>;
+	status = "okay";
+
+	/* Select the ST chip alone. The original DTBO declares it twice. */
+	i2c-bus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+		nfc@8 {
+			compatible = "xiaomi,chopin-st21nfc";
+			reg = <0x08>;
+			interrupt-parent = <&pio>;
+			interrupts = <11 4 11 0>;
+			irq-gpios = <&pio 11 0>;
+			reset-gpios = <&pio 10 0>;
+			pinctrl-names = "default";
+			pinctrl-0 = <&chopin_st21_pins>;
+		};
+	};
+};
+
+
+/* Source: chopin/haptic.dtso */
+&imp_iic_wrap_e {
+	compatible = "xiaomi,chopin-iic-wrap-e", "syscon";
+	#clock-cells = <1>;
+	status = "okay";
+};
+
+&pio {
+	chopin_iic9: chopin-iic9 {
+		pins {
+			pinmux = <0x7801 0x7901>;
+			input-enable;
+		};
+	};
+	chopin_motor_pins: chopin-motor {
+		pins {
+			pinmux = <0x8100>;
+			bias-disable;
+		};
+	};
+};
+
+&i2c9 {
+	compatible = "xiaomi,chopin-iic9-ap";
+	clocks = <&imp_iic_wrap_e 0>;
+	clock-names = "main";
+	pinctrl-names = "default";
+	pinctrl-0 = <&chopin_iic9>;
+	status = "okay";
+
+	i2c-bus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+		haptic@5a {
+			compatible = "xiaomi,chopin-aw8697";
+			reg = <0x5a>;
+			pinctrl-names = "default";
+			pinctrl-0 = <&chopin_motor_pins>;
+			reset-gpios = <&pio 129 1>;
+		};
+		et7480@42 {
+			compatible = "xiaomi,chopin-et7480";
+			reg = <0x42>;
+		};
+		bq2597x-master@65 {
+			compatible = "xiaomi,chopin-bq2597x-master";
+			reg = <0x65>;
+		};
+	};
+};
+
+/* ST54J eSE on SPI5 */
+&spi5 {
+	#address-cells = <1>;
+	#size-cells = <0>;
+	clocks = <&topckgen 9>, <&topckgen 111>, <&infracfg_ao 17>;
+	clock-names = "parent-clk", "sel-clk", "spi-clk";
+	status = "okay";
+
+	st54spi@0 {
+		compatible = "st,st54spi";
+		reg = <0>;
+		spi-max-frequency = <5000000>;
+	};
+};
+
+
+/* Source: chopin/irtx.dtso */
+/* K10A Infrared Blaster on MT6893 PWM1 (Channel 0 @ 0x11006000, GPIO135). */
+&{/pwm@11006000} { status = "reserved"; };
+&{/irtx_pwm} { status = "reserved"; };
+
+&pio {
+	chopin_irtx_idle: chopin-irtx-idle {
+		pins {
+			pinmux = <0x8700>;
+			bias-disable;
+			output-low;
+		};
+	};
+	chopin_irtx_active: chopin-irtx-active {
+		pins {
+			pinmux = <0x8701>;
+			bias-disable;
+		};
+	};
+};
+
+&{/} {
+	#address-cells = <2>;
+	#size-cells = <2>;
+	chopin-irtx@11006000 {
+		compatible = "xiaomi,chopin-irtx-pwm";
+		reg = <0 0x11006000 0 0x1000>;
+		interrupt-parent = <&gic>;
+		interrupts = <0 210 4>;
+		clocks = <&infracfg_ao 14>, <&infracfg_ao 15>, <&infracfg_ao 16>;
+		clock-names = "hclk", "pwm1", "main";
+		pinctrl-names = "default", "active";
+		pinctrl-0 = <&chopin_irtx_idle>;
+		pinctrl-1 = <&chopin_irtx_active>;
+		status = "okay";
+	};
+};
+
+
+/* Source: chopin/scp.dtso */
+/* LK writes a four-byte nonstring status into the original mediatek,scp
+ * node. Keep that node unmodified. Validate these resources against it.
+ */
+&{/} {
+	#address-cells = <2>;
+	#size-cells = <2>;
+	chopin-scp@10500000 {
+		compatible = "xiaomi,chopin-scp";
+		xiaomi,lk-scp = <&scp>;
+		xiaomi,infra = <&infracfg_ao>;
+		reg = <0 0x10500000 0 0x180000>, <0 0x10721000 0 0x1000>,
+		      <0 0x10730000 0 0x1000>, <0 0x10740000 0 0x1000>,
+		      <0 0x107fc000 0 0x100>, <0 0x107fc10c 0 4>,
+		      <0 0x107fd000 0 0x100>, <0 0x107fd100 0 4>, <0 0x107fd10c 0 4>,
+		      <0 0x107fe000 0 0x100>, <0 0x107fe10c 0 4>,
+		      <0 0x107ff000 0 0x100>, <0 0x107ff10c 0 4>,
+		      <0 0x10724000 0 0x1000>, <0 0x107fe100 0 4>;
+		reg-names = "scp_sram_base", "scp_clkreg", "scp_cfgreg_core0", "scp_cfgreg_core1",
+			    "mbox1_base", "mbox1_clr", "mbox2_base", "mbox2_set", "mbox2_clr",
+			    "mbox3_base", "mbox3_clr", "mbox4_base", "mbox4_clr",
+			    "scp_cfgreg", "mbox3_set";
+		status = "okay";
+	};
+};
+
+
+/* Source: chopin/sensors.dtso */
+&{/chopin-scp@10500000} {
+	xiaomi,android-sensors;
+	interrupt-parent = <&gic>;
+	interrupts = <0 438 4>, <0 440 4>;
+	interrupt-names = "mbox2", "mbox4";
+};

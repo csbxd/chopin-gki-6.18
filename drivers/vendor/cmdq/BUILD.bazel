@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: GPL-2.0-only
+load("@kleaf//build/kernel/kleaf:kernel.bzl", "ddk_headers", "ddk_module")
+
+ddk_headers(
+    name = "cmdq_headers",
+    hdrs = glob(["compat_inc/**/*.h"]),
+    includes = ["compat_inc"],
+    visibility = ["//visibility:public"],
+)
+
+ddk_module(
+    name = "mtk_cmdq",
+    srcs = glob(["cmdq/*.c"]),
+    out = "mtk_cmdq.ko",
+    kernel_build = "//common:kernel_aarch64",
+    deps = [":cmdq_headers"],
+    visibility = ["//visibility:public"],
+)

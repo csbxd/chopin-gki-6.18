@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-2.0-only
+load("@kleaf//build/kernel/kleaf:kernel.bzl", "ddk_module")
+
+ddk_module(name = "mtk_pmic_wrap", srcs = ["mtk-pmic-wrap.c"], out = "mtk-pmic-wrap.ko", kernel_build = "//common:kernel_aarch64", visibility = ["//visibility:public"])
+ddk_module(name = "mt6397_core", srcs = ["mt6397-core.c"], out = "mt6397-core.ko", kernel_build = "//common:kernel_aarch64", deps = [":mtk_pmic_wrap"], visibility = ["//visibility:public"])
+ddk_module(name = "mt6358_irq", srcs = ["mt6358-irq.c"], out = "mt6358-irq.ko", kernel_build = "//common:kernel_aarch64", deps = [":mt6397_core"], visibility = ["//visibility:public"])
+ddk_module(name = "mtk_pmic_keys", srcs = ["mtk-pmic-keys.c"], out = "mtk-pmic-keys.ko", kernel_build = "//common:kernel_aarch64", deps = [":mt6397_core"], visibility = ["//visibility:public"])
+ddk_module(name = "mt6359_regulator", srcs = ["mt6359-regulator.c"], out = "mt6359-regulator.ko", kernel_build = "//common:kernel_aarch64", deps = [":mt6397_core"], visibility = ["//visibility:public"])

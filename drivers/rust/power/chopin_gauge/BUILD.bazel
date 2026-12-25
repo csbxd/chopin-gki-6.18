@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: GPL-2.0-only
+load("@kleaf//build/kernel/kleaf:kernel.bzl", "ddk_headers", "ddk_module")
+
+exports_files(["api.rs"])
+
+ddk_headers(
+    name = "chopin_gauge_headers",
+    hdrs = ["include/linux/chopin_gauge.h"],
+    includes = ["include"],
+    visibility = ["//visibility:public"],
+)
+
+ddk_module(
+    name = "chopin_gauge",
+    srcs = [
+        "lib.rs",
+        "bq27z561.rs",
+        "auth.rs",
+        "psy.rs",
+        "api.rs",
+        "exports.c",
+        "//chopin/drivers/rust/hw:gauge",
+        "//chopin/drivers/rust/hw:hw_traits",
+        "//chopin/drivers/rust/kmi",
+    ],
+    out = "chopin_gauge.ko",
+    crate_root = "lib.rs",
+    kernel_build = "//common:kernel_aarch64",
+    deps = [":chopin_gauge_headers"],
+    visibility = ["//visibility:public"],
+)

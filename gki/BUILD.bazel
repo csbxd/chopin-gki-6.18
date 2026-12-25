@@ -1,0 +1,27 @@
+# Layer 1: Pure Generic Android 17 GKI 6.18 (KVM + DroidSpaces + KernelSU).
+# ZERO chopin/MediaTek board drivers or board patches are embedded here.
+
+load("@bazel_skylib//rules:write_file.bzl", "write_file")
+
+exports_files(
+    [
+        "configs/droidspaces.fragment",
+        "configs/gki_common.fragment",
+        "configs/ksu.fragment",
+        "configs/kvm.fragment",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+genrule(
+    name = "gki_defconfig",
+    srcs = [
+        "configs/gki_common.fragment",
+        "configs/kvm.fragment",
+        "configs/droidspaces.fragment",
+        "configs/ksu.fragment",
+    ],
+    outs = ["gki_defconfig.fragment"],
+    cmd = "cat $(SRCS) > $@",
+    visibility = ["//visibility:public"],
+)

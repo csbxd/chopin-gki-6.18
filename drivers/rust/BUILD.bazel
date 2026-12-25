@@ -1,0 +1,55 @@
+# SPDX-License-Identifier: GPL-2.0-only
+load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
+load("@kleaf//build/kernel/kleaf:kernel.bzl", "kernel_module_group")
+
+bool_flag(
+    name = "lab",
+    build_setting_default = False,
+    visibility = ["//visibility:public"],
+)
+
+config_setting(
+    name = "is_lab",
+    flag_values = {":lab": "true"},
+    visibility = ["//visibility:public"],
+)
+
+kernel_module_group(
+    name = "rust_modules",
+    srcs = [
+        # Tier 0: Core Event Bus & GKI Vendor Hooks
+        "//chopin/drivers/rust/core/chopin_bus",
+        "//chopin/drivers/rust/core/chopin_irq",
+        "//chopin/drivers/rust/core/chopin_rpmb",
+        # Tier 1: Platform Infrastructure
+        "//chopin/drivers/rust/platform/chopin_clk",
+        "//chopin/drivers/rust/platform/chopin_cpufreq",
+        "//chopin/drivers/rust/platform/chopin_i2c_ap",
+        "//chopin/drivers/rust/platform/chopin_lpm",
+        "//chopin/drivers/rust/platform/chopin_mfg",
+        "//chopin/drivers/rust/platform/chopin_rtc",
+        "//chopin/drivers/rust/platform/chopin_thermal",
+        "//chopin/drivers/rust/platform/chopin_wdt",
+        "//chopin/drivers/rust/platform/chopin_wl2866d",
+        # Tier 2: Power & 67W Charging
+        "//chopin/drivers/rust/power/chopin_cp",
+        "//chopin/drivers/rust/power/chopin_gauge",
+        "//chopin/drivers/rust/power/chopin_pd",
+        "//chopin/drivers/rust/power/chopin_pmu",
+        # Tier 3: Input, Peripherals & Co-Processors
+        "//chopin/drivers/rust/input/chopin_aw8697",
+        "//chopin/drivers/rust/input/chopin_et7480",
+        "//chopin/drivers/rust/input/chopin_goodix",
+        "//chopin/drivers/rust/input/chopin_irtx",
+        "//chopin/drivers/rust/input/chopin_keypad",
+        "//chopin/drivers/rust/input/chopin_scp",
+        "//chopin/drivers/rust/input/chopin_st21nfc",
+        "//chopin/drivers/rust/input/chopin_st54spi",
+        "//chopin/drivers/rust/input/chopin_touch",
+        # Tier 4: Camera Subsystem
+        "//chopin/drivers/rust/camera/chopin_cam_ccu",
+        "//chopin/drivers/rust/camera/chopin_cam_isp",
+        "//chopin/drivers/rust/camera/chopin_cam_sensor",
+    ],
+    visibility = ["//visibility:public"],
+)

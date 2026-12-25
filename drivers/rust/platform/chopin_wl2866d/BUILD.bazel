@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: GPL-2.0-only
+load("@kleaf//build/kernel/kleaf:kernel.bzl", "ddk_headers", "ddk_module")
+ddk_headers(
+    name = "chopin_wl2866d_headers",
+    hdrs = ["include/linux/chopin_wl2866d.h"],
+    includes = ["include"],
+    visibility = ["//visibility:public"],
+)
+ddk_module(
+    name = "chopin_wl2866d",
+    srcs = [
+        "api.rs",
+        "exports.c",
+        "//chopin/drivers/rust/hw:hw_traits",
+        "//chopin/drivers/rust/hw:wl2866d",
+        "//chopin/drivers/rust/kmi",
+    ],
+    out = "chopin_wl2866d.ko",
+    crate_root = "lib.rs",
+    kernel_build = "//common:kernel_aarch64",
+    deps = [":chopin_wl2866d_headers"],
+    visibility = ["//visibility:public"],
+)

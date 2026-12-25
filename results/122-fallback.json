@@ -1,7 +1,0 @@
-{
-  "boot_sha256": "53f61259fb887816a527a8f977900d88629ba51672c7de80102e0923ee740e14",
-  "android_A_observed": false,
-  "returned_to_B": true,
-  "boot_reason": "lk_crash",
-  "kernel_panic_confirmed": false
-}

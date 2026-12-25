@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-2.0-only
+load("@kleaf//build/kernel/kleaf:kernel.bzl", "ddk_module")
+
+ddk_module(
+    name = "chopin_irq",
+    srcs = [
+        "//chopin/drivers/rust/hw:hw_traits",
+        "//chopin/drivers/rust/hw:irq",
+        "//chopin/drivers/rust/kmi",
+    ],
+    out = "chopin_irq.ko",
+    crate_root = "lib.rs",
+    kernel_build = "//common:kernel_aarch64",
+    visibility = ["//visibility:public"],
+)

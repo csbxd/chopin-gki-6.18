@@ -1,0 +1,39 @@
+# SPDX-License-Identifier: GPL-2.0-only
+load("@kleaf//build/kernel/kleaf:kernel.bzl", "ddk_headers", "ddk_module")
+
+ddk_headers(
+    name = "eint_headers",
+    hdrs = ["mtk-eint.h"],
+    includes = ["."],
+    visibility = ["//visibility:public"],
+)
+
+ddk_module(
+    name = "mtk_eint",
+    srcs = ["mtk-eint.c"],
+    out = "mtk-eint.ko",
+    kernel_build = "//common:kernel_aarch64",
+    visibility = ["//visibility:public"],
+    deps = [":eint_headers"],
+)
+
+ddk_module(
+    name = "pinctrl_mt6893",
+    srcs = [
+        "pinconf.h",
+        "pinctrl-mt6893-soc.c",
+        "pinctrl-mtk-common-v2.c",
+        "pinctrl-mtk-common-v2.h",
+        "pinctrl-mtk-mt6893.h",
+        "pinctrl-paris.c",
+        "pinctrl-paris.h",
+        "pinctrl-utils.h",
+    ],
+    out = "pinctrl-mt6893.ko",
+    kernel_build = "//common:kernel_aarch64",
+    visibility = ["//visibility:public"],
+    deps = [
+        ":eint_headers",
+        ":mtk_eint",
+    ],
+)

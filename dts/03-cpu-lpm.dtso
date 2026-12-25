@@ -1,0 +1,382 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+/plugin/;
+
+
+/* Source: chopin/cpu.dtso */
+/* arch_topology multiplies these values by the policy maximum in kHz.
+ * Match the observed 241:917:1024 B-slot capacities at 2.0:2.6:2.6 GHz.
+ */
+&{/cpus/cpu@000} { capacity-dmips-mhz = <314>; };
+&{/cpus/cpu@001} { capacity-dmips-mhz = <314>; };
+&{/cpus/cpu@002} { capacity-dmips-mhz = <314>; };
+&{/cpus/cpu@003} { capacity-dmips-mhz = <314>; };
+&{/cpus/cpu@100} { capacity-dmips-mhz = <917>; };
+&{/cpus/cpu@101} { capacity-dmips-mhz = <917>; };
+&{/cpus/cpu@102} { capacity-dmips-mhz = <917>; };
+&{/cpus/cpu@200} { capacity-dmips-mhz = <1024>; };
+
+/* Only one AP user of the PMIF software channel. */
+&spmi_bus {
+	status = "reserved";
+};
+&main_pmic {
+	xiaomi,chopin-a78-sram;
+	regulators {
+		chopin_cpu_sram: ldo_vsram_proc1 {
+			regulator-name = "vsram_proc1";
+			regulator-min-microvolt = <750000>;
+			regulator-max-microvolt = <987500>;
+			regulator-always-on;
+		};
+	};
+};
+&{/} {
+	#address-cells = <2>;
+	#size-cells = <2>;
+	chopin-cpu@10027000 {
+		compatible = "xiaomi,chopin-cpu-observe";
+		reg = <0 0x10027000 0 0xe00>;
+		xiaomi,wrapper = <&pwrap>;
+		sram-supply = <&chopin_cpu_sram>;
+	};
+};
+
+
+/* Source: chopin/idle.dtso */
+&{/} {
+	xiaomi,chopin-idle-wfi;
+};
+
+/* Enable ALL MT6893 PSCI cpuidle states matching stock 4.14 (state0..4):
+ *   state0: WFI
+ *   state1: cpuoff_l / cpuoff_b       (0x00010001)
+ *   state2: clusteroff_l / clusteroff_b (0x01010001)
+ *   state3: mcusysoff                 (0x01010002) — backed by MCUPM Mbox3 + ATF LPM SMC
+ *   state4: s2idle                    (0x01010100) — full MCUSYS + SPM deep idle
+ */
+&{/cpus/idle-states/cpuoff_l} {
+	compatible = "arm,idle-state";
+	status = "okay";
+};
+&{/cpus/idle-states/cpuoff_b} {
+	compatible = "arm,idle-state";
+	status = "okay";
+};
+&{/cpus/idle-states/clusteroff_l} {
+	compatible = "arm,idle-state";
+	status = "okay";
+};
+&{/cpus/idle-states/clusteroff_b} {
+	compatible = "arm,idle-state";
+	status = "okay";
+};
+&{/cpus/idle-states/mcusysoff} {
+	compatible = "arm,idle-state";
+	status = "okay";
+};
+&{/cpus/idle-states/s2idle} {
+	compatible = "arm,idle-state";
+	status = "okay";
+};
+
+&{/cpus/cpu@000} {
+	cpu-idle-states = <0x05 0x06 0x07 0x08>;
+};
+&{/cpus/cpu@001} {
+	cpu-idle-states = <0x05 0x06 0x07 0x08>;
+};
+&{/cpus/cpu@002} {
+	cpu-idle-states = <0x05 0x06 0x07 0x08>;
+};
+&{/cpus/cpu@003} {
+	cpu-idle-states = <0x05 0x06 0x07 0x08>;
+};
+&{/cpus/cpu@100} {
+	cpu-idle-states = <0x09 0x0a 0x07 0x08>;
+};
+&{/cpus/cpu@101} {
+	cpu-idle-states = <0x09 0x0a 0x07 0x08>;
+};
+&{/cpus/cpu@102} {
+	cpu-idle-states = <0x09 0x0a 0x07 0x08>;
+};
+&{/cpus/cpu@200} {
+	cpu-idle-states = <0x09 0x0a 0x07 0x08>;
+};
+
+/* Keep references to the USB2 PHY and clocks across deep idle/suspend. */
+&{/mtu3_0@11200000} {
+	xiaomi,retain-usb2-s2idle;
+};
+
+
+/* Source: chopin/rom.dtso */
+&keypad {
+	compatible = "xiaomi,chopin-keypad";
+	xiaomi,chopin-volume-keys;
+};
+
+&main_pmic {
+	xiaomi,chopin-mfg-supplies;
+	regulators {
+		chopin_vsram: ldo_vsram_others {
+			regulator-name = "vsram_others";
+			regulator-min-microvolt = <500000>;
+			regulator-max-microvolt = <750000>;
+			regulator-enable-ramp-delay = <240>;
+		};
+	};
+};
+
+&g3d_config {
+	compatible = "xiaomi,chopin-mfg";
+	xiaomi,scpsys = <&scpsys>;
+	sram-supply = <&chopin_vsram>;
+	core-supply = <&chopin_vgpu>;
+};
+
+&{/} {
+	#address-cells = <2>;
+	#size-cells = <2>;
+
+	/* The CPU driver owns PMIF channel 2, including the SP GPU buck.
+	 * Merge into the cpu.dtso node without enabling a second SPMI user.
+	 */
+	chopin-cpu@10027000 {
+		reg = <0 0x10027000 0 0xe00>;
+		chopin_vgpu: buck-vgpu {
+			regulator-name = "7_vbuck1";
+			regulator-min-microvolt = <550000>;
+			regulator-max-microvolt = <750000>;
+			regulator-enable-ramp-delay = <256>;
+		};
+	};
+
+	gpu_opp_table: gpu-opp-table {
+		compatible = "operating-points-v2";
+		opp-350000000 { opp-hz = /bits/ 64 <350000000>; opp-microvolt = <550000>; };
+		opp-370000000 { opp-hz = /bits/ 64 <370000000>; opp-microvolt = <556250>; };
+		opp-390000000 { opp-hz = /bits/ 64 <390000000>; opp-microvolt = <556250>; };
+		opp-410000000 { opp-hz = /bits/ 64 <410000000>; opp-microvolt = <562500>; };
+		opp-431000000 { opp-hz = /bits/ 64 <431000000>; opp-microvolt = <568750>; };
+		opp-451000000 { opp-hz = /bits/ 64 <451000000>; opp-microvolt = <575000>; };
+		opp-471000000 { opp-hz = /bits/ 64 <471000000>; opp-microvolt = <575000>; };
+		opp-492000000 { opp-hz = /bits/ 64 <492000000>; opp-microvolt = <581250>; };
+		opp-512000000 { opp-hz = /bits/ 64 <512000000>; opp-microvolt = <581250>; };
+		opp-532000000 { opp-hz = /bits/ 64 <532000000>; opp-microvolt = <587500>; };
+		opp-553000000 { opp-hz = /bits/ 64 <553000000>; opp-microvolt = <587500>; };
+		opp-573000000 { opp-hz = /bits/ 64 <573000000>; opp-microvolt = <593750>; };
+		opp-593000000 { opp-hz = /bits/ 64 <593000000>; opp-microvolt = <593750>; };
+		opp-614000000 { opp-hz = /bits/ 64 <614000000>; opp-microvolt = <600000>; };
+		opp-634000000 { opp-hz = /bits/ 64 <634000000>; opp-microvolt = <600000>; };
+		opp-654000000 { opp-hz = /bits/ 64 <654000000>; opp-microvolt = <606250>; };
+		opp-675000000 { opp-hz = /bits/ 64 <675000000>; opp-microvolt = <606250>; };
+		opp-685000000 { opp-hz = /bits/ 64 <685000000>; opp-microvolt = <612500>; };
+		opp-695000000 { opp-hz = /bits/ 64 <695000000>; opp-microvolt = <618750>; };
+		opp-705000000 { opp-hz = /bits/ 64 <705000000>; opp-microvolt = <625000>; };
+		opp-715000000 { opp-hz = /bits/ 64 <715000000>; opp-microvolt = <625000>; };
+		opp-725000000 { opp-hz = /bits/ 64 <725000000>; opp-microvolt = <631250>; };
+		opp-735000000 { opp-hz = /bits/ 64 <735000000>; opp-microvolt = <631250>; };
+		opp-745000000 { opp-hz = /bits/ 64 <745000000>; opp-microvolt = <631250>; };
+		opp-755000000 { opp-hz = /bits/ 64 <755000000>; opp-microvolt = <637500>; };
+		opp-765000000 { opp-hz = /bits/ 64 <765000000>; opp-microvolt = <643750>; };
+		opp-775000000 { opp-hz = /bits/ 64 <775000000>; opp-microvolt = <643750>; };
+		opp-785000000 { opp-hz = /bits/ 64 <785000000>; opp-microvolt = <650000>; };
+		opp-795000000 { opp-hz = /bits/ 64 <795000000>; opp-microvolt = <650000>; };
+		opp-805000000 { opp-hz = /bits/ 64 <805000000>; opp-microvolt = <650000>; };
+		opp-815000000 { opp-hz = /bits/ 64 <815000000>; opp-microvolt = <656250>; };
+		opp-825000000 { opp-hz = /bits/ 64 <825000000>; opp-microvolt = <662500>; };
+		opp-836000000 { opp-hz = /bits/ 64 <836000000>; opp-microvolt = <662500>; };
+	};
+};
+
+&mali {
+	compatible = "mediatek,mt6893-mali";
+	clocks = <&g3d_config 0>;
+	clock-names = "core";
+	operating-points-v2 = <&gpu_opp_table>;
+	interrupt-parent = <&gic>;
+	interrupts = <0 364 4>, <0 363 4>, <0 362 4>;
+	interrupt-names = "job", "mmu", "gpu";
+	status = "okay";
+};
+
+/* Replace the firmware thermal controller with the MT6893 LVTS sensors. */
+&{/therm_ctrl@1100b000} { status = "disabled"; };
+&{/eem_fsm@11278000} { status = "disabled"; };
+&{/} {
+	#address-cells = <2>;
+	#size-cells = <2>;
+	lvts_ap: lvts@1100b000 {
+		compatible = "mediatek,mt6893-lvts-ap";
+		reg = <0 0x1100b000 0 0xc00>;
+		interrupt-parent = <&gic>;
+		interrupts = <0 169 4>;
+		clocks = <&infracfg_ao 5>;
+		#thermal-sensor-cells = <1>;
+	};
+	lvts_mcu: lvts@11278000 {
+		compatible = "mediatek,mt6893-lvts-mcu";
+		reg = <0 0x11278000 0 0xc00>;
+		interrupt-parent = <&gic>;
+		interrupts = <0 170 4>;
+		clocks = <&infracfg_ao 5>;
+		#thermal-sensor-cells = <1>;
+	};
+	thermal-zones {
+		lvts-vpu0 {
+			polling-delay = <200>;
+			polling-delay-passive = <200>;
+			thermal-sensors = <&lvts_ap 0>;
+			trips {
+				monitor { temperature = <57000>; hysteresis = <2000>; type = "passive"; };
+				critical { temperature = <117000>; hysteresis = <5000>; type = "critical"; };
+			};
+		};
+		lvts-vpu1 {
+			polling-delay = <200>;
+			polling-delay-passive = <200>;
+			thermal-sensors = <&lvts_ap 1>;
+			trips {
+				monitor { temperature = <57000>; hysteresis = <2000>; type = "passive"; };
+				critical { temperature = <117000>; hysteresis = <5000>; type = "critical"; };
+			};
+		};
+		lvts-gpu0 {
+			polling-delay = <200>;
+			polling-delay-passive = <200>;
+			thermal-sensors = <&lvts_ap 2>;
+			trips {
+				monitor { temperature = <57000>; hysteresis = <2000>; type = "passive"; };
+				critical { temperature = <117000>; hysteresis = <5000>; type = "critical"; };
+			};
+		};
+		lvts-gpu1 {
+			polling-delay = <200>;
+			polling-delay-passive = <200>;
+			thermal-sensors = <&lvts_ap 3>;
+			trips {
+				monitor { temperature = <57000>; hysteresis = <2000>; type = "passive"; };
+				critical { temperature = <117000>; hysteresis = <5000>; type = "critical"; };
+			};
+		};
+		lvts-infra {
+			polling-delay = <200>;
+			polling-delay-passive = <200>;
+			thermal-sensors = <&lvts_ap 4>;
+			trips {
+				monitor { temperature = <57000>; hysteresis = <2000>; type = "passive"; };
+				critical { temperature = <117000>; hysteresis = <5000>; type = "critical"; };
+			};
+		};
+		lvts-cam {
+			polling-delay = <200>;
+			polling-delay-passive = <200>;
+			thermal-sensors = <&lvts_ap 5>;
+			trips {
+				monitor { temperature = <57000>; hysteresis = <2000>; type = "passive"; };
+				critical { temperature = <117000>; hysteresis = <5000>; type = "critical"; };
+			};
+		};
+		lvts-md0 {
+			polling-delay = <200>;
+			polling-delay-passive = <200>;
+			thermal-sensors = <&lvts_ap 6>;
+			trips {
+				monitor { temperature = <57000>; hysteresis = <2000>; type = "passive"; };
+				critical { temperature = <117000>; hysteresis = <5000>; type = "critical"; };
+			};
+		};
+		lvts-md1 {
+			polling-delay = <200>;
+			polling-delay-passive = <200>;
+			thermal-sensors = <&lvts_ap 7>;
+			trips {
+				monitor { temperature = <57000>; hysteresis = <2000>; type = "passive"; };
+				critical { temperature = <117000>; hysteresis = <5000>; type = "critical"; };
+			};
+		};
+		lvts-md2 {
+			polling-delay = <200>;
+			polling-delay-passive = <200>;
+			thermal-sensors = <&lvts_ap 8>;
+			trips {
+				monitor { temperature = <57000>; hysteresis = <2000>; type = "passive"; };
+				critical { temperature = <117000>; hysteresis = <5000>; type = "critical"; };
+			};
+		};
+		lvts-big0 {
+			polling-delay = <200>;
+			polling-delay-passive = <200>;
+			thermal-sensors = <&lvts_mcu 0>;
+			trips {
+				monitor { temperature = <57000>; hysteresis = <2000>; type = "passive"; };
+				critical { temperature = <117000>; hysteresis = <5000>; type = "critical"; };
+			};
+		};
+		lvts-big1 {
+			polling-delay = <200>;
+			polling-delay-passive = <200>;
+			thermal-sensors = <&lvts_mcu 1>;
+			trips {
+				monitor { temperature = <57000>; hysteresis = <2000>; type = "passive"; };
+				critical { temperature = <117000>; hysteresis = <5000>; type = "critical"; };
+			};
+		};
+		lvts-big2 {
+			polling-delay = <200>;
+			polling-delay-passive = <200>;
+			thermal-sensors = <&lvts_mcu 2>;
+			trips {
+				monitor { temperature = <57000>; hysteresis = <2000>; type = "passive"; };
+				critical { temperature = <117000>; hysteresis = <5000>; type = "critical"; };
+			};
+		};
+		lvts-big3 {
+			polling-delay = <200>;
+			polling-delay-passive = <200>;
+			thermal-sensors = <&lvts_mcu 3>;
+			trips {
+				monitor { temperature = <57000>; hysteresis = <2000>; type = "passive"; };
+				critical { temperature = <117000>; hysteresis = <5000>; type = "critical"; };
+			};
+		};
+		lvts-little0 {
+			polling-delay = <200>;
+			polling-delay-passive = <200>;
+			thermal-sensors = <&lvts_mcu 4>;
+			trips {
+				monitor { temperature = <57000>; hysteresis = <2000>; type = "passive"; };
+				critical { temperature = <117000>; hysteresis = <5000>; type = "critical"; };
+			};
+		};
+		lvts-little1 {
+			polling-delay = <200>;
+			polling-delay-passive = <200>;
+			thermal-sensors = <&lvts_mcu 5>;
+			trips {
+				monitor { temperature = <57000>; hysteresis = <2000>; type = "passive"; };
+				critical { temperature = <117000>; hysteresis = <5000>; type = "critical"; };
+			};
+		};
+		lvts-little2 {
+			polling-delay = <200>;
+			polling-delay-passive = <200>;
+			thermal-sensors = <&lvts_mcu 6>;
+			trips {
+				monitor { temperature = <57000>; hysteresis = <2000>; type = "passive"; };
+				critical { temperature = <117000>; hysteresis = <5000>; type = "critical"; };
+			};
+		};
+		lvts-little3 {
+			polling-delay = <200>;
+			polling-delay-passive = <200>;
+			thermal-sensors = <&lvts_mcu 7>;
+			trips {
+				monitor { temperature = <57000>; hysteresis = <2000>; type = "passive"; };
+				critical { temperature = <117000>; hysteresis = <5000>; type = "critical"; };
+			};
+		};
+	};
+};

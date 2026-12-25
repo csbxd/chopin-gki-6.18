@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: GPL-2.0-only
+load("@kleaf//build/kernel/kleaf:kernel.bzl", "ddk_headers", "ddk_module")
+
+exports_files(["api.rs"], visibility = ["//visibility:public"])
+
+ddk_headers(
+    name = "chopin_bus_headers",
+    hdrs = ["include/linux/chopin_bus.h"],
+    includes = ["include"],
+    visibility = ["//visibility:public"],
+)
+
+ddk_module(
+    name = "chopin_bus",
+    srcs = [
+        "api.rs",
+        "exports.c",
+        "//chopin/drivers/rust/hw:hw_traits",
+        "//chopin/drivers/rust/hw:bus",
+        "//chopin/drivers/rust/kmi",
+    ],
+    out = "chopin_bus.ko",
+    crate_root = "lib.rs",
+    kernel_build = "//common:kernel_aarch64",
+    deps = [":chopin_bus_headers"],
+    visibility = ["//visibility:public"],
+)

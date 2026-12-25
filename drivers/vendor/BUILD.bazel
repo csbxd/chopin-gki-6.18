@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: GPL-2.0-only
+load("@kleaf//build/kernel/kleaf:kernel.bzl", "kernel_module_group")
+
+kernel_module_group(
+    name = "vendor_modules",
+    srcs = [
+        "//chopin/drivers/vendor/apusys:chopin_apusys",
+        "//chopin/drivers/vendor/audio:chopin_audio",
+        "//chopin/drivers/vendor/cmdq:mtk_cmdq",
+        "//chopin/drivers/vendor/conn:bt_drv_6893",
+        "//chopin/drivers/vendor/conn:btif_drv",
+        "//chopin/drivers/vendor/conn:connadp",
+        "//chopin/drivers/vendor/conn:connfem",
+        "//chopin/drivers/vendor/conn:conninfra",
+        "//chopin/drivers/vendor/conn:fmradio_drv_connac2x",
+        "//chopin/drivers/vendor/conn:gps_drv_dl_v010",
+        "//chopin/drivers/vendor/conn:wlan_drv_gen4m_6893",
+        "//chopin/drivers/vendor/conn:wmt_chrdev_wifi",
+        "//chopin/drivers/vendor/drm:chopin_drm",
+        "//chopin/drivers/vendor/mali:chopin_mali",
+        "//chopin/drivers/vendor/modem:chopin_modem",
+        "//chopin/drivers/vendor/vcodec:chopin_vcodec",
+    ],
+    visibility = ["//visibility:public"],
+)

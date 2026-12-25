@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-2.0-only
+load("@kleaf//build/kernel/kleaf:kernel.bzl", "kernel_module_group")
+
+kernel_module_group(
+    name = "dist",
+    srcs = [
+        "//chopin/drivers/rust:rust_modules",
+        "//chopin/drivers/soc:soc_modules",
+        "//chopin/drivers/vendor:vendor_modules",
+    ],
+    visibility = ["//visibility:public"],
+)

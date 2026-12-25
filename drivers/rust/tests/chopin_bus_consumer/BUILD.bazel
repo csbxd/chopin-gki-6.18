@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: GPL-2.0-only
+load("@kleaf//build/kernel/kleaf:kernel.bzl", "ddk_module")
+
+ddk_module(
+    name = "chopin_bus_consumer",
+    srcs = ["//chopin/drivers/rust/core/chopin_bus:api.rs"],
+    out = "chopin_bus_consumer.ko",
+    crate_root = "lib.rs",
+    kernel_build = "//common:kernel_aarch64",
+    deps = ["//chopin/drivers/rust/core/chopin_bus"],
+)

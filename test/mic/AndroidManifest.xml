@@ -1,9 +1,0 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.chopinlab.micprobe">
-    <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="36" />
-    <uses-permission android:name="android.permission.RECORD_AUDIO" />
-    <application android:testOnly="true" android:allowBackup="false" android:label="Chopin 音频测试">
-        <activity android:name=".Monitor" android:exported="false" android:excludeFromRecents="true"
-                  android:theme="@android:style/Theme.Material.NoActionBar" />
-    </application>
-    <instrumentation android:name=".Probe" android:targetPackage="org.chopinlab.micprobe" />
-</manifest>

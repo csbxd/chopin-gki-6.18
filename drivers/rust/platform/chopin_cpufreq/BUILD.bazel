@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: GPL-2.0-only
+load("@kleaf//build/kernel/kleaf:kernel.bzl", "ddk_headers", "ddk_module")
+
+ddk_headers(
+    name = "chopin_cpufreq_headers",
+    hdrs = ["include/linux/chopin_cpufreq.h"],
+    includes = ["include"],
+    visibility = ["//visibility:public"],
+)
+
+ddk_module(
+    name = "chopin_cpufreq",
+    srcs = [
+        "lib.rs",
+        "ffi.rs",
+        "opp.rs",
+        "pll.rs",
+        "rails.rs",
+        "modem.rs",
+        "exports.c",
+        "//chopin/drivers/rust/kmi",
+        "//chopin/drivers/rust/hw:hw_traits",
+        "//chopin/drivers/rust/hw:cpufreq",
+        "//chopin/drivers/rust/core/chopin_bus:api.rs",
+    ],
+    out = "chopin_cpufreq.ko",
+    crate_root = "lib.rs",
+    kernel_build = "//common:kernel_aarch64",
+    deps = ["//chopin/drivers/rust/core/chopin_bus", ":chopin_cpufreq_headers"],
+    visibility = ["//visibility:public"],
+)

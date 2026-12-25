@@ -1,0 +1,71 @@
+# SPDX-License-Identifier: GPL-2.0-only
+load("@kleaf//build/kernel/kleaf:kernel.bzl", "ddk_headers", "ddk_module")
+
+ddk_headers(
+    name = "ccf_headers",
+    hdrs = [
+        "clk-cpumux.h",
+        "clk-gate.h",
+        "clk-mtk.h",
+        "clk-mux.h",
+        "clk-pll.h",
+        "mediatek,mt6893-clk.h",
+        "reset.h",
+    ],
+    includes = ["."],
+    visibility = ["//visibility:public"],
+)
+
+# The gate, mux and core helpers call each other.
+ddk_module(
+    name = "chopin_ccf",
+    srcs = [
+        "clk-apmixed.c",
+        "clk-cpumux.c",
+        "clk-gate.c",
+        "clk-mtk.c",
+        "clk-mux.c",
+        "clk-pll.c",
+        "reset.c",
+    ],
+    out = "chopin-ccf.ko",
+    kernel_build = "//common:kernel_aarch64",
+    visibility = ["//visibility:public"],
+    deps = [":ccf_headers"],
+)
+
+ddk_module(
+    name = "clk_mt6893_apmixedsys",
+    srcs = ["clk-mt6893-apmixedsys.c"],
+    out = "clk-mt6893-apmixedsys.ko",
+    kernel_build = "//common:kernel_aarch64",
+    visibility = ["//visibility:public"],
+    deps = [
+        ":ccf_headers",
+        ":chopin_ccf",
+    ],
+)
+
+ddk_module(
+    name = "clk_mt6893_topckgen",
+    srcs = ["clk-mt6893-topckgen.c"],
+    out = "clk-mt6893-topckgen.ko",
+    kernel_build = "//common:kernel_aarch64",
+    visibility = ["//visibility:public"],
+    deps = [
+        ":ccf_headers",
+        ":chopin_ccf",
+    ],
+)
+
+ddk_module(
+    name = "clk_mt6893_afe",
+    srcs = ["clk-mt6893-afe.c"],
+    out = "clk-mt6893-afe.ko",
+    kernel_build = "//common:kernel_aarch64",
+    visibility = ["//visibility:public"],
+    deps = [
+        ":ccf_headers",
+        ":chopin_ccf",
+    ],
+)

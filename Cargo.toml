@@ -1,0 +1,15 @@
+[workspace]
+resolver = "2"
+members = ["crates/chopin-kmi", "crates/chopin-cpio", "crates/chopin-bootimg", "crates/chopin-ccodec-tool", "crates/chopin-handset", "crates/chopin-cli", "drivers/rust/hw"]
+
+[workspace.package]
+edition = "2024"
+license = "GPL-2.0-only"
+version = "0.1.0"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = "warn"
+pedantic = "warn"

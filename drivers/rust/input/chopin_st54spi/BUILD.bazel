@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-2.0-only
+load("@kleaf//build/kernel/kleaf:kernel.bzl", "ddk_module")
+
+ddk_module(
+    name = "chopin_st54spi",
+    srcs = [
+        "lib.rs",
+        "//chopin/drivers/rust/kmi",
+        "//chopin/drivers/rust/hw:hw_traits",
+        "//chopin/drivers/rust/hw:st54spi",
+    ],
+    out = "chopin_st54spi.ko",
+    crate_root = "lib.rs",
+    kernel_build = "//common:kernel_aarch64",
+    visibility = ["//visibility:public"],
+)

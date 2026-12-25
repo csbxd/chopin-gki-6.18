@@ -1,0 +1,5 @@
+# Pinned upstream official KernelSU (tiann/KernelSU).
+[kernelsu]
+repo = "https://github.com/tiann/KernelSU.git"
+rev = "6f02d30148555d8bed2ac4a2da8e8063013bfa59"
+version = 33207

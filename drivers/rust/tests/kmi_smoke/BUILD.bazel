@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-2.0-only
+load("@kleaf//build/kernel/kleaf:kernel.bzl", "ddk_module")
+
+ddk_module(
+    name = "kmi_smoke",
+    srcs = [
+        "callbacks.rs",
+        "oracle.c",
+        "//chopin/drivers/rust/kmi",
+    ],
+    out = "kmi_smoke.ko",
+    crate_root = "lib.rs",
+    kernel_build = "//common:kernel_aarch64",
+    visibility = ["//visibility:public"],
+)

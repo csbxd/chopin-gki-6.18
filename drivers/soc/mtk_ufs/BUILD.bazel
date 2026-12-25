@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-only
+load("@kleaf//build/kernel/kleaf:kernel.bzl", "ddk_module")
+
+ddk_module(name = "phy_mtk_ufs", srcs = ["phy-mtk-ufs.c", "phy-mtk-io.h"], out = "phy-mtk-ufs.ko", kernel_build = "//common:kernel_aarch64", visibility = ["//visibility:public"])
+ddk_module(name = "ufs_mediatek", srcs = ["ufs-mediatek.c", "ufs-mediatek.h", "ufs-mediatek-sip.h", "ufs-mediatek-trace.h", "ufshcd-pltfrm.h"], out = "ufs-mediatek.ko", kernel_build = "//common:kernel_aarch64", deps = [":phy_mtk_ufs"], visibility = ["//visibility:public"])

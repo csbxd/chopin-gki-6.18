@@ -1,0 +1,8 @@
+01-core.dtso
+02-power.dtso
+03-cpu-lpm.dtso
+05-media.dtso
+04-display.dtso
+06-audio.dtso
+07-input.dtso
+08-conn.dtso

@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-2.0-only
+load("@kleaf//build/kernel/kleaf:kernel.bzl", "ddk_module")
+
+ddk_module(
+    name = "chopin_thermal",
+    srcs = [
+        "//chopin/drivers/rust/hw:hw_traits",
+        "//chopin/drivers/rust/hw:thermal",
+        "//chopin/drivers/rust/kmi",
+        "//chopin/drivers/rust/core/chopin_bus:api.rs",
+    ],
+    out = "chopin_thermal.ko",
+    crate_root = "lib.rs",
+    kernel_build = "//common:kernel_aarch64",
+    deps = ["//chopin/drivers/rust/core/chopin_bus"],
+    visibility = ["//visibility:public"],
+)

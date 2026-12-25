@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: GPL-2.0-only
+load("@kleaf//build/kernel/kleaf:kernel.bzl", "ddk_module")
+
+exports_files(["ccu.rs"])
+
+ddk_module(
+    name = "chopin_i2c_ap",
+    srcs = [
+        "ccu.rs",
+        "//chopin/drivers/rust/hw:hw_traits",
+        "//chopin/drivers/rust/hw:i2c_ap",
+        "//chopin/drivers/rust/kmi",
+    ],
+    out = "chopin_i2c_ap.ko",
+    crate_root = "lib.rs",
+    kernel_build = "//common:kernel_aarch64",
+    visibility = ["//visibility:public"],
+)

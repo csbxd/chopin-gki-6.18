@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: GPL-2.0-only
+load("@kleaf//build/kernel/kleaf:kernel.bzl", "ddk_module")
+
+ddk_module(
+    name = "mtk_spi",
+    srcs = ["spi-mt65xx.c"],
+    out = "spi-mt65xx.ko",
+    kernel_build = "//common:kernel_aarch64",
+    visibility = ["//visibility:public"],
+)

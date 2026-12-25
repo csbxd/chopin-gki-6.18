@@ -1,0 +1,10 @@
+diff --git a/drivers/misc/mediatek/chopin_audio/codecs/mt6359.c b/drivers/misc/mediatek/chopin_audio/codecs/mt6359.c
+--- a/drivers/misc/mediatek/chopin_audio/codecs/mt6359.c
++++ b/drivers/misc/mediatek/chopin_audio/codecs/mt6359.c
+@@ -5468,7 +5468,6 @@ static int dc_trim_thread(void *arg)
+ 	accdet_late_init(0);
+ #endif
+ 
+-	do_exit(0);
+ 	return 0;
+ }

@@ -1,0 +1,3 @@
+# Official upstream KernelSU (tiann/KernelSU).
+CONFIG_KSU=y
+# CONFIG_KSU_DEBUG is not set

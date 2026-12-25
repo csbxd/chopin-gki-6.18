@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: GPL-2.0-only
+load("@kleaf//build/kernel/kleaf:kernel.bzl", "ddk_module")
+
+ddk_module(
+    name = "mtk_smi",
+    srcs = ["mtk-smi.c"],
+    hdrs = ["mtk_smi.h"],
+    includes = ["."],
+    out = "mtk-smi.ko",
+    kernel_build = "//common:kernel_aarch64",
+    visibility = ["//visibility:public"],
+)
+
+ddk_module(
+    name = "mtk_iommu",
+    srcs = ["mtk_iommu.c"],
+    out = "mtk_iommu.ko",
+    kernel_build = "//common:kernel_aarch64",
+    deps = [":mtk_smi"],
+    visibility = ["//visibility:public"],
+)

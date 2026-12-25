@@ -1,0 +1,184 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+/plugin/;
+
+
+/* Source: chopin/native-drm.dtso */
+/*
+ * Native MediaTek DRM + K10A DSC Panel + Upstream MT6893 M4U/SMI wiring.
+ * Replaces fixed LK fb0 / chopin-present with zero-copy hardware OVL/RDMA/DSI
+ * scanout, native stock HWC/Gralloc4/Mali r32p1, and LM36273 bias/backlight.
+ */
+
+&{/} {
+	xiaomi,chopin-native-drm;
+};
+
+/* VCodec SMI clock/MTCMOS provider (cycle-free: no iommus) and LARB 4/5/7/8
+ * bindings matching stock 4.14 mt6893.dts (LARB4/8 -> M4U1, LARB5/7 -> M4U0,
+ * shared pagetable Region 1 = 4G..8G). */
+&vdec_gcon {
+	compatible = "xiaomi,chopin-vcodec-clk";
+	#clock-cells = <1>;
+	status = "okay";
+};
+
+&smi_larb4 {
+	compatible = "mediatek,mt6893-smi-larb";
+	mediatek,smi = <&mdp_smi_common>;
+	clocks = <&vdec_gcon 0>, <&vdec_gcon 0>;
+	clock-names = "apb", "smi";
+	status = "okay";
+};
+
+&smi_larb5 {
+	compatible = "mediatek,mt6893-smi-larb";
+	mediatek,smi = <&smi_common>;
+	clocks = <&vdec_gcon 1>, <&vdec_gcon 1>;
+	clock-names = "apb", "smi";
+	status = "okay";
+};
+
+&smi_larb7 {
+	compatible = "mediatek,mt6893-smi-larb";
+	mediatek,smi = <&smi_common>;
+	clocks = <&vdec_gcon 2>, <&vdec_gcon 2>;
+	clock-names = "apb", "smi";
+	status = "okay";
+};
+
+&smi_larb8 {
+	compatible = "mediatek,mt6893-smi-larb";
+	mediatek,smi = <&mdp_smi_common>;
+	clocks = <&vdec_gcon 3>, <&vdec_gcon 3>;
+	clock-names = "apb", "smi";
+	status = "okay";
+};
+
+/* Keep only non-secure GCE mailboxes. Shared DMA wiring is in 05-media. */
+&{/dispsys_config@14116000} {
+	mboxes = <&gce_mbox 0 0 4>,
+		 <&gce_mbox 1 0 4>,
+		 <&gce_mbox 2 0 4>,
+		 <&gce_mbox 3 0xffffffff 2>,
+		 <&gce_mbox 5 0xffffffff 2>,
+		 <&gce_mbox 4 0 4>,
+		 <&gce_mbox 6 0 4>;
+	gce-client-names = "CLIENT_CFG0", "CLIENT_CFG1", "CLIENT_CFG2",
+			   "CLIENT_TRIG_LOOP0", "CLIENT_TRIG_LOOP1",
+			   "CLIENT_SUB_CFG0", "CLIENT_DSI_CFG0";
+	/* Match the 42 helper options exposed by the running K10A 4.14 DT. */
+	helper-name = "MTK_DRM_OPT_STAGE",
+		      "MTK_DRM_OPT_USE_CMDQ",
+		      "MTK_DRM_OPT_USE_M4U",
+		      "MTK_DRM_OPT_SODI_SUPPORT",
+		      "MTK_DRM_OPT_IDLE_MGR",
+		      "MTK_DRM_OPT_IDLEMGR_SWTCH_DECOUPLE",
+		      "MTK_DRM_OPT_IDLEMGR_BY_REPAINT",
+		      "MTK_DRM_OPT_IDLEMGR_ENTER_ULPS",
+		      "MTK_DRM_OPT_IDLEMGR_KEEP_LP11",
+		      "MTK_DRM_OPT_DYNAMIC_RDMA_GOLDEN_SETTING",
+		      "MTK_DRM_OPT_IDLEMGR_DISABLE_ROUTINE_IRQ",
+		      "MTK_DRM_OPT_MET_LOG",
+		      "MTK_DRM_OPT_USE_PQ",
+		      "MTK_DRM_OPT_ESD_CHECK_RECOVERY",
+		      "MTK_DRM_OPT_ESD_CHECK_SWITCH",
+		      "MTK_DRM_OPT_PRESENT_FENCE",
+		      "MTK_DRM_OPT_RDMA_UNDERFLOW_AEE",
+		      "MTK_DRM_OPT_DSI_UNDERRUN_AEE",
+		      "MTK_DRM_OPT_HRT",
+		      "MTK_DRM_OPT_HRT_MODE",
+		      "MTK_DRM_OPT_DELAYED_TRIGGER",
+		      "MTK_DRM_OPT_OVL_EXT_LAYER",
+		      "MTK_DRM_OPT_AOD",
+		      "MTK_DRM_OPT_RPO",
+		      "MTK_DRM_OPT_DUAL_PIPE",
+		      "MTK_DRM_OPT_DC_BY_HRT",
+		      "MTK_DRM_OPT_OVL_WCG",
+		      "MTK_DRM_OPT_OVL_SBCH",
+		      "MTK_DRM_OPT_COMMIT_NO_WAIT_VBLANK",
+		      "MTK_DRM_OPT_MET",
+		      "MTK_DRM_OPT_REG_PARSER_RAW_DUMP",
+		      "MTK_DRM_OPT_VP_PQ",
+		      "MTK_DRM_OPT_GAME_PQ",
+		      "MTK_DRM_OPT_MMPATH",
+		      "MTK_DRM_OPT_HBM",
+		      "MTK_DRM_OPT_VDS_PATH_SWITCH",
+		      "MTK_DRM_OPT_LAYER_REC",
+		      "MTK_DRM_OPT_CLEAR_LAYER",
+		      "MTK_DRM_OPT_LFR",
+		      "MTK_DRM_OPT_SF_PF",
+		      "MTK_DRM_OPT_DYN_MIPI_CHANGE",
+		      "MTK_DRM_OPT_PRIM_DUAL_PIPE";
+	helper-value = <0>, /* MTK_DRM_OPT_STAGE */
+		       <1>, /* MTK_DRM_OPT_USE_CMDQ */
+		       <1>, /* MTK_DRM_OPT_USE_M4U */
+		       <0>, /* MTK_DRM_OPT_SODI_SUPPORT */
+		       <1>, /* MTK_DRM_OPT_IDLE_MGR */
+		       <0>, /* MTK_DRM_OPT_IDLEMGR_SWTCH_DECOUPLE */
+		       <1>, /* MTK_DRM_OPT_IDLEMGR_BY_REPAINT */
+		       <0>, /* MTK_DRM_OPT_IDLEMGR_ENTER_ULPS */
+		       <0>, /* MTK_DRM_OPT_IDLEMGR_KEEP_LP11 */
+		       <0>, /* MTK_DRM_OPT_DYNAMIC_RDMA_GOLDEN_SETTING */
+		       <1>, /* MTK_DRM_OPT_IDLEMGR_DISABLE_ROUTINE_IRQ */
+		       <0>, /* MTK_DRM_OPT_MET_LOG */
+		       <1>, /* MTK_DRM_OPT_USE_PQ */
+		       <1>, /* MTK_DRM_OPT_ESD_CHECK_RECOVERY */
+		       <1>, /* MTK_DRM_OPT_ESD_CHECK_SWITCH */
+		       <1>, /* MTK_DRM_OPT_PRESENT_FENCE */
+		       <1>, /* MTK_DRM_OPT_RDMA_UNDERFLOW_AEE */
+		       <1>, /* MTK_DRM_OPT_DSI_UNDERRUN_AEE */
+		       <1>, /* MTK_DRM_OPT_HRT */
+		       <1>, /* MTK_DRM_OPT_HRT_MODE */
+		       <0>, /* MTK_DRM_OPT_DELAYED_TRIGGER */
+		       <1>, /* MTK_DRM_OPT_OVL_EXT_LAYER */
+		       <0>, /* MTK_DRM_OPT_AOD */
+		       <1>, /* MTK_DRM_OPT_RPO */
+		       <0>, /* MTK_DRM_OPT_DUAL_PIPE */
+		       <0>, /* MTK_DRM_OPT_DC_BY_HRT */
+		       <0>, /* MTK_DRM_OPT_OVL_WCG */
+		       <0>, /* MTK_DRM_OPT_OVL_SBCH */
+		       <1>, /* MTK_DRM_OPT_COMMIT_NO_WAIT_VBLANK */
+		       <0>, /* MTK_DRM_OPT_MET */
+		       <0>, /* MTK_DRM_OPT_REG_PARSER_RAW_DUMP */
+		       <0>, /* MTK_DRM_OPT_VP_PQ */
+		       <0>, /* MTK_DRM_OPT_GAME_PQ */
+		       <0>, /* MTK_DRM_OPT_MMPATH */
+		       <0>, /* MTK_DRM_OPT_HBM */
+		       <0>, /* MTK_DRM_OPT_VDS_PATH_SWITCH */
+		       <0>, /* MTK_DRM_OPT_LAYER_REC */
+		       <1>, /* MTK_DRM_OPT_CLEAR_LAYER */
+		       <0>, /* MTK_DRM_OPT_LFR */
+		       <0>, /* MTK_DRM_OPT_SF_PF */
+		       <1>, /* MTK_DRM_OPT_DYN_MIPI_CHANGE */
+		       <1>; /* MTK_DRM_OPT_PRIM_DUAL_PIPE */
+	status = "okay";
+};
+
+/* Expose LM36273 bias/backlight controller on I2C6 shared with both amplifiers */
+&i2c6 {
+	compatible = "mediatek,mt8192-i2c";
+	clocks = <&imp_iic_wrap_n 0>, <&infracfg_ao 10>;
+	clock-names = "main", "dma";
+	clock-div = <1>;
+	clock-frequency = <400000>;
+	status = "okay";
+	#address-cells = <1>;
+	#size-cells = <0>;
+	i2c_lcd_bias@11 {
+		compatible = "mediatek,i2c_lcd_bias";
+		reg = <0x11>;
+	};
+};
+
+&{/disp_leds} {
+	status = "okay";
+};
+
+
+/* Source: chopin/light.dtso */
+&imp_iic_wrap_n {
+	compatible = "xiaomi,chopin-iic-wrap-n", "syscon";
+	#clock-cells = <1>;
+	status = "okay";
+};

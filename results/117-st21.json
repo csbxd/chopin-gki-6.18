@@ -1,7 +1,0 @@
-{
-  "i2c7_client": true,
-  "bound": false,
-  "pinctrl_invalid_pull_gpio": 11,
-  "nfc_initially_enabled": false,
-  "nfc_enabled": false
-}

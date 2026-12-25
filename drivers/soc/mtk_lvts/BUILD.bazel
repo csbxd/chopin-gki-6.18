@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: GPL-2.0-only
+load("@kleaf//build/kernel/kleaf:kernel.bzl", "ddk_module")
+
+ddk_module(
+    name = "mtk_lvts",
+    srcs = [
+        "lvts_thermal.c",
+        "mediatek,lvts-thermal.h",
+        "thermal_hwmon.h",
+    ],
+    out = "lvts_thermal.ko",
+    kernel_build = "//common:kernel_aarch64",
+    visibility = ["//visibility:public"],
+)

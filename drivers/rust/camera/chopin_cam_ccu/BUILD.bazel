@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: GPL-2.0-only
+load("@kleaf//build/kernel/kleaf:kernel.bzl", "ddk_headers", "ddk_module")
+
+ddk_headers(
+    name = "chopin_cam_ccu_headers",
+    hdrs = ["include/linux/chopin_cam_ccu.h"],
+    includes = ["include"],
+    visibility = ["//visibility:public"],
+)
+
+ddk_module(
+    name = "chopin_cam_ccu",
+    srcs = ["lib.rs", "loader.rs", "boot.rs", "mailbox.rs", "api.rs", "exports.c", "//chopin/drivers/rust/core/chopin_bus:api.rs", "//chopin/drivers/rust/kmi", "//chopin/drivers/rust/hw:hw_traits", "//chopin/drivers/rust/hw:cam_ccu"],
+    out = "chopin_cam_ccu.ko",
+    crate_root = "lib.rs",
+    kernel_build = "//common:kernel_aarch64",
+    deps = [":chopin_cam_ccu_headers", "//chopin/drivers/rust/core/chopin_bus", "//chopin/drivers/rust/camera/chopin_cam_sensor"],
+    visibility = ["//visibility:public"],
+)

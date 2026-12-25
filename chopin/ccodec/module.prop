@@ -1,6 +1,0 @@
-id=chopin_ccodec
-name=Chopin · Android 17 视频解码兼容补丁
-version=1.2
-versionCode=3
-author=chopin-gki-6.18
-description=匹配的 A 槽启用媒体框架修复和联发科换池同步适配。禁用并重启即可恢复。

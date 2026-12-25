@@ -1,5 +1,0 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.chopinlab.transition">
- <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="36"/>
- <application android:testOnly="true" android:allowBackup="false" android:label="Chopin format probe"/>
- <instrumentation android:name=".Switch" android:targetPackage="org.chopinlab.transition"/>
-</manifest>

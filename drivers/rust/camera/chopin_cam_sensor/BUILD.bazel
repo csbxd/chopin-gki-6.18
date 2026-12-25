@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: GPL-2.0-only
+load("@kleaf//build/kernel/kleaf:kernel.bzl", "ddk_headers", "ddk_module")
+
+ddk_headers(
+    name = "chopin_cam_sensor_headers",
+    hdrs = ["include/linux/chopin_cam_sensor.h"],
+    includes = ["include"],
+    visibility = ["//visibility:public"],
+)
+ddk_module(
+    name = "chopin_cam_sensor",
+    srcs = ["lib.rs", "sensors.rs", "sensor_info.rs", "tables.rs", "power.rs", "eeprom.rs", "af.rs", "api.rs", "exports.c", "//chopin/drivers/rust/kmi", "//chopin/drivers/rust/hw:hw_traits", "//chopin/drivers/rust/hw:cam_sensor"],
+    out = "chopin_cam_sensor.ko",
+    crate_root = "lib.rs",
+    kernel_build = "//common:kernel_aarch64",
+    deps = [":chopin_cam_sensor_headers", "//chopin/drivers/rust/platform/chopin_wl2866d:chopin_wl2866d"],
+    visibility = ["//visibility:public"],
+)

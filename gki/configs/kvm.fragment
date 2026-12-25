@@ -1,0 +1,4 @@
+# KVM hardware virtualization and virtio acceleration for arm64 GKI.
+CONFIG_KVM=y
+CONFIG_VHOST_NET=y
+CONFIG_VHOST_VSOCK=y

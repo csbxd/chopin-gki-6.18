@@ -1,0 +1,63 @@
+# SPDX-License-Identifier: GPL-2.0-only
+load("@kleaf//build/kernel/kleaf:kernel.bzl", "ddk_config", "ddk_module")
+
+ddk_config(
+    name = "tee_module_config",
+    defconfig = "tee.defconfig",
+    kernel_build = "//common:kernel_aarch64",
+)
+
+ddk_module(
+    name = "tee",
+    srcs = [
+        "tee_core.c",
+        "tee_heap.c",
+        "tee_private.h",
+        "tee_shm.c",
+        "tee_shm_pool.c",
+    ],
+    out = "tee.ko",
+    kernel_build = "//common:kernel_aarch64",
+    config = ":tee_module_config",
+    visibility = ["//visibility:public"],
+)
+
+ddk_module(
+    name = "rpmb_core",
+    srcs = ["rpmb-core.c"],
+    out = "rpmb-core.ko",
+    kernel_build = "//common:kernel_aarch64",
+    config = ":tee_module_config",
+    visibility = ["//visibility:public"],
+)
+
+ddk_module(
+    name = "optee",
+    srcs = [
+        "optee/call.c",
+        "optee/core.c",
+        "optee/device.c",
+        "optee/ffa_abi.c",
+        "optee/notif.c",
+        "optee/optee_ffa.h",
+        "optee/optee_msg.h",
+        "optee/optee_private.h",
+        "optee/optee_rpc_cmd.h",
+        "optee/optee_smc.h",
+        "optee/optee_trace.h",
+        "optee/protmem.c",
+        "optee/rpc.c",
+        "optee/smc_abi.c",
+        "optee/supp.c",
+    ],
+    local_defines = select({
+        "//chopin/drivers/rust:is_lab": ["CHOPIN_LAB=1"],
+        "//conditions:default": [],
+    }),
+    out = "optee.ko",
+    includes = ["optee"],
+    kernel_build = "//common:kernel_aarch64",
+    config = ":tee_module_config",
+    deps = [":rpmb_core", ":tee"],
+    visibility = ["//visibility:public"],
+)

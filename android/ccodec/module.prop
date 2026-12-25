@@ -1,0 +1,6 @@
+id=chopin_ccodec
+name=Chopin Codec2 Compatibility Patch
+version=2.0
+versionCode=4
+author=chopin-gki-6.18
+description=Applies Android 17 frameworks/av CCodec fix and MTK vdec pool sync patch when binary SHA-256 matches. Disable and reboot to revert.

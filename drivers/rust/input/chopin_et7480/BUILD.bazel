@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: GPL-2.0-only
+load("@kleaf//build/kernel/kleaf:kernel.bzl", "ddk_headers", "ddk_module")
+ddk_headers(name = "chopin_et7480_headers", hdrs = ["include/linux/chopin_et7480.h"], includes = ["include"], visibility = ["//visibility:public"])
+
+ddk_module(
+    name = "chopin_et7480",
+    srcs = [
+        "lib.rs",
+        "api.rs",
+        "exports.c",
+        "//chopin/drivers/rust/kmi",
+        "//chopin/drivers/rust/hw:hw_traits",
+        "//chopin/drivers/rust/hw:et7480",
+    ],
+    out = "chopin_et7480.ko",
+    crate_root = "lib.rs",
+    kernel_build = "//common:kernel_aarch64",
+    deps = [":chopin_et7480_headers"],
+    visibility = ["//visibility:public"],
+)

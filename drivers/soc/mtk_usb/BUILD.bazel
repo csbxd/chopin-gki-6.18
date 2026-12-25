@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-2.0-only
+load("@kleaf//build/kernel/kleaf:kernel.bzl", "ddk_module")
+
+ddk_module(name = "phy_mtk_tphy", srcs = ["phy-mtk-tphy.c", "phy-mtk-io.h"], out = "phy-mtk-tphy.ko", kernel_build = "//common:kernel_aarch64", visibility = ["//visibility:public"])
+ddk_module(name = "mtu3", srcs = glob(["mtu3*.c", "mtu3*.h"]), out = "mtu3.ko", kernel_build = "//common:kernel_aarch64", local_defines = ["CONFIG_USB_MTU3_DUAL_ROLE=1"], deps = [":phy_mtk_tphy"], visibility = ["//visibility:public"])

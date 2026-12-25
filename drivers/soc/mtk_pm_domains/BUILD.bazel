@@ -1,0 +1,9 @@
+load("@kleaf//build/kernel/kleaf:kernel.bzl", "ddk_module")
+
+ddk_module(
+    name = "mtk_pm_domains",
+    srcs = glob(["*.c", "*.h"]),
+    out = "mtk-pm-domains.ko",
+    kernel_build = "//common:kernel_aarch64",
+    visibility = ["//visibility:public"],
+)

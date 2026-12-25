@@ -1,0 +1,18 @@
+[package]
+name = "chopin-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "chopin"
+path = "src/main.rs"
+
+[dependencies]
+chopin-bootimg = { path = "../chopin-bootimg" }
+chopin-ccodec-tool = { path = "../chopin-ccodec-tool" }
+chopin-cpio = { path = "../chopin-cpio" }
+chopin-kmi = { path = "../chopin-kmi" }
+
+[lints]
+workspace = true

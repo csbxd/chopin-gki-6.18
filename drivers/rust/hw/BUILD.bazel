@@ -1,0 +1,86 @@
+# SPDX-License-Identifier: GPL-2.0-only
+package(default_visibility = ["//visibility:public"])
+
+filegroup(
+    name = "hw_traits",
+    srcs = ["src/hw_traits.rs"],
+)
+
+# Tier 0: Core
+filegroup(name = "bus", srcs = ["src/bus.rs"])
+filegroup(name = "irq", srcs = ["src/irq.rs"])
+filegroup(name = "rpmb", srcs = ["src/rpmb.rs"])
+
+# Tier 1: Platform
+filegroup(name = "clk", srcs = ["src/clk.rs"])
+filegroup(name = "cpufreq", srcs = ["src/cpufreq.rs"])
+filegroup(name = "i2c_ap", srcs = ["src/i2c_ap.rs"])
+filegroup(name = "lpm", srcs = ["src/lpm.rs"])
+filegroup(name = "mfg", srcs = ["src/mfg.rs"])
+filegroup(name = "rtc", srcs = ["src/rtc.rs"])
+filegroup(name = "thermal", srcs = ["src/thermal.rs"])
+filegroup(
+    name = "wdt",
+    srcs = ["src/wdt.rs"] + select({
+        "//chopin/drivers/rust:is_lab": ["src/wdt_lab.rs"],
+        "//conditions:default": [],
+    }),
+)
+filegroup(name = "wl2866d", srcs = ["src/wl2866d.rs"])
+
+# Tier 2: Power & 67W Charging
+filegroup(name = "cp", srcs = ["src/cp.rs"])
+filegroup(name = "gauge", srcs = ["src/gauge.rs"])
+filegroup(name = "pd", srcs = ["src/pd.rs"])
+filegroup(name = "pmu", srcs = ["src/pmu.rs"])
+
+# Tier 3: Input, Peripherals & SCP Co-Processor
+filegroup(name = "aw8697", srcs = ["src/aw8697.rs"])
+filegroup(name = "et7480", srcs = ["src/et7480.rs"])
+filegroup(name = "goodix", srcs = ["src/goodix.rs"])
+filegroup(name = "irtx", srcs = ["src/irtx.rs"])
+filegroup(name = "keypad", srcs = ["src/keypad.rs"])
+filegroup(name = "scp", srcs = ["src/scp.rs"])
+filegroup(name = "st21nfc", srcs = ["src/st21nfc.rs"])
+filegroup(name = "st54spi", srcs = ["src/st54spi.rs"])
+filegroup(name = "touch", srcs = ["src/touch.rs"])
+
+# Tier 4: Camera Subsystem
+filegroup(name = "cam_ccu", srcs = ["src/cam_ccu.rs"])
+filegroup(name = "cam_isp", srcs = ["src/cam_isp.rs"])
+filegroup(name = "cam_sensor", srcs = ["src/cam_sensor.rs"])
+
+filegroup(
+    name = "all_hw",
+    srcs = [
+        ":hw_traits",
+        ":bus",
+        ":irq",
+        ":rpmb",
+        ":clk",
+        ":cpufreq",
+        ":i2c_ap",
+        ":lpm",
+        ":mfg",
+        ":rtc",
+        ":thermal",
+        ":wdt",
+        ":wl2866d",
+        ":cp",
+        ":gauge",
+        ":pd",
+        ":pmu",
+        ":aw8697",
+        ":et7480",
+        ":goodix",
+        ":irtx",
+        ":keypad",
+        ":scp",
+        ":st21nfc",
+        ":st54spi",
+        ":touch",
+        ":cam_ccu",
+        ":cam_isp",
+        ":cam_sensor",
+    ],
+)

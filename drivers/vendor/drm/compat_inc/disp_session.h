@@ -1,0 +1,3 @@
+#ifndef _CHOPIN_STUB_disp_session_h_
+#define _CHOPIN_STUB_disp_session_h_
+#endif
