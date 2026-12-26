@@ -14,6 +14,30 @@ config_setting(
     visibility = ["//visibility:public"],
 )
 
+bool_flag(
+    name = "rust_pmic_keys",
+    build_setting_default = True,
+    visibility = ["//visibility:public"],
+)
+
+config_setting(
+    name = "use_rust_pmic_keys",
+    flag_values = {":rust_pmic_keys": "true"},
+    visibility = ["//visibility:public"],
+)
+
+bool_flag(
+    name = "rust_clk_afe",
+    build_setting_default = True,
+    visibility = ["//visibility:public"],
+)
+
+config_setting(
+    name = "use_rust_clk_afe",
+    flag_values = {":rust_clk_afe": "true"},
+    visibility = ["//visibility:public"],
+)
+
 kernel_module_group(
     name = "rust_modules",
     srcs = [
@@ -50,6 +74,12 @@ kernel_module_group(
         "//chopin/drivers/rust/camera/chopin_cam_ccu",
         "//chopin/drivers/rust/camera/chopin_cam_isp",
         "//chopin/drivers/rust/camera/chopin_cam_sensor",
-    ],
+    ] + select({
+        ":use_rust_clk_afe": ["//chopin/drivers/rust/platform/clk_mt6893_afe"],
+        "//conditions:default": [],
+    }) + select({
+        ":use_rust_pmic_keys": ["//chopin/drivers/rust/input/mtk_pmic_keys"],
+        "//conditions:default": [],
+    }),
     visibility = ["//visibility:public"],
 )

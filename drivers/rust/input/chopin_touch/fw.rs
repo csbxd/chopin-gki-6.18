@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
+#![deny(unsafe_op_in_unsafe_fn)]
 use crate::{
     kmi::{
         ffi::Borrowed,
         firmware::{self, FirmwareGuard},
+        profile,
     },
     touch::Firmware,
     Panel,
@@ -74,5 +76,15 @@ pub(super) unsafe fn load(p: &mut Panel) -> Result<(), i32> {
         p.fw_size = image.len();
     }
     let image = unsafe { core::slice::from_raw_parts(p.fw_buf, p.fw_size) };
-    p.chip.start(&mut p.bus, image).map_err(|e| e.to_errno())
+    let _start = if profile::LAB {
+        unsafe { b::ktime_get() }
+    } else {
+        0
+    };
+    let result = p.bus.start(&mut p.chip, image).map_err(|e| e.to_errno());
+    profile::lab_info!(
+        "NT36672C firmware start took {} ms\n",
+        unsafe { b::ktime_get() }.saturating_sub(_start) / 1_000_000
+    );
+    result
 }

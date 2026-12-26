@@ -112,3 +112,33 @@ probe!(kmi_proc_ops_proc_write, proc_ops, [proc_write], (*mut b::file, *const c_
 probe!(kmi_proc_ops_proc_lseek, proc_ops, [proc_lseek], (*mut b::file, i64, i32) -> i64);
 probe!(kmi_em_data_callback_active_power, em_data_callback, [active_power], (*mut b::device, *mut usize, *mut usize) -> i32);
 probe!(kmi_cpufreq_driver_register_em, cpufreq_driver, [register_em], (*mut b::cpufreq_policy) -> ());
+
+use super::kmi::{input_ff::ff_effect, led};
+probe!(kmi_ff_device_upload, ff_device, [upload], (*mut input_dev, *mut ff_effect, *mut ff_effect) -> i32);
+probe!(kmi_ff_device_erase, ff_device, [erase], (*mut input_dev, i32) -> i32);
+probe!(kmi_ff_device_playback, ff_device, [playback], (*mut input_dev, i32, i32) -> i32);
+probe!(kmi_ff_device_set_gain, ff_device, [set_gain, set_autocenter], (*mut input_dev, u16) -> ());
+probe!(kmi_ff_device_destroy, ff_device, [destroy], (*mut ff_device) -> ());
+
+// Exercise the same enum-preserving adapters as the PMU. A direct assignment
+// of a bindgen c_uint callback would produce a different kCFI type ID.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn kmi_led_classdev_brightness_set(
+    _: *mut b::led_classdev,
+    _: led::led_brightness,
+) {
+}
+#[unsafe(no_mangle)]
+unsafe extern "C" fn kmi_led_classdev_brightness_set_blocking(
+    _: *mut b::led_classdev,
+    _: led::led_brightness,
+) -> i32 {
+    0
+}
+const _: fn(&mut b::led_classdev) = |dev| unsafe {
+    led::set_callback(dev, kmi_led_classdev_brightness_set);
+    led::set_blocking_callback(dev, kmi_led_classdev_brightness_set_blocking);
+};
+
+use super::kmi::typec::{typec_partner, typec_partner_desc};
+probe!(kmi_typec_partner_desc_attach, typec_partner_desc, [attach, deattach], (*mut typec_partner, *mut b::device) -> ());

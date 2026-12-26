@@ -3,6 +3,8 @@
 //! endpoints; never infer an IOVA from a user address or an SG physical page.
 #![allow(improper_ctypes)]
 use super::*;
+use b::{fd_install, get_file_active, get_unused_fd_flags, put_unused_fd};
+use kmi::{dma::*, iommu::iommu_get_domain_for_dev};
 
 const PORTS: [&CStr; 13] = [
     c"xiaomi,k10a-camera-port416",
@@ -21,64 +23,7 @@ const PORTS: [&CStr; 13] = [
 ];
 static MATCHES: p::Matches<13> = p::Matches::new(PORTS);
 static DRIVER: Storage<b::platform_driver> = Storage::zeroed();
-// Prefixes and scatterlist stride from the GKI BTF.
-#[repr(C)]
-struct Buf {
-    size: usize,
-    file: *mut b::file,
-    _tail: [u8; 240],
-}
-#[repr(C)]
-struct Sg {
-    link: usize,
-    offset: u32,
-    length: u32,
-    dma: u64,
-    len: u32,
-    flags: u32,
-}
-#[repr(C)]
-struct Table {
-    list: *mut Sg,
-    nents: u32,
-    orig: u32,
-}
-const _: () = assert!(size_of::<Sg>() == 32);
-#[repr(C)]
-struct Domain {
-    kind: u32,
-    _pad: [u32; 9],
-    first: u64,
-    last: u64,
-    forced: u8,
-    _tail: [u8; 79],
-}
-const _: () = {
-    assert!(size_of::<Buf>() == 256 && mem::offset_of!(Buf, file) == 8);
-    assert!(size_of::<Table>() == 16 && mem::offset_of!(Table, nents) == 8);
-    assert!(mem::offset_of!(Sg, dma) == 16 && mem::offset_of!(Sg, len) == 24);
-    assert!(size_of::<Domain>() == 136 && mem::offset_of!(Domain, forced) == 56);
-};
-const _: () = assert!(mem::offset_of!(Domain, first) == 40);
 unsafe extern "C" {
-    fn dma_heap_find(name: *const c_char) -> *mut c_void;
-    fn dma_heap_put(h: *mut c_void);
-    fn dma_heap_buffer_alloc(h: *mut c_void, len: usize, fd_flags: u32, flags: u64) -> *mut Buf;
-    fn dma_buf_get(fd: i32) -> *mut Buf;
-    fn dma_buf_put(buf: *mut Buf);
-    fn dma_buf_attach(buf: *mut Buf, dev: *mut b::device) -> *mut c_void;
-    fn dma_buf_detach(buf: *mut Buf, a: *mut c_void);
-    fn dma_buf_map_attachment_unlocked(a: *mut c_void, dir: i32) -> *mut Table;
-    fn dma_buf_unmap_attachment_unlocked(a: *mut c_void, t: *mut Table, dir: i32);
-    fn dma_buf_begin_cpu_access(buf: *mut Buf, dir: i32) -> i32;
-    fn dma_buf_end_cpu_access(buf: *mut Buf, dir: i32) -> i32;
-    fn get_file_active(f: *mut *mut b::file) -> *mut b::file;
-    fn get_unused_fd_flags(flags: u32) -> i32;
-    fn put_unused_fd(fd: u32);
-    fn fd_install(fd: u32, f: *mut b::file);
-    fn iommu_get_domain_for_dev(dev: *mut b::device) -> *mut Domain;
-    fn dma_set_mask(dev: *mut b::device, mask: u64) -> i32;
-    fn dma_set_coherent_mask(dev: *mut b::device, mask: u64) -> i32;
     fn devm_pm_runtime_enable(dev: *mut b::device) -> i32;
     fn __pm_runtime_resume(dev: *mut b::device, flags: i32) -> i32;
     fn __pm_runtime_suspend(dev: *mut b::device, flags: i32) -> i32;
@@ -95,7 +40,7 @@ unsafe extern "C" fn probe(pd: *mut b::platform_device) -> i32 {
             rc = dma_set_coherent_mask(dev, mask)
         }
         if rc == 0 {
-            let parms = (*dev.cast::<abi::Device>()).dma_parms;
+            let parms = (*dev).dma_parms;
             if !parms.is_null() {
                 (*parms).max_segment_size = 64 << 20;
             }
@@ -148,9 +93,11 @@ unsafe fn device(ep: usize, usage: DmaUse) -> Ret<*mut b::device> {
             b::put_device(dev);
             return Err(NO_DEV);
         }
-        if (*domain).kind & 2 == 0
-            || (*domain).forced == 0
-            || !limits(ep).is_some_and(|(lo, hi)| (*domain).first == lo && (*domain).last == hi - 1)
+        if (*domain).type_ & 2 == 0
+            || !(*domain).geometry.force_aperture
+            || !limits(ep).is_some_and(|(lo, hi)| {
+                (*domain).geometry.aperture_start == lo && (*domain).geometry.aperture_end == hi - 1
+            })
         {
             b::put_device(dev);
             return Err(RANGE);
@@ -231,11 +178,11 @@ pub(crate) unsafe fn deactivate(st: &mut Locked, node: usize) {
 
 struct Mapping {
     next: *mut Mapping,
-    buf: *mut Buf,
+    buf: *mut b::dma_buf,
     ep: usize,
     dev: *mut b::device,
-    attachment: *mut c_void,
-    table: *mut Table,
+    attachment: *mut b::dma_buf_attachment,
+    table: *mut b::sg_table,
     start: u64,
     refs: u32,
     persistent: bool,
@@ -259,33 +206,30 @@ unsafe fn attach(m: &mut Mapping) -> Ret {
         // suspended M4Us on resume. A mapping owns only the device reference.
         m.dev = device(m.ep, DmaUse::Mapping)?;
         m.attachment = checked(dma_buf_attach(m.buf, m.dev))?;
-        m.table = checked(dma_buf_map_attachment_unlocked(m.attachment, 0))?;
-        let mut sg = (*m.table).list;
+        m.table = checked(dma_buf_map_attachment_unlocked(m.attachment, BIDIRECTIONAL))?;
+        let mut sg = (*m.table).sgl;
         let count = (*m.table).nents;
         if count == 0 || sg.is_null() {
             return Err(RANGE);
         }
-        m.start = (*sg).dma;
+        m.start = (*sg).dma_address;
         let size = (*m.buf).size as u64;
         if !aperture(m.ep, m.start, size) {
             return Err(RANGE);
         }
         let mut pos = 0u64;
         for index in 0..count {
-            if (*sg).dma != m.start.checked_add(pos).ok_or(RANGE)? {
+            if (*sg).dma_address != m.start.checked_add(pos).ok_or(RANGE)? {
                 return Err(RANGE);
             }
             pos = pos
-                .checked_add((*sg).len as u64)
+                .checked_add((*sg).dma_length as u64)
                 .filter(|&n| n <= size)
                 .ok_or(RANGE)?;
             if index + 1 < count {
-                if (*sg).link & 2 != 0 {
+                sg = sg_next(sg);
+                if sg.is_null() {
                     return Err(RANGE);
-                }
-                sg = sg.add(1);
-                if (*sg).link & 1 != 0 {
-                    sg = ((*sg).link & !3) as *mut Sg
                 }
             }
         }
@@ -298,7 +242,7 @@ unsafe fn attach(m: &mut Mapping) -> Ret {
 unsafe fn unmap(m: *mut Mapping) {
     unsafe {
         if !(*m).table.is_null() {
-            dma_buf_unmap_attachment_unlocked((*m).attachment, (*m).table, 0)
+            dma_buf_unmap_attachment_unlocked((*m).attachment, (*m).table, BIDIRECTIONAL)
         }
         if !(*m).attachment.is_null() {
             dma_buf_detach((*m).buf, (*m).attachment)
@@ -357,7 +301,7 @@ pub(super) unsafe fn schedule_reap(st: &mut Locked) {
 }
 unsafe fn mapping(
     st: &mut Locked,
-    buf: *mut Buf,
+    buf: *mut b::dma_buf,
     ep: usize,
     persistent: bool,
 ) -> Ret<*mut Mapping> {
@@ -432,7 +376,13 @@ impl Pins {
             Err(RANGE)
         }
     }
-    unsafe fn hold(&mut self, st: &mut Locked, buf: *mut Buf, ep: usize, keep: bool) -> Ret<u64> {
+    unsafe fn hold(
+        &mut self,
+        st: &mut Locked,
+        buf: *mut b::dma_buf,
+        ep: usize,
+        keep: bool,
+    ) -> Ret<u64> {
         unsafe {
             let mut cur = self.0;
             while !cur.is_null() {
@@ -493,7 +443,7 @@ struct Handle {
     next: *mut Handle,
     id: u32,
     refs: u32,
-    buf: *mut Buf,
+    buf: *mut b::dma_buf,
     pins: Pins,
     label: [u8; 64],
     node: u32,
@@ -533,7 +483,7 @@ unsafe fn find(c: &mut Client, id: u32) -> Ret<*mut *mut Handle> {
     }
 }
 // One DMA-BUF reference, independent of any ION handle or installed fd.
-struct BufRef(*mut Buf);
+struct BufRef(*mut b::dma_buf);
 impl Drop for BufRef {
     fn drop(&mut self) {
         unsafe { dma_buf_put(self.0) }
@@ -699,8 +649,8 @@ unsafe fn custom(c: *mut Client, arg: usize, compat: bool) -> Ret {
                 }
                 Ok(BufRef(buf))
             })?;
-            check(dma_buf_begin_cpu_access(buf.0, 0))?;
-            return check(dma_buf_end_cpu_access(buf.0, 0));
+            check(dma_buf_begin_cpu_access(buf.0, BIDIRECTIONAL))?;
+            return check(dma_buf_end_cpu_access(buf.0, BIDIRECTIONAL));
         }
         with_client(c, |st, c| {
             if (ty, sub) == (0, 4) {
@@ -799,7 +749,7 @@ pub(crate) unsafe fn ioctl(c: *mut Client, nr: u32, size: usize, arg: usize) -> 
             6 => custom(c, arg, size == 8),
             7 => {
                 let buf = BufRef(checked(dma_buf_get(words::<2>(arg)?[1] as i32))?);
-                check(dma_buf_end_cpu_access(buf.0, 0))
+                check(dma_buf_end_cpu_access(buf.0, BIDIRECTIONAL))
             }
             8 => {
                 let w = words::<6>(arg)?;

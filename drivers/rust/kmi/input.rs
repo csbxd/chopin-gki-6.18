@@ -3,7 +3,7 @@ use super::ffi::Borrowed;
 use core::ffi::{c_char, c_void};
 use kernel::bindings as b;
 
-opaque!(ff_device, 136);
+pub(crate) use super::input_ff::ff_device;
 opaque!(input_dev_poller, 136);
 opaque!(input_handle, 88);
 opaque!(input_mt, 32);

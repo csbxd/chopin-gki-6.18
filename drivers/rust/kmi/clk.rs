@@ -74,6 +74,45 @@ pub(crate) struct clk_hw_onecell_data {
 }
 layout!(clk_hw_onecell_data, 8, num: 0, hws: 8,);
 
+/// Fixed backing storage for clk_hw_onecell_data and its flexible array.
+/// On little-endian arm64, num occupies the low u32 and the high u32
+/// zeroes the header padding. Keep the C header above as a separate guard.
+#[repr(C)]
+pub(crate) struct OneCell<const N: usize> {
+    num: usize,
+    hws: [*mut clk_hw; N],
+}
+
+const _: () = {
+    assert!(cfg!(target_endian = "little"));
+    assert!(core::mem::offset_of!(OneCell<0>, num) == 0);
+    assert!(core::mem::offset_of!(OneCell<0>, hws) == 8);
+    assert!(core::mem::size_of::<OneCell<24>>() == 200);
+    assert!(core::mem::size_of::<OneCell<32>>() == 264);
+};
+
+impl<const N: usize> OneCell<N> {
+    pub(crate) const fn new() -> Self {
+        const { assert!(N <= u32::MAX as usize) };
+        Self {
+            num: N,
+            hws: [core::ptr::null_mut(); N],
+        }
+    }
+
+    /// Populate before publishing. Each registered hw must outlive the provider.
+    pub(crate) fn set(&mut self, index: usize, hw: *mut clk_hw) -> Result<(), i32> {
+        let slot = self.hws.get_mut(index).ok_or(-(b::EINVAL as i32))?;
+        *slot = hw;
+        Ok(())
+    }
+
+    /// The caller must pin this allocation through provider removal.
+    pub(crate) fn as_data_ptr(&mut self) -> *mut c_void {
+        core::ptr::from_mut(self).cast()
+    }
+}
+
 #[repr(C)]
 pub(crate) struct clk_parent_data {
     pub(crate) hw: *const clk_hw,

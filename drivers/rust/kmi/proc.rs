@@ -21,9 +21,15 @@ pub(crate) struct proc_ops {
         Option<unsafe extern "C" fn(*mut b::file, *const c_char, usize, *mut i64) -> isize>,
     pub(crate) proc_lseek: Option<unsafe extern "C" fn(*mut b::file, i64, i32) -> i64>,
     pub(crate) proc_release: Option<unsafe extern "C" fn(*mut b::inode, *mut b::file) -> i32>,
-    unused: [usize; 5],
+    proc_poll: usize,
+    proc_ioctl: usize,
+    proc_compat_ioctl: usize,
+    proc_mmap: usize,
+    proc_get_unmapped_area: usize,
 }
-layout!(proc_ops,96,proc_flags:0,proc_open:8,proc_read:16,proc_read_iter:24,proc_write:32,proc_lseek:40,proc_release:48,unused:56);
+layout!(proc_ops, 96, proc_flags: 0, proc_open: 8, proc_read: 16, proc_read_iter: 24,
+    proc_write: 32, proc_lseek: 40, proc_release: 48, proc_poll: 56, proc_ioctl: 64,
+    proc_compat_ioctl: 72, proc_mmap: 80, proc_get_unmapped_area: 88);
 
 #[allow(improper_ctypes)]
 unsafe extern "C" {
@@ -106,7 +112,11 @@ static OPS: proc_ops = proc_ops {
     proc_write: Some(write),
     proc_lseek: Some(b::seq_lseek),
     proc_release: Some(b::single_release),
-    unused: [0; 5],
+    proc_poll: 0,
+    proc_ioctl: 0,
+    proc_compat_ioctl: 0,
+    proc_mmap: 0,
+    proc_get_unmapped_area: 0,
 };
 
 /// Owns the entire subtree. Drop in sleepable context, outside locks needed

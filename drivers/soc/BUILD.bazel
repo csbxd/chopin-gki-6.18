@@ -6,7 +6,6 @@ kernel_module_group(
     srcs = [
         "//chopin/drivers/soc/cfg80211:cfg80211",
         "//chopin/drivers/soc/mtk_clk:chopin_ccf",
-        "//chopin/drivers/soc/mtk_clk:clk_mt6893_afe",
         "//chopin/drivers/soc/mtk_clk:clk_mt6893_apmixedsys",
         "//chopin/drivers/soc/mtk_clk:clk_mt6893_topckgen",
         "//chopin/drivers/soc/mtk_i2c:mtk_i2c",
@@ -19,7 +18,6 @@ kernel_module_group(
         "//chopin/drivers/soc/mtk_pmic:mt6358_irq",
         "//chopin/drivers/soc/mtk_pmic:mt6359_regulator",
         "//chopin/drivers/soc/mtk_pmic:mt6397_core",
-        "//chopin/drivers/soc/mtk_pmic:mtk_pmic_keys",
         "//chopin/drivers/soc/mtk_pmic:mtk_pmic_wrap",
         "//chopin/drivers/soc/mtk_spi:mtk_spi",
         "//chopin/drivers/soc/mtk_ufs:phy_mtk_ufs",
@@ -29,6 +27,12 @@ kernel_module_group(
         "//chopin/drivers/soc/tee:optee",
         "//chopin/drivers/soc/tee:rpmb_core",
         "//chopin/drivers/soc/tee:tee",
-    ],
+    ] + select({
+        "//chopin/drivers/rust:use_rust_clk_afe": [],
+        "//conditions:default": ["//chopin/drivers/soc/mtk_clk:clk_mt6893_afe"],
+    }) + select({
+        "//chopin/drivers/rust:use_rust_pmic_keys": [],
+        "//conditions:default": ["//chopin/drivers/soc/mtk_pmic:mtk_pmic_keys"],
+    }),
     visibility = ["//visibility:public"],
 )

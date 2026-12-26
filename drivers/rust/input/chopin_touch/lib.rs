@@ -460,7 +460,7 @@ unsafe extern "C" fn probe(spi_dev: *mut spi_device) -> i32 {
         }
 
         let p = &mut (*st).panel;
-        p.bus.spi = spi_dev;
+        p.bus.init(spi_dev);
         p.input = input_dev;
         p.chip = touch::Controller::default();
         p.display.on = true;

@@ -9,6 +9,14 @@
 #include <linux/i2c.h>
 #include <linux/input.h>
 #include <linux/interrupt.h>
+#include <linux/leds.h>
+#include <linux/dma-buf.h>
+#include <linux/iommu.h>
+#include <linux/mm.h>
+#include <linux/of_reserved_mem.h>
+#include <linux/scatterlist.h>
+#include <linux/wait.h>
+#include <linux/usb/typec.h>
 #include <linux/platform_device.h>
 #include <linux/poll.h>
 #include <linux/power_supply.h>
@@ -330,6 +338,10 @@ static_assert(offsetof(struct proc_ops, proc_write) == 32);
 static_assert(offsetof(struct proc_ops, proc_lseek) == 40);
 static_assert(offsetof(struct proc_ops, proc_release) == 48);
 static_assert(offsetof(struct proc_ops, proc_poll) == 56);
+static_assert(offsetof(struct proc_ops, proc_ioctl) == 64);
+static_assert(offsetof(struct proc_ops, proc_compat_ioctl) == 72);
+static_assert(offsetof(struct proc_ops, proc_mmap) == 80);
+static_assert(offsetof(struct proc_ops, proc_get_unmapped_area) == 88);
 PROBE(proc_ops, proc_open, int, return 0, struct inode *i, struct file *f);
 CHECK(proc_ops, proc_release, proc_open);
 PROBE(proc_ops, proc_read, ssize_t, return 0, struct file *f, char *p, size_t n, loff_t *o);
@@ -337,3 +349,41 @@ PROBE(proc_ops, proc_write, ssize_t, return 0, struct file *f, const char *p, si
 PROBE(proc_ops, proc_lseek, loff_t, return 0, struct file *f, loff_t o, int w);
 PROBE(em_data_callback, active_power, int, return 0, struct device *d, unsigned long *p, unsigned long *f);
 PROBE(cpufreq_driver, register_em, void, return, struct cpufreq_policy *p);
+
+static_assert(sizeof(struct wait_queue_entry) == 40);
+static_assert(offsetof(struct reserved_mem, base) == 24);
+static_assert(sizeof(struct vm_area_struct) == 256);
+static_assert(__alignof__(struct vm_area_struct) == 64);
+static_assert(offsetof(struct device, dma_parms) == 688);
+static_assert(sizeof(struct device_dma_parameters) == 16);
+static_assert(offsetof(struct dma_buf, file) == 8);
+static_assert(offsetof(struct sg_table, nents) == 8);
+static_assert(offsetof(struct scatterlist, dma_length) == 24);
+static_assert(offsetof(struct iommu_domain, geometry) == 40);
+static_assert(sizeof(struct typec_capability) == 88);
+static_assert(offsetof(struct typec_partner_desc, pd_revision) == 16);
+static_assert(sizeof(struct clk_hw_onecell_data) == 8);
+static_assert(sizeof_field(struct clk_hw_onecell_data, num) == 4);
+static_assert(offsetof(struct clk_hw_onecell_data, hws) == 8);
+
+static_assert(sizeof(struct led_classdev) == 448);
+static_assert(offsetof(struct led_classdev, brightness_set) == 32);
+static_assert(offsetof(struct led_classdev, brightness_set_blocking) == 40);
+PROBE(led_classdev, brightness_set, void, return,
+      struct led_classdev *led, enum led_brightness level);
+PROBE(led_classdev, brightness_set_blocking, int, return 0,
+      struct led_classdev *led, enum led_brightness level);
+
+static_assert(sizeof(struct ff_device) == 136);
+static_assert(offsetof(struct ff_effect, u) == 16);
+PROBE(ff_device, upload, int, return 0,
+      struct input_dev *dev, struct ff_effect *effect, struct ff_effect *old);
+PROBE(ff_device, erase, int, return 0, struct input_dev *dev, int id);
+PROBE(ff_device, playback, int, return 0, struct input_dev *dev, int id, int value);
+PROBE(ff_device, set_gain, void, return, struct input_dev *dev, u16 gain);
+CHECK(ff_device, set_autocenter, set_gain);
+PROBE(ff_device, destroy, void, return, struct ff_device *ff);
+
+PROBE(typec_partner_desc, attach, void, return,
+      struct typec_partner *partner, struct device *dev);
+CHECK(typec_partner_desc, deattach, attach);

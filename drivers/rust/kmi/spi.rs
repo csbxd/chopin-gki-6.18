@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
+#![deny(unsafe_op_in_unsafe_fn)]
 use super::ffi::Borrowed;
 use core::ffi::{c_char, c_void};
 use kernel::bindings as b;
@@ -169,7 +170,76 @@ pub(crate) unsafe fn spi_message_add_tail(xfer: *mut spi_transfer, msg: *mut spi
     }
 }
 
+/// A borrowed, DMA-mappable TX range, kept alive through synchronous completion.
+pub(crate) struct DmaTx<'a>(&'a [u8]);
+
+impl<'a> DmaTx<'a> {
+    /// # Safety
+    /// The bytes must reside in DMA-safe memory (e.g. devm_kmalloc), with
+    /// no concurrent writes to their cache lines until the message completes.
+    pub(crate) unsafe fn new(bytes: &'a [u8]) -> Self {
+        Self(bytes)
+    }
+}
+
 impl Borrowed<'_, spi_device> {
+    /// One CS assertion per range. The caller supplies reusable descriptor
+    /// storage, disjoint from the TX data. No part of an invalid list is sent.
+    pub(crate) fn write_batch_tx_only<'a>(
+        &self,
+        storage: &mut [spi_transfer],
+        chunks: impl Iterator<Item = DmaTx<'a>>,
+    ) -> i32 {
+        // 6.18.67 arm64 BTF bit 578, i.e. bit 2 at byte 72.
+        const CS_CHANGE: u16 = 1 << 2;
+        const SPI_DELAY_UNIT_NSECS: u8 = 1;
+        let mut msg = core::mem::MaybeUninit::<spi_message>::uninit();
+        let mut slots = storage.iter_mut();
+        let mut chunks = chunks.peekable();
+        let mut total = 0u32;
+        // SAFETY: the list head and each distinct node remain at their final
+        // address until spi_sync returns. The core maps the borrowed TX ranges.
+        unsafe {
+            spi_message_init(msg.as_mut_ptr());
+            while let Some(DmaTx(tx)) = chunks.next() {
+                let Some(slot) = slots.next() else {
+                    return -(b::EMSGSIZE as i32);
+                };
+                if tx.is_empty() || !tx.as_ptr().cast::<u32>().is_aligned() {
+                    return -(b::EINVAL as i32);
+                }
+                let Ok(len) = u32::try_from(tx.len()) else {
+                    return -(b::EMSGSIZE as i32);
+                };
+                let Some(next) = total.checked_add(len) else {
+                    return -(b::EMSGSIZE as i32);
+                };
+                total = next;
+                // Clear stale SG mappings, RX, speed (inherit device), and
+                // flags. A final cs_change would keep the chip selected.
+                let x = core::ptr::from_mut(slot);
+                x.write_bytes(0, 1);
+                (*x).tx_buf = tx.as_ptr().cast();
+                (*x).len = len;
+                if chunks.peek().is_some() {
+                    (*x).flags = CS_CHANGE;
+                    // Zero ns skips the core's legacy 10 us default. MT6893
+                    // programs the device's CS inactive time in hardware.
+                    (*x).cs_change_delay.unit = SPI_DELAY_UNIT_NSECS;
+                }
+                spi_message_add_tail(x, msg.as_mut_ptr());
+            }
+            if total == 0 {
+                return -(b::EINVAL as i32);
+            }
+            let rc = spi_sync(self.ptr(), msg.as_mut_ptr());
+            if rc == 0 && (*msg.as_ptr()).actual_length != total {
+                return -(b::EIO as i32);
+            }
+            rc
+        }
+    }
+
     pub(crate) fn write_then_read(&self, tx: &[u8], rx: &mut [u8]) -> i32 {
         // The SPI core adds both lengths in unsigned int arithmetic.
         if tx.len() + rx.len() > u32::MAX as usize {

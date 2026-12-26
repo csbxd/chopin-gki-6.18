@@ -18,58 +18,10 @@ use core::{
 };
 use kernel::bindings as b;
 
-// Android 17 arm64 typec.h. First bit of the two C bitfields below is
-// orientation_aware / usb_pd respectively. Offsets checked with pahole -F btf.
-#[repr(C)]
-struct Capability {
-    port_type: u32,
-    data: u32,
-    revision: u16,
-    pd_revision: u16,
-    svdm: u32,
-    prefer: i32,
-    accessory: [u32; 3],
-    orientation: u8,
-    usb: u8,
-    no_mode_control: bool,
-    fwnode: *mut b::fwnode_handle,
-    drvdata: *mut c_void,
-    pd: *mut c_void,
-    ops: *const c_void,
-    reserved: [u64; 2],
-}
-#[repr(C)]
-struct Partner {
-    pd: u32,
-    accessory: u32,
-    id: *mut c_void,
-    revision: u16,
-    usb: u8,
-    attach: *const c_void,
-    detach: *const c_void,
-}
-const _: () = {
-    assert!(mem::size_of::<Capability>() == 88);
-    assert!(mem::offset_of!(Capability, fwnode) == 40);
-    assert!(mem::size_of::<Partner>() == 40);
-    assert!(mem::offset_of!(Partner, revision) == 16);
-};
+use kmi::typec::*;
 
 #[allow(improper_ctypes)]
 unsafe extern "C" {
-    fn typec_register_port(parent: *mut b::device, cap: *const Capability) -> *mut c_void;
-    fn typec_unregister_port(port: *mut c_void);
-    fn typec_register_partner(port: *mut c_void, desc: *mut Partner) -> *mut c_void;
-    fn typec_unregister_partner(partner: *mut c_void);
-    fn typec_set_orientation(port: *mut c_void, orientation: u32) -> i32;
-    fn typec_set_mode(port: *mut c_void, mode: i32) -> i32;
-    fn typec_set_data_role(port: *mut c_void, role: u32);
-    fn typec_set_pwr_role(port: *mut c_void, role: u32);
-    fn typec_set_vconn_role(port: *mut c_void, role: u32);
-    fn typec_set_pwr_opmode(port: *mut c_void, mode: u32);
-    fn fwnode_usb_role_switch_get(node: *mut b::fwnode_handle) -> *mut c_void;
-    fn usb_role_switch_set_role(sw: *mut c_void, role: u32) -> i32;
-    fn usb_role_switch_put(sw: *mut c_void);
     fn power_supply_register(
         parent: *mut b::device,
         desc: *const power_supply_desc,
@@ -84,7 +36,7 @@ unsafe extern "C" {
     fn sysfs_emit(buf: *mut c_char, fmt: *const c_char, ...) -> i32;
 }
 
-static CAP: Storage<Capability> = Storage::zeroed();
+static CAP: Storage<typec_capability> = Storage::zeroed();
 static NAME: Storage<[c_char; 64]> = Storage::zeroed();
 static PD: Storage<power_supply_desc> = Storage::zeroed();
 static TYPEC: Storage<power_supply_desc> = Storage::zeroed();
@@ -302,8 +254,8 @@ unsafe fn parent<T>(
 }
 
 pub(crate) struct Classes {
-    port: *mut c_void,
-    partner: *mut c_void,
+    port: *mut typec_port,
+    partner: *mut typec_partner,
     switch: *mut c_void,
     pd: *mut power_supply,
     typec: *mut power_supply,
@@ -316,16 +268,16 @@ impl Classes {
             let mut this: Self = mem::zeroed();
             let fwnode = &raw mut (*connector).fwnode;
             this.switch = checked(fwnode_usb_role_switch_get(fwnode))?;
-            CAP.ptr().write(Capability {
-                port_type: 2,
+            CAP.ptr().write(typec_capability {
+                type_: 2,
                 data: 2,
                 revision: 0x0120,
                 pd_revision: 0x0300,
-                svdm: 1,
-                prefer: 0,
+                svdm_version: 1,
+                prefer_role: 0,
                 accessory: [1, 2, 0],
-                orientation: 1,
-                usb: 3,
+                orientation_aware: 1,
+                usb_capability: 3,
                 fwnode,
                 ..mem::zeroed()
             });
@@ -396,21 +348,21 @@ impl Classes {
                     self.partner = ptr::null_mut();
                 }
                 if v.info.attached {
-                    let mut partner = Partner {
-                        pd: u32::from(pd),
+                    let mut partner = typec_partner_desc {
+                        usb_pd: u32::from(pd),
                         accessory: match v.cc.role {
                             Role::Audio => 1,
                             Role::Debug => 2,
                             _ => 0,
                         },
-                        revision: if !pd {
+                        pd_revision: if !pd {
                             0
                         } else if v.rev == 2 {
                             0x0300
                         } else {
                             0x0200
                         },
-                        usb: if v.usb_role() != 0 { 3 } else { 0 },
+                        usb_capability: if v.usb_role() != 0 { 3 } else { 0 },
                         ..mem::zeroed()
                     };
                     self.partner = checked(typec_register_partner(self.port, &mut partner))?;

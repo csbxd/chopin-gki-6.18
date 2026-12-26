@@ -12,7 +12,7 @@ mod kmi;
 
 use aw8697::{Effect, Requests, Rtp, RTP_FIRST, RTP_LAST, SLOTS, WAVES};
 use core::ffi::c_char;
-use ff::{ff_effect, FfDevice, FF_CONSTANT, FF_CUSTOM, FF_GAIN, FF_PERIODIC};
+use ff::{ff_effect, FF_CONSTANT, FF_CUSTOM, FF_GAIN, FF_PERIODIC};
 use hw_traits::{Delay, HwError, HwResult, I2cBus};
 use kernel::{bindings as b, prelude::*};
 use kmi::{
@@ -711,7 +711,7 @@ unsafe extern "C" fn probe(client: *mut i2c_client) -> i32 {
         if ret != 0 {
             return ret;
         }
-        let ffdev = (*input).ff.cast::<FfDevice>();
+        let ffdev = (*input).ff;
         if ffdev.is_null() {
             return -(b::EIO as i32);
         }

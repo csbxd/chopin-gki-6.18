@@ -296,14 +296,9 @@ struct Gate {
     id: usize,
     restore: u32,
 }
-#[repr(C)]
-struct Cells {
-    num: u32,
-    hws: [*mut clk_hw; 24],
-}
 static OPS: Storage<clk_ops> = Storage::zeroed();
-static CELLS: Storage<Cells> = Storage::zeroed();
-static GATES: Storage<[Gate; 24]> = Storage::zeroed();
+static CELLS: Storage<OneCell<{ CLOCK_NAMES.len() }>> = Storage::zeroed();
+static GATES: Storage<[Gate; CLOCK_NAMES.len()]> = Storage::zeroed();
 unsafe extern "C" fn prepare(hw: *mut clk_hw) -> i32 {
     unsafe {
         let g = hw.cast::<Gate>();
@@ -327,7 +322,9 @@ unsafe extern "C" fn prepare(hw: *mut clk_hw) -> i32 {
         if !mdp_ready(&Io) {
             return -112;
         }
-        let gate = SMI[i];
+        let Some(gate) = SMI.get(i) else {
+            return INVALID;
+        };
         (*g).restore = gate.snapshot(&Io);
         if let Err(e) = gate.ungate(&Io, (*g).restore) {
             let _ = gate.gate(&Io, (*g).restore);
@@ -345,7 +342,10 @@ unsafe extern "C" fn unprepare(hw: *mut clk_hw) {
                 CLOCKS.fetch_sub(1, AcqRel);
             }
         } else if (*g).restore != 0 && mdp_ready(&Io) {
-            if SMI[i].gate(&Io, (*g).restore).is_err() {
+            if SMI
+                .get(i)
+                .is_none_or(|gate| gate.gate(&Io, (*g).restore).is_err())
+            {
                 pr_warn!("MDP clock restore timed out\n");
             }
             (*g).restore = 0;
@@ -370,21 +370,21 @@ pub(super) unsafe fn setup(dev: *mut b::device) -> Ret {
         }
         (*OPS.ptr()).prepare = Some(prepare);
         (*OPS.ptr()).unprepare = Some(unprepare);
-        (*CELLS.ptr()).num = 24;
+        CELLS.ptr().write(OneCell::new());
         for (i, name) in CLOCK_NAMES.iter().enumerate() {
             let mut init: clk_init_data = mem::zeroed();
             init.name = name.as_ptr();
             init.ops = OPS.ptr();
-            let g = &raw mut (*GATES.ptr())[i];
+            let g = GATES.ptr().cast::<Gate>().add(i);
             (*g).id = i;
             (*g).hw.init = &init;
             check(devm_clk_hw_register(dev, g.cast()))?;
-            (*CELLS.ptr()).hws[i] = g.cast();
+            (*CELLS.ptr()).set(i, g.cast())?;
         }
         check(devm_of_clk_add_hw_provider(
             dev,
             Some(of_clk_hw_onecell_get),
-            CELLS.ptr().cast(),
+            (*CELLS.ptr()).as_data_ptr(),
         ))
     }
 }

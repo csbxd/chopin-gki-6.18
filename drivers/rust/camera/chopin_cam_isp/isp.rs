@@ -253,25 +253,17 @@ pub(crate) unsafe fn registers(
 
 #[allow(improper_ctypes)]
 unsafe extern "C" {
-    fn remap_pfn_range(
-        v: *mut b::vm_area_struct,
-        addr: usize,
-        pfn: usize,
-        len: usize,
-        prot: usize,
-    ) -> i32;
     fn ktime_get_boot_fast_ns() -> u64;
 }
 pub(crate) unsafe extern "C" fn mmap(file: *mut b::file, v: *mut b::vm_area_struct) -> i32 {
     unsafe {
         let node = (*(*file).private_data.cast::<File>()).node;
-        let fields = v.cast::<abi::Vma>();
-        let start = (*fields).start;
-        let Some(size) = (*fields).end.checked_sub(start) else {
+        let (start, end) = kmi::mm::range(v);
+        let Some(size) = end.checked_sub(start) else {
             return INVALID;
         };
-        let pfn = (*fields).pgoff;
-        let flags = (*fields).flags;
+        let pfn = (*v).vm_pgoff;
+        let flags = kmi::mm::flags(v);
         if !mmap_window(node, pfn, size) {
             return if node == SENINF { INVALID } else { AGAIN };
         }
@@ -283,11 +275,7 @@ pub(crate) unsafe extern "C" fn mmap(file: *mut b::file, v: *mut b::vm_area_stru
                 return e;
             }
         }
-        // arm64 pgprot_noncached: MT_DEVICE_nGnRnE, PXN, UXN.
-        let prot = ((*fields).prot & !0x1c) | (3 << 2) | (3 << 53);
-        (*fields).prot = prot;
-        (*fields).flags = (flags & !0x40) | 0x4044000;
-        remap_pfn_range(v, start, pfn, size, prot)
+        abi::map_registers(v, start, size, flags)
     }
 }
 unsafe fn global_time(arg: usize) -> Ret {

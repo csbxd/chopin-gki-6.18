@@ -285,6 +285,57 @@ pub fn verify_ilm(fw: &[u8], actual: [u8; 4]) -> HwResult {
     }
 }
 
+/// A page select and a page-bounded write each start on a word boundary.
+/// Padding is never clocked out. MT6893 uses FIFO for the 3-byte command
+/// and TX DMA for aligned transfers over 32 bytes (spi-mt65xx.c:665-777).
+#[repr(C, align(4))]
+struct FwPage {
+    select: [u8; 3],
+    change_page: bool,
+    tx: [u8; 129],
+    len: u8,
+}
+
+const BATCH_PAGES: usize = 16;
+const _: () = assert!(core::mem::offset_of!(FwPage, tx) == 4);
+
+/// Reusable zero-initialized staging area. Allocate in place off the kernel stack.
+#[repr(C)]
+pub struct FwBatch {
+    pages: [FwPage; BATCH_PAGES],
+    count: usize,
+}
+
+impl FwBatch {
+    /// Maximum number of independent CS assertions in one SPI message.
+    pub const TRANSFERS: usize = 2 * BATCH_PAGES;
+
+    /// Ordered wire bytes. Each slice needs its own chip-select pulse.
+    pub fn transfers(&self) -> impl Iterator<Item = &[u8]> {
+        self.pages.iter().take(self.count).flat_map(|page| {
+            let select = page.change_page.then_some(page.select.as_slice());
+            let tx = page.tx.get(..usize::from(page.len)).unwrap_or_default();
+            select.into_iter().chain(core::iter::once(tx))
+        })
+    }
+}
+
+fn page_select(addr: u32) -> [u8; 3] {
+    [0xff, (addr >> 15) as u8, (addr >> 7) as u8]
+}
+
+fn write_command(addr: u32) -> u8 {
+    0x80 | (addr as u8 & 127)
+}
+
+/// Per-binding policy for buses with an SRAM batch writer.
+pub trait BatchBus: SpiBus + Delay {
+    /// Whether this binding may still submit batches.
+    fn batch_enabled(&self) -> bool;
+    /// Permanently use full-duplex transfers for this binding.
+    fn disable_batch(&mut self);
+}
+
 /// XDATA page cache for a single serialized SPI endpoint.
 pub struct Controller {
     page: u32,
@@ -300,7 +351,7 @@ impl Controller {
         let page = addr >> 7;
         if page != self.page {
             self.page = u32::MAX;
-            bus.transfer(&[0xff, (addr >> 15) as u8, page as u8], &mut [0; 3])?;
+            bus.transfer(&page_select(addr), &mut [0; 3])?;
             self.page = page;
         }
         Ok(())
@@ -313,7 +364,7 @@ impl Controller {
         self.select(bus, addr)?;
         let mut tx = [0u8; 129];
         let n = data.len() + 1;
-        tx[0] = 0x80 | (addr as u8 & 127);
+        tx[0] = write_command(addr);
         tx[1..n].copy_from_slice(data);
         let result = bus.transfer(&tx[..n], &mut [0; 129][..n]);
         if result.is_err() || (addr == 0x3f0fe && data == [0x69]) {
@@ -386,20 +437,80 @@ impl Controller {
 
     /// Reset, upload page-bounded SRAM regions and start hardware CRC v2.
     pub fn start(&mut self, bus: &mut (impl SpiBus + Delay), fw: &[u8]) -> HwResult {
-        // Reject any malformed region before resetting a working panel.
-        partitions(fw, |_, _| Ok(()))?;
-        self.page = u32::MAX;
-        self.reset(bus)?;
-        partitions(fw, |mut addr, mut bytes| {
+        self.start_with(bus, fw, |chip, bus, mut addr, mut bytes| {
             while !bytes.is_empty() {
                 let n = bytes.len().min(128 - (addr as usize & 127));
                 let (chunk, rest) = bytes.split_at(n);
-                self.write(bus, addr, chunk)?;
+                chip.write(bus, addr, chunk)?;
                 bytes = rest;
                 addr = addr.checked_add(n as u32).ok_or(HwError::Range)?;
             }
             Ok(())
-        })?;
+        })
+    }
+
+    /// Batch SRAM writes until the first failed start involving a batch.
+    /// Even a complete SPI message does not guarantee the panel accepted it.
+    pub fn start_batched<B: BatchBus>(
+        &mut self,
+        bus: &mut B,
+        fw: &[u8],
+        batch: &mut FwBatch,
+        mut submit: impl FnMut(&mut B, &FwBatch) -> HwResult,
+    ) -> HwResult {
+        if !bus.batch_enabled() {
+            return self.start(bus, fw);
+        }
+        let mut attempted = false;
+        let result = self.start_with(bus, fw, |chip, bus, mut addr, mut bytes| {
+            while !bytes.is_empty() {
+                let mut page = core::mem::replace(&mut chip.page, u32::MAX);
+                batch.count = 0;
+                for (index, slot) in batch.pages.iter_mut().enumerate() {
+                    if bytes.is_empty() {
+                        break;
+                    }
+                    slot.change_page = page != addr >> 7;
+                    slot.select = page_select(addr);
+                    page = addr >> 7;
+                    let n = bytes.len().min(128 - (addr as usize & 127));
+                    let (chunk, rest) = bytes.split_at_checked(n).ok_or(HwError::Range)?;
+                    slot.tx[0] = write_command(addr);
+                    slot.tx
+                        .get_mut(1..=n)
+                        .ok_or(HwError::Range)?
+                        .copy_from_slice(chunk);
+                    slot.len = (n + 1) as u8;
+                    batch.count = index.saturating_add(1);
+                    bytes = rest;
+                    addr = addr.checked_add(n as u32).ok_or(HwError::Range)?;
+                }
+                attempted = true;
+                submit(bus, batch)?;
+                chip.page = page;
+            }
+            Ok(())
+        });
+        if attempted && result.is_err() {
+            // The committed prefix is unknown. Restart once from reset, even
+            // if the first sign of failure was the ready poll or ILM CRC.
+            bus.disable_batch();
+            return self.start(bus, fw);
+        }
+        result
+    }
+
+    fn start_with<B: SpiBus + Delay>(
+        &mut self,
+        bus: &mut B,
+        fw: &[u8],
+        mut upload: impl FnMut(&mut Self, &mut B, u32, &[u8]) -> HwResult,
+    ) -> HwResult {
+        // Reject any malformed region before resetting a working panel.
+        partitions(fw, |_, _| Ok(()))?;
+        self.page = u32::MAX;
+        self.reset(bus)?;
+        partitions(fw, |addr, bytes| upload(self, bus, addr, bytes))?;
         for (i, len_reg) in [0x3f118, 0x3f130].into_iter().enumerate() {
             let off = i as u32 * 4;
             self.write(bus, 0x3f128 + off, region(fw, i * 12 + 4, 3)?)?;
@@ -783,12 +894,24 @@ mod tests {
         spi: MockSpi,
         delay: crate::mock::MockDelay,
         ready: bool,
+        batch_fault: Option<HwError>,
+        disabled_at: Option<usize>,
         page: u32,
         writes: std::vec::Vec<(u32, std::vec::Vec<u8>)>,
     }
     impl Delay for BootBus {
         fn delay_us(&mut self, us: u32) {
             self.delay.delay_us(us)
+        }
+    }
+    impl BatchBus for BootBus {
+        fn batch_enabled(&self) -> bool {
+            self.disabled_at.is_none()
+        }
+
+        fn disable_batch(&mut self) {
+            assert!(self.batch_enabled());
+            self.disabled_at = Some(self.spi.log.len());
         }
     }
     impl SpiBus for BootBus {
@@ -799,11 +922,16 @@ mod tests {
                 self.page = u32::from(u16::from_be_bytes([tx[1], tx[2]])) << 7;
             } else if tx[0] & 128 != 0 {
                 assert!(usize::from(tx[0] & 127) + tx.len() - 1 <= 128);
+                if addr == 0x3f0fe && tx[1..] == [0x69] && !self.batch_enabled() {
+                    self.batch_fault = None;
+                }
                 self.writes.push((addr, tx[1..].to_vec()));
             } else {
                 match addr {
                     0x3f30e => reply[2] = 3,
+                    0x22d60 if self.batch_fault == Some(HwError::Timeout) => reply[2] = 0x80,
                     0x22d60 => reply[2] = if self.ready { 0xa1 } else { 0x80 },
+                    0x3f120 if self.batch_fault == Some(BAD_IMAGE) => reply[2..].fill(0xff),
                     0x3f120 => reply[2..].copy_from_slice(&[1, 2, 3, 4]),
                     _ => panic!("unexpected read {addr:x}"),
                 }
@@ -848,6 +976,179 @@ mod tests {
             }
         }
         fw
+    }
+
+    fn staging() -> FwBatch {
+        FwBatch {
+            pages: core::array::from_fn(|_| FwPage {
+                select: [0; 3],
+                change_page: false,
+                tx: [0; 129],
+                len: 0,
+            }),
+            count: 0,
+        }
+    }
+
+    fn ready_bus() -> BootBus {
+        BootBus {
+            ready: true,
+            ..BootBus::default()
+        }
+    }
+
+    // Each log entry is one assertion through deassertion, including the
+    // reset, CRC and read traffic that must stay outside the SRAM messages.
+    fn compare_upload(image: &[u8]) -> std::vec::Vec<usize> {
+        let mut single = ready_bus();
+        Controller::default().start(&mut single, image).unwrap();
+        let mut batched = ready_bus();
+        let mut sizes = vec![];
+        let mut chip = Controller::default();
+        chip.start_batched(&mut batched, image, &mut staging(), |bus, batch| {
+            let mut count = 0;
+            for tx in batch.transfers() {
+                assert_eq!(tx.as_ptr() as usize % 4, 0);
+                assert!((1..=129).contains(&tx.len()));
+                bus.transfer(tx, &mut [0; 129][..tx.len()])?;
+                count += 1;
+            }
+            assert!((1..=FwBatch::TRANSFERS).contains(&count));
+            sizes.push(count);
+            Ok(())
+        })
+        .unwrap();
+        assert!(batched.batch_enabled());
+        assert_eq!(single.spi.log, batched.spi.log);
+        assert_eq!(single.delay.elapsed_us, batched.delay.elapsed_us);
+        assert_eq!(chip.page, EVENT >> 7);
+        sizes
+    }
+
+    fn two_regions(first: (u32, u32), second: (u32, u32)) -> std::vec::Vec<u8> {
+        let mut fw = vec![0; FW_SIZE];
+        for (i, byte) in fw.iter_mut().enumerate().skip(2048) {
+            *byte = (i ^ (i >> 8)) as u8;
+        }
+        let fields = [2048, first.0, first.1 - 1, 0, second.0, second.1 - 1];
+        for (slot, value) in fw.as_chunks_mut::<4>().0.iter_mut().zip(fields) {
+            *slot = value.to_le_bytes();
+        }
+        fw[24..28].copy_from_slice(&[1, 2, 3, 4]);
+        fw
+    }
+
+    #[test]
+    fn full_payload_preserves_wire_log_in_68_messages() {
+        // Upload all bytes, including the header as a separate partition.
+        let fw = two_regions((0, FW_SIZE as u32 - 2048), (0x30000, 2048));
+        let sizes = compare_upload(&fw);
+        assert_eq!(sizes, [32; 68]);
+        assert_eq!(sizes.iter().sum::<usize>(), 2176);
+    }
+
+    #[test]
+    fn stock_regions_and_partial_batches_match_single_writes() {
+        let mut fw = test_image();
+        fw[24..28].copy_from_slice(&[1, 2, 3, 4]);
+        let sizes = compare_upload(&fw);
+        assert_eq!(sizes.len(), 51);
+        assert_eq!(sizes.iter().sum::<usize>(), 1538);
+        assert_eq!(sizes.last(), Some(&4));
+        // Start at the last byte of a page. The second region continues
+        // on the cached page, so its 31 bytes require just one FIFO write.
+        let odd = two_regions((127, 2051), (2178, 31));
+        assert_eq!(compare_upload(&odd), [32, 4, 1]);
+    }
+
+    #[test]
+    fn partial_batch_error_restarts_before_crc() {
+        let fw = two_regions((0, 4096), (0x30000, 2048));
+        let mut bus = ready_bus();
+        let mut chip = Controller::default();
+        let mut sent = 0;
+        let result = chip.start_batched(&mut bus, &fw, &mut staging(), |bus, batch| {
+            for tx in batch.transfers() {
+                if sent == 39 {
+                    return Err(HwError::Errno(-121));
+                }
+                bus.transfer(tx, &mut [0; 129][..tx.len()])?;
+                sent += 1;
+            }
+            Ok(())
+        });
+        result.unwrap();
+        assert_eq!(sent, 39);
+        assert_eq!(bus.disabled_at, Some(4 + 39));
+        assert_eq!(bus.delay.elapsed_us, 6000 + 16000);
+        let mut clean = ready_bus();
+        Controller::default().start(&mut clean, &fw).unwrap();
+        assert_eq!(&bus.spi.log[4 + 39..], clean.spi.log);
+    }
+
+    #[test]
+    fn failed_single_retry_returns_its_error_without_another_reset() {
+        let fw = two_regions((0, 4096), (0x30000, 2048));
+        let mut bus = BootBus::default();
+        let result = Controller::default()
+            .start_batched(&mut bus, &fw, &mut staging(), |_, _| Err(HwError::Io));
+        assert_eq!(result, Err(HwError::Timeout));
+        assert_eq!(bus.disabled_at, Some(4));
+        assert_eq!(bus.delay.elapsed_us, 6000 + 606000);
+    }
+
+    fn check_verification_fallback(fault: HwError, first_us: u64) {
+        let fw = two_regions((0, 4096), (0x30000, 2048));
+        let mut bus = ready_bus();
+        bus.batch_fault = Some(fault);
+        let mut chip = Controller::default();
+        let mut batch = staging();
+        let mut submits = 0;
+        chip.start_batched(&mut bus, &fw, &mut batch, |bus, batch| {
+            assert!(bus.batch_enabled());
+            assert_eq!(batch.transfers().count(), FwBatch::TRANSFERS);
+            for tx in batch.transfers() {
+                bus.transfer(tx, &mut [0; 129][..tx.len()])?;
+            }
+            submits += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(submits, 3);
+        assert_eq!(bus.delay.elapsed_us, first_us + 16000);
+        assert_eq!(chip.page, EVENT >> 7);
+        let retry = bus.disabled_at.unwrap();
+        let next = bus.spi.log.len();
+        assert_eq!(bus.spi.log[retry], page_select(0x3f0fe));
+        assert_eq!(bus.spi.log[retry + 1], [0xfe, 0x69]);
+        assert_eq!(bus.writes.iter().filter(|w| w.0 == 0x3f0fe).count(), 2);
+
+        chip.start_batched(&mut bus, &fw, &mut batch, |_, _| unreachable!())
+            .unwrap();
+        assert_eq!(bus.spi.log[retry..next], bus.spi.log[next..]);
+    }
+
+    #[test]
+    fn complete_batches_with_bad_ilm_retry_once_and_stay_unbatched() {
+        check_verification_fallback(BAD_IMAGE, 16000);
+    }
+
+    #[test]
+    fn complete_batches_without_ready_retry_once_and_stay_unbatched() {
+        check_verification_fallback(HwError::Timeout, 606000);
+    }
+
+    #[test]
+    fn invalid_preflight_preserves_batching_and_panel() {
+        let mut bus = ready_bus();
+        let mut chip = Controller::default();
+        let mut fw = test_image();
+        fw[0x180d4..0x180d8].fill(0xff);
+        let result = chip.start_batched(&mut bus, &fw, &mut staging(), |_, _| unreachable!());
+        assert_eq!(result, Err(BAD_IMAGE));
+        assert!(bus.batch_enabled());
+        assert!(bus.spi.log.is_empty());
+        assert_eq!(bus.delay.elapsed_us, 0);
     }
 
     #[test]

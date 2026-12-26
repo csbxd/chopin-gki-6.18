@@ -2,34 +2,14 @@
 //! Interruptible waits on a module-static queue. Entries never escape the stack.
 use super::sync::Storage;
 use core::{
-    ffi::{c_void, CStr},
+    ffi::CStr,
     mem::MaybeUninit,
     ptr,
     sync::atomic::{AtomicU8, Ordering},
 };
 use kernel::bindings as b;
 
-// kernel_aarch64/vmlinux BTF: flags, private, func, embedded list_head.
-#[repr(C)]
-struct wait_queue_entry {
-    flags: u32,
-    private: *mut c_void,
-    func: Option<unsafe extern "C" fn(*mut Self, u32, i32, *mut c_void) -> i32>,
-    entry: b::list_head,
-}
-layout!(wait_queue_entry, 40, flags: 0, private: 8, func: 16, entry: 24);
-
-#[allow(improper_ctypes)]
-unsafe extern "C" {
-    fn init_wait_entry(entry: *mut wait_queue_entry, flags: i32);
-    fn prepare_to_wait_event(
-        q: *mut b::wait_queue_head_t,
-        entry: *mut wait_queue_entry,
-        state: i32,
-    ) -> isize;
-    fn finish_wait(q: *mut b::wait_queue_head_t, entry: *mut wait_queue_entry);
-    fn schedule_timeout(ticks: isize) -> isize;
-}
+layout!(b::wait_queue_entry, 40, flags: 0, private: 8, func: 16, entry: 24);
 
 pub(crate) struct WaitQueue {
     head: Storage<b::wait_queue_head_t>,
@@ -80,14 +60,14 @@ impl WaitQueue {
             return Err(-(b::EINVAL as i32));
         }
         let mut left = ticks.unwrap_or(isize::MAX);
-        let mut storage = MaybeUninit::<wait_queue_entry>::uninit();
+        let mut storage = MaybeUninit::<b::wait_queue_entry>::uninit();
         let entry = storage.as_mut_ptr();
         let q = self.head.ptr();
         // SAFETY: init installs current, autoremove_wake_function and the
         // self-linked list. Only the kernel accesses storage until finish.
-        unsafe { init_wait_entry(entry, 0) };
+        unsafe { b::init_wait_entry(entry, 0) };
         let result = loop {
-            let rc = unsafe { prepare_to_wait_event(q, entry, b::TASK_INTERRUPTIBLE as i32) };
+            let rc = unsafe { b::prepare_to_wait_event(q, entry, b::TASK_INTERRUPTIBLE as i32) };
             if let Some(value) = ready() {
                 break Ok(Some(value));
             }
@@ -97,9 +77,9 @@ impl WaitQueue {
             if left <= 0 {
                 break Ok(None);
             }
-            left = unsafe { schedule_timeout(left) };
+            left = unsafe { b::schedule_timeout(left) };
         };
-        unsafe { finish_wait(q, entry) };
+        unsafe { b::finish_wait(q, entry) };
         result
     }
 }

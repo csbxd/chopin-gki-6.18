@@ -2,18 +2,19 @@
 use super::ffi::{self, Borrowed};
 use super::sync::Storage;
 use core::{
-    ffi::{CStr, c_void},
+    ffi::{c_void, CStr},
     ptr,
 };
 use kernel::bindings as b;
 
 pub(crate) use b::{
     __platform_driver_register, dev_get_drvdata, dev_set_drvdata, devm_ioremap_resource,
-    devm_platform_ioremap_resource, platform_driver_unregister, platform_get_resource,
+    devm_platform_ioremap_resource, platform_driver_unregister, platform_get_irq_byname,
+    platform_get_irq_byname_optional, platform_get_resource,
 };
 
 layout!(b::device, 928, driver_data: 152);
-layout!(b::device_driver, 176, name: 0, owner: 16, of_match_table: 40);
+layout!(b::device_driver, 176, name: 0, owner: 16, of_match_table: 40, pm: 120);
 layout!(b::platform_device, 1016, dev: 16);
 layout!(b::platform_driver, 240, probe: 0, remove: 8, driver: 40);
 layout!(b::of_device_id, 200, compatible: 64, data: 192);
@@ -75,10 +76,25 @@ impl PlatformDriver {
         probe: unsafe extern "C" fn(*mut b::platform_device) -> i32,
         remove: Option<unsafe extern "C" fn(*mut b::platform_device)>,
     ) -> i32 {
+        unsafe { self.register_pm(owner, name, matches, probe, remove, ptr::null()) }
+    }
+
+    /// # Safety
+    /// Same as register. A non-null PM table must remain valid until unregister.
+    pub(crate) unsafe fn register_pm(
+        &'static self,
+        owner: *mut b::module,
+        name: &'static CStr,
+        matches: *const b::of_device_id,
+        probe: unsafe extern "C" fn(*mut b::platform_device) -> i32,
+        remove: Option<unsafe extern "C" fn(*mut b::platform_device)>,
+        pm: *const b::dev_pm_ops,
+    ) -> i32 {
         let drv = self.0.ptr();
         unsafe {
             (*drv).driver.name = name.as_ptr();
             (*drv).driver.of_match_table = matches;
+            (*drv).driver.pm = pm;
             (*drv).probe = Some(probe);
             (*drv).remove = remove;
             __platform_driver_register(drv, owner)

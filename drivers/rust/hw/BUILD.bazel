@@ -13,12 +13,15 @@ filegroup(name = "rpmb", srcs = ["src/rpmb.rs"])
 
 # Tier 1: Platform
 filegroup(name = "clk", srcs = ["src/clk.rs"])
+filegroup(name = "clk_afe", srcs = ["src/clk_afe.rs"])
 filegroup(name = "cpufreq", srcs = ["src/cpufreq.rs"])
 filegroup(name = "dvfsrc", srcs = ["src/dvfsrc.rs"])
 filegroup(name = "i2c_ap", srcs = ["src/i2c_ap.rs"])
+filegroup(name = "lm36273", srcs = ["src/lm36273.rs"])
 filegroup(name = "lpm", srcs = ["src/lpm.rs"])
 filegroup(name = "mfg", srcs = ["src/mfg.rs"])
 filegroup(name = "rtc", srcs = ["src/rtc.rs"])
+filegroup(name = "smi_bwc", srcs = ["src/smi_bwc.rs"])
 filegroup(name = "thermal", srcs = ["src/thermal.rs"])
 filegroup(
     name = "wdt",
@@ -41,6 +44,7 @@ filegroup(name = "et7480", srcs = ["src/et7480.rs"])
 filegroup(name = "goodix", srcs = ["src/goodix.rs"])
 filegroup(name = "irtx", srcs = ["src/irtx.rs"])
 filegroup(name = "keypad", srcs = ["src/keypad.rs"])
+filegroup(name = "pmic_keys", srcs = ["src/pmic_keys.rs"])
 filegroup(name = "scp", srcs = ["src/scp.rs"])
 filegroup(name = "st21nfc", srcs = ["src/st21nfc.rs"])
 filegroup(name = "st54spi", srcs = ["src/st54spi.rs"])
@@ -59,12 +63,15 @@ filegroup(
         ":irq",
         ":rpmb",
         ":clk",
+        ":clk_afe",
         ":cpufreq",
         ":dvfsrc",
         ":i2c_ap",
+        ":lm36273",
         ":lpm",
         ":mfg",
         ":rtc",
+        ":smi_bwc",
         ":thermal",
         ":wdt",
         ":wl2866d",
@@ -77,6 +84,7 @@ filegroup(
         ":goodix",
         ":irtx",
         ":keypad",
+        ":pmic_keys",
         ":scp",
         ":st21nfc",
         ":st54spi",

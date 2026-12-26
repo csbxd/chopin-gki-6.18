@@ -28,14 +28,19 @@ macro_rules! opaque {
 }
 
 pub(crate) mod clk;
+pub(crate) mod dma;
 pub(crate) mod ffi;
 pub(crate) mod firmware;
 pub(crate) mod gpio;
 pub(crate) mod i2c;
 pub(crate) mod input;
+pub(crate) mod input_ff;
 pub(crate) mod io;
+pub(crate) mod iommu;
 pub(crate) mod irq;
+pub(crate) mod led;
 pub(crate) mod misc;
+pub(crate) mod mm;
 pub(crate) mod notifier;
 pub(crate) mod of;
 pub(crate) mod platform;
@@ -52,6 +57,7 @@ pub(crate) mod spi;
 pub(crate) mod sync;
 pub(crate) mod sysfs;
 pub(crate) mod thermal;
+pub(crate) mod typec;
 pub(crate) mod vendor_hook;
 pub(crate) mod wait;
 pub(crate) mod wdt;

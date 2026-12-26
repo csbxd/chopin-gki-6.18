@@ -17,12 +17,15 @@ pub mod rpmb;
 
 // Tier 1: Platform
 pub mod clk;
+pub mod clk_afe;
 pub mod cpufreq;
 pub mod dvfsrc;
 pub mod i2c_ap;
+pub mod lm36273;
 pub mod lpm;
 pub mod mfg;
 pub mod rtc;
+pub mod smi_bwc;
 pub mod thermal;
 pub mod wdt;
 #[cfg(feature = "lab")]
@@ -41,6 +44,7 @@ pub mod et7480;
 pub mod goodix;
 pub mod irtx;
 pub mod keypad;
+pub mod pmic_keys;
 pub mod scp;
 pub mod st21nfc;
 pub mod st54spi;

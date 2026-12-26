@@ -25,7 +25,6 @@ unsafe extern "C" {
         compatible: *const c_char,
     ) -> *mut b::device_node;
     fn of_address_to_resource(np: *mut b::device_node, index: i32, r: *mut b::resource) -> i32;
-    fn of_reserved_mem_lookup(np: *mut b::device_node) -> *const reserved_mem;
     fn of_property_match_string(
         np: *mut b::device_node,
         prop: *const c_char,
@@ -62,20 +61,10 @@ unsafe extern "C" {
 
 }
 
-#[repr(C)]
-struct reserved_mem {
-    name: *const c_char,
-    fdt_node: usize,
-    ops: *const c_void,
-    base: u64,
-    size: u64,
-    priv_: *mut c_void,
-}
-
 const _: () = assert!(
-    size_of::<reserved_mem>() == 48
-        && offset_of!(reserved_mem, base) == 24
-        && offset_of!(reserved_mem, size) == 32
+    size_of::<b::reserved_mem>() == 48
+        && offset_of!(b::reserved_mem, base) == 24
+        && offset_of!(b::reserved_mem, size) == 32
 );
 pub(crate) unsafe fn scp_reserved(name: *const c_char, base: u64, size: usize) -> bool {
     let np = unsafe { of_find_compatible_node(ptr::null_mut(), ptr::null(), name) };
@@ -85,7 +74,7 @@ pub(crate) unsafe fn scp_reserved(name: *const c_char, base: u64, size: usize) -
     if !unsafe { b::of_property_read_bool(np, c"no-map".as_ptr()) } {
         return false;
     }
-    let rmem = unsafe { of_reserved_mem_lookup(np) };
+    let rmem = unsafe { b::of_reserved_mem_lookup(np) };
     if !rmem.is_null() {
         let matched = unsafe { (*rmem).base == base && (*rmem).size as usize == size };
         return matched;

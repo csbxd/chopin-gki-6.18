@@ -17,7 +17,7 @@ use core::{
 };
 use kernel::{bindings as b, error, prelude::*};
 use kmi::{
-    clk::{self, clk_hw, clk_hw_onecell_data, clk_init_data, clk_ops},
+    clk::{self, clk_hw, clk_init_data, clk_ops, OneCell},
     platform as p, regmap,
 };
 
@@ -158,42 +158,45 @@ unsafe extern "C" fn probe(pdev: *mut b::platform_device) -> i32 {
             Ok(x) => x,
             Err(e) => return e.to_errno(),
         };
-        let specs: &'static [GateSpec] =
-            if b::of_device_is_compatible(node, c"xiaomi,chopin-infracfg-io".as_ptr()) != 0 {
-                &INFRA_GATES
-            } else if b::of_device_is_compatible(node, c"xiaomi,chopin-iic-wrap-c".as_ptr()) != 0 {
-                &WRAP_C_GATES
-            } else if b::of_device_is_compatible(node, c"xiaomi,chopin-iic-wrap-n".as_ptr()) != 0 {
-                &WRAP_N_GATES
-            } else if b::of_device_is_compatible(node, c"xiaomi,chopin-iic-wrap-s".as_ptr()) != 0 {
-                let rc = register_iic_source(dev);
-                if rc < 0 {
-                    return rc;
-                }
-                &WRAP_S_GATES
-            } else if b::of_device_is_compatible(node, c"xiaomi,chopin-iic-wrap-e".as_ptr()) != 0 {
-                &WRAP_E_GATES
-            } else {
-                return -(b::ENODEV as i32);
-            };
 
+        if b::of_device_is_compatible(node, c"xiaomi,chopin-infracfg-io".as_ptr()) != 0 {
+            register_gates(pdev, base, &INFRA_GATES)
+        } else if b::of_device_is_compatible(node, c"xiaomi,chopin-iic-wrap-c".as_ptr()) != 0 {
+            register_gates(pdev, base, &WRAP_C_GATES)
+        } else if b::of_device_is_compatible(node, c"xiaomi,chopin-iic-wrap-n".as_ptr()) != 0 {
+            register_gates(pdev, base, &WRAP_N_GATES)
+        } else if b::of_device_is_compatible(node, c"xiaomi,chopin-iic-wrap-s".as_ptr()) != 0 {
+            let rc = register_iic_source(dev);
+            if rc < 0 {
+                return rc;
+            }
+            register_gates(pdev, base, &WRAP_S_GATES)
+        } else if b::of_device_is_compatible(node, c"xiaomi,chopin-iic-wrap-e".as_ptr()) != 0 {
+            register_gates(pdev, base, &WRAP_E_GATES)
+        } else {
+            -(b::ENODEV as i32)
+        }
+    }
+}
+
+unsafe fn register_gates<const N: usize>(
+    pdev: *mut b::platform_device,
+    base: *mut c_void,
+    specs: &'static [GateSpec; N],
+) -> i32 {
+    unsafe {
+        let dev = &raw mut (*pdev).dev;
         let n = specs.len();
         let gates = p::devm_kzalloc(dev, mem::size_of::<Gate>() * n, b::GFP_KERNEL).cast::<Gate>();
         if gates.is_null() {
             return -(b::ENOMEM as i32);
         }
-        // clk_hw_onecell_data has flexible array member `struct clk_hw *hws[]` starting at offset 8.
-        let prov_bytes = mem::size_of::<clk_hw_onecell_data>() + n * mem::size_of::<*mut clk_hw>();
         let provider =
-            p::devm_kzalloc(dev, prov_bytes, b::GFP_KERNEL).cast::<clk_hw_onecell_data>();
+            p::devm_kzalloc(dev, mem::size_of::<OneCell<N>>(), b::GFP_KERNEL).cast::<OneCell<N>>();
         if provider.is_null() {
             return -(b::ENOMEM as i32);
         }
-        (*provider).num = n as u32;
-        let slots = provider
-            .cast::<u8>()
-            .add(mem::size_of::<clk_hw_onecell_data>())
-            .cast::<*mut clk_hw>();
+        provider.write(OneCell::new());
 
         for (i, spec) in specs.iter().enumerate() {
             let g = &mut *gates.add(i);
@@ -224,18 +227,17 @@ unsafe extern "C" fn probe(pdev: *mut b::platform_device) -> i32 {
             if rc < 0 {
                 return rc;
             }
-            *slots.add(i) = &raw mut g.hw;
+            if let Err(rc) = (*provider).set(i, &raw mut g.hw) {
+                return rc;
+            }
         }
 
-        let rc = clk::devm_of_clk_add_hw_provider(
-            dev,
-            Some(clk::of_clk_hw_onecell_get),
-            provider.cast(),
-        );
+        let data = (*provider).as_data_ptr();
+        let rc = clk::devm_of_clk_add_hw_provider(dev, Some(clk::of_clk_hw_onecell_get), data);
         if rc < 0 {
             return rc;
         }
-        p::platform_set_drvdata(pdev, provider.cast());
+        p::platform_set_drvdata(pdev, data);
         0
     }
 }

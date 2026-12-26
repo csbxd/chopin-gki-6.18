@@ -6,8 +6,8 @@ mod kmi;
 
 use kernel::{bindings as b, prelude::*};
 use kmi::{
-    clk, firmware, gpio, i2c, input, irq, misc, of, platform, power_supply, regmap, regulator, rtc, spi,
-    thermal, wdt, work,
+    clk, firmware, gpio, i2c, input, irq, misc, of, platform, power_supply, regmap, regulator, rtc,
+    spi, thermal, wdt, work,
 };
 
 module! {
@@ -19,6 +19,34 @@ module! {
 }
 
 struct Smoke;
+
+#[used]
+#[link_section = ".modinfo"]
+static DMA_NS: [u8; 18] = *b"import_ns=DMA_BUF\0";
+
+const _: () = {
+    use core::mem::{align_of, offset_of, size_of};
+    use kmi::{
+        input_ff::ff_effect,
+        typec::{typec_capability, typec_partner_desc},
+    };
+    assert!(size_of::<b::wait_queue_entry>() == 40);
+    assert!(offset_of!(b::reserved_mem, base) == 24);
+    assert!(size_of::<b::vm_area_struct>() == 256 && align_of::<b::vm_area_struct>() == 64);
+    assert!(offset_of!(b::device, dma_parms) == 688);
+    assert!(size_of::<b::device_dma_parameters>() == 16);
+    assert!(offset_of!(b::dma_buf, file) == 8);
+    assert!(offset_of!(b::sg_table, nents) == 8);
+    assert!(offset_of!(b::scatterlist, dma_length) == 24);
+    assert!(offset_of!(b::iommu_domain, geometry) == 40);
+    assert!(offset_of!(b::led_classdev, brightness_set) == 32);
+    assert!(offset_of!(b::led_classdev, brightness_set_blocking) == 40);
+    assert!(
+        size_of::<typec_capability>() == 88 && offset_of!(typec_partner_desc, pd_revision) == 16
+    );
+    assert!(offset_of!(ff_effect, u) == 16);
+    assert!(size_of::<clk::OneCell<32>>() == 264);
+};
 
 // Taking each function's address behind an optimization barrier keeps real
 // relocations in the KO, including the imports of inline Rust wrappers.
@@ -35,6 +63,23 @@ static MISC: misc::Misc = misc::Misc::new();
 impl kernel::Module for Smoke {
     fn init(_: &'static ThisModule) -> Result<Self> {
         core::hint::black_box((MATCHES.as_ptr(), &DRIVER, &MISC));
+        use kmi::{dma, input_ff, iommu, led, mm, typec};
+        link!(mm: remap_pfn_range, range, flags, set_flags);
+        link!(dma: dma_buf_attach, dma_buf_detach, dma_buf_get, dma_buf_put,
+            dma_buf_map_attachment_unlocked, dma_buf_unmap_attachment_unlocked,
+            dma_buf_begin_cpu_access, dma_buf_end_cpu_access, dma_heap_find, dma_heap_put,
+            dma_heap_buffer_alloc, dma_set_mask, dma_set_coherent_mask, sg_next);
+        link!(iommu: iommu_get_domain_for_dev);
+        link!(led: led_classdev_register_ext, led_classdev_unregister);
+        link!(typec: typec_register_port, typec_unregister_port, typec_register_partner,
+            typec_unregister_partner, typec_set_orientation, typec_set_mode, typec_set_data_role,
+            typec_set_pwr_role, typec_set_vconn_role, typec_set_pwr_opmode, fwnode_usb_role_switch_get,
+            usb_role_switch_set_role, usb_role_switch_put);
+        link!(input_ff: input_ff_create);
+        link!(platform: platform_get_irq_byname, platform_get_irq_byname_optional);
+        link!(of: of_get_next_child, of_get_next_available_child, of_match_device, of_node_put,
+            devm_of_platform_populate, of_platform_depopulate);
+        link!(regmap: device_node_to_regmap);
         link!(platform: __platform_driver_register, platform_driver_unregister,
             devm_platform_ioremap_resource, devm_ioremap_resource, platform_get_resource,
             platform_get_drvdata, platform_set_drvdata, devm_kzalloc);
@@ -85,7 +130,7 @@ impl kernel::Module for Smoke {
         use misc::Misc;
         use platform::PlatformDriver;
         link!(Misc: init, init_ops, register, unregister);
-        link!(PlatformDriver: register, unregister);
+        link!(PlatformDriver: register, register_pm, unregister);
         Ok(Self)
     }
 }

@@ -1,10 +1,23 @@
 // SPDX-License-Identifier: GPL-2.0-only
+#![deny(unsafe_op_in_unsafe_fn)]
 use crate::{
     hw_traits::{Delay, HwError, HwResult, SpiBus},
-    kmi::spi::{self, spi_device, spi_message, spi_transfer},
+    kmi::{
+        ffi::Borrowed,
+        platform::devm_kzalloc,
+        spi::{self, spi_device, spi_message, spi_transfer, DmaTx},
+    },
+    touch::{BatchBus, Controller, FwBatch},
 };
 use core::mem::MaybeUninit;
 use kernel::bindings as b;
+
+// Optional, zeroed once at probe. Never construct this on the kernel stack.
+#[repr(C)]
+struct Scratch {
+    descriptors: [spi_transfer; FwBatch::TRANSFERS],
+    batch: FwBatch,
+}
 
 // Pinned in devm_kmalloc memory. Keep DMA away from the stack and from
 // cache lines containing CPU-owned state, even for a three-byte page select.
@@ -13,6 +26,52 @@ pub(super) struct Bus {
     tx: [u8; 256],
     rx: [u8; 256],
     pub(super) spi: *mut spi_device,
+    scratch: *mut Scratch,
+    failed: bool,
+}
+
+impl Bus {
+    // SAFETY: probe owns this zeroed Bus and a live SPI device.
+    pub(super) unsafe fn init(&mut self, spi: *mut spi_device) {
+        self.spi = spi;
+        self.scratch = unsafe {
+            devm_kzalloc(
+                &raw mut (*spi).dev,
+                core::mem::size_of::<Scratch>(),
+                b::GFP_KERNEL,
+            )
+            .cast()
+        };
+    }
+
+    pub(super) fn start(&mut self, chip: &mut Controller, image: &[u8]) -> HwResult {
+        // SAFETY: devres owns this separate allocation through remove. Probe
+        // or the panel I/O lock serializes all uses of the bus and scratch.
+        if let Some(scratch) = unsafe { self.scratch.as_mut() } {
+            return chip.start_batched(self, image, &mut scratch.batch, |bus, batch| {
+                // SAFETY: every range lies in the devm allocation and stays
+                // immutable through spi_sync. No DMA ever targets the stack.
+                let spi = unsafe { Borrowed::new(bus.spi) };
+                let chunks = batch.transfers().map(|tx| unsafe { DmaTx::new(tx) });
+                let rc = spi.write_batch_tx_only(&mut scratch.descriptors, chunks);
+                if rc != 0 {
+                    return Err(HwError::Errno(rc));
+                }
+                Ok(())
+            });
+        }
+        chip.start(self, image)
+    }
+}
+
+impl BatchBus for Bus {
+    fn batch_enabled(&self) -> bool {
+        !self.failed
+    }
+
+    fn disable_batch(&mut self) {
+        self.failed = true;
+    }
 }
 
 impl SpiBus for Bus {

@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: GPL-2.0-only
+load("@kleaf//build/kernel/kleaf:kernel.bzl", rust_ddk_module = "ddk_module")
+
+rust_ddk_module(
+    name = "clk_mt6893_afe",
+    srcs = [
+        "//chopin/drivers/rust/hw:clk_afe",
+        "//chopin/drivers/rust/kmi",
+    ],
+    out = "clk-mt6893-afe.ko",
+    crate_root = "lib.rs",
+    kernel_build = "//common:kernel_aarch64",
+    visibility = ["//chopin/drivers:__subpackages__"],
+)
