@@ -58,12 +58,14 @@ impl Fabric for Io {
 fn live() -> bool {
     CLOCKS.load(Acquire) & CLOSED == 0
 }
+pub(super) fn preparing() -> bool {
+    PREPARING.load(Acquire)
+}
 pub(super) fn codec_ready() -> Ret {
-    cam_isp::codec_ready(&Io, FAILED.load(Acquire), PREPARING.load(Acquire))
-        .map_err(|e| e.to_errno())
+    cam_isp::codec_ready(&Io, FAILED.load(Acquire), preparing()).map_err(|e| e.to_errno())
 }
 pub(super) fn check_live() -> Ret {
-    if PREPARING.load(Acquire) {
+    if preparing() {
         return Err(AGAIN);
     }
     cam_isp::check_live(&Io, live()).map_err(|e| e.to_errno())
@@ -132,14 +134,19 @@ unsafe fn prepare_suspend(st: &mut Locked) -> Ret {
         if FAILED.load(Acquire) {
             return Err(IO);
         }
+        // The idle callback also takes LOCK. Bypass its grace period without
+        // waiting for it, even if another camera user still blocks suspend.
+        if st.mdp.jobs != 0 {
+            return Err(BUSY);
+        }
+        mdp::stop_idle(st);
         // CCU owns an explicit route vote until ARC is held in reset.
         let sensor = chopin_cam_sensor_get_active() != 0;
         let ccu = st.ccu;
         let camera = [ISP, DIP, MFB, RSC, SENINF]
             .iter()
             .any(|&n| st.users[n] != 0)
-            || st.mclks != 0
-            || st.mdp.jobs != 0;
+            || st.mclks != 0;
         if camera || sensor || ccu {
             return Err(BUSY);
         }

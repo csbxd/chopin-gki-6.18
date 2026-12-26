@@ -969,6 +969,92 @@ static void mtk_drm_enable_trig(struct drm_device *drm,
 	}
 }
 
+int mtk_ddp_power_get(struct mtk_ddp_comp *comp);
+
+static int mtk_top_clocks_enable(struct mtk_drm_private *priv)
+{
+	int i, ret;
+
+	for (i = 0; i < priv->top_clk_num; i++) {
+		ret = clk_prepare_enable(priv->top_clk[i]);
+		if (ret) {
+			while (i--)
+				clk_disable_unprepare(priv->top_clk[i]);
+			return ret;
+		}
+	}
+	return 0;
+}
+
+static void mtk_top_clocks_disable(struct mtk_drm_private *priv)
+{
+	int i;
+
+	for (i = priv->top_clk_num - 1; i >= 0; i--)
+		clk_disable_unprepare(priv->top_clk[i]);
+}
+
+/* Temporary votes bridge the fallible part of an activation and the
+ * CRTC's void prepare callbacks, including asynchronous commits.
+ */
+struct chopin_atomic_state {
+	struct mtk_atomic_state state;
+	DECLARE_BITMAP(held, DDP_COMPONENT_ID_MAX);
+	bool top_held;
+};
+
+static void mtk_activation_put(struct mtk_drm_private *priv,
+			       struct drm_atomic_state *state)
+{
+	struct chopin_atomic_state *s = container_of(to_mtk_state(state),
+						    struct chopin_atomic_state, state);
+	int id;
+
+	if (!s->top_held)
+		return;
+	for_each_set_bit(id, s->held, DDP_COMPONENT_ID_MAX)
+		mtk_ddp_comp_clk_unprepare(priv->ddp_comp[id]);
+	bitmap_zero(s->held, DDP_COMPONENT_ID_MAX);
+	mtk_top_clocks_disable(priv);
+	s->top_held = false;
+}
+
+static int mtk_activation_get(struct mtk_drm_private *priv,
+			       struct drm_atomic_state *state)
+{
+	struct chopin_atomic_state *s = container_of(to_mtk_state(state),
+						    struct chopin_atomic_state, state);
+	struct drm_crtc *crtc;
+	struct drm_crtc_state *cs;
+	int i, j, k, mode, ret;
+
+	for_each_new_crtc_in_state(state, crtc, cs, i) {
+		struct mtk_drm_crtc *mtk = to_mtk_crtc(crtc);
+		struct mtk_ddp_comp *comp;
+
+		if (!cs->active || !cs->active_changed)
+			continue;
+		if (!s->top_held) {
+			ret = mtk_top_clocks_enable(priv);
+			if (ret)
+				return ret;
+			s->top_held = true;
+		}
+		for_each_comp_in_all_crtc_mode(comp, mtk, j, k, mode) {
+			if ((unsigned int)comp->id >= DDP_COMPONENT_ID_MAX ||
+			    comp->blank_mode || !comp->funcs || !comp->funcs->prepare ||
+			    mtk_ddp_comp_get_type(comp->id) == MTK_DSI ||
+			    priv->ddp_comp[comp->id] != comp || test_bit(comp->id, s->held))
+				continue;
+			ret = mtk_ddp_power_get(comp);
+			if (ret)
+				return ret;
+			set_bit(comp->id, s->held);
+		}
+	}
+	return 0;
+}
+
 static void mtk_atomic_complete(struct mtk_drm_private *private,
 				struct drm_atomic_state *state)
 {
@@ -1029,6 +1115,7 @@ static void mtk_atomic_complete(struct mtk_drm_private *private,
 				    MTK_DRM_OPT_COMMIT_NO_WAIT_VBLANK))
 		drm_atomic_helper_wait_for_vblanks(drm, state);
 
+	mtk_activation_put(private, state);
 	drm_atomic_helper_cleanup_planes(drm, state);
 	if (dbg) pr_info("chopin-drm: commit#%d 6:done\n", dbg_cnt);
 	drm_atomic_state_put(state);
@@ -1109,6 +1196,9 @@ static int mtk_atomic_commit(struct drm_device *drm,
 	}
 	mutex_nested_time_start = sched_clock();
 
+	ret = mtk_activation_get(private, state);
+	if (ret)
+		goto err_mutex_unlock;
 	ret = drm_atomic_helper_swap_state(state, 0);
 	if (ret) {
 		DDPPR_ERR("DRM swap state failed! state:%p, ret:%d\n",
@@ -1134,6 +1224,10 @@ static int mtk_atomic_commit(struct drm_device *drm,
 	}
 
 err_mutex_unlock:
+	if (ret) {
+		mtk_activation_put(private, state);
+		drm_atomic_helper_cleanup_planes(drm, state);
+	}
 	for (i = MAX_CRTC - 1; i >= 0; i--) {
 		if (!(crtc_mask >> i & 0x1))
 			continue;
@@ -1151,7 +1245,7 @@ err_mutex_unlock:
 
 	mutex_unlock(&private->commit.lock);
 
-	return 0;
+	return ret;
 }
 
 static struct drm_atomic_state *
@@ -1159,7 +1253,7 @@ mtk_drm_atomic_state_alloc(struct drm_device *dev)
 {
 	struct mtk_atomic_state *mtk_state;
 
-	mtk_state = kzalloc(sizeof(*mtk_state), GFP_KERNEL);
+	mtk_state = kzalloc(sizeof(struct chopin_atomic_state), GFP_KERNEL);
 	if (!mtk_state)
 		return NULL;
 
@@ -2401,61 +2495,55 @@ int mtk_drm_wait_repaint_ioctl(struct drm_device *dev, void *data,
 	return 0;
 }
 /*---------------- function for repaint end ------------------*/
-static void mtk_drm_get_top_clk(struct mtk_drm_private *priv)
+static void mtk_drm_put_top_clk(void *data)
+{
+	struct mtk_drm_private *priv = data;
+	int i;
+
+	while (atomic_dec_if_positive(&top_clk_ref) >= 0)
+		mtk_top_clocks_disable(priv);
+	for (i = 0; i < priv->top_clk_num; i++)
+		clk_put(priv->top_clk[i]);
+}
+
+static int mtk_drm_get_top_clk(struct mtk_drm_private *priv)
 {
 	struct device *dev = priv->mmsys_dev;
 	struct device_node *node = dev->of_node;
 	struct clk *clk;
 	int ret, i;
 
-	/* top_clk_lock statically initialized via DEFINE_SPINLOCK */
-	/* TODO: check display enable from lk */
 	atomic_set(&top_isr_ref, 0);
+	atomic_set(&top_clk_ref, 0);
+	if (of_property_read_u32(node, "clock-num", &priv->top_clk_num))
+		return 0;
 
-	if (of_property_read_u32(node, "clock-num", &priv->top_clk_num)) {
-		priv->top_clk_num = -1;
-		priv->top_clk = NULL;
-		atomic_set(&top_clk_ref, 0);
-		return;
-	}
-
-	priv->top_clk = devm_kmalloc_array(dev, priv->top_clk_num,
-					   sizeof(*priv->top_clk), GFP_KERNEL);
-	if (!priv->top_clk) {
-		DDPPR_ERR("%s: devm_kmalloc_array failed\n", __func__);
-		return;
-	}
-
+	priv->top_clk = devm_kcalloc(dev, priv->top_clk_num,
+				     sizeof(*priv->top_clk), GFP_KERNEL);
+	if (!priv->top_clk)
+		return -ENOMEM;
+	ret = devm_add_action_or_reset(dev, mtk_drm_put_top_clk, priv);
+	if (ret)
+		return ret;
 	for (i = 0; i < priv->top_clk_num; i++) {
 		clk = of_clk_get(node, i);
-
-		if (IS_ERR(clk)) {
-			DDPPR_ERR("%s get %d clk failed\n", __func__, i);
-			priv->top_clk_num = -1;
-			return;
-		}
-
+		if (IS_ERR(clk))
+			return PTR_ERR(clk);
 		priv->top_clk[i] = clk;
-		/* TODO: check display enable from lk */
-		/* Because of align lk hw power status,
-		 * we power on mtcmos at the beginning of
-		 * the display initialization.
-		 * We will power off mtcmos at the end of
-		 * the display initialization.
-		 */
-		ret = clk_prepare_enable(priv->top_clk[i]);
-		if (ret)
-			DDPPR_ERR("top clk prepare enable failed:%d\n", i);
 	}
 
+	/* Take an initial vote for the bootloader display handoff. */
+	ret = mtk_top_clocks_enable(priv);
+	if (ret)
+		return ret;
 	atomic_set(&top_clk_ref, 1);
 	priv->power_state = true;
+	return 0;
 }
 
 void mtk_drm_top_clk_prepare_enable(struct drm_device *drm)
 {
 	struct mtk_drm_private *priv = drm->dev_private;
-	int i;
 	bool en = 1;
 	int ret;
 	unsigned long flags = 0;
@@ -2463,16 +2551,12 @@ void mtk_drm_top_clk_prepare_enable(struct drm_device *drm)
 	if (priv->top_clk_num <= 0)
 		return;
 
-	set_swpm_disp_active(true);
-	for (i = 0; i < priv->top_clk_num; i++) {
-		if (IS_ERR(priv->top_clk[i])) {
-			DDPPR_ERR("%s invalid %d clk\n", __func__, i);
-			return;
-		}
-		ret = clk_prepare_enable(priv->top_clk[i]);
-		if (ret)
-			DDPPR_ERR("top clk prepare enable failed:%d\n", i);
+	ret = mtk_top_clocks_enable(priv);
+	if (ret) {
+		DDPPR_ERR("top clk prepare enable failed: %d\n", ret);
+		return;
 	}
+	set_swpm_disp_active(true);
 
 	spin_lock_irqsave(&top_clk_lock, flags);
 	atomic_inc(&top_clk_ref);
@@ -2487,7 +2571,7 @@ void mtk_drm_top_clk_prepare_enable(struct drm_device *drm)
 void mtk_drm_top_clk_disable_unprepare(struct drm_device *drm)
 {
 	struct mtk_drm_private *priv = drm->dev_private;
-	int i = 0, cnt = 0;
+	int cnt = 0;
 	unsigned long flags = 0;
 
 	if (priv->top_clk_num <= 0)
@@ -2495,6 +2579,10 @@ void mtk_drm_top_clk_disable_unprepare(struct drm_device *drm)
 
 	set_swpm_disp_active(false);
 	spin_lock_irqsave(&top_clk_lock, flags);
+	if (!atomic_read(&top_clk_ref)) {
+		spin_unlock_irqrestore(&top_clk_lock, flags);
+		return;
+	}
 	atomic_dec(&top_clk_ref);
 	if (atomic_read(&top_clk_ref) == 0) {
 		while (atomic_read(&top_isr_ref) > 0 &&
@@ -2509,13 +2597,7 @@ void mtk_drm_top_clk_disable_unprepare(struct drm_device *drm)
 	}
 	spin_unlock_irqrestore(&top_clk_lock, flags);
 
-	for (i = priv->top_clk_num - 1; i >= 0; i--) {
-		if (IS_ERR(priv->top_clk[i])) {
-			DDPPR_ERR("%s invalid %d clk\n", __func__, i);
-			return;
-		}
-		clk_disable_unprepare(priv->top_clk[i]);
-	}
+	mtk_top_clocks_disable(priv);
 }
 
 bool mtk_drm_top_clk_isr_get(char *master)
@@ -3818,7 +3900,9 @@ static int mtk_drm_probe(struct platform_device *pdev)
 	}
 
 	/* Get and enable top clk align to HW */
-	mtk_drm_get_top_clk(private);
+	ret = mtk_drm_get_top_clk(private);
+	if (ret)
+		return ret;
 
 #if defined(CONFIG_MTK_IOMMU_V2)
 	private->client = mtk_drm_gem_ion_create_client("disp_mm");
@@ -3940,10 +4024,7 @@ err_node:
 	of_node_put(private->mutex_node);
 	for (i = 0; i < DDP_COMPONENT_ID_MAX; i++) {
 		of_node_put(private->comp_node[i]);
-		if (private->ddp_comp[i]) {
-			put_device(private->ddp_comp[i]->larb_dev);
-			private->ddp_comp[i] = NULL;
-		}
+		private->ddp_comp[i] = NULL;
 	}
 	return ret;
 }
@@ -3998,8 +4079,11 @@ static int mtk_drm_sys_suspend(struct device *dev)
 
 	private->suspend_state = drm_atomic_helper_suspend(drm);
 	if (IS_ERR(private->suspend_state)) {
+		int ret = PTR_ERR(private->suspend_state);
+
+		private->suspend_state = NULL;
 		drm_kms_helper_poll_enable(drm);
-		return PTR_ERR(private->suspend_state);
+		return ret;
 	}
 #ifdef MTK_DRM_FENCE_SUPPORT
 	mtk_drm_suspend_release_fence(dev);
@@ -4012,9 +4096,9 @@ static int mtk_drm_sys_suspend(struct device *dev)
 static int mtk_drm_sys_resume(struct device *dev)
 {
 	struct mtk_drm_private *private = dev_get_drvdata(dev);
-	struct drm_device *drm;
+	struct drm_device *drm = private ? private->drm : NULL;
+	int ret;
 
-	drm = private->drm;
 	if (!drm)
 		return 0;
 
@@ -4023,11 +4107,12 @@ static int mtk_drm_sys_resume(struct device *dev)
 		return 0;
 	}
 
-	drm_atomic_helper_resume(drm, private->suspend_state);
+	ret = drm_atomic_helper_resume(drm, private->suspend_state);
+	private->suspend_state = NULL;
 	drm_kms_helper_poll_enable(drm);
 
 	DRM_DEBUG_DRIVER("mtk_drm_sys_resume\n");
-	return 0;
+	return ret;
 }
 #endif
 

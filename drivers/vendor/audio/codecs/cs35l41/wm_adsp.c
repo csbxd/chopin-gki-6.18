@@ -4135,7 +4135,11 @@ int wm_halo_event(struct snd_soc_dapm_widget *w, struct snd_kcontrol *kcontrol,
 			ret = -EIO;
 			goto err;
 		}
-		wm_halo_apply_calibration(w);
+		ret = wm_halo_apply_calibration(w);
+		if (ret) {
+			adsp_err(dsp, "Calibration transfer failed: %d\n", ret);
+			goto err;
+		}
 
 		/* Sync set controls */
 		ret = wm_coeff_sync_controls(dsp);
@@ -4240,15 +4244,19 @@ static void wm_halo_check_calibration(struct snd_soc_dapm_widget *w)
 	struct snd_soc_component *component = snd_soc_dapm_to_component(w->dapm);
 	struct wm_adsp *dsps = snd_soc_component_get_drvdata(component);
 	struct wm_adsp *dsp = &dsps[w->shift];
-	int cal_status = 0;
+	__be32 status;
+	int ret;
 
-	wm_adsp_read_ctl(dsp, "CAL_SET_STATUS", &cal_status, sizeof(cal_status));
-	adsp_info(dsp, "%s: Read CAL_SET_STATUS = %d\n", __func__, be32_to_cpu(cal_status));
-	if (be32_to_cpu(cal_status) != 2)
-		adsp_err(dsp, "%s: calib satus = %d, please check calib apply!\n",
-			__func__, be32_to_cpu(cal_status));
+	if (dsp->fw != WM_ADSP_FW_SPK_PROT && dsp->fw != WM_ADSP_FW_RCV_PROT)
+		return;
 
-	return;
+	ret = wm_adsp_read_ctl(dsp, "CAL_SET_STATUS", &status, sizeof(status));
+	if (ret)
+		adsp_err(dsp, "CAL_SET_STATUS read failed: %d\n", ret);
+	else if (!status)
+		adsp_warn(dsp, "CAL_SET_STATUS still zero at core start\n");
+	else if (be32_to_cpu(status) != 2)
+		adsp_err(dsp, "Unexpected CAL_SET_STATUS: %u\n", be32_to_cpu(status));
 }
 
 static int wm_halo_apply_calibration(struct snd_soc_dapm_widget *w)
@@ -4257,43 +4265,37 @@ static int wm_halo_apply_calibration(struct snd_soc_dapm_widget *w)
 	struct wm_adsp *dsps = snd_soc_component_get_drvdata(component);
 	struct wm_adsp *dsp = &dsps[w->shift];
 
-	u32 status = 1;
-	u32 chksum = status + dsp->cal_z;
-	u32 calz_t =  cpu_to_be32(dsp->cal_z);
-	u32 ambient_t = cpu_to_be32(dsp->ambient);
-	status = cpu_to_be32(status);
-	chksum = cpu_to_be32(chksum);
+	__be32 status = cpu_to_be32(1);
+	__be32 chksum = cpu_to_be32(dsp->cal_z + 1);
+	__be32 calz = cpu_to_be32(dsp->cal_z);
+	__be32 ambient = cpu_to_be32(dsp->ambient);
+	__be32 readback;
+	int ret;
 
 	switch (dsp->fw) {
 	case WM_ADSP_FW_CALIB:
 	case WM_ADSP_FW_DIAG:
-		dev_info(dsp->dev,
-			"diagnostic AMBIENT <= %d\n", dsp->ambient);
-		wm_adsp_write_ctl(dsp, "CAL_AMBIENT",
-			&ambient_t, sizeof(ambient_t));
-		break;
+		return wm_adsp_write_ctl(dsp, "CAL_AMBIENT", &ambient, sizeof(ambient));
 	case WM_ADSP_FW_SPK_PROT:
 	case WM_ADSP_FW_RCV_PROT:
-		dev_info(dsp->dev, "'%s' <= %d\n","CAL_R", dsp->cal_z);
+		ret = wm_adsp_write_ctl(dsp, "CAL_R", &calz, sizeof(calz));
+		if (ret)
+			return ret;
+		ret = wm_adsp_write_ctl(dsp, "CAL_STATUS", &status, sizeof(status));
+		if (ret)
+			return ret;
+		ret = wm_adsp_write_ctl(dsp, "CAL_CHECKSUM", &chksum, sizeof(chksum));
+		if (ret)
+			return ret;
 
- 		wm_adsp_write_ctl(dsp,
-			"CAL_R", &calz_t, sizeof(calz_t));
-		wm_adsp_write_ctl(dsp,
-			"CAL_STATUS", &status, sizeof(status));
-		wm_adsp_write_ctl(dsp,
-			"CAL_CHECKSUM", &chksum,sizeof(chksum));
-
-		wm_adsp_read_ctl(dsp,
-			"CAL_R", &calz_t, sizeof(calz_t));
-
-		dev_info(dsp->dev, "'%s' => %d \n",
-			"CAL_R", be32_to_cpu(calz_t));
-		break;
-	default:
-		adsp_warn(dsp, "Do thing'\n");
+		ret = wm_adsp_read_ctl(dsp, "CAL_R", &readback, sizeof(readback));
+		if (ret)
+			return ret;
+		if (readback != calz)
+			adsp_warn(dsp, "CAL_R readback %u, expected %u\n",
+				  be32_to_cpu(readback), dsp->cal_z);
 		break;
 	}
-
 
 	return 0;
 }

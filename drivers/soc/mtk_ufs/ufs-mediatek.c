@@ -9,6 +9,7 @@
 #include <linux/arm-smccc.h>
 #include <linux/bitfield.h>
 #include <linux/clk.h>
+#include <linux/cpufreq.h>
 #include <linux/delay.h>
 #include <linux/module.h>
 #include <linux/of.h>
@@ -501,9 +502,15 @@ static int ufs_mtk_mphy_power_on(struct ufs_hba *hba, bool on)
 			usleep_range(200, 210);
 			ufs_mtk_va09_pwr_ctrl(res, 1);
 		}
-		phy_power_on(mphy);
+		ret = phy_power_on(mphy);
+		if (ret && ufs_mtk_is_va09_supported(hba)) {
+			ufs_mtk_va09_pwr_ctrl(res, 0);
+			regulator_disable(host->reg_va09);
+		}
 	} else {
-		phy_power_off(mphy);
+		ret = phy_power_off(mphy);
+		if (ret)
+			goto out;
 		if (ufs_mtk_is_va09_supported(hba)) {
 			ufs_mtk_va09_pwr_ctrl(res, 0);
 			ret = regulator_disable(host->reg_va09);
@@ -522,7 +529,7 @@ static int ufs_mtk_mphy_power_on(struct ufs_hba *hba, bool on)
 out:
 	if (ret) {
 		dev_info(hba->dev,
-			 "failed to %s va09: %d\n",
+			 "failed to %s M-PHY: %d\n",
 			 on ? "enable" : "disable",
 			 ret);
 	} else {
@@ -568,31 +575,23 @@ static void ufs_mtk_boost_crypt(struct ufs_hba *hba, bool boost)
 		return;
 	}
 
-	if (boost) {
+	if (boost && reg) {
 		ret = regulator_set_voltage(reg, volt, INT_MAX);
 		if (ret) {
 			dev_info(hba->dev,
 				 "failed to set vcore to %d\n", volt);
 			goto out;
 		}
+	}
 
-		ret = clk_set_parent(cfg->clk_crypt_mux,
-				     cfg->clk_crypt_perf);
-		if (ret) {
-			dev_info(hba->dev,
-				 "failed to set clk_crypt_perf\n");
+	ret = clk_set_parent(cfg->clk_crypt_mux,
+			     boost ? cfg->clk_crypt_perf : cfg->clk_crypt_lp);
+	if (ret) {
+		dev_warn(hba->dev, "failed to select crypt_%s: %d\n",
+			 boost ? "perf" : "lp", ret);
+		if (boost && reg)
 			regulator_set_voltage(reg, 0, INT_MAX);
-			goto out;
-		}
-	} else {
-		ret = clk_set_parent(cfg->clk_crypt_mux,
-				     cfg->clk_crypt_lp);
-		if (ret) {
-			dev_info(hba->dev,
-				 "failed to set clk_crypt_lp\n");
-			goto out;
-		}
-
+	} else if (!boost && reg) {
 		ret = regulator_set_voltage(reg, 0, INT_MAX);
 		if (ret) {
 			dev_info(hba->dev,
@@ -630,20 +629,16 @@ static void ufs_mtk_init_boost_crypt(struct ufs_hba *hba)
 	if (!host->crypt)
 		goto disable_caps;
 
-	reg = devm_regulator_get_optional(dev, "dvfsrc-vcore");
-	if (IS_ERR(reg)) {
-		dev_info(dev, "failed to get dvfsrc-vcore: %ld",
-			 PTR_ERR(reg));
-		goto disable_caps;
-	}
-
-	if (of_property_read_u32(dev->of_node, "boost-crypt-vcore-min",
-				 &volt)) {
-		dev_info(dev, "failed to get boost-crypt-vcore-min");
-		goto disable_caps;
-	}
-
 	cfg = host->crypt;
+	/* Chopin's CPU DVFSRC votes already cover the crypto clock. */
+	if (!of_property_read_u32(dev->of_node, "boost-crypt-vcore-min", &volt)) {
+		reg = devm_regulator_get_optional(dev, "dvfsrc-vcore");
+		if (!IS_ERR(reg)) {
+			cfg->reg_vcore = reg;
+			cfg->vcore_volt = volt;
+		}
+	}
+
 	if (ufs_mtk_init_host_clk(hba, "crypt_mux",
 				  &cfg->clk_crypt_mux))
 		goto disable_caps;
@@ -656,8 +651,6 @@ static void ufs_mtk_init_boost_crypt(struct ufs_hba *hba)
 				  &cfg->clk_crypt_perf))
 		goto disable_caps;
 
-	cfg->reg_vcore = reg;
-	cfg->vcore_volt = volt;
 	host->caps |= UFS_MTK_CAP_BOOST_CRYPT_ENGINE;
 
 disable_caps:
@@ -668,7 +661,7 @@ static void ufs_mtk_init_va09_pwr_ctrl(struct ufs_hba *hba)
 {
 	struct ufs_mtk_host *host = ufshcd_get_variant(hba);
 
-	host->reg_va09 = regulator_get(hba->dev, "va09");
+	host->reg_va09 = devm_regulator_get(hba->dev, "va09");
 	if (IS_ERR(host->reg_va09))
 		dev_info(hba->dev, "failed to get va09");
 	else
@@ -720,7 +713,8 @@ static int ufs_mtk_pwr_ctrl(struct ufs_hba *hba, bool on)
 	struct ufs_mtk_host *host = ufshcd_get_variant(hba);
 	int ret = 0;
 
-	if (on) {
+	/* Gating can leave the refclk and its PHY reference active. */
+	if (on && !host->ref_clk_enabled) {
 		ret = phy_power_on(host->mphy);
 		if (ret)
 			return ret;
@@ -729,11 +723,12 @@ static int ufs_mtk_pwr_ctrl(struct ufs_hba *hba, bool on)
 			phy_power_off(host->mphy);
 			return ret;
 		}
-		if (!ufshcd_is_clkscaling_supported(hba))
-			ufs_mtk_scale_perf(hba, on);
-	} else {
-		if (!ufshcd_is_clkscaling_supported(hba))
-			ufs_mtk_scale_perf(hba, on);
+	}
+
+	if (!ufshcd_is_clkscaling_supported(hba))
+		ufs_mtk_scale_perf(hba, on);
+
+	if (!on && host->ref_clk_enabled) {
 		ret = ufs_mtk_setup_ref_clk(hba, on);
 		phy_power_off(host->mphy);
 	}
@@ -777,6 +772,69 @@ static void ufs_mtk_mcq_enable_irq(struct ufs_hba *hba)
 		enable_irq(irq);
 	}
 	host->is_mcq_intr_enabled = true;
+}
+
+static void ufs_mtk_freq_qos_update(struct ufs_mtk_host *host, bool on)
+{
+	static const unsigned int cpus[] = { 0, 4, 7 };
+	unsigned int i;
+
+	static_assert(ARRAY_SIZE(cpus) == ARRAY_SIZE(host->freq_qos));
+
+	guard(mutex)(&host->freq_qos_lock);
+	if (!host->cpufreq_nb_registered)
+		return;
+	for (i = 0; i < ARRAY_SIZE(cpus); i++) {
+		struct ufs_mtk_freq_qos *qos = &host->freq_qos[i];
+		struct cpufreq_policy *policy = qos->policy;
+		int ret;
+
+		if (policy) {
+			s32 floor = on ? policy->cpuinfo.max_freq : FREQ_QOS_MIN_DEFAULT_VALUE;
+
+			freq_qos_update_request(&qos->req, floor);
+			continue;
+		}
+
+		/* Chopin registers CPUFreq after UFS. Retry on each ungate. */
+		if (!on || cpus[i] >= nr_cpu_ids)
+			continue;
+		policy = cpufreq_cpu_get(cpus[i]);
+		if (!policy)
+			continue;
+
+		/* Keep the policy alive until CPUFREQ_REMOVE_POLICY or UFS removal. */
+		ret = freq_qos_add_request(&policy->constraints, &qos->req,
+					   FREQ_QOS_MIN, policy->cpuinfo.max_freq);
+		if (ret < 0)
+			cpufreq_cpu_put(policy);
+		else
+			qos->policy = policy;
+	}
+}
+
+static int ufs_mtk_cpufreq_notify(struct notifier_block *nb,
+				  unsigned long val, void *data)
+{
+	struct ufs_mtk_host *host = container_of(nb, struct ufs_mtk_host, cpufreq_nb);
+	struct cpufreq_policy *policy = data;
+	unsigned int i;
+
+	if (val != CPUFREQ_REMOVE_POLICY)
+		return NOTIFY_OK;
+
+	guard(mutex)(&host->freq_qos_lock);
+	for (i = 0; i < ARRAY_SIZE(host->freq_qos); i++) {
+		struct ufs_mtk_freq_qos *qos = &host->freq_qos[i];
+
+		if (qos->policy != policy)
+			continue;
+		freq_qos_remove_request(&qos->req);
+		cpufreq_cpu_put(qos->policy);
+		qos->policy = NULL;
+	}
+
+	return NOTIFY_OK;
 }
 
 /**
@@ -823,9 +881,15 @@ static int ufs_mtk_setup_clocks(struct ufs_hba *hba, bool on,
 		if (clk_pwr_off) {
 			int pwr_ret = ufs_mtk_pwr_ctrl(hba, false);
 
-			if (pwr_ret)
+			if (pwr_ret) {
+				ufs_mtk_freq_qos_update(host, false);
 				dev_err(hba->dev, "ufs_mtk_pwr_ctrl(off) failed: %d\n", pwr_ret);
+			}
 		} else {
+			/* The core can gate the mux while retaining the refclk. */
+			ufs_mtk_scale_perf(hba, false);
+			if (ret)
+				ufs_mtk_freq_qos_update(host, false);
 			dev_warn(hba->dev, "Clock is not turned off, hba->ahit = 0x%x, AHIT = 0x%x\n",
 				hba->ahit,
 				ufshcd_readl(hba,
@@ -835,7 +899,9 @@ static int ufs_mtk_setup_clocks(struct ufs_hba *hba, bool on,
 	} else if (on && status == POST_CHANGE) {
 		int pwr_ret = ufs_mtk_pwr_ctrl(hba, true);
 
+		ufs_mtk_freq_qos_update(host, !pwr_ret);
 		if (pwr_ret) {
+			ufs_mtk_scale_perf(hba, false);
 			dev_err(hba->dev, "ufs_mtk_pwr_ctrl(on) failed: %d, triggering recovery\n",
 				pwr_ret);
 			if (cpu_latency_qos_request_active(&host->req_cpu_dma_latency))
@@ -855,6 +921,7 @@ static int ufs_mtk_setup_clocks(struct ufs_hba *hba, bool on,
 			ufs_mtk_mcq_enable_irq(hba);
 		}
 	} else if (!on && status == POST_CHANGE) {
+		ufs_mtk_freq_qos_update(host, false);
 		if (cpu_latency_qos_request_active(&host->req_cpu_dma_latency))
 			cpu_latency_qos_update_request(&host->req_cpu_dma_latency,
 						       PM_QOS_DEFAULT_VALUE);
@@ -994,11 +1061,15 @@ static void ufs_mtk_init_clocks(struct ufs_hba *hba)
 
 	/*
 	 * Find private clocks and store them in struct ufs_mtk_clk.
-	 * Remove "ufs_sel_min_src" and "ufs_sel_min_src" from list to avoid
-	 * being switched on/off in clock gating.
+	 * The core enabled all clocks before variant init. Drop its references
+	 * to mux parents so only the selected source follows the mux gate.
 	 */
 	list_for_each_entry_safe(clki, clki_tmp, head, list) {
-		if (!strcmp(clki->name, "ufs_sel")) {
+		if (!strcmp(clki->name, "crypt_lp") ||
+		    !strcmp(clki->name, "crypt_perf")) {
+			clk_disable_unprepare(clki->clk);
+			list_del(&clki->list);
+		} else if (!strcmp(clki->name, "ufs_sel")) {
 			host->mclk.ufs_sel_clki = clki;
 		} else if (!strcmp(clki->name, "ufs_sel_max_src")) {
 			host->mclk.ufs_sel_max_clki = clki;
@@ -1132,7 +1203,7 @@ static void ufs_mtk_vreg_fix_vccqx(struct ufs_hba *hba)
 static void ufs_mtk_setup_clk_gating(struct ufs_hba *hba)
 {
 	unsigned long flags;
-	u32 ah_ms = 10;
+	u32 ah_ms = 0;
 	u32 ah_scale, ah_timer;
 	u32 scale_us[] = {1, 10, 100, 1000, 10000, 100000};
 
@@ -1146,9 +1217,9 @@ static void ufs_mtk_setup_clk_gating(struct ufs_hba *hba)
 				ah_ms = ah_timer * scale_us[ah_scale] / 1000;
 		}
 
-		spin_lock_irqsave(hba->host->host_lock, flags);
-		hba->clk_gating.delay_ms = max(ah_ms, 10U);
-		spin_unlock_irqrestore(hba->host->host_lock, flags);
+		spin_lock_irqsave(&hba->clk_gating.lock, flags);
+		hba->clk_gating.delay_ms = max(ah_ms, 15U);
+		spin_unlock_irqrestore(&hba->clk_gating.lock, flags);
 	}
 }
 
@@ -1250,6 +1321,33 @@ failed:
 static void ufs_mtk_remove_qos(void *data)
 {
 	struct ufs_mtk_host *host = data;
+	bool unregister = false;
+	unsigned int i;
+
+	scoped_guard(mutex, &host->freq_qos_lock) {
+		unregister = host->cpufreq_nb_registered;
+		host->cpufreq_nb_registered = false;
+	}
+
+	/*
+	 * Unregister outside freq_qos_lock to preserve lock order
+	 * (cpufreq_policy_notifier_list -> freq_qos_lock) and drain callbacks.
+	 */
+	if (unregister)
+		cpufreq_unregister_notifier(&host->cpufreq_nb,
+					    CPUFREQ_POLICY_NOTIFIER);
+
+	scoped_guard(mutex, &host->freq_qos_lock) {
+		for (i = 0; i < ARRAY_SIZE(host->freq_qos); i++) {
+			struct ufs_mtk_freq_qos *qos = &host->freq_qos[i];
+
+			if (!qos->policy)
+				continue;
+			freq_qos_remove_request(&qos->req);
+			cpufreq_cpu_put(qos->policy);
+			qos->policy = NULL;
+		}
+	}
 
 	if (cpu_latency_qos_request_active(&host->req_cpu_dma_latency))
 		cpu_latency_qos_remove_request(&host->req_cpu_dma_latency);
@@ -1272,10 +1370,15 @@ static int ufs_mtk_init(struct ufs_hba *hba)
 	}
 
 	host->hba = hba;
+	mutex_init(&host->freq_qos_lock);
+	host->cpufreq_nb.notifier_call = ufs_mtk_cpufreq_notify;
 	ufshcd_set_variant(hba, host);
 
 	cpu_latency_qos_add_request(&host->req_cpu_dma_latency,
 				    PM_QOS_DEFAULT_VALUE);
+	if (!cpufreq_register_notifier(&host->cpufreq_nb,
+				       CPUFREQ_POLICY_NOTIFIER))
+		host->cpufreq_nb_registered = true;
 	err = devm_add_action_or_reset(dev, ufs_mtk_remove_qos, host);
 	if (err)
 		goto out_variant_clear;
@@ -1283,7 +1386,7 @@ static int ufs_mtk_init(struct ufs_hba *hba)
 	id = of_match_device(ufs_mtk_of_match, dev);
 	if (!id) {
 		err = -EINVAL;
-		goto out;
+		goto out_variant_clear;
 	}
 
 	/* Initialize host capability */
@@ -1369,6 +1472,19 @@ out_variant_clear:
 	ufshcd_set_variant(hba, NULL);
 out:
 	return err;
+}
+
+static void ufs_mtk_exit(struct ufs_hba *hba)
+{
+	/*
+	 * Drop both the clock and device PM references acquired by init.
+	 * The core calls setup_clocks(false) again after variant exit.
+	 */
+	ufs_mtk_mcq_disable_irq(hba);
+	ufs_mtk_freq_qos_update(ufshcd_get_variant(hba), false);
+	ufs_mtk_pwr_ctrl(hba, false);
+	ufs_mtk_mphy_power_on(hba, false);
+	ufshcd_set_variant(hba, NULL);
 }
 
 static int ufs_mtk_negotiate_pwr_mode(struct ufs_hba *hba,
@@ -1813,6 +1929,9 @@ static int ufs_mtk_suspend(struct ufs_hba *hba, enum ufs_pm_op pm_op,
 		return 0;
 	}
 
+	ufs_mtk_freq_qos_update(ufshcd_get_variant(hba), false);
+	ufs_mtk_scale_perf(hba, false);
+
 	if (ufshcd_is_link_hibern8(hba)) {
 		err = ufs_mtk_link_set_lpm(hba);
 		if (err)
@@ -1877,6 +1996,10 @@ fail:
 	if (err) {
 		struct ufs_mtk_host *host = ufshcd_get_variant(hba);
 
+		if (host) {
+			ufs_mtk_freq_qos_update(host, false);
+			ufs_mtk_scale_perf(hba, false);
+		}
 		if (host && cpu_latency_qos_request_active(&host->req_cpu_dma_latency))
 			cpu_latency_qos_update_request(&host->req_cpu_dma_latency,
 						       PM_QOS_DEFAULT_VALUE);
@@ -2308,6 +2431,7 @@ static const struct ufs_hba_variant_ops ufs_hba_mtk_vops = {
 	.name                = "mediatek.ufshci",
 	.max_num_rtt         = MTK_MAX_NUM_RTT,
 	.init                = ufs_mtk_init,
+	.exit                = ufs_mtk_exit,
 	.get_ufs_hci_version = ufs_mtk_get_ufs_hci_version,
 	.setup_clocks        = ufs_mtk_setup_clocks,
 	.hce_enable_notify   = ufs_mtk_hce_enable_notify,
@@ -2340,12 +2464,11 @@ static const struct ufs_hba_variant_ops ufs_hba_mtk_vops = {
 static int ufs_mtk_probe(struct platform_device *pdev)
 {
 	int err;
-	struct device *dev = &pdev->dev, *phy_dev = NULL;
-	struct device_node *reset_node, *phy_node = NULL;
-	struct platform_device *reset_pdev, *phy_pdev = NULL;
+	struct device *dev = &pdev->dev;
+	struct device_node *reset_node;
+	struct platform_device *reset_pdev;
 	struct device_link *link;
 	struct ufs_hba *hba;
-	struct ufs_mtk_host *host;
 
 	reset_node = of_find_compatible_node(NULL, NULL,
 					     "ti,syscon-reset");
@@ -2372,26 +2495,6 @@ static int ufs_mtk_probe(struct platform_device *pdev)
 	}
 
 skip_reset:
-	/* find phy node */
-	phy_node = of_parse_phandle(dev->of_node, "phys", 0);
-
-	if (phy_node) {
-		phy_pdev = of_find_device_by_node(phy_node);
-		if (!phy_pdev)
-			goto skip_phy;
-		phy_dev = &phy_pdev->dev;
-
-		pm_runtime_set_active(phy_dev);
-		pm_runtime_enable(phy_dev);
-		pm_runtime_get_sync(phy_dev);
-
-		put_device(phy_dev);
-		dev_info(dev, "phys node found\n");
-	} else {
-		dev_notice(dev, "phys node not found\n");
-	}
-
-skip_phy:
 	/* perform generic probe */
 	err = ufshcd_pltfrm_init(pdev, &ufs_hba_mtk_vops);
 	if (err) {
@@ -2400,13 +2503,6 @@ skip_phy:
 	}
 
 	hba = platform_get_drvdata(pdev);
-	if (!hba)
-		goto out;
-
-	if (phy_node && phy_dev) {
-		host = ufshcd_get_variant(hba);
-		host->phy_dev = phy_dev;
-	}
 
 	/*
 	 * Because the default power setting of VSx (the upper layer of
@@ -2416,7 +2512,6 @@ skip_phy:
 	ufs_mtk_dev_vreg_set_lpm(hba, false);
 
 out:
-	of_node_put(phy_node);
 	of_node_put(reset_node);
 	return err;
 }
@@ -2482,7 +2577,6 @@ out:
 static int ufs_mtk_runtime_suspend(struct device *dev)
 {
 	struct ufs_hba *hba = dev_get_drvdata(dev);
-	struct ufs_mtk_host *host = ufshcd_get_variant(hba);
 	struct arm_smccc_res res;
 	int ret = 0;
 
@@ -2495,23 +2589,16 @@ static int ufs_mtk_runtime_suspend(struct device *dev)
 	if (ufs_mtk_is_rtff_mtcmos(hba))
 		ufs_mtk_mtcmos_ctrl(false, res);
 
-	if (host->phy_dev)
-		pm_runtime_put_sync(host->phy_dev);
-
 	return 0;
 }
 
 static int ufs_mtk_runtime_resume(struct device *dev)
 {
 	struct ufs_hba *hba = dev_get_drvdata(dev);
-	struct ufs_mtk_host *host = ufshcd_get_variant(hba);
 	struct arm_smccc_res res;
 
 	if (ufs_mtk_is_rtff_mtcmos(hba))
 		ufs_mtk_mtcmos_ctrl(true, res);
-
-	if (host->phy_dev)
-		pm_runtime_get_sync(host->phy_dev);
 
 	ufs_mtk_dev_vreg_set_lpm(hba, false);
 

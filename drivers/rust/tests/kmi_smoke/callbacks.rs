@@ -103,3 +103,12 @@ probe!(kmi_watchdog_ops_restart, watchdog_ops, [restart], (*mut watchdog_device,
 probe!(kmi_watchdog_ops_ioctl, watchdog_ops, [ioctl], (*mut watchdog_device, u32, usize) -> isize);
 probe!(kmi_work_struct_func, work_struct, [func], (*mut b::work_struct) -> ());
 probe!(kmi_clk_provider_get, clk_provider, [get], (*mut b::of_phandle_args, *mut c_void) -> *mut clk_hw);
+
+use super::kmi::proc::proc_ops;
+use kernel::bindings::{cpufreq_driver, em_data_callback};
+probe!(kmi_proc_ops_proc_open, proc_ops, [proc_open, proc_release], (*mut b::inode, *mut b::file) -> i32);
+probe!(kmi_proc_ops_proc_read, proc_ops, [proc_read], (*mut b::file, *mut c_char, usize, *mut i64) -> isize);
+probe!(kmi_proc_ops_proc_write, proc_ops, [proc_write], (*mut b::file, *const c_char, usize, *mut i64) -> isize);
+probe!(kmi_proc_ops_proc_lseek, proc_ops, [proc_lseek], (*mut b::file, i64, i32) -> i64);
+probe!(kmi_em_data_callback_active_power, em_data_callback, [active_power], (*mut b::device, *mut usize, *mut usize) -> i32);
+probe!(kmi_cpufreq_driver_register_em, cpufreq_driver, [register_em], (*mut b::cpufreq_policy) -> ());

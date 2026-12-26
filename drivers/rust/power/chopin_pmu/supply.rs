@@ -49,10 +49,9 @@ unsafe extern "C" fn get_property(
 ) -> i32 {
     let mains = unsafe { power_supply_get_drvdata(psy) } == AC_DESC.ptr().cast();
     let (r, inhibit, level) = hw(|h| (h.report, h.suspend, h.level));
-    let online = r.present && (!mains || matches!(r.kind, 2 | 5 | 6 | 8));
     let value = match p {
-        POWER_SUPPLY_PROP_PRESENT => i32::from(online),
-        POWER_SUPPLY_PROP_ONLINE => i32::from(online && !inhibit),
+        POWER_SUPPLY_PROP_PRESENT => i32::from(r.present && (!mains || r.mains())),
+        POWER_SUPPLY_PROP_ONLINE => i32::from(r.online(mains, inhibit)),
         POWER_SUPPLY_PROP_USB_TYPE => r.kind,
         POWER_SUPPLY_PROP_CURRENT_MAX => r.ma.saturating_mul(1000),
         POWER_SUPPLY_PROP_VOLTAGE_MAX | POWER_SUPPLY_PROP_VOLTAGE_NOW => r.mv.saturating_mul(1000),
@@ -334,6 +333,19 @@ pub(super) fn notify() {
         let old = LAST.ptr().replace(new);
         if old == new {
             return;
+        }
+        if old.0.kind != new.0.kind {
+            // The GKI core formats both sysfs type and POWER_SUPPLY_TYPE
+            // directly from desc->type. Publish one aligned word under
+            // TX before notifying readers, without re-registering USB.
+            let ty = match new.0.kind {
+                2 => POWER_SUPPLY_TYPE_USB_DCP,
+                3 => POWER_SUPPLY_TYPE_USB_CDP,
+                5 => POWER_SUPPLY_TYPE_USB_TYPE_C,
+                6 | 8 => POWER_SUPPLY_TYPE_USB_PD,
+                _ => POWER_SUPPLY_TYPE_USB,
+            };
+            ptr::write_volatile(&raw mut (*USB_DESC.ptr()).type_, ty);
         }
         let ext = EXT.ptr().read();
         if old.1 != new.1 || old.0.present != new.0.present {

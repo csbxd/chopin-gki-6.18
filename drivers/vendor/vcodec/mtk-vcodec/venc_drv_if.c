@@ -118,6 +118,11 @@ int venc_if_set_param(struct mtk_vcodec_ctx *ctx,
 	return ret;
 }
 
+/* One VENC device. VCU serializes these hooks with its GCE mutex.
+ * A batch may outlive its first context and finish on a different one.
+ */
+static unsigned int gce_pending[MTK_VENC_HW_NUM];
+
 int venc_encode_prepare(void *ctx_prepare,
 	unsigned int core_id, unsigned long *flags)
 {
@@ -126,6 +131,9 @@ int venc_encode_prepare(void *ctx_prepare,
 
 	if (ctx == NULL || core_id >= MTK_VENC_HW_NUM)
 		return -EINVAL;
+
+	if (ctx->dev->curr_enc_ctx[core_id])
+		return -EBUSY;
 
 	ret = chopin_codec_dma_get(&ctx->dev->plat_dev->dev);
 	if (ret)
@@ -137,7 +145,7 @@ int venc_encode_prepare(void *ctx_prepare,
 	}
 	mtk_venc_pmqos_prelock(ctx, core_id);
 	spin_lock_irqsave(&ctx->dev->irqlock, *flags);
-	ctx->dev->curr_enc_ctx[0] = ctx;
+	ctx->dev->curr_enc_ctx[core_id] = ctx;
 	spin_unlock_irqrestore(&ctx->dev->irqlock, *flags);
 	mtk_venc_pmqos_begin_frame(ctx, core_id);
 	return 0;
@@ -148,6 +156,10 @@ int venc_lock(void *ctx_lock, int core_id, bool sec)
 {
 	struct mtk_vcodec_ctx *ctx = (struct mtk_vcodec_ctx *)ctx_lock;
 
+	if (!ctx || (unsigned int)core_id >= MTK_VENC_HW_NUM)
+		return -EINVAL;
+	if (gce_pending[core_id])
+		return 1;
 	return mtk_venc_lock(ctx, core_id, sec);
 }
 EXPORT_SYMBOL_GPL(venc_lock);
@@ -160,15 +172,17 @@ void venc_encode_unprepare(void *ctx_unprepare,
 	if (ctx == NULL || core_id >= MTK_VENC_HW_NUM)
 		return;
 
-	if (ctx->dev->enc_sem[core_id].count != 0) {
-		mtk_v4l2_err("HW not prepared, enc_sem[%d].count = %d",
-			core_id, ctx->dev->enc_sem[core_id].count);
+#ifdef CONFIG_VIDEO_MEDIATEK_VCU
+	/* A direct POWER_OFF cannot retire an outstanding GCE batch. */
+	if (gce_pending[core_id])
 		return;
-	}
+#endif
+	if (ctx->dev->curr_enc_ctx[core_id] != ctx)
+		return;
 
 	mtk_venc_pmqos_end_frame(ctx, core_id);
 	spin_lock_irqsave(&ctx->dev->irqlock, *flags);
-	ctx->dev->curr_enc_ctx[0] = NULL;
+	ctx->dev->curr_enc_ctx[core_id] = NULL;
 	spin_unlock_irqrestore(&ctx->dev->irqlock, *flags);
 	mtk_vcodec_enc_clock_off(ctx, core_id);
 	chopin_codec_dma_put(&ctx->dev->plat_dev->dev);
@@ -179,6 +193,8 @@ void venc_unlock(void *ctx_unlock, int core_id)
 {
 	struct mtk_vcodec_ctx *ctx = (struct mtk_vcodec_ctx *)ctx_unlock;
 
+	if (!ctx || (unsigned int)core_id >= MTK_VENC_HW_NUM || gce_pending[core_id])
+		return;
 	mtk_venc_unlock(ctx, core_id);
 }
 EXPORT_SYMBOL_GPL(venc_unlock);
@@ -186,6 +202,9 @@ EXPORT_SYMBOL_GPL(venc_unlock);
 void venc_encode_pmqos_gce_begin(void *ctx_begin,
 	unsigned int core_id, int job_cnt)
 {
+	if (core_id >= MTK_VENC_HW_NUM || job_cnt < 0)
+		return;
+	gce_pending[core_id] = job_cnt + 1;
 	mtk_venc_pmqos_gce_flush(ctx_begin, core_id, job_cnt);
 }
 EXPORT_SYMBOL_GPL(venc_encode_pmqos_gce_begin);
@@ -193,6 +212,18 @@ EXPORT_SYMBOL_GPL(venc_encode_pmqos_gce_begin);
 void venc_encode_pmqos_gce_end(void *ctx_end,
 	unsigned int core_id, int job_cnt)
 {
+	struct mtk_vcodec_ctx *ctx = ctx_end;
+	unsigned long flags;
+
+	if (!ctx || core_id >= MTK_VENC_HW_NUM || job_cnt <= 0 || !gce_pending[core_id])
+		return;
+	gce_pending[core_id] = job_cnt - 1;
+	if (!gce_pending[core_id]) {
+		/* The last job owns the paired unprepare immediately following. */
+		spin_lock_irqsave(&ctx->dev->irqlock, flags);
+		ctx->dev->curr_enc_ctx[core_id] = ctx;
+		spin_unlock_irqrestore(&ctx->dev->irqlock, flags);
+	}
 	mtk_venc_pmqos_gce_done(ctx_end, core_id, job_cnt);
 }
 EXPORT_SYMBOL_GPL(venc_encode_pmqos_gce_end);
@@ -221,6 +252,28 @@ int venc_if_deinit(struct mtk_vcodec_ctx *ctx)
 		return 0;
 
 	ret = ctx->enc_if->deinit(ctx->drv_handle);
+
+#ifdef CONFIG_VIDEO_MEDIATEK_VCU
+	/* vcu_enc_clear_ctx has drained all jobs belonging to this context,
+	 * even on a failed DEINIT. Other contexts can still share a batch.
+	 */
+	vcu_get_gce_lock(ctx->dev->vcu_plat_dev, VCU_VENC);
+	for (unsigned int i = 0; i < MTK_VENC_HW_NUM; i++) {
+		unsigned long flags;
+
+		if (ctx->dev->curr_enc_ctx[i] != ctx)
+			continue;
+		if (gce_pending[i]) {
+			spin_lock_irqsave(&ctx->dev->irqlock, flags);
+			ctx->dev->curr_enc_ctx[i] = NULL;
+			spin_unlock_irqrestore(&ctx->dev->irqlock, flags);
+			continue;
+		}
+		venc_encode_unprepare(ctx, i, &flags);
+		venc_unlock(ctx, i);
+	}
+	vcu_put_gce_lock(ctx->dev->vcu_plat_dev, VCU_VENC);
+#endif
 
 	ctx->drv_handle = 0;
 

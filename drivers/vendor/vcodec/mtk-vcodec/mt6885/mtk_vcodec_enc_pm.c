@@ -192,29 +192,12 @@ int mtk_vcodec_init_enc_pm(struct mtk_vcodec_dev *mtkdev)
 {
 	int ret = 0;
 #ifndef FPGA_PWRCLK_API_DISABLE
-	struct device_node *node;
-	struct platform_device *pdev;
-	struct device *dev;
-	struct mtk_vcodec_pm *pm;
+	struct mtk_vcodec_pm *pm = &mtkdev->pm;
 
-	pdev = mtkdev->plat_dev;
-	pm = &mtkdev->pm;
-	memset(pm, 0, sizeof(struct mtk_vcodec_pm));
+	/* LARB links are owned by the DMA setup, no separate lookup needed. */
+	memset(pm, 0, sizeof(*pm));
 	pm->mtkdev = mtkdev;
-	pm->dev = &pdev->dev;
-	dev = &pdev->dev;
-
-	pm->chip_node = of_find_compatible_node(NULL,
-		NULL, "mediatek,mt6885-vcodec-enc");
-	node = of_parse_phandle(dev->of_node, "mediatek,larb", 0);
-	if (!node) return 0;
-	pdev = of_find_device_by_node(node);
-	if (!pdev) return 0;
-	pm->larbvenc = &pdev->dev;
-
-	pdev = mtkdev->plat_dev;
-	pm->dev = &pdev->dev;
-
+	pm->dev = &mtkdev->plat_dev->dev;
 	pm->clk_MT_CG_VENC0 = NULL;
 	if (0) {
 		mtk_v4l2_err("[VCODEC][ERROR] Unable to devm_clk_get MT_CG_VENC0\n");

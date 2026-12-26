@@ -60,12 +60,17 @@ static const struct mtk_pll_data plls[] = {
 	    PLL_AO, BIT(0), 22, 0x025c, 0, 0, 0, 0x25c),
 	PLL(CLK_APMIXED_MAINPLL, "mainpll", 0x340, 0x34c, GENMASK(31, 24),
 	    HAVE_RST_BAR | PLL_AO, BIT(23), 22, 0x0344, 0, 0, 0, 0x344),
+	/*
+	 * Keep univpll and mmpll critical in CCF: Chopin leaf consumers
+	 * (ufs_sel, usb, i2c, display, mdp, vdec/venc, camera) run outside
+	 * CCF parent chains, while SPM hardware gates PLLs in s2idle.
+	 */
 	PLL(CLK_APMIXED_UNIVPLL, "univpll", 0x308, 0x314, GENMASK(31, 24),
-	    HAVE_RST_BAR, BIT(23), 22, 0x030c, 0, 0, 0, 0x30c),
+	    HAVE_RST_BAR | PLL_AO, BIT(23), 22, 0x030c, 0, 0, 0, 0x30c),
 	PLL(CLK_APMIXED_MSDCPLL, "msdcpll", 0x350, 0x35c, 0,
 	    0, BIT(0), 22, 0x354, 0, 0, 0, 0x354),
 	PLL(CLK_APMIXED_MMPLL, "mmpll", 0x360, 0x36c, GENMASK(31, 24),
-	    HAVE_RST_BAR, BIT(23), 22, 0x364, 0, 0, 0, 0x364),
+	    HAVE_RST_BAR | PLL_AO, BIT(23), 22, 0x364, 0, 0, 0, 0x364),
 	PLL(CLK_APMIXED_ADSPPLL, "adsppll", 0x370, 0x37c, 0,
 	    0, BIT(0), 22, 0x374, 0, 0, 0, 0x374),
 	PLL(CLK_APMIXED_MFGPLL, "mfgpll", 0x268, 0x274, 0,

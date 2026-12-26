@@ -135,6 +135,96 @@ impl Cluster {
     }
 }
 
+/// Calibrated dynamic plus leakage power per core in microwatts, 26G26G.
+const POWER: [[u32; 16]; 3] = [
+    [
+        38118, 41115, 45692, 50570, 57661, 63434, 69547, 76025, 91716, 101501, 111894, 119982,
+        130858, 142301, 151083, 176025,
+    ],
+    [
+        176400, 209990, 265306, 310890, 349773, 414552, 461900, 499543, 531145, 584487, 640352,
+        702523, 827591, 926731, 1034856, 1103326,
+    ],
+    [
+        284261, 368462, 437677, 497082, 553728, 613920, 698367, 766101, 817578, 893088, 967666,
+        1031591, 1169171, 1275056, 1388531, 1469964,
+    ],
+];
+
+impl Cluster {
+    /// EM asks for the first frequency at or above a kHz lower bound.
+    pub fn active_power(self, lower: usize) -> HwResult<(u32, u32)> {
+        self.table()
+            .iter()
+            .zip(POWER[self as usize].iter())
+            .find(|(opp, _)| opp.khz as usize >= lower)
+            .map(|(opp, &power)| (opp.khz, power))
+            .ok_or(HwError::Invalid)
+    }
+
+    /// Check each operating point, including the scaled power/frequency
+    /// ratio. Linux computes final cost with its own capacity normalization.
+    pub fn valid_energy(self) -> bool {
+        let mut last = (0, 0);
+        let peak = u64::from(self.table()[15].khz);
+        for (opp, &power) in self.table().iter().zip(&POWER[self as usize]) {
+            if opp.khz <= last.0 || power <= last.1 {
+                return false;
+            }
+            let cost = u64::from(power) * peak / u64::from(opp.khz);
+            if !(1..=u64::from(u32::MAX)).contains(&cost) {
+                return false;
+            }
+            last = (opp.khz, power);
+        }
+        true
+    }
+}
+
+/// PPM limits are independent of external freq_qos and thermal votes.
+#[derive(Clone, Copy)]
+struct Ppm {
+    min: i32,
+    max: i32,
+}
+impl Ppm {
+    fn limits(self, c: Cluster, min: u32, max: u32, thermal: u32) -> (u32, u32) {
+        let table = c.table();
+        let ceiling = if self.max > 0 {
+            self.max as u32
+        } else {
+            u32::MAX
+        };
+        let high = max.min(thermal).min(ceiling);
+        let high = table
+            .iter()
+            .rev()
+            .find(|o| o.khz <= high)
+            .unwrap_or(&table[0])
+            .khz;
+        let low = min.max(self.min.max(0) as u32).min(high);
+        (low, high)
+    }
+}
+
+/// Delta sampler for cumulative NOHZ wall and idle counters in microseconds.
+#[derive(Default, Clone, Copy)]
+pub struct IdleSample {
+    wall: u64,
+    idle: u64,
+}
+impl IdleSample {
+    /// Return true for a full 200 ms idle interval, allowing 1 us of rounding.
+    pub fn update(&mut self, wall: u64, idle: u64, available: bool) -> bool {
+        let elapsed = wall.saturating_sub(self.wall);
+        let slept = idle.saturating_sub(self.idle);
+        let quiet =
+            available && self.wall != 0 && elapsed >= 200_000 && elapsed.abs_diff(slept) <= 1;
+        *self = Self { wall, idle };
+        quiet
+    }
+}
+
 /// Clamp to the greatest permitted OPP, saturating at the hardware floor.
 pub fn clamp_opp_index(cluster: Cluster, requested_idx: usize, cap_khz: u32) -> usize {
     let limit = cluster
@@ -145,12 +235,23 @@ pub fn clamp_opp_index(cluster: Cluster, requested_idx: usize, cap_khz: u32) -> 
     requested_idx.min(limit)
 }
 
-fn cci_opp(idx: [usize; 3], perf: bool) -> HwResult<Opp> {
-    let index = CCI_MAP[perf as usize]
-        .get(idx[1].min(idx[2]))
-        .and_then(|row| row.get(idx[0]))
-        .ok_or(HwError::Invalid)?;
-    CCI.get(*index as usize).copied().ok_or(HwError::Invalid)
+// Both probe and transition convert Linux indices to firmware order (0 fastest).
+fn cci_opp([little, big, prime]: [usize; 3], perf: bool) -> HwResult<Opp> {
+    if little >= 16 || big >= 16 || prime >= 16 {
+        return Err(HwError::Invalid);
+    }
+    // Mode 1 pins CCI. In automatic mode a single fast A78 can saturate
+    // memory even when LITTLE is idle. Keep the stock map at lower rates.
+    let a78 = big.min(prime);
+    let index = match a78 {
+        _ if perf => 0,
+        0..=1 => 0,           // >= 2500 MHz
+        2..=3 => 1,           // >= 2200 MHz
+        4 => 2,               // BIG 1985 or PRIME 2127 MHz
+        5 if prime == 5 => 2, // PRIME 2032 MHz
+        _ => CCI_MAP[0][a78][little],
+    };
+    CCI.get(index as usize).copied().ok_or(HwError::Invalid)
 }
 
 // APMIXEDSYS CON1 / MCUCFG CKDIV1. BL0 is CPU7, after BL1..3 in MCUCFG.
@@ -811,6 +912,8 @@ pub struct Dvfs<M, D, L, P, R> {
     current: [u32; 3],
     opp_idx: [usize; 3],
     cap: [u32; 3],
+    ppm: [Ppm; 3],
+    perf: bool,
     faulty: bool,
     /// Last attempted transition stage for error reporting.
     pub stage: &'static str,
@@ -855,6 +958,8 @@ impl<M: Mmio, D: Delay, L: MuxLock, P: Mmio, R: Regmap> Dvfs<M, D, L, P, R> {
             modem,
             current,
             opp_idx,
+            ppm: [Ppm { min: -1, max: -1 }; 3],
+            perf: false,
             cap: clusters.map(|c| c.table()[15].khz),
             pp_votes: [pp.live.cpu; 2],
             pp,
@@ -873,6 +978,75 @@ impl<M: Mmio, D: Delay, L: MuxLock, P: Mmio, R: Regmap> Dvfs<M, D, L, P, R> {
     /// Effective cap in kHz after OPP rounding.
     pub fn cap(&self, cluster: Cluster) -> u32 {
         self.cap[cluster as usize]
+    }
+
+    /// Combine kernel and board limits in kHz before generic verification.
+    pub fn limits(&self, c: Cluster, min: u32, max: u32) -> (u32, u32) {
+        self.ppm[c as usize].limits(c, min, max, self.cap(c))
+    }
+    /// Read the unmodified PowerHAL request.
+    pub fn ppm(&self, c: Cluster, max: bool) -> i32 {
+        let vote = self.ppm[c as usize];
+        if max {
+            vote.max
+        } else {
+            vote.min
+        }
+    }
+    /// Store a minimum or maximum vote for the next policy refresh.
+    pub fn set_ppm(&mut self, c: Cluster, max: bool, khz: i32) -> HwResult {
+        if khz < -1 {
+            return Err(HwError::Invalid);
+        }
+        let vote = &mut self.ppm[c as usize];
+        if max {
+            vote.max = khz
+        } else {
+            vote.min = khz
+        }
+        Ok(())
+    }
+    /// Whether the interconnect is pinned at its fastest point.
+    pub fn cci_perf(&self) -> bool {
+        self.perf
+    }
+
+    /// A mode-only change must not retune any CPU, including inherited
+    /// boot frequencies. Confirm SP before raising CCI, release it last.
+    pub fn set_cci_perf(&mut self, perf: bool) -> HwResult {
+        if self.faulty {
+            return Err(HwError::Io);
+        }
+        let cci = cci_opp(self.opp_idx, perf)?;
+        let little = LITTLE
+            .get(
+                15usize
+                    .checked_sub(self.opp_idx[0])
+                    .ok_or(HwError::Invalid)?,
+            )
+            .ok_or(HwError::Invalid)?;
+        let need = little.selector.max(cci.selector);
+        let old = self.clocks.rate_khz(CCI_DOMAIN)?;
+        let boot = old == BOOT_CCI && self.clocks.rate_khz(0)? == BOOT_LITTLE;
+        retry(|| self.sp.confirm(&mut self.bus, &mut self.pmic, boot))?;
+        // LK's equal CPU/SRAM selectors are valid only at the boot clocks.
+        if self.sp.live.cpu > CPU_CEILING {
+            self.sp
+                .move_to(&mut self.bus, &mut self.pmic, CPU_CEILING, boot)?;
+        }
+        if need > self.sp.live.cpu {
+            self.sp
+                .move_to(&mut self.bus, &mut self.pmic, need, false)?;
+        }
+        if old != cci.khz {
+            self.clocks.retune(CCI_DOMAIN, cci.khz)?;
+        }
+        self.perf = perf;
+        if need < self.sp.live.cpu || self.sp.live.sram > target_sram(need) {
+            self.sp
+                .move_to(&mut self.bus, &mut self.pmic, need, false)?;
+        }
+        Ok(())
     }
 
     /// Apply a thermal vote synchronously. A failed downshift retains the cap
@@ -916,8 +1090,10 @@ impl<M: Mmio, D: Delay, L: MuxLock, P: Mmio, R: Regmap> Dvfs<M, D, L, P, R> {
         let opp = *cluster.table().get(idx).ok_or(HwError::Invalid)?;
         let mut votes = self.opp_idx;
         votes[cluster as usize] = 15 - idx;
-        let cci = cci_opp(votes, false)?;
-        let little = LITTLE.get(15 - votes[0]).ok_or(HwError::Invalid)?;
+        let cci = cci_opp(votes, self.perf)?;
+        let little = LITTLE
+            .get(15usize.checked_sub(votes[0]).ok_or(HwError::Invalid)?)
+            .ok_or(HwError::Invalid)?;
         let sp_need = little.selector.max(cci.selector);
         let mut pp_votes = self.pp_votes;
         match cluster {
@@ -1503,6 +1679,63 @@ mod tests {
     }
 
     #[test]
+    fn energy_model_all_48_ceilings_and_costs() {
+        for c in [Cluster::Little, Cluster::Big, Cluster::Prime] {
+            assert!(c.valid_energy());
+            let mut last = (0, 0);
+            for (opp, power) in c.table().iter().zip(POWER[c as usize]) {
+                assert!(opp.khz > last.0 && power > last.1);
+                for lower in [last.0 + 1, opp.khz] {
+                    assert_eq!(c.active_power(lower as usize), Ok((opp.khz, power)));
+                }
+                last = (opp.khz, power);
+            }
+            assert_eq!(c.active_power(usize::MAX), Err(HwError::Invalid));
+        }
+    }
+
+    #[test]
+    fn ppm_respects_thermal_hardware_and_external_constraints() {
+        let mut ctl = policy();
+        let c = Cluster::Big;
+        ctl.set_ppm(c, false, 2_600_000).unwrap();
+        ctl.set_ppm(c, true, 2_100_000).unwrap();
+        assert_eq!(ctl.limits(c, 0, u32::MAX), (1_985_000, 1_985_000));
+        ctl.set_cap(c, 1_740_000).unwrap();
+        assert_eq!(ctl.limits(c, 0, u32::MAX), (1_740_000, 1_740_000));
+        ctl.set_ppm(c, false, -1).unwrap();
+        ctl.set_ppm(c, true, -1).unwrap();
+        assert_eq!(ctl.limits(c, 700000, 1500000), (700000, 1451000));
+        ctl.set_cap(c, -1).unwrap();
+        assert_eq!(ctl.limits(c, 437000, u32::MAX), (437000, 2600000));
+    }
+
+    #[test]
+    fn cci_perf_persists_and_idle_sampler_rejects_resets() {
+        let mut ctl = policy();
+        let boot = ctl.current();
+        ctl.set_cci_perf(true).unwrap();
+        assert_eq!(ctl.current(), boot);
+        assert_eq!(ctl.clocks.rate_khz(5), Ok(1_700_000));
+        ctl.set_cci_perf(false).unwrap();
+        ctl.target(Cluster::Little, 0).unwrap();
+        let before = ctl.current();
+        ctl.set_cci_perf(true).unwrap();
+        assert_eq!(ctl.current(), before);
+        ctl.target(Cluster::Prime, 0).unwrap();
+        assert_eq!(ctl.clocks.rate_khz(5), Ok(1_700_000));
+        assert_eq!(ctl.sp.live.cpu, 136);
+        ctl.set_cci_perf(false).unwrap();
+        assert_eq!(ctl.clocks.rate_khz(5), Ok(520_000));
+        let mut sample = IdleSample::default();
+        assert!(!sample.update(300000, 300000, true));
+        assert!(sample.update(500000, 499999, true));
+        assert!(!sample.update(700000, 699997, true));
+        assert!(!sample.update(900000, 899997, false));
+        assert!(!sample.update(1, 1, true));
+    }
+
+    #[test]
     fn shared_rail_votes_and_cci_firmware_order() {
         let mut ctl = policy();
         assert_eq!(ctl.opp_idx, [1, 13, 14]);
@@ -1510,11 +1743,11 @@ mod tests {
             ctl.target(cluster, 15).unwrap();
         }
         assert_eq!(ctl.opp_idx, [0; 3]);
-        assert_eq!(ctl.clocks.rate_khz(5), Ok(1_288_000));
-        assert_eq!(ctl.sp.live.cpu, 132);
+        assert_eq!(ctl.clocks.rate_khz(5), Ok(1_700_000));
+        assert_eq!(ctl.sp.live.cpu, 136);
         assert_eq!(ctl.pp.live.cpu, 142);
         ctl.target(Cluster::Little, 0).unwrap();
-        assert_eq!(ctl.sp.live.cpu, 109);
+        assert_eq!(ctl.sp.live.cpu, 136);
         ctl.target(Cluster::Big, 0).unwrap();
         assert_eq!(ctl.pp.live.cpu, 142);
         ctl.target(Cluster::Prime, 0).unwrap();
@@ -1522,14 +1755,52 @@ mod tests {
         assert_eq!(ctl.pp.live.cpu, 90);
         assert_eq!(ctl.sp.live.cpu, 89);
         assert_eq!(ctl.clocks.rate_khz(5), Ok(520_000));
-        for (little, _) in LITTLE.iter().enumerate() {
-            for big in 0..16 {
-                for prime in 0..16 {
+    }
+
+    #[test]
+    fn every_cci_vote_matches_cpu_rates_and_shared_rail_limits() {
+        for (l, little) in LITTLE.iter().rev().enumerate() {
+            for (b, big) in BIG.iter().rev().enumerate() {
+                for (p, prime) in PRIME.iter().rev().enumerate() {
                     for perf in [false, true] {
-                        let idx = CCI_MAP[perf as usize][big.min(prime)][little];
-                        assert_eq!(cci_opp([little, big, prime], perf), Ok(CCI[idx as usize]));
+                        let peak = big.khz.max(prime.khz);
+                        let want = if perf || peak >= 2_500_000 {
+                            CCI[0]
+                        } else if peak >= 2_200_000 {
+                            CCI[1]
+                        } else if big.khz >= 1_985_000 || prime.khz >= 2_032_000 {
+                            CCI[2]
+                        } else {
+                            CCI[CCI_MAP[0][b.min(p)][l] as usize]
+                        };
+                        let cci = cci_opp([l, b, p], perf).unwrap();
+                        assert_eq!(cci, want);
+                        let cpu = little.selector.max(cci.selector);
+                        let sram = target_sram(cpu);
+                        assert!(A55_CCI.valid(Rails { cpu, sram }, false));
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn either_a78_alone_ramps_cci_and_sp_back_to_idle() {
+        for cluster in [Cluster::Big, Cluster::Prime] {
+            let mut ctl = policy();
+            for c in [Cluster::Little, Cluster::Big, Cluster::Prime] {
+                ctl.target(c, 0).unwrap();
+            }
+            for (idx, khz, cpu, sram) in [
+                (11, 1_400_000, 131, 147),
+                (12, 1_540_000, 133, 149),
+                (15, 1_700_000, 136, 152),
+                (0, 520_000, 89, 120),
+            ] {
+                ctl.target(cluster, idx).unwrap();
+                assert_eq!(ctl.cleanup_error, None);
+                assert_eq!(ctl.clocks.rate_khz(CCI_DOMAIN), Ok(khz));
+                assert_eq!(ctl.sp.live, Rails { cpu, sram });
             }
         }
     }
@@ -1578,6 +1849,23 @@ mod tests {
             ctl.target(cluster, 15).unwrap();
             assert_eq!(ctl.current()[cl], table[15].khz);
             assert_eq!(ctl.target(cluster, 16), Err(HwError::Invalid));
+        }
+    }
+
+    #[test]
+    fn cooling_restores_stock_maxima_for_both_release_values() {
+        let mut ctl = policy();
+        for (cluster, capped, max) in [
+            (Cluster::Little, 2_000_000, 2_000_000),
+            (Cluster::Big, 2_200_000, 2_600_000),
+            (Cluster::Prime, 2_127_000, 2_600_000),
+        ] {
+            for release in [0, -1] {
+                ctl.set_cap(cluster, 2_200_000).unwrap();
+                assert_eq!(ctl.cap(cluster), capped);
+                ctl.set_cap(cluster, release).unwrap();
+                assert_eq!(ctl.cap(cluster), max);
+            }
         }
     }
 

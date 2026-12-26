@@ -3,6 +3,21 @@
 /plugin/;
 
 
+/* Alias values are absolute paths. External label references cannot be
+ * relocated as strings by fdtoverlay. Preserve the stock unit-address case.
+ * The replacement controller, not the reserved node, owns adapter 5.
+ */
+&{/aliases} {
+	i2c0 = "/i2c0@11015000";
+	i2c2 = "/i2c2@11D01000";
+	i2c4 = "/i2c4@11D02000";
+	i2c5 = "/chopin-iic5@11f00000";
+	i2c6 = "/i2c6@11F01000";
+	i2c7 = "/i2c7@11D03000";
+	i2c8 = "/i2c8@11D04000";
+	i2c9 = "/i2c9@11CB1000";
+};
+
 /* I2C0: BQ27Z561 fuel gauge (0x55) and BQ2597x slave charge pump (0x66). */
 &imp_iic_wrap_c {
 	compatible = "xiaomi,chopin-iic-wrap-c", "syscon";
@@ -68,7 +83,7 @@
 &{/} {
 	#address-cells = <2>;
 	#size-cells = <2>;
-	chopin-iic5@11f00000 {
+	chopin_iic5_bus: chopin-iic5@11f00000 {
 		compatible = "mediatek,mt8192-i2c";
 		reg = <0 0x11f00000 0 0x1000>, <0 0x11000500 0 0x80>;
 		interrupt-parent = <&gic>;

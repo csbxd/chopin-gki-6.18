@@ -190,7 +190,7 @@ static void apu_iommu_hw_program_unit(struct apu_iommu_unit *u)
 {
 	u32 val;
 
-	if (!u->present || !u->base || !g_iommu.pgtbl_ready)
+	if (!u->present || !u->base || !g_iommu.iop)
 		return;
 
 	/* Program L1 page table base (34-bit/35-bit MTK format: pa[31:14] | pa[34:32]) */
@@ -312,7 +312,7 @@ static irqreturn_t chopin_apu_iommu_isr(int irq, void *dev_id)
 	u64 fva0, fva1;
 
 	spin_lock_irqsave(&g_iommu.reg_lock, flags);
-	if (!g_iommu.power_on || !u->base) {
+	if (!g_iommu.power_on || !u->present || !u->base) {
 		spin_unlock_irqrestore(&g_iommu.reg_lock, flags);
 		return IRQ_NONE;
 	}
@@ -538,7 +538,7 @@ struct device *chopin_apu_iommu_get_dev(void)
 
 bool chopin_apu_iommu_ready(void)
 {
-	return g_iommu.pgtbl_ready;
+	return smp_load_acquire(&g_iommu.pgtbl_ready);
 }
 
 u64 chopin_apu_iommu_map_phys_fixed(u64 iova, phys_addr_t pa, size_t size, int prot)
@@ -547,7 +547,7 @@ u64 chopin_apu_iommu_map_phys_fixed(u64 iova, phys_addr_t pa, size_t size, int p
 	phys_addr_t aligned_pa = pa & PAGE_MASK;
 	int ret;
 
-	if (!g_iommu.pgtbl_ready || !aligned_sz)
+	if (!chopin_apu_iommu_ready() || !aligned_sz)
 		return 0;
 
 	if (iova < CHOPIN_APU_IOVA_BANK)
@@ -555,6 +555,10 @@ u64 chopin_apu_iommu_map_phys_fixed(u64 iova, phys_addr_t pa, size_t size, int p
 	iova &= PAGE_MASK;
 
 	mutex_lock(&g_iommu.map_lock);
+	if (!g_iommu.pgtbl_ready) {
+		mutex_unlock(&g_iommu.map_lock);
+		return 0;
+	}
 	ret = iova_region_insert_fixed_locked(iova, iova + aligned_sz);
 	if (ret) {
 		mutex_unlock(&g_iommu.map_lock);
@@ -580,7 +584,7 @@ u64 chopin_apu_iommu_map_sgt_fixed(u64 iova, struct sg_table *sgt,
 	size_t aligned_sz = PAGE_ALIGN(size);
 	int ret;
 
-	if (!g_iommu.pgtbl_ready || !sgt || !sgt->sgl || !aligned_sz)
+	if (!chopin_apu_iommu_ready() || !sgt || !sgt->sgl || !aligned_sz)
 		return 0;
 
 	if (iova < CHOPIN_APU_IOVA_BANK)
@@ -588,6 +592,10 @@ u64 chopin_apu_iommu_map_sgt_fixed(u64 iova, struct sg_table *sgt,
 	iova &= PAGE_MASK;
 
 	mutex_lock(&g_iommu.map_lock);
+	if (!g_iommu.pgtbl_ready) {
+		mutex_unlock(&g_iommu.map_lock);
+		return 0;
+	}
 	ret = iova_region_insert_fixed_locked(iova, iova + aligned_sz);
 	if (ret) {
 		mutex_unlock(&g_iommu.map_lock);
@@ -616,10 +624,14 @@ u64 chopin_apu_iommu_map_sgt_dyn(u64 min_iova, u64 max_iova, size_t align,
 	u64 iova;
 	int ret;
 
-	if (!g_iommu.pgtbl_ready || !sgt || !sgt->sgl || !aligned_sz)
+	if (!chopin_apu_iommu_ready() || !sgt || !sgt->sgl || !aligned_sz)
 		return 0;
 
 	mutex_lock(&g_iommu.map_lock);
+	if (!g_iommu.pgtbl_ready) {
+		mutex_unlock(&g_iommu.map_lock);
+		return 0;
+	}
 	iova = iova_region_alloc_dyn_locked(min_iova, max_iova,
 					    aligned_sz, req_align);
 	if (!iova) {
@@ -670,11 +682,21 @@ u64 chopin_apu_iommu_map_sgt_vpu_dyn(struct sg_table *sgt, size_t size,
 	return iova;
 }
 
+/* Keep the table alive across unbind until outstanding mappings drain. */
+static void apu_iommu_drop_table_locked(void)
+{
+	if (!g_iommu.iop || !list_empty(&g_iommu.regions))
+		return;
+	free_io_pgtable_ops(g_iommu.iop);
+	g_iommu.iop = NULL;
+	put_device(g_iommu.pgtbl_cfg.iommu_dev);
+}
+
 void chopin_apu_iommu_unmap(u64 iova, size_t size)
 {
 	size_t aligned_sz;
 
-	if (!g_iommu.pgtbl_ready || !iova || !size)
+	if (!iova || !size)
 		return;
 
 	if (iova < CHOPIN_APU_IOVA_BANK)
@@ -683,9 +705,15 @@ void chopin_apu_iommu_unmap(u64 iova, size_t size)
 	iova &= PAGE_MASK;
 
 	mutex_lock(&g_iommu.map_lock);
+	if (!g_iommu.iop) {
+		mutex_unlock(&g_iommu.map_lock);
+		return;
+	}
 	pgtbl_unmap_locked(iova, aligned_sz);
 	iova_region_remove_locked(iova, iova + aligned_sz);
 	g_iommu.unmap_cnt++;
+	if (!g_iommu.cb_registered)
+		apu_iommu_drop_table_locked();
 	mutex_unlock(&g_iommu.map_lock);
 
 	apu_iommu_tlb_flush_range(iova, aligned_sz);
@@ -695,7 +723,7 @@ phys_addr_t chopin_apu_iommu_iova_to_phys(u64 iova)
 {
 	phys_addr_t pa = 0;
 
-	if (!g_iommu.pgtbl_ready)
+	if (!chopin_apu_iommu_ready())
 		return 0;
 	if (iova < CHOPIN_APU_IOVA_BANK)
 		iova |= CHOPIN_APU_IOVA_BANK;
@@ -756,6 +784,9 @@ static int chopin_apu_iommu_probe(struct platform_device *pdev)
 	else
 		return -ENODEV;
 
+	if (!apusys_power_check())
+		return -EPROBE_DEFER;
+
 	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(35));
 	if (ret)
 		dev_warn(dev, "dma_set_mask_and_coherent(35) failed: %d\n", ret);
@@ -782,9 +813,16 @@ static int chopin_apu_iommu_probe(struct platform_device *pdev)
 		u->tfrp_pa = ALIGN((phys_addr_t)u->tfrp_fallback_da, 256);
 	}
 
+	ret = devm_request_irq(dev, u->irq, chopin_apu_iommu_isr, 0,
+			       dev_name(dev), u);
+	if (ret) {
+		dev_err(dev, "request_irq(%d) failed: %d\n", u->irq, ret);
+		return ret;
+	}
+
 	/* Allocate shared 34-bit IOVA / 35-bit PA ARM_V7S page table once */
 	mutex_lock(&g_iommu.map_lock);
-	if (!g_iommu.pgtbl_ready) {
+	if (!g_iommu.iop) {
 		memset(&g_iommu.pgtbl_cfg, 0, sizeof(g_iommu.pgtbl_cfg));
 		g_iommu.pgtbl_cfg.quirks = IO_PGTABLE_QUIRK_ARM_NS |
 					   IO_PGTABLE_QUIRK_NO_PERMS |
@@ -804,15 +842,19 @@ static int chopin_apu_iommu_probe(struct platform_device *pdev)
 			return -ENOMEM;
 		}
 		g_iommu.ttbr = g_iommu.pgtbl_cfg.arm_v7s_cfg.ttbr;
-		g_iommu.pgtbl_ready = true;
+		get_device(dev);
 	}
-	mutex_unlock(&g_iommu.map_lock);
 
-	ret = devm_request_irq(dev, u->irq, chopin_apu_iommu_isr, 0,
-			       dev_name(dev), u);
-	if (ret) {
-		dev_err(dev, "request_irq(%d) failed: %d\n", u->irq, ret);
-		return ret;
+	if (!g_iommu.cb_registered) {
+		ret = apu_power_callback_device_register(IOMMU,
+				chopin_apu_iommu_power_on_cb,
+				chopin_apu_iommu_power_off_cb);
+		if (ret) {
+			apu_iommu_drop_table_locked();
+			mutex_unlock(&g_iommu.map_lock);
+			return ret;
+		}
+		g_iommu.cb_registered = true;
 	}
 
 	{
@@ -824,13 +866,8 @@ static int chopin_apu_iommu_probe(struct platform_device *pdev)
 			apu_iommu_hw_program_unit(u);
 		spin_unlock_irqrestore(&g_iommu.reg_lock, flags);
 	}
-
-	if (!g_iommu.cb_registered) {
-		apu_power_callback_device_register(IOMMU,
-						   chopin_apu_iommu_power_on_cb,
-						   chopin_apu_iommu_power_off_cb);
-		g_iommu.cb_registered = true;
-	}
+	smp_store_release(&g_iommu.pgtbl_ready, true);
+	mutex_unlock(&g_iommu.map_lock);
 
 	platform_set_drvdata(pdev, u);
 	device_create_file(dev, &dev_attr_iommu_status);
@@ -847,10 +884,19 @@ static void chopin_apu_iommu_remove(struct platform_device *pdev)
 
 	device_remove_file(&pdev->dev, &dev_attr_iommu_status);
 	if (u) {
+		mutex_lock(&g_iommu.map_lock);
 		spin_lock_irqsave(&g_iommu.reg_lock, flags);
 		u->present = false;
 		u->base = NULL;
 		spin_unlock_irqrestore(&g_iommu.reg_lock, flags);
+		if (!g_iommu.units[0].present && !g_iommu.units[1].present) {
+			smp_store_release(&g_iommu.pgtbl_ready, false);
+			apu_power_callback_device_unregister(IOMMU);
+			g_iommu.cb_registered = false;
+			g_iommu.power_on = false;
+			apu_iommu_drop_table_locked();
+		}
+		mutex_unlock(&g_iommu.map_lock);
 	}
 }
 
@@ -879,10 +925,6 @@ void chopin_apu_iommu_exit(void)
 {
 	struct apu_iova_node *cur, *tmp;
 
-	if (g_iommu.cb_registered) {
-		apu_power_callback_device_unregister(IOMMU);
-		g_iommu.cb_registered = false;
-	}
 	platform_driver_unregister(&chopin_apu_iommu_driver);
 
 	mutex_lock(&g_iommu.map_lock);
@@ -891,10 +933,7 @@ void chopin_apu_iommu_exit(void)
 		list_del(&cur->list);
 		kfree(cur);
 	}
-	if (g_iommu.iop) {
-		free_io_pgtable_ops(g_iommu.iop);
-		g_iommu.iop = NULL;
-	}
+	apu_iommu_drop_table_locked();
 	g_iommu.pgtbl_ready = false;
 	mutex_unlock(&g_iommu.map_lock);
 }

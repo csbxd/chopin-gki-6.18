@@ -34,9 +34,11 @@
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
 #include <linux/slab.h>
+#include <linux/thermal.h>
 
 #include "apusys_power.h"
 #include "chopin_apu_power.h"
+#include "chopin_apu_iommu.h"
 
 /* Physical bases on MT6893 */
 #define TOPCKGEN_PA		0x10000000UL
@@ -187,6 +189,11 @@ struct apu_pwr_cb {
 	void (*off)(void *para);
 };
 
+struct apu_cooling {
+	struct chopin_apu_pwr *pwr;
+	u8 ceiling;
+};
+
 struct chopin_apu_pwr {
 	struct device *dev;
 	struct mutex lock;
@@ -212,6 +219,8 @@ struct chopin_apu_pwr {
 	bool initialized;
 	bool buck_on;
 	bool top_on;
+	bool sleep_pending;
+	struct apu_cooling cooling[2];
 	bool apupll_on;
 	bool mdla_clk_on;
 	int top_ref;
@@ -643,7 +652,11 @@ static void apu_rpc_hw_init_locked(struct chopin_apu_pwr *p)
 		       p->spm + SPM_CROSS_WAKE_M01_REQ);
 		writel(readl(p->rpc + APU_RPC_TOP_CON) | BIT(0),
 		       p->rpc + APU_RPC_TOP_CON);
-		apu_rpc_poll_rdy(p, 0, false);
+		if (apu_rpc_poll_rdy(p, 0, false)) {
+			/* Keep the bootstrap clocks until shutdown is acknowledged. */
+			p->sleep_pending = true;
+			return;
+		}
 	}
 	rdy_after = readl(p->rpc + APU_RPC_INTF_PWR_RDY);
 
@@ -662,17 +675,27 @@ static void apu_rpc_hw_init_locked(struct chopin_apu_pwr *p)
 		 p->pmic ? (p->is_mt6359p ? "mt6359p" : "mt6359") : "none");
 }
 
+static int apu_top_power_off_locked(struct chopin_apu_pwr *p);
+
 static int apu_top_power_on_locked(struct chopin_apu_pwr *p)
 {
 	u32 val;
 	int i, ret;
 
+	/* Retry an unacknowledged shutdown before reusing any TOP state. */
+	if (p->sleep_pending) {
+		ret = apu_top_power_off_locked(p);
+		if (ret)
+			return ret;
+	}
 	if (p->top_on)
 		return 0;
 
 	ret = apu_buck_on_locked(p);
-	if (ret)
+	if (ret) {
+		apu_buck_off_locked(p);
 		return ret;
+	}
 
 	/* Enable CONN + IOMMU + VCORE clock sources */
 	apu_mux_set_khz(p, MUX_DSP, 208000);
@@ -691,12 +714,12 @@ static int apu_top_power_on_locked(struct chopin_apu_pwr *p)
 		p->err_cnt++;
 		dev_err(p->dev, "SPM VPU wakeup timeout! other_pwr=0x%x wake=0x%x\n",
 			val, readl(p->spm + SPM_CROSS_WAKE_M01_REQ));
-		return ret;
+		goto rollback;
 	}
 
 	ret = apu_rpc_poll_rdy(p, 0, true);
 	if (ret)
-		return ret;
+		goto rollback;
 
 	/* Ungate APU_VCORE and APU_CONN clock gates (active-low CLR) */
 	writel(APU_VCORE_CG_MASK, p->vcore + CG_CLR);
@@ -716,6 +739,11 @@ static int apu_top_power_on_locked(struct chopin_apu_pwr *p)
 	}
 
 	return 0;
+
+rollback:
+	p->sleep_pending = true;
+	apu_top_power_off_locked(p);
+	return ret;
 }
 
 static int apu_top_power_off_locked(struct chopin_apu_pwr *p)
@@ -723,13 +751,16 @@ static int apu_top_power_off_locked(struct chopin_apu_pwr *p)
 	u32 val;
 	int i, ret = 0;
 
-	if (!p->top_on)
+	if (!p->top_on && !p->sleep_pending)
 		return 0;
 
-	/* Invoke power-off callbacks in reverse order: DEVAPC -> MNOC -> REVISOR -> IOMMU */
-	for (i = APUSYS_POWER_CALLBACK_USER_NUM - 1; i >= 0; i--) {
-		if (p->cbs[i].off)
-			p->cbs[i].off(NULL);
+	/* Callbacks run once, only after a completed wake. */
+	if (!p->sleep_pending) {
+		for (i = APUSYS_POWER_CALLBACK_USER_NUM - 1; i >= 0; i--) {
+			if (p->cbs[i].off)
+				p->cbs[i].off(NULL);
+		}
+		p->sleep_pending = true;
 	}
 
 	/* 4.14 hal_config_power.c: inner dummy CGs are NOT gated before RPC sleep */
@@ -737,8 +768,10 @@ static int apu_top_power_off_locked(struct chopin_apu_pwr *p)
 	/* Clear SPM wakeup request */
 	writel(readl(p->spm + SPM_CROSS_WAKE_M01_REQ) & ~SPM_APMCU_WAKEUP_APU,
 	       p->spm + SPM_CROSS_WAKE_M01_REQ);
-	readl_poll_timeout_atomic(p->spm + SPM_CROSS_WAKE_M01_REQ, val,
-				  !(val & SPM_APMCU_WAKEUP_APU), 10, 5000);
+	ret = readl_poll_timeout_atomic(p->spm + SPM_CROSS_WAKE_M01_REQ, val,
+					!(val & SPM_APMCU_WAKEUP_APU), 10, 5000);
+	if (ret)
+		return ret;
 
 	/* Mask RPC IRQ, bypass WFI, and request sleep (only if currently awake) */
 	writel(readl(p->rpc + APU_RPC_TOP_SEL) | 0x9eU, p->rpc + APU_RPC_TOP_SEL);
@@ -746,7 +779,13 @@ static int apu_top_power_off_locked(struct chopin_apu_pwr *p)
 		writel(readl(p->rpc + APU_RPC_TOP_CON) | BIT(0),
 		       p->rpc + APU_RPC_TOP_CON);
 		ret = apu_rpc_poll_rdy(p, 0, false);
+		if (ret)
+			return ret;
 	}
+	ret = readl_poll_timeout_atomic(p->spm + SPM_OTHER_PWR_STATUS, val,
+					!(val & SPM_VPU_PWR_STA_BIT), 10, 5000);
+	if (ret)
+		return ret;
 
 	/* Drop TOP clocks and ensure APUPLL is off */
 	if (p->mdla_clk_on) {
@@ -761,11 +800,19 @@ static int apu_top_power_off_locked(struct chopin_apu_pwr *p)
 	apu_mux_gate(p, MUX_DSP);
 	apu_mux_gate(p, MUX_DSP7);
 
+	if (p->top_on)
+		p->pwr_off_cnt++;
 	p->top_on = false;
-	p->pwr_off_cnt++;
+	p->sleep_pending = false;
 
 	apu_buck_off_locked(p);
 	return ret;
+}
+
+static u8 apu_effective_opp(struct chopin_apu_pwr *p, int user)
+{
+	return max(READ_ONCE(p->user_opp[user]),
+		   READ_ONCE(p->cooling[user >= MDLA0].ceiling));
 }
 
 static void apu_apply_dvfs_locked(struct chopin_apu_pwr *p)
@@ -779,16 +826,16 @@ static void apu_apply_dvfs_locked(struct chopin_apu_pwr *p)
 	u32 target_mdla_khz;
 	int i;
 
-	if (!p->top_on)
+	if (!p->top_on || p->sleep_pending)
 		return;
 
 	for (i = VPU0; i <= VPU2; i++) {
-		if (p->user_ref[i] > 0 && p->user_opp[i] < min_vpu_opp)
-			min_vpu_opp = p->user_opp[i];
+		if (p->user_ref[i] > 0)
+			min_vpu_opp = min(min_vpu_opp, apu_effective_opp(p, i));
 	}
 	for (i = MDLA0; i <= MDLA1; i++) {
-		if (p->user_ref[i] > 0 && p->user_opp[i] < min_mdla_opp)
-			min_mdla_opp = p->user_opp[i];
+		if (p->user_ref[i] > 0)
+			min_mdla_opp = min(min_mdla_opp, apu_effective_opp(p, i));
 	}
 	min_all_opp = min(min_vpu_opp, min_mdla_opp);
 	/* Keep EDMA/REVISER running crisply at least at OPP 3 (458MHz CONN/IOMMU) */
@@ -817,7 +864,7 @@ static void apu_apply_dvfs_locked(struct chopin_apu_pwr *p)
 	for (i = 0; i < 3; i++) {
 		if (p->user_ref[VPU0 + i] > 0)
 			apu_mux_set_khz(p, MUX_DSP1 + i,
-					mt6893_opps[p->user_opp[VPU0 + i]].vpu_khz);
+					mt6893_opps[apu_effective_opp(p, VPU0 + i)].vpu_khz);
 	}
 	if (p->user_ref[MDLA0] > 0 || p->user_ref[MDLA1] > 0) {
 		apu_set_mdla_khz(p, target_mdla_khz);
@@ -875,14 +922,16 @@ int apu_power_callback_device_register(enum POWER_CALLBACK_USER user,
 				       void (*power_on_callback)(void *para),
 				       void (*power_off_callback)(void *para))
 {
-	if (!g_pwr || (unsigned int)user >= APUSYS_POWER_CALLBACK_USER_NUM)
+	if (!apusys_power_check())
+		return -EPROBE_DEFER;
+	if ((unsigned int)user >= APUSYS_POWER_CALLBACK_USER_NUM)
 		return -EINVAL;
 
 	mutex_lock(&g_pwr->lock);
 	g_pwr->cbs[user].on = power_on_callback;
 	g_pwr->cbs[user].off = power_off_callback;
 	/* If APU TOP is already on when a callback registers, invoke it now */
-	if (g_pwr->top_on && power_on_callback)
+	if (g_pwr->top_on && !g_pwr->sleep_pending && power_on_callback)
 		power_on_callback(NULL);
 	mutex_unlock(&g_pwr->lock);
 	return 0;
@@ -910,6 +959,10 @@ int apu_device_power_on(enum DVFS_USER user)
 		return -EINVAL;
 
 	mutex_lock(&p->lock);
+	if (!p->cbs[IOMMU].on || !chopin_apu_iommu_ready()) {
+		mutex_unlock(&p->lock);
+		return -EPROBE_DEFER;
+	}
 
 	if (p->user_ref[user] > 0) {
 		p->user_ref[user]++;
@@ -939,6 +992,12 @@ int apu_device_power_on(enum DVFS_USER user)
 
 		ret = apu_rpc_ctrl_domain(p, dom, true);
 		if (ret) {
+			if (user <= VPU2)
+				apu_mux_gate(p, MUX_DSP1 + user - VPU0);
+			else if (!p->user_ref[MDLA0] && !p->user_ref[MDLA1]) {
+				apu_mux_gate(p, MUX_DSP6);
+				p->mdla_clk_on = false;
+			}
 			if (p->top_ref == 0)
 				apu_top_power_off_locked(p);
 			mutex_unlock(&p->lock);
@@ -975,8 +1034,10 @@ int apu_device_power_off(enum DVFS_USER user)
 	mutex_lock(&p->lock);
 
 	if (p->user_ref[user] <= 0) {
+		if (!p->top_ref && p->sleep_pending)
+			ret = apu_top_power_off_locked(p);
 		mutex_unlock(&p->lock);
-		return 0;
+		return ret;
 	}
 	if (--p->user_ref[user] > 0) {
 		mutex_unlock(&p->lock);
@@ -988,6 +1049,11 @@ int apu_device_power_off(enum DVFS_USER user)
 
 		/* Power off core MTCMOS via RPC */
 		ret = apu_rpc_ctrl_domain(p, dom, false);
+		if (ret) {
+			p->user_ref[user]++;
+			mutex_unlock(&p->lock);
+			return ret;
+		}
 
 		/* Return core clock source to default and gate */
 		if (user >= VPU0 && user <= VPU2) {
@@ -1007,7 +1073,7 @@ int apu_device_power_off(enum DVFS_USER user)
 		p->top_ref--;
 
 	if (p->top_ref == 0)
-		ret |= apu_top_power_off_locked(p);
+		ret = apu_top_power_off_locked(p);
 	else
 		apu_apply_dvfs_locked(p);
 
@@ -1030,7 +1096,7 @@ void apu_device_set_opp(enum DVFS_USER user, uint8_t opp)
 		opp = APU_NUM_OPPS - 1;
 
 	mutex_lock(&p->lock);
-	p->user_opp[user] = opp;
+	WRITE_ONCE(p->user_opp[user], opp);
 	if (p->top_on && p->user_ref[user] > 0)
 		apu_apply_dvfs_locked(p);
 	mutex_unlock(&p->lock);
@@ -1085,16 +1151,53 @@ uint8_t apusys_freq_to_opp(enum DVFS_VOLTAGE_DOMAIN buck_domain, uint32_t freq)
 	return APU_NUM_OPPS - 1;
 }
 
+static int apu_get_max_state(struct thermal_cooling_device *cdev, unsigned long *state)
+{
+	*state = APU_NUM_OPPS - 1;
+	return 0;
+}
+
+static int apu_get_cur_state(struct thermal_cooling_device *cdev, unsigned long *state)
+{
+	struct apu_cooling *cooling = cdev->devdata;
+
+	*state = READ_ONCE(cooling->ceiling);
+	return 0;
+}
+
+static int apu_set_cur_state(struct thermal_cooling_device *cdev, unsigned long state)
+{
+	struct apu_cooling *cooling = cdev->devdata;
+	struct chopin_apu_pwr *p = cooling->pwr;
+
+	if (state >= APU_NUM_OPPS)
+		return -EINVAL;
+	mutex_lock(&p->lock);
+	WRITE_ONCE(cooling->ceiling, state);
+	if (p->top_ref)
+		apu_apply_dvfs_locked(p);
+	mutex_unlock(&p->lock);
+	return 0;
+}
+
+static const struct thermal_cooling_device_ops apu_cooling_ops = {
+	.get_max_state = apu_get_max_state,
+	.get_cur_state = apu_get_cur_state,
+	.set_cur_state = apu_set_cur_state,
+};
+
 int8_t apusys_get_ceiling_opp(enum DVFS_USER user)
 {
-	return 0;
+	if (!g_pwr || (unsigned int)user >= APUSYS_DVFS_USER_NUM)
+		return 0;
+	return READ_ONCE(g_pwr->cooling[user >= MDLA0].ceiling);
 }
 
 int8_t apusys_get_opp(enum DVFS_USER user)
 {
 	if (!g_pwr || (unsigned int)user >= APUSYS_DVFS_USER_NUM)
 		return APU_NUM_OPPS - 1;
-	return g_pwr->user_opp[user];
+	return apu_effective_opp(g_pwr, user);
 }
 
 bool apusys_power_check(void)
@@ -1281,6 +1384,19 @@ static int chopin_apu_power_probe(struct platform_device *pdev)
 		return -ENOMEM;
 	}
 
+	for (i = 0; i < ARRAY_SIZE(p->cooling); i++) {
+		struct thermal_cooling_device *cdev;
+
+		p->cooling[i].pwr = p;
+		cdev = devm_thermal_of_cooling_device_register(dev, NULL,
+				i ? "apu-mdla" : "apu-vpu", &p->cooling[i], &apu_cooling_ops);
+		if (IS_ERR(cdev)) {
+			if (p->pwrap_pdev)
+				put_device(&p->pwrap_pdev->dev);
+			return PTR_ERR(cdev);
+		}
+	}
+
 	mutex_lock(&p->lock);
 	apu_rpc_hw_init_locked(p);
 	p->initialized = true;
@@ -1301,7 +1417,7 @@ static void chopin_apu_power_remove(struct platform_device *pdev)
 	device_remove_file(&pdev->dev, &dev_attr_status);
 	if (p) {
 		mutex_lock(&p->lock);
-		if (p->top_on)
+		if (p->top_on || p->sleep_pending)
 			apu_top_power_off_locked(p);
 		else if (p->buck_on)
 			apu_buck_off_locked(p);

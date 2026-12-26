@@ -12,6 +12,7 @@
  */
 
 #include <linux/types.h>
+#include <linux/uaccess.h>
 #include <linux/errno.h>
 #include <linux/delay.h>
 #include <linux/list.h>
@@ -513,8 +514,10 @@ int mdw_usr_mem_free(struct apusys_mem *um, struct mdw_usr *u)
 				mm->kmem.khandle, mm->kmem.uidr);
 
 			ret = mdw_mem_u2k_handle(&mm->kmem, um);
-			if (ret)
-				break;
+			if (ret) {
+				mutex_unlock(&u->mtx);
+				return ret;
+			}
 			list_del(&mm->u_item);
 			mdw_mem_delete_idr(um->khandle);
 			break;
@@ -533,45 +536,36 @@ int mdw_usr_mem_free(struct apusys_mem *um, struct mdw_usr *u)
 	return mdw_usr_mem_delete(mm);
 }
 
-int mdw_usr_mem_import(struct apusys_mem *um, struct mdw_usr *u)
-{
-	struct mdw_mem *mm = NULL;
+int mdw_usr_mem_ioctl(struct mdw_usr *u, int op, struct apusys_mem __user *arg);
 
-	mm = mdw_usr_mem_create(um, APUSYS_MEM_PROP_IMPORT);
+int mdw_usr_mem_ioctl(struct mdw_usr *u, int op, struct apusys_mem __user *arg)
+{
+	struct apusys_mem um;
+	struct mdw_mem *mm;
+
+	if (copy_from_user(&um, arg, sizeof(um)))
+		return -EFAULT;
+	mm = mdw_usr_mem_create(&um, op);
 	if (!mm)
 		return -ENOMEM;
-
-	/* add to user list */
-	mutex_lock(&u->mtx);
-	list_add_tail(&mm->u_item, &u->mem_list);
-
-	u->iova_size = u->iova_size + mm->kmem.iova_size;
-	if (u->iova_size_max < u->iova_size)
-		u->iova_size_max = u->iova_size;
-
-	mutex_unlock(&u->mtx);
-
-	return 0;
-}
-
-int mdw_usr_mem_map(struct apusys_mem *um, struct mdw_usr *u)
-{
-	struct mdw_mem *mm = NULL;
-
-	mm = mdw_usr_mem_create(um, APUSYS_MEM_PROP_MAP);
-	if (!mm)
+	if (!mm->kmem.uidr) {
+		mdw_usr_mem_delete(mm);
 		return -ENOMEM;
+	}
 
-	/* add to user list */
+	/* Keep this mapping private until the handle has been delivered. */
+	if (copy_to_user(arg, &um, sizeof(um))) {
+		mdw_mem_delete_idr(mm->kmem.uidr);
+		mdw_usr_mem_delete(mm);
+		return -EFAULT;
+	}
+
 	mutex_lock(&u->mtx);
 	list_add_tail(&mm->u_item, &u->mem_list);
-
-	u->iova_size = u->iova_size + mm->kmem.iova_size;
+	u->iova_size += mm->kmem.iova_size;
 	if (u->iova_size_max < u->iova_size)
 		u->iova_size_max = u->iova_size;
-
 	mutex_unlock(&u->mtx);
-
 	return 0;
 }
 

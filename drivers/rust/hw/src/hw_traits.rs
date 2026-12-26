@@ -42,6 +42,50 @@ impl HwError {
 /// A hardware operation that can fail.
 pub type HwResult<T = ()> = core::result::Result<T, HwError>;
 
+/// Decimal sysfs input with Linux-style optional sign and whitespace.
+pub fn integer(input: &[u8]) -> HwResult<i32> {
+    if input.len() > 32 {
+        return Err(HwError::Invalid);
+    }
+    let (negative, digits) = match input.trim_ascii() {
+        [b'-', rest @ ..] => (true, rest),
+        [b'+', rest @ ..] => (false, rest),
+        digits => (false, digits),
+    };
+    if digits.is_empty() {
+        return Err(HwError::Invalid);
+    }
+    digits.iter().try_fold(0i32, |value, &byte| {
+        if !byte.is_ascii_digit() {
+            return Err(HwError::Invalid);
+        }
+        let digit = i32::from(byte - b'0');
+        value
+            .checked_mul(10)
+            .and_then(|v| v.checked_add(if negative { -digit } else { digit }))
+            .ok_or(HwError::Invalid)
+    })
+}
+
+/// Parse a complete, bounded decimal sysfs record without allocation.
+pub fn sysfs_numbers<const N: usize>(input: &[u8]) -> HwResult<[i32; N]> {
+    if input.len() > 128 {
+        return Err(HwError::Invalid);
+    }
+    let mut fields = input
+        .split(u8::is_ascii_whitespace)
+        .filter(|s| !s.is_empty());
+    let mut values = [0; N];
+    for value in &mut values {
+        let field = fields.next().ok_or(HwError::Invalid)?;
+        *value = integer(field)?;
+    }
+    if fields.next().is_some() {
+        return Err(HwError::Invalid);
+    }
+    Ok(values)
+}
+
 /// Time supplied by the caller, in microseconds.
 pub trait Delay {
     /// Wait for at least `us` microseconds.

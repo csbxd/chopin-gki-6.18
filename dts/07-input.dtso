@@ -187,7 +187,7 @@
 	};
 };
 
-/* ST54J eSE on SPI5 */
+/* ST54H eSE on SPI5 */
 &spi5 {
 	#address-cells = <1>;
 	#size-cells = <0>;
@@ -197,6 +197,7 @@
 
 	st54spi@0 {
 		compatible = "st,st54spi";
+		power_nreset-std-gpios = <&pio 13 0>;
 		reg = <0>;
 		spi-max-frequency = <5000000>;
 	};

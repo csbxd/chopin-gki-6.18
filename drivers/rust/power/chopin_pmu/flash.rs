@@ -54,7 +54,9 @@ struct led_classdev {
     tail: [u64; 50],
 }
 const _: () = assert!(
-    core::mem::size_of::<led_classdev>() == 448 && core::mem::offset_of!(led_classdev, set) == 40
+    core::mem::size_of::<led_classdev>() == 448
+        && core::mem::offset_of!(led_classdev, brightness) == 8
+        && core::mem::offset_of!(led_classdev, set) == 40
 );
 static LEDS: Storage<[led_classdev; NAMES.len()]> = Storage::zeroed();
 #[allow(improper_ctypes)]
@@ -66,6 +68,89 @@ unsafe extern "C" {
     ) -> i32;
     fn led_classdev_unregister(led: *mut led_classdev);
 }
+static CLASS: kmi::sysfs::ClassDevice<{ pmu::FLASH_ATTRS.len() + 1 }> =
+    kmi::sysfs::ClassDevice::new();
+
+pub(super) fn sync_brightness(values: [u32; 5]) {
+    // SAFETY: the PMU lock serializes state publication. Registration finishes
+    // before live is set, and unbind drains the same lock before unregistering.
+    // A failed probe can have a shorter registered prefix. Update only the
+    // cached field, never queue another LED callback from inside the callback.
+    unsafe {
+        let count = COUNT.ptr().read();
+        for (idx, value) in [0usize, 1, 2, 3, 7].into_iter().zip(values) {
+            if idx < count {
+                let led = LEDS.ptr().cast::<led_classdev>().add(idx);
+                core::sync::atomic::AtomicU32::from_ptr(&raw mut (*led).brightness)
+                    .store(value, Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+unsafe extern "C" fn show(
+    _: *mut b::device,
+    attr: *mut b::device_attribute,
+    buf: *mut c_char,
+) -> isize {
+    let name = unsafe { kmi::ffi::c_bytes((*attr).attr.name) };
+    // SAFETY: kernfs supplies a full page for the duration of show.
+    macro_rules! emit {
+        ($fmt:expr $(, $v:expr)*) => {
+            unsafe { b::sysfs_emit(buf, $fmt.as_ptr() $(, $v)*) }
+        };
+    }
+    hw(|h| -> Io<i32> {
+        if !h.live {
+            return Err(ENODEV);
+        }
+        Ok(match name {
+            b"flashlight_capability" => emit!(c"[TYPE] [CT] [PART] [DEVICE] [CHANNEL] [DECOUPLE] [HW TIMEOUT] [MAX DUTY] [MAX TORCH DUTY]\n0 0 0 flashlights-mt6360 0 1 400 34 11\n0 1 0 flashlights-mt6360 1 1 400 34 11\n"),
+            b"flashlight_charger" => {
+                let [a, b] = h.flash_ready()?;
+                emit!(c"[TYPE] [CT] [PART] [CHARGER_STATUS]\n0 0 0 %d\n0 1 0 %d\n", a, b)
+            }
+            b"flashlight_current" => {
+                let mut n = emit!(c"[TYPE] [CT] [PART] [DUTY NUM] [DUTY CURRENT]\n0 %d 0 35 ", h.flash.selected);
+                for level in 0..35 {
+                    let fmt = if level == 34 { c"%d\n" } else { c"%d," };
+                    n = n.saturating_add(unsafe {
+                        b::sysfs_emit_at(buf, n, fmt.as_ptr(), pmu::policy::duty_ma(level))
+                    });
+                }
+                n
+            }
+            b"flashlight_fault" => {
+                // Both GET_HW_FAULT commands read the same latched status.
+                let flags = i32::from(h.flash_fault()?);
+                emit!(c"[TYPE] [CT] [PART] [DEVICE] [CHANNEL] [DECOUPLE] [FAULT FLAG1] [FAULT FLAG2]\n0 0 0 flashlights-mt6360 0 1 %d %d\n0 1 0 flashlights-mt6360 1 1 %d %d\n", flags, flags, flags, flags)
+            }
+            b"flashlight_pt" => {
+                let [v, b, c, strict] = h.flash.pt;
+                emit!(c"[LOW_VOLTAGE] [LOW_BATTERY] [OVER_CURRENT] [PT_STRICT]\n%d %d %d %d\n", v, b, c, strict)
+            }
+            b"flashlight_strobe" => emit!(c"[TYPE] [CT] [PART] [LEVEL] [DURATION(ms)]\n"),
+            b"flashlight_sw_disable" => {
+                let disabled = i32::from(h.flash.sw_disabled);
+                emit!(c"[TYPE] [SW_DISABLE_STATUS]\n0 %d\n0 %d\n", disabled, disabled)
+            }
+            _ => return Err(EINVAL),
+        })
+    }).unwrap_or_else(|e| e) as isize
+}
+
+unsafe extern "C" fn store(
+    _: *mut b::device,
+    attr: *mut b::device_attribute,
+    buf: *const c_char,
+    count: usize,
+) -> isize {
+    // SAFETY: both buffers are live for the duration of this sysfs call.
+    let key = unsafe { kmi::ffi::c_bytes((*attr).attr.name) };
+    let input = unsafe { core::slice::from_raw_parts(buf.cast(), count) };
+    hw(|h| h.flash_store(key, input)).map_or_else(|e| e as isize, |()| count as isize)
+}
+
 unsafe extern "C" fn timeout(_: *mut b::work_struct) {
     hw(|h| h.timeout());
 }
@@ -180,11 +265,17 @@ pub(super) fn register(dev: *mut b::device) -> Io {
         (*misc).fops = OPS.ptr();
         check(b::misc_register(misc))?;
         REGISTERED.ptr().write(true);
+        let entries = pmu::FLASH_ATTRS.into_iter().map(|(name, mode)| {
+            let write = (mode == 0o664).then_some(store as kmi::sysfs::Store);
+            (name, mode, show as kmi::sysfs::Show, write)
+        });
+        CLASS.register_attrs(c"flashlight_core", dev, c"flashlight", None, entries)?;
     }
     Ok(())
 }
 pub(super) fn unregister() {
     unsafe {
+        CLASS.unregister();
         if REGISTERED.ptr().replace(false) {
             b::misc_deregister(MISC.ptr());
         }

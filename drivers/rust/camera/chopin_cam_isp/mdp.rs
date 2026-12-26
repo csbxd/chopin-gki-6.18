@@ -11,8 +11,53 @@ pub(super) struct Engine {
 
     seq: u64,
     pub(super) jobs: usize,
+    active: bool,
+    idle_since: u64,
     retained: *mut Client,
 }
+
+// Only open files can start a grace period. Removal closes admission under
+// LOCK and drains the callback before the platform driver can unload.
+static MDP_IDLE: Storage<FreezableWork> = Storage::zeroed();
+
+pub(super) unsafe fn init_idle() {
+    unsafe { FreezableWork::init(MDP_IDLE.ptr(), idle) }
+}
+
+pub(super) unsafe fn drain_idle() {
+    unsafe { FreezableWork::drain(MDP_IDLE.ptr()) }
+}
+
+unsafe extern "C" fn idle(_: *mut b::work_struct) {
+    let _ = LOCK.with(|st| unsafe {
+        // Nonblocking cancellation may have raced this callback waiting on LOCK.
+        let elapsed = ktime_get_mono_fast_ns().saturating_sub(st.mdp.idle_since);
+        update_idle(st, Some(elapsed));
+        Ok(())
+    });
+}
+
+pub(super) unsafe fn stop_idle(st: &mut Locked) {
+    unsafe { update_idle(st, None) }
+}
+
+unsafe fn update_idle(st: &mut Locked, elapsed: Option<u64>) {
+    unsafe {
+        let grace = elapsed.filter(|_| st.users[MDP] != 0 && ONLINE.load(Acquire));
+        match mdp_idle(st.mdp.active, st.mdp.jobs, FAILED.load(Acquire), grace) {
+            MdpIdle::Keep => (),
+            MdpIdle::DelayMs(ms) => {
+                FreezableWork::schedule(MDP_IDLE.ptr(), b::__msecs_to_jiffies(ms) as usize);
+            }
+            MdpIdle::Deactivate => {
+                FreezableWork::cancel(MDP_IDLE.ptr());
+                st.mdp.active = false;
+                iova::deactivate(st, MDP);
+            }
+        }
+    }
+}
+
 struct Registers {
     gce: Reg,
     units: [Reg; 42],
@@ -99,6 +144,8 @@ unsafe fn start(st: &mut Locked) -> Ret {
 }
 pub(crate) unsafe fn shutdown(st: &mut Locked) {
     unsafe {
+        // Last close may have no jobs of its own but still own an idle vote.
+        stop_idle(st);
         if st.mdp.provider.is_null() || !st.mdp.retained.is_null() {
             return;
         }
@@ -199,7 +246,8 @@ unsafe fn free_job(st: &mut Locked, j: *mut Job) {
         free(j);
         st.mdp.jobs = st.mdp.jobs.saturating_sub(1);
         if st.mdp.jobs == 0 {
-            iova::deactivate(st, MDP);
+            st.mdp.idle_since = ktime_get_mono_fast_ns();
+            update_idle(st, Some(0));
         }
     }
 }
@@ -386,11 +434,13 @@ unsafe fn submit(st: &mut Locked, c: &mut Client, arg: usize) -> Ret {
         start(st)?;
         let jobs = st.mdp.jobs.checked_add(1).ok_or(RANGE)?;
         let j = alloc::<Job>(1)?;
-        if st.mdp.jobs == 0 {
+        FreezableWork::cancel(MDP_IDLE.ptr());
+        if !st.mdp.active {
             if let Err(e) = iova::activate(st, MDP) {
                 free(j);
                 return Err(e);
             }
+            st.mdp.active = true;
         }
         st.mdp.jobs = jobs;
         let rc = (|| {

@@ -193,7 +193,31 @@ pub(crate) unsafe fn scp_free(p: *mut c_void, size: usize) {
     unsafe { kvfree_sensitive(p, size) }
 }
 
+pub(super) fn scp_resource(fid: u32, request: u32) -> i32 {
+    let mut result = b::arm_smccc_res::default();
+    // SAFETY: synchronous SMCCC call, scalar inputs and a stack result.
+    unsafe {
+        b::__arm_smccc_smc(
+            fid as _,
+            request as _,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            &mut result,
+            ptr::null_mut(),
+        );
+    }
+    result.a0 as i32
+}
+
 static RECONCILE: Storage<FreezableWork> = Storage::zeroed();
+pub(super) fn queue_recovery() {
+    // Caller holds LOCK on a published device. Preserve any pending backoff.
+    unsafe { FreezableWork::queue(RECONCILE.ptr(), __msecs_to_jiffies(1000) as usize) };
+}
 pub(crate) fn scp_schedule(ms: u32) {
     // Sources are drained before the final synchronous cancellation.
     unsafe { FreezableWork::schedule(RECONCILE.ptr(), __msecs_to_jiffies(ms) as usize) }

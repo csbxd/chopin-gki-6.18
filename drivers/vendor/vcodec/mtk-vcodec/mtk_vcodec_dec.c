@@ -1068,7 +1068,11 @@ static int chopin_bs_prepare(struct mtk_vcodec_ctx *ctx, struct vb2_buffer *vb,
 	ctx->bs_count++;
 	ctx->bs_bytes += dbuf->size;
 found:
-	dma_sync_sgtable_for_device(vb->vb2_queue->dev, entry->sgt, DMA_TO_DEVICE);
+	/* The DMA API requires the original SG list and count even when
+	 * bytesused is smaller than the allocation. Clean the pinned map once.
+	 */
+	if (!(slot->flags & NO_CAHCE_CLEAN))
+		dma_sync_sgtable_for_device(vb->vb2_queue->dev, entry->sgt, DMA_TO_DEVICE);
 	slot->bs_iova = entry->addr;
 	return 0;
 detach:
@@ -2115,13 +2119,30 @@ int chopin_general_mmap(void *ctx, dma_addr_t iova, struct vm_area_struct *vma)
 	return ret;
 }
 
+/* VB2 pins each distinct imported buffer through buf_finish. Sync with
+ * the same direction used to map it: prediction also reads decoded frames.
+ */
+static void chopin_capture_sync(struct vb2_buffer *vb, bool for_cpu)
+{
+	struct vb2_queue *q = vb->vb2_queue;
+	unsigned int i;
+
+	for (i = 0; i < vb->num_planes; i++) {
+		struct chopin_capture *plane = vb->planes[i].mem_priv;
+
+		if (vb->planes[i].dbuf_duplicated)
+			continue;
+		if (for_cpu)
+			dma_sync_sgtable_for_cpu(q->dev, plane->sgt, q->dma_dir);
+		else
+			dma_sync_sgtable_for_device(q->dev, plane->sgt, q->dma_dir);
+	}
+}
+
 static int vb2ops_vdec_buf_prepare(struct vb2_buffer *vb)
 {
 	struct mtk_vcodec_ctx *ctx = vb2_get_drv_priv(vb->vb2_queue);
 	struct mtk_q_data *q_data;
-	struct dma_buf_attachment *buf_att;
-	struct sg_table *sgt;
-	unsigned int plane = 0;
 	unsigned int i;
 	struct mtk_video_dec_buf *mtkbuf;
 	struct vb2_v4l2_buffer *vb2_v4l2;
@@ -2133,9 +2154,15 @@ static int vb2ops_vdec_buf_prepare(struct vb2_buffer *vb)
 
 	for (i = 0; i < q_data->fmt->num_planes; i++) {
 		if (vb2_plane_size(vb, i) < q_data->sizeimage[i]) {
-			mtk_v4l2_err("data will not fit into plane %d (%lu < %d)",
-						 i, vb2_plane_size(vb, i),
-						 q_data->sizeimage[i]);
+			struct vb2_plane *plane = &vb->planes[i];
+
+			mtk_v4l2_err("[%d] %s %p4cc %ux%u buf %u plane %u: %lu < %u, offset %u used %u dmabuf %zu fw %u",
+				ctx->id, V4L2_TYPE_IS_OUTPUT(vb->type) ? "output" : "capture",
+				&q_data->fmt->fourcc, q_data->coded_width, q_data->coded_height,
+				vb->index, i, vb2_plane_size(vb, i), q_data->sizeimage[i],
+				plane->data_offset, plane->bytesused,
+				plane->dbuf ? plane->dbuf->size : 0,
+				V4L2_TYPE_IS_OUTPUT(vb->type) ? 0 : ctx->picinfo.fb_sz[i]);
 		}
 	}
 
@@ -2170,80 +2197,10 @@ static int vb2ops_vdec_buf_prepare(struct vb2_buffer *vb)
 			mtkbuf->frame_buffer.dma_general_buf,
 			(unsigned long)mtkbuf->frame_buffer.dma_general_addr);
 	}
-	if (vb->vb2_queue->memory == VB2_MEMORY_DMABUF &&
-		!(mtkbuf->flags & NO_CAHCE_CLEAN) &&
-		!(ctx->dec_params.svp_mode)) {
-		if (vb->vb2_queue->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE) {
-			struct mtk_vcodec_mem src_mem;
-
-			mtk_v4l2_debug(4, "[%d] Cache sync+", ctx->id);
-
-			buf_att = dma_buf_attach(vb->planes[0].dbuf,
-				&ctx->dev->plat_dev->dev);
-			if (IS_ERR(buf_att))
-				return PTR_ERR(buf_att);
-			sgt = dma_buf_map_attachment_unlocked(buf_att, DMA_TO_DEVICE);
-			if (IS_ERR_OR_NULL(sgt)) {
-				mtk_v4l2_err("dma_buf_map_attachment fail %d.\n", sgt);
-				dma_buf_detach(vb->planes[0].dbuf, buf_att);
-				return -EINVAL;
-			}
-			dma_sync_sg_for_device(&ctx->dev->plat_dev->dev,
-				sgt->sgl,
-				sgt->orig_nents,
-				DMA_TO_DEVICE);
-			dma_buf_unmap_attachment_unlocked(buf_att, sgt, DMA_TO_DEVICE);
-
-			src_mem.dma_addr = vb2_dma_contig_plane_dma_addr(vb, 0);
-			src_mem.size = (size_t)vb->planes[0].bytesused;
-			dma_buf_detach(vb->planes[0].dbuf, buf_att);
-
-			mtk_v4l2_debug(4,
-			   "[%d] Cache sync- TD for %lx sz=%d dev %p",
-			   ctx->id,
-			   (unsigned long)src_mem.dma_addr,
-			   (unsigned int)src_mem.size,
-			   &ctx->dev->plat_dev->dev);
-		} else {
-			for (plane = 0; plane < vb->num_planes; plane++) {
-				struct vdec_fb dst_mem;
-
-				mtk_v4l2_debug(4, "[%d] Cache sync+", ctx->id);
-
-				buf_att = dma_buf_attach(vb->planes[plane].dbuf,
-					&ctx->dev->plat_dev->dev);
-				if (IS_ERR(buf_att))
-					return PTR_ERR(buf_att);
-				sgt = dma_buf_map_attachment_unlocked(buf_att,
-					DMA_TO_DEVICE);
-				if (IS_ERR_OR_NULL(sgt)) {
-					mtk_v4l2_err("dma_buf_map_attachment fail %d.\n", sgt);
-					dma_buf_detach(vb->planes[plane].dbuf, buf_att);
-					return -EINVAL;
-				}
-				dma_sync_sg_for_device(&ctx->dev->plat_dev->dev,
-					sgt->sgl,
-					sgt->orig_nents,
-					DMA_TO_DEVICE);
-				dma_buf_unmap_attachment_unlocked(buf_att,
-					sgt, DMA_TO_DEVICE);
-
-				dst_mem.fb_base[plane].dma_addr =
-					vb2_dma_contig_plane_dma_addr(vb,
-					plane);
-				dst_mem.fb_base[plane].size =
-					ctx->picinfo.fb_sz[plane];
-				dma_buf_detach(vb->planes[plane].dbuf, buf_att);
-
-				mtk_v4l2_debug(4,
-				 "[%d] Cache sync- TD for %lx sz=%d dev %p",
-				 ctx->id,
-				 (unsigned long)dst_mem.fb_base[plane].dma_addr,
-				 (unsigned int)dst_mem.fb_base[plane].size,
-				 &ctx->dev->plat_dev->dev);
-			}
-		}
-	}
+	if (vb->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE &&
+	    vb->memory == VB2_MEMORY_DMABUF &&
+	    !(mtkbuf->flags & NO_CAHCE_CLEAN) && !ctx->dec_params.svp_mode)
+		chopin_capture_sync(vb, false);
 	return 0;
 }
 
@@ -2498,8 +2455,6 @@ static void vb2ops_vdec_buf_finish(struct vb2_buffer *vb)
 	struct mtk_vcodec_ctx *ctx = vb2_get_drv_priv(vb->vb2_queue);
 	struct vb2_v4l2_buffer *vb2_v4l2;
 	struct mtk_video_dec_buf *buf;
-	unsigned int plane = 0;
-	struct mtk_video_dec_buf *mtkbuf;
 
 	if (vb->vb2_queue->type != V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE)
 		return;
@@ -2511,58 +2466,19 @@ static void vb2ops_vdec_buf_finish(struct vb2_buffer *vb)
 	buf->queued_in_vb2 = false;
 	mutex_unlock(&ctx->buf_lock);
 
-	// Check if need to proceed cache operations for Capture Queue
-	vb2_v4l2 = container_of(vb, struct vb2_v4l2_buffer, vb2_buf);
-	mtkbuf = container_of(vb2_v4l2, struct mtk_video_dec_buf, vb);
-
-	if (mtkbuf->frame_buffer.dma_general_buf != 0) {
-		chopin_general_put(mtkbuf);
-		mtkbuf->frame_buffer.dma_general_buf = 0;
+	if (buf->frame_buffer.dma_general_buf != 0) {
+		chopin_general_put(buf);
+		buf->frame_buffer.dma_general_buf = 0;
 		mtk_v4l2_debug(4,
 			"dma_buf_put general_buf fd=%d, dma_buf=%p, DMA=%lx",
-			mtkbuf->general_user_fd,
-			mtkbuf->frame_buffer.dma_general_buf,
-			(unsigned long)mtkbuf->frame_buffer.dma_general_addr);
+			buf->general_user_fd,
+			buf->frame_buffer.dma_general_buf,
+			(unsigned long)buf->frame_buffer.dma_general_addr);
 	}
 
-	if (vb->vb2_queue->memory == VB2_MEMORY_DMABUF &&
-		!(mtkbuf->flags & NO_CAHCE_INVALIDATE) &&
-		!(ctx->dec_params.svp_mode)) {
-		for (plane = 0; plane < buf->frame_buffer.num_planes; plane++) {
-			struct vdec_fb dst_mem;
-			struct dma_buf_attachment *buf_att;
-			struct sg_table *sgt;
-
-			mtk_v4l2_debug(4, "[%d] Cache sync+", ctx->id);
-
-			buf_att = dma_buf_attach(vb->planes[plane].dbuf,
-				&ctx->dev->plat_dev->dev);
-			if (IS_ERR(buf_att))
-				return;
-			sgt = dma_buf_map_attachment_unlocked(buf_att, DMA_FROM_DEVICE);
-			if (IS_ERR_OR_NULL(sgt)) {
-				mtk_v4l2_err("dma_buf_map_attachment fail %d.\n", sgt);
-				dma_buf_detach(vb->planes[plane].dbuf, buf_att);
-				return;
-			}
-			dma_sync_sg_for_cpu(&ctx->dev->plat_dev->dev, sgt->sgl,
-				sgt->orig_nents, DMA_FROM_DEVICE);
-			dma_buf_unmap_attachment_unlocked(buf_att, sgt, DMA_FROM_DEVICE);
-
-			dst_mem.fb_base[plane].dma_addr =
-				vb2_dma_contig_plane_dma_addr(vb, plane);
-			dst_mem.fb_base[plane].size = ctx->picinfo.fb_sz[plane];
-			dma_buf_detach(vb->planes[plane].dbuf, buf_att);
-
-			mtk_v4l2_debug(4,
-				"[%d] Cache sync- FD for %lx sz=%d dev %p pfb %p",
-				ctx->id,
-				(unsigned long)dst_mem.fb_base[plane].dma_addr,
-				(unsigned int)dst_mem.fb_base[plane].size,
-				&ctx->dev->plat_dev->dev,
-				&buf->frame_buffer);
-		}
-	}
+	if (vb->memory == VB2_MEMORY_DMABUF &&
+	    !(buf->flags & NO_CAHCE_INVALIDATE) && !ctx->dec_params.svp_mode)
+		chopin_capture_sync(vb, true);
 }
 
 static void vb2ops_vdec_buf_cleanup(struct vb2_buffer *vb)
@@ -3213,15 +3129,8 @@ int mtk_vcodec_dec_queue_init(void *priv, struct vb2_queue *src_vq,
 	dst_vq->drv_priv        = ctx;
 	dst_vq->buf_struct_size = sizeof(struct mtk_video_dec_buf);
 	dst_vq->ops             = &mtk_vdec_vb2_ops;
-#ifdef CONFIG_VB2_MEDIATEK_DMA_SG
-	dst_vq->mem_ops         = &mtk_dma_sg_memops;
-#elif defined(CONFIG_VB2_MEDIATEK_DMA_CONTIG)
-	dst_vq->mem_ops         = &vdec_ion_dma_contig_memops;
-	mtk_v4l2_debug(4, "dst_vq use mtk_dma_contig_memops");
-#else
+	/* chopin_capture_sync and DPB holds share this plane wrapper. */
 	dst_vq->mem_ops         = &chopin_capture_ops;
-	mtk_v4l2_debug(4, "dst_vq use vb2_dma_contig_memops");
-#endif
 	dst_vq->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_COPY;
 	dst_vq->lock            = &ctx->dev->dev_mutex;
 	dst_vq->dev             = &ctx->dev->plat_dev->dev;

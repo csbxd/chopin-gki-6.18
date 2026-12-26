@@ -189,10 +189,15 @@ impl Reg {
         unsafe {
             let start = ktime_get_mono_fast_ns();
             while self.read(o) & mask != val {
-                if ktime_get_mono_fast_ns().wrapping_sub(start) >= us.saturating_mul(1000) {
+                let elapsed = ktime_get_mono_fast_ns().wrapping_sub(start);
+                if elapsed >= us.saturating_mul(1000) {
                     return Err(TIMEOUT);
                 }
-                b::usleep_range_state(5, 15, b::TASK_UNINTERRUPTIBLE);
+                if elapsed < 20_000 {
+                    core::hint::spin_loop();
+                } else {
+                    b::usleep_range_state(5, 15, b::TASK_UNINTERRUPTIBLE);
+                }
             }
             Ok(())
         }
@@ -225,7 +230,7 @@ fn wait(ms: u32, mut ready: impl FnMut() -> bool) -> Ret {
         .ok_or(FAULT)
 }
 
-// Published once before driver registration. Workers and hard IRQs never
+// Published once before driver registration. Job workers and hard IRQs never
 // acquire the session mutex. They use job-owned snapshots or atomic status.
 struct Locked {
     power: Power,
@@ -385,13 +390,14 @@ unsafe extern "C" fn release(_: *mut b::inode, file: *mut b::file) -> i32 {
         errno(LOCK.with(|st| {
             let f = (*file).private_data.cast::<File>();
             let node = (*f).node;
-            let retained = node == MDP && mdp::release(st, &mut (*f).mdp);
             if matches!(node, MFB | RSC) {
                 dip::release(st, &mut (*f).image)
             }
             let users = st.users.get_mut(node).ok_or(INVALID)?;
             *users = users.checked_sub(1).ok_or(INVALID)?;
-            if *users == 0 {
+            let last = *users == 0;
+            let retained = node == MDP && mdp::release(st, &mut (*f).mdp);
+            if last {
                 if node < 2 && st.votes[node] != 0 {
                     __pm_relax((*WAKE.ptr())[node]);
                     st.votes[node] = 0;
@@ -423,6 +429,8 @@ unsafe extern "C" fn ioctl(file: *mut b::file, cmd: u32, arg: usize) -> isize {
             return NOTTY as isize;
         };
         let rc = match (node, nr) {
+            // VFS pins private_data through ioctl. Only borrow the ION client under LOCK.
+            (ION, _) => iova::ioctl(&raw mut (*f).ion, nr, size, arg),
             (ISP, 3) => isp::wait_irq(arg),
             (DIP, 3 | 6) => dip::wait_or_queue(nr, arg),
             (MFB, 10 | 11) | (RSC, 5) => dip::wait_irq(&raw mut (*f).image, node, nr, arg),
@@ -436,7 +444,6 @@ unsafe extern "C" fn ioctl(file: *mut b::file, cmd: u32, arg: usize) -> isize {
                         dip::ioctl(st, &raw mut (*f).image, &mut (*f).ion, node, nr, size, arg)
                     }
                     MDP => mdp::ioctl(st, &mut (*f).mdp, nr, arg),
-                    ION => iova::ioctl(st, &mut (*f).ion, nr, size, arg),
                     SENINF => seninf::ioctl(st, nr, arg),
                     _ => Err(NOTTY),
                 }
@@ -505,9 +512,15 @@ unsafe extern "C" fn probe(pd: *mut b::platform_device) -> i32 {
 }
 unsafe extern "C" fn remove(_: *mut b::platform_device) {
     unsafe {
-        ONLINE.store(false, Release);
+        // Serialize the last possible idle enqueue with removal.
+        let _ = LOCK.with(|st| {
+            ONLINE.store(false, Release);
+            mdp::stop_idle(st);
+            Ok(())
+        });
         power::unregister_pm();
         unpublish(NAMES.len());
+        mdp::drain_idle();
     }
 }
 struct Camera;
@@ -522,6 +535,7 @@ impl kernel::Module for Camera {
 unsafe fn setup(owner: *mut b::module) -> Ret {
     unsafe {
         LOCK.init();
+        mdp::init_idle();
         WAIT.init(c"chopin_isp")?;
         let ops = &mut *FOPS.ptr();
         ops.owner = owner;

@@ -431,10 +431,10 @@ struct mtk_ovl_backup_info {
  */
 struct mtk_disp_ovl {
 	struct mtk_ddp_comp ddp_comp;
+	unsigned int prepared;
 	const struct mtk_disp_ovl_data *data;
 	unsigned int underflow_cnt;
 	int bg_w, bg_h;
-	struct clk *fbdc_clk;
 	struct mtk_ovl_backup_info backup_info[MAX_LAYER_NUM];
 };
 
@@ -706,7 +706,6 @@ static int mtk_ovl_io_cmd(struct mtk_ddp_comp *comp, struct cmdq_pkt *handle,
 
 static void mtk_ovl_start(struct mtk_ddp_comp *comp, struct cmdq_pkt *handle)
 {
-	int ret;
 	unsigned int val;
 	struct mtk_disp_ovl *ovl = comp_to_ovl(comp);
 	const struct compress_info *compr_info = ovl->data->compr_info;
@@ -714,9 +713,8 @@ static void mtk_ovl_start(struct mtk_ddp_comp *comp, struct cmdq_pkt *handle)
 
 	DDPDBG("%s+ %s\n", __func__, mtk_dump_comp_str(comp));
 
-	ret = pm_runtime_get_sync(comp->dev);
-	if (ret < 0)
-		DRM_ERROR("Failed to enable power domain: %d\n", ret);
+	if (!comp_to_ovl(comp)->prepared)
+		return;
 
 	mtk_ovl_io_cmd(comp, handle, IRQ_LEVEL_ALL, NULL);
 
@@ -767,15 +765,11 @@ static void mtk_ovl_start(struct mtk_ddp_comp *comp, struct cmdq_pkt *handle)
 
 static void mtk_ovl_stop(struct mtk_ddp_comp *comp, struct cmdq_pkt *handle)
 {
-	int ret;
 
 	DDPDBG("%s+\n", __func__);
 
-	if (atomic_read(&comp->dev->power.usage_count) > 0) {
-		ret = pm_runtime_put(comp->dev);
-		if (ret < 0)
-			DRM_ERROR("Failed to disable power domain: %d\n", ret);
-	}
+	if (!comp_to_ovl(comp)->prepared)
+		return;
 	cmdq_pkt_write(handle, comp->cmdq_base,
 			comp->regs_pa + DISP_REG_OVL_INTEN, 0, ~0);
 	cmdq_pkt_write(handle, comp->cmdq_base, comp->regs_pa + DISP_REG_OVL_EN,
@@ -817,6 +811,8 @@ static void mtk_ovl_config(struct mtk_ddp_comp *comp,
 {
 	unsigned int width;
 
+	if (!comp_to_ovl(comp)->prepared)
+		return;
 	if (comp->mtk_crtc->is_dual_pipe) {
 		width = cfg->w / 2;
 		DDPMSG("\n");
@@ -1001,8 +997,10 @@ static enum mtk_ovl_colorspace mtk_ovl_map_cs(enum mtk_drm_dataspace ds)
 		break;
 	case MTK_DRM_DATASPACE_STANDARD_ADOBE_RGB:
 		DDPPR_ERR("%s: ovl get cs ADOBE_RGB\n", __func__);
+		fallthrough;
 	case MTK_DRM_DATASPACE_STANDARD_BT2020:
 		DDPPR_ERR("%s: ovl does not support BT2020\n", __func__);
+		fallthrough;
 	default:
 		cs = OVL_SRGB;
 		break;
@@ -1022,9 +1020,11 @@ static enum mtk_ovl_transfer mtk_ovl_map_transfer(enum mtk_drm_dataspace ds)
 	case MTK_DRM_DATASPACE_TRANSFER_GAMMA2_6:
 	case MTK_DRM_DATASPACE_TRANSFER_GAMMA2_8:
 		DDPPR_ERR("%s: ovl does not support gamma 2.6/2.8\n", __func__);
+		fallthrough;
 	case MTK_DRM_DATASPACE_TRANSFER_ST2084:
 	case MTK_DRM_DATASPACE_TRANSFER_HLG:
 		DDPPR_ERR("%s: HDR transfer\n", __func__);
+		fallthrough;
 	default:
 		xfr = OVL_GAMMA2_2;
 		break;
@@ -3504,10 +3504,11 @@ int mtk_ovl_analysis(struct mtk_ddp_comp *comp)
 	return 0;
 }
 
+int mtk_ddp_power_get(struct mtk_ddp_comp *comp);
+
 static void mtk_ovl_prepare(struct mtk_ddp_comp *comp)
 {
 	struct mtk_disp_ovl *priv = NULL;
-	int ret;
 #if defined(CONFIG_DRM_MTK_SHADOW_REGISTER_SUPPORT)
 	struct mtk_disp_ovl *ovl = comp_to_ovl(comp);
 #endif
@@ -3519,14 +3520,9 @@ static void mtk_ovl_prepare(struct mtk_ddp_comp *comp)
 	}
 	priv = dev_get_drvdata(comp->dev);
 
-	mtk_ddp_comp_clk_prepare(comp);
-
-	if (priv->fbdc_clk != NULL) {
-		ret = clk_prepare_enable(priv->fbdc_clk);
-		if (ret)
-			DDPPR_ERR("clk prepare enable failed:%s\n",
-				mtk_dump_comp_str(comp));
-	}
+	if (mtk_ddp_power_get(comp))
+		return;
+	priv->prepared++;
 
 #if defined(CONFIG_DRM_MTK_SHADOW_REGISTER_SUPPORT)
 	if (ovl->data->support_shadow) {
@@ -3557,8 +3553,9 @@ static void mtk_ovl_unprepare(struct mtk_ddp_comp *comp)
 {
 	struct mtk_disp_ovl *priv = dev_get_drvdata(comp->dev);
 
-	if (priv->fbdc_clk != NULL)
-		clk_disable_unprepare(priv->fbdc_clk);
+	if (!priv->prepared)
+		return;
+	priv->prepared--;
 
 	mtk_ddp_comp_clk_unprepare(comp);
 }
@@ -3773,9 +3770,6 @@ static int mtk_disp_ovl_probe(struct platform_device *pdev)
 		dev_err(dev, "Failed to initialize component: %d\n", ret);
 		return ret;
 	}
-	priv->fbdc_clk = of_clk_get(dev->of_node, 1);
-	if (IS_ERR(priv->fbdc_clk))
-		priv->fbdc_clk = NULL;
 
 	priv->data = of_device_get_match_data(dev);
 

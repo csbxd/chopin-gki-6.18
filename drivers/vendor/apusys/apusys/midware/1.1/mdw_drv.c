@@ -41,6 +41,8 @@ struct miscdevice mdw_miscdev;
 /* function declaration */
 static int mdw_open(struct inode *, struct file *);
 static int mdw_release(struct inode *, struct file *);
+int mdw_usr_mem_ioctl(struct mdw_usr *u, int op, struct apusys_mem __user *arg);
+
 static long mdw_ioctl(struct file *, unsigned int, unsigned long);
 static long mdw_compat_ioctl(struct file *, unsigned int, unsigned long);
 
@@ -226,41 +228,10 @@ static long mdw_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		break;
 
 	case APUSYS_IOCTL_MEM_IMPORT:
-		if (copy_from_user(&um, (void *)arg,
-			sizeof(struct apusys_mem))) {
-			mdw_drv_err("copy mem struct fail\n");
-			ret = -EINVAL;
-			goto out;
-		}
-
-		ret = mdw_usr_mem_import(&um, u);
-		if (ret)
-			goto out;
-
-		if (copy_to_user((void *)arg, &um,
-			sizeof(struct apusys_mem))) {
-			mdw_drv_err("copy mem struct to u fail\n");
-			ret = -EINVAL;
-		}
-		break;
-
 	case APUSYS_IOCTL_MEM_MAP:
-		if (copy_from_user(&um, (void *)arg,
-			sizeof(struct apusys_mem))) {
-			mdw_drv_err("copy mem struct fail\n");
-			ret = -EINVAL;
-			goto out;
-		}
-
-		ret = mdw_usr_mem_map(&um, u);
-		if (ret)
-			goto out;
-
-		if (copy_to_user((void *)arg, &um,
-			sizeof(struct apusys_mem))) {
-			mdw_drv_err("copy mem struct to u fail\n");
-			ret = -EINVAL;
-		}
+		ret = mdw_usr_mem_ioctl(u, cmd == APUSYS_IOCTL_MEM_IMPORT ?
+			APUSYS_MEM_PROP_IMPORT : APUSYS_MEM_PROP_MAP,
+			(struct apusys_mem __user *)arg);
 		break;
 
 	case APUSYS_IOCTL_MEM_FREE:

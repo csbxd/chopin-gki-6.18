@@ -3234,10 +3234,13 @@ void mtk_venc_unlock(struct mtk_vcodec_ctx *ctx, u32 hw_id)
 		ctx, ctx->id, hw_id, ctx->dev->enc_sem[hw_id].count,
 		ctx->dev->enc_hw_locked[hw_id]);
 
-	if (hw_id < MTK_VENC_HW_NUM)
-		up(&ctx->dev->enc_sem[hw_id]);
+	/* Serialized by the VCU GCE mutex. Only release an idle, held core. */
+	if (ctx->dev->curr_enc_ctx[hw_id] ||
+	    ctx->dev->enc_hw_locked[hw_id] == VENC_LOCK_NONE)
+		return;
 
 	ctx->dev->enc_hw_locked[hw_id] = VENC_LOCK_NONE;
+	up(&ctx->dev->enc_sem[hw_id]);
 
 }
 
@@ -3261,7 +3264,8 @@ int mtk_venc_lock(struct mtk_vcodec_ctx *ctx, u32 hw_id, bool sec)
 		ctx, ctx->id, hw_id, ctx->dev->enc_sem[hw_id].count, sec,
 		ctx->dev->enc_hw_locked[hw_id]);
 
-	if (lock != ctx->dev->enc_hw_locked[hw_id])
+	if (lock != ctx->dev->enc_hw_locked[hw_id] ||
+	    ctx->dev->curr_enc_ctx[hw_id] != ctx)
 		ret = down_trylock(&ctx->dev->enc_sem[hw_id]);
 	else
 		ret = 0;

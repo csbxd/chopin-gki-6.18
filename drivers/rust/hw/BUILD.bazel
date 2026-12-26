@@ -14,6 +14,7 @@ filegroup(name = "rpmb", srcs = ["src/rpmb.rs"])
 # Tier 1: Platform
 filegroup(name = "clk", srcs = ["src/clk.rs"])
 filegroup(name = "cpufreq", srcs = ["src/cpufreq.rs"])
+filegroup(name = "dvfsrc", srcs = ["src/dvfsrc.rs"])
 filegroup(name = "i2c_ap", srcs = ["src/i2c_ap.rs"])
 filegroup(name = "lpm", srcs = ["src/lpm.rs"])
 filegroup(name = "mfg", srcs = ["src/mfg.rs"])
@@ -59,6 +60,7 @@ filegroup(
         ":rpmb",
         ":clk",
         ":cpufreq",
+        ":dvfsrc",
         ":i2c_ap",
         ":lpm",
         ":mfg",

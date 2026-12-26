@@ -613,14 +613,14 @@ int bt_chip_reset_flow(enum bt_reset_level rst_level,
 	/* Dump assert reason, only for subsys reset */
 	if (rst_level == RESET_LEVEL_0_5) {
 		phys_addr_t emi_ap_phy_base;
-		uint8_t *dump_msg_addr;
+		void __iomem *dump_msg_addr;
 		uint8_t msg[256] = {0};
 
 		conninfra_get_phy_addr(&emi_ap_phy_base, NULL);
 
 		dump_msg_addr = ioremap(emi_ap_phy_base + 0x3B000, 0x100);
 		if (dump_msg_addr) {
-			memcpy(msg, dump_msg_addr, 0xFF);
+			memcpy_fromio(msg, dump_msg_addr, sizeof(msg) - 1);
 			iounmap(dump_msg_addr);
 			msg[0xFF] = 0;
 			BTMTK_INFO("FW Coredump Msg: [%s]", msg);

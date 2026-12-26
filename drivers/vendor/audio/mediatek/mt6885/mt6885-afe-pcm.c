@@ -3603,6 +3603,11 @@ static const dai_register_cb dai_register_cbs[] = {
 	mt6885_dai_memif_register,
 };
 
+static void mt6885_afe_disarm_wake(void *data)
+{
+	disable_irq_wake((unsigned long)data);
+}
+
 static int mt6885_afe_pcm_dev_probe(struct platform_device *pdev)
 {
 	int ret, i;
@@ -3735,6 +3740,12 @@ static int mt6885_afe_pcm_dev_probe(struct platform_device *pdev)
 	ret = enable_irq_wake(irq_id);
 	if (ret < 0)
 		dev_err(dev, "enable_irq_wake %d err: %d\n", irq_id, ret);
+	else {
+		ret = devm_add_action_or_reset(dev, mt6885_afe_disarm_wake,
+					       (void *)(unsigned long)irq_id);
+		if (ret)
+			goto err_pm_disable;
+	}
 #endif
 
 	/* init arm_smccc_smc call */

@@ -38,6 +38,8 @@ ddk_module(
         "optee/core.c",
         "optee/device.c",
         "optee/ffa_abi.c",
+        "optee/mitee_memlog.c",
+        "optee/mitee_memlog.h",
         "optee/notif.c",
         "optee/optee_ffa.h",
         "optee/optee_msg.h",

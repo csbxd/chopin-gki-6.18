@@ -62,6 +62,81 @@ impl BatteryCurrent {
     }
 }
 
+/// Linux power_supply.h values. Android translates the string "Good" to 2.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(i32)]
+pub enum Health {
+    /// Within the pack's operating window.
+    Good = 1,
+    /// High temperature cutoff.
+    Overheat = 2,
+    /// Deeply discharged cell.
+    Dead = 3,
+    /// Voltage above pack limit.
+    Overvoltage = 4,
+    /// Below charging temperature.
+    Cold = 7,
+}
+
+/// Linux POWER_SUPPLY_TECHNOLOGY_LIPO for the K10A pack.
+pub const TECHNOLOGY_LIPO: i32 = 3;
+
+fn seconds(minutes: i32) -> Option<i32> {
+    (0..0xffff)
+        .contains(&minutes)
+        .then(|| minutes.saturating_mul(60))
+}
+
+/// Board and pack configuration in stock BMS units.
+pub struct Pack {
+    recharge_mv: i32,
+    termination_ma: i32,
+}
+
+impl Pack {
+    /// Read manufacturer data once at probe, before authentication can use the MAC window.
+    pub fn read(bus: &mut impl I2cBus, delay: &mut impl Delay, recharge_mv: u32) -> Self {
+        let mut name = [0; 8];
+        if mac_read(bus, delay, 0x004c, &mut name).is_err() {
+            name = [0; 8];
+        }
+        Self::decode(name, recharge_mv)
+    }
+
+    fn decode(name: [u8; 8], recharge_mv: u32) -> Self {
+        // Match fg_get_manu_info, including its strict endpoints.
+        fn index(c: u8) -> i32 {
+            match c {
+                b'1'..=b'8' => i32::from(c - b'0'),
+                b'B'..=b'Y' => i32::from(c - b'A') + 10,
+                b'b'..=b'y' => i32::from(c - b'a') + 36,
+                _ => 0,
+            }
+        }
+        let (termination_ma, fallback) = if name.starts_with(b"MI") {
+            (30 + 5 * index(name[6]), 4200 + 5 * index(name[7]))
+        } else {
+            (-200, 4380)
+        };
+        Self {
+            recharge_mv: i32::try_from(recharge_mv)
+                .ok()
+                .filter(|v| *v > 0)
+                .unwrap_or(fallback),
+            termination_ma,
+        }
+    }
+
+    /// Recharge threshold in mV, with board override.
+    pub fn recharge_vbat(&self) -> i32 {
+        self.recharge_mv
+    }
+    /// Manufacturer termination current in mA.
+    pub fn termination_current(&self) -> i32 {
+        self.termination_ma
+    }
+}
+
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 /// Last complete measurement and cached control state.
 pub struct Reading {
@@ -96,8 +171,6 @@ pub struct Reading {
     pub charging_current_ma: i32,
     /// Design capacity in mAh.
     pub design_capacity_mah: i32,
-    /// Pack identification resistance in ohms.
-    pub resistance_id: i32,
     /// Learned Qmax in mAh or -1 if unavailable.
     pub qmax_mah: i32,
     /// Last accepted fast-charge mode.
@@ -111,6 +184,34 @@ pub struct Reading {
 }
 
 impl Reading {
+    /// Pack telemetry only. Charger faults are handled by the PMU.
+    pub fn health(&self) -> Health {
+        match (self.voltage_mv, self.temperature_decic) {
+            (4600.., _) => Health::Overvoltage,
+            (_, 580..) => Health::Overheat,
+            (_, ..=0) => Health::Cold,
+            (..=3000, _) => Health::Dead,
+            _ => Health::Good,
+        }
+    }
+
+    /// Linux time to empty in seconds, absent outside discharge.
+    pub fn time_to_empty(&self) -> Option<i32> {
+        seconds(self.tte_min)
+    }
+    /// Linux time to full in seconds, absent outside charge.
+    pub fn time_to_full(&self) -> Option<i32> {
+        seconds(self.ttf_min)
+    }
+    /// Unsmoothed charge in hundredths of one percent.
+    pub fn capacity_raw(&self) -> i32 {
+        self.raw_soc
+    }
+    /// Whether low-voltage shutdown is being held off.
+    pub fn shutdown_delayed(&self) -> bool {
+        self.shutdown_delay
+    }
+
     /// Stock charge_done reflects the hardware flag independently of displayed SOC.
     pub fn charge_done(&self) -> bool {
         self.flags & FC != 0
@@ -155,8 +256,8 @@ impl Reading {
             || self.fastcharge != old.fastcharge
             || self.temperature_decic / 10 != old.temperature_decic / 10
             || self.voltage_mv.abs_diff(old.voltage_mv) >= 25
-            || (self.voltage_mv >= 4600) != (old.voltage_mv >= 4600)
-            || (self.temperature_decic <= 0) != (old.temperature_decic <= 0)
+            || self.health() != old.health()
+            || self.shutdown_delay != old.shutdown_delay
     }
 }
 
@@ -180,9 +281,9 @@ fn mac_read(bus: &mut impl I2cBus, delay: &mut impl Delay, cmd: u16, out: &mut [
     bus.write_read(ADDR, &[REG_ALT_MAC], &mut block)?;
     let len = usize::from(block[35]);
     if !(4..=36).contains(&len)
-        || out.len() > len - 4
+        || out.len() > len.saturating_sub(4)
         || block[..2] != [lo, hi]
-        || checksum(&block[..len - 2]) != block[34]
+        || checksum(&block[..len.saturating_sub(2)]) != block[34]
     {
         return Err(HwError::Io);
     }
@@ -222,6 +323,11 @@ pub struct Gauge {
 }
 
 impl Gauge {
+    /// The most recent complete poll included a valid status word.
+    pub fn chip_ok(&self) -> bool {
+        self.ready
+    }
+
     fn smooth_soc(&mut self, raw: i32, current: BatteryCurrent, now: u64, hold: bool) -> i32 {
         let mut soc = (raw.saturating_add(89) / 90).clamp(i32::from(hold), 99);
         if raw > 990 && raw < 9500 {
@@ -292,7 +398,6 @@ impl Gauge {
             charging_voltage_mv: i32::from(word(bus, REG_CHG_VOLT)?),
             charging_current_ma: i32::from(word(bus, REG_CHG_CURR)?),
             design_capacity_mah: i32::from(word(bus, REG_DESIGN)?),
-            resistance_id: 100000,
             qmax_mah: -1,
             ..self.reading
         };
@@ -692,5 +797,82 @@ mod tests {
         assert_eq!(bus.log[1].1, [0x60, 0xc0, 6]);
         assert_eq!(g.set_fastcharge(&mut bus, false), Err(HwError::Timeout));
         assert!(g.reading.fastcharge);
+    }
+
+    #[test]
+    fn linux_health_and_time_units() {
+        for (mv, temp, health) in [
+            (4300, 250, Health::Good),
+            (4600, 250, Health::Overvoltage),
+            (3800, 580, Health::Overheat),
+            (3700, 0, Health::Cold),
+            (3000, 200, Health::Dead),
+        ] {
+            assert_eq!(
+                Reading {
+                    voltage_mv: mv,
+                    temperature_decic: temp,
+                    ..Reading::default()
+                }
+                .health(),
+                health
+            );
+        }
+        assert_eq!((Health::Good as i32, TECHNOLOGY_LIPO), (1, 3));
+        for (minutes, expected) in [
+            (0, Some(0)),
+            (12, Some(720)),
+            (65534, Some(3932040)),
+            (65535, None),
+        ] {
+            let r = Reading {
+                tte_min: minutes,
+                ttf_min: minutes,
+                ..Reading::default()
+            };
+            assert_eq!(r.time_to_full(), expected);
+            assert_eq!(r.time_to_empty(), expected);
+        }
+    }
+
+    #[test]
+    fn manufacturer_mac_requires_valid_echo_length_and_checksum() {
+        let mut frame = [0u8; 36];
+        frame[0] = 0x4c;
+        frame[2..10].copy_from_slice(b"MIxxxx5B");
+        frame[34] = checksum(&frame[..34]);
+        frame[35] = 36;
+        for corrupt in [None, Some(0), Some(34), Some(35)] {
+            let mut reply = frame;
+            if let Some(i) = corrupt {
+                reply[i] = 0;
+            }
+            let mut bus = MockI2c::default();
+            bus.replies.extend([Ok(vec![]), Ok(reply.to_vec())]);
+            let pack = Pack::read(&mut bus, &mut MockDelay::default(), 4380);
+            assert_eq!(bus.log[0], (ADDR, vec![REG_ALT_MAC, 0x4c, 0], 0));
+            assert_eq!(
+                pack.termination_current(),
+                if corrupt.is_some() { -200 } else { 55 }
+            );
+        }
+    }
+
+    #[test]
+    fn stock_bms_attributes() {
+        let pack = Pack::decode(*b"MIxxxx5B", 0);
+        assert_eq!(
+            (pack.termination_current(), pack.recharge_vbat()),
+            (55, 4255)
+        );
+        assert_eq!(Pack::decode(*b"MIxxxx5B", 4380).recharge_vbat(), 4380);
+        assert_eq!(Pack::decode([0; 8], 0).termination_current(), -200);
+        let mut g = Gauge::default();
+        assert!(!g.chip_ok());
+        g.ready = true;
+        g.reading.raw_soc = 42;
+        g.reading.shutdown_delay = true;
+        assert!(g.chip_ok() && g.reading.shutdown_delayed());
+        assert_eq!(g.reading.capacity_raw(), 42);
     }
 }

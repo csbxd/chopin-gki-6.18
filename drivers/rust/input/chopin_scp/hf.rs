@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //! Android MediaTek HF manager. One subscription table and queue per open.
 use super::*;
+use core::sync::atomic::{AtomicBool, Ordering};
 use kmi::misc::{Misc, Operations};
 use wire::{
     cal_size, continuous, le64, physical, put, types, Request, COMMAND, DEPTH, EVENT, PACKET, RAW,
@@ -36,6 +37,9 @@ impl State {
         self.clients.fill(null_mut());
     }
     fn retry(&mut self) {
+        if self.reset {
+            return;
+        }
         self.hf.retries = 0;
         if !self.hf.suspended {
             scp_schedule(1000);
@@ -76,7 +80,7 @@ impl State {
             unsafe { scp_boottime() } as i64,
             unsafe { scp_counter() },
         );
-        for _ in 0..DEPTH {
+        for _ in 0..(DEPTH * 4) {
             if rp == wp {
                 break;
             }
@@ -228,10 +232,13 @@ impl State {
                 let _ = self.apply_raw(i, ty);
             }
         }
+        if self.reset {
+            return;
+        }
         let h = &mut self.hf;
         if h.dirty | h.raw_dirty | h.cal_dirty == 0 && !h.mask_dirty {
             h.retries = 0;
-            if !self.reset && h.streams.iter().any(|st| st.rate != 0 || st.raw) {
+            if h.streams.iter().any(|st| st.rate != 0 || st.raw) {
                 scp_schedule(if continuous_active { 1000 } else { 10000 });
             }
         } else if let Some(delay) = h.retry_delay() {
@@ -320,7 +327,10 @@ impl State {
 #[no_mangle]
 pub(super) extern "C" fn scp_reconcile(_: *mut b::work_struct) {
     let _ = with_state(|s| {
+        // Cover the full replay of subscriptions as well as the boot wait.
+        RECOVERING.store(s.reset, Ordering::Release);
         s.reconcile();
+        RECOVERING.store(false, Ordering::Release);
         Ok(())
     });
 }
@@ -380,9 +390,44 @@ pub(super) unsafe fn init_ops(owner: *mut b::module) {
     }
 }
 
+// The worker holds LOCK while it polls READY. Sleeping unconditionally on
+// that lock can block the camera HAL for the entire boot timeout. Retry
+// ordinary contention (including a concurrent first open) as before.
+static RECOVERING: AtomicBool = AtomicBool::new(false);
+
+#[allow(improper_ctypes)]
+unsafe extern "C" {
+    fn mutex_trylock(lock: *mut b::mutex) -> i32;
+}
+
+fn with_open_state(f: impl FnOnce(&mut State) -> Res) -> Res {
+    let lock = LOCK.raw();
+    // SAFETY: the same mutex as with_state protects ACTIVE and its devres.
+    // Never return between successful acquisition and the matching unlock.
+    unsafe {
+        while mutex_trylock(lock) == 0 {
+            if RECOVERING.load(Ordering::Acquire) {
+                return Err(EAGAIN);
+            }
+            sleep(500, 1000);
+        }
+        let result = ACTIVE.ptr().read().as_mut().ok_or(ENODEV).and_then(f);
+        b::mutex_unlock(lock);
+        result
+    }
+}
+
 unsafe extern "C" fn open(inode: *mut b::inode, file: *mut b::file) -> i32 {
     unsafe {
-        errno(with_state(|s| {
+        errno(with_open_state(|s| {
+            if s.reset {
+                // Only the worker may reboot. New demand after exhausted
+                // retries can rearm it without postponing pending work.
+                if !s.hf.suspended {
+                    platform::queue_recovery();
+                }
+                return Err(EAGAIN);
+            }
             let slot = s.clients.iter().position(|p| p.is_null()).ok_or(EBUSY)?;
             s.start()?;
             check(b::nonseekable_open(inode, file))?;

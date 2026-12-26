@@ -18,6 +18,7 @@ pub mod rpmb;
 // Tier 1: Platform
 pub mod clk;
 pub mod cpufreq;
+pub mod dvfsrc;
 pub mod i2c_ap;
 pub mod lpm;
 pub mod mfg;

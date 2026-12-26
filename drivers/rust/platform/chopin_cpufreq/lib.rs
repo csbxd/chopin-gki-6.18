@@ -4,11 +4,15 @@
 
 #[path = "../../core/chopin_bus/api.rs"]
 mod chopin_bus;
+mod controls;
 #[path = "../../hw/src/cpufreq.rs"]
 pub mod cpufreq;
+#[path = "../../hw/src/dvfsrc.rs"]
+pub mod dvfsrc;
 mod ffi;
 #[path = "../../hw/src/hw_traits.rs"]
 pub mod hw_traits;
+mod idle;
 #[path = "../../kmi/mod.rs"]
 mod kmi;
 mod modem;
@@ -21,10 +25,12 @@ use core::{
     mem, ptr,
     sync::atomic::{AtomicPtr, Ordering},
 };
-use cpufreq::{Dvfs, PmifBus};
+use cpufreq::{Dvfs, IdleSample, PmifBus};
+use dvfsrc::Dvfsrc;
 use hw_traits::{HwError, HwResult};
 use kernel::{bindings as b, prelude::*};
 use kmi::{platform as p, sync};
+use kmi::{proc::Tree, work::FreezableWork};
 use pll::{DelayUs, IrqLock, Window};
 
 module! {
@@ -38,7 +44,13 @@ module! {
 
 struct ChopinCpufreq;
 static MATCHES: p::Matches<2> = p::Matches::new([c"xiaomi,chopin-cpu-observe", c""]);
-static DRIVER: p::PlatformDriver = p::PlatformDriver::new();
+static DRIVER: sync::Storage<b::platform_driver> = sync::Storage::zeroed();
+static PM_OPS: b::dev_pm_ops = b::dev_pm_ops {
+    suspend: Some(suspend),
+    resume: Some(resume),
+    // SAFETY: all remaining callbacks are optional and left null.
+    ..unsafe { mem::zeroed() }
+};
 static LOCK: sync::Mutex = sync::Mutex::new();
 static LIVE: AtomicPtr<State> = AtomicPtr::new(ptr::null_mut());
 type Controller = Dvfs<Window, DelayUs, IrqLock, Window, rails::Pmic>;
@@ -52,6 +64,22 @@ struct State {
     pll: Window,
     mux: Window,
     controller: Controller,
+    ddr: Dvfsrc<Window>,
+    idle: FreezableWork,
+    samples: [IdleSample; 4],
+    running: bool,
+    controls: [Tree; 3],
+}
+
+struct Firmware;
+impl hw_traits::Smc for Firmware {
+    fn call(&mut self, fid: u32, args: [u64; 7]) -> HwResult<[u64; 4]> {
+        let [a, b, c, d, e, f, g] = args.map(|v| v as usize);
+        let mut r = b::arm_smccc_res::default();
+        // SAFETY: the MT6893 VCOREFS service takes scalar arguments only.
+        unsafe { b::__arm_smccc_smc(fid as _, a, b, c, d, e, f, g, &mut r, ptr::null_mut()) };
+        Ok([r.a0 as u64, r.a1 as u64, r.a2 as u64, r.a3 as u64])
+    }
 }
 
 fn status(result: HwResult) -> i32 {
@@ -61,6 +89,11 @@ fn status(result: HwResult) -> i32 {
 // All sleepable users, including exported modem calls, load LIVE inside LOCK.
 // Unpublish waits for any in-flight access before devres frees the mappings.
 fn with_live<T>(op: impl FnOnce(&mut Controller) -> HwResult<T>) -> HwResult<T> {
+    with_domains(|ctl, _| op(ctl))
+}
+fn with_domains<T>(
+    op: impl FnOnce(&mut Controller, &mut Dvfsrc<Window>) -> HwResult<T>,
+) -> HwResult<T> {
     // SAFETY: module init initializes LOCK before registering the driver.
     unsafe {
         LOCK.with(|| {
@@ -68,16 +101,70 @@ fn with_live<T>(op: impl FnOnce(&mut Controller) -> HwResult<T>) -> HwResult<T> 
             if state.is_null() {
                 return Err(HwError::NoDev);
             }
-            op(&mut (*state).controller)
+            op(&mut (*state).controller, &mut (*state).ddr)
         })
     }
+}
+
+unsafe extern "C" fn suspend(_dev: *mut b::device) -> i32 {
+    if let Err(err) = with_domains(|_, ddr| ddr.set_suspended(true)) {
+        if err != HwError::NoDev {
+            pr_err!("DDR suspend failed {}\n", err.to_errno());
+        }
+    }
+    0
+}
+
+unsafe extern "C" fn resume(_dev: *mut b::device) -> i32 {
+    if let Err(err) = update_ddr(|ddr| ddr.set_suspended(false)) {
+        if err != HwError::NoDev {
+            pr_err!("DDR resume failed {}\n", err.to_errno());
+        }
+    }
+    0
+}
+
+fn request_ddr(opp: i32) -> HwResult {
+    update_ddr(|ddr| ddr.request(opp))
+}
+
+fn update_ddr(op: impl FnOnce(&mut Dvfsrc<Window>) -> HwResult) -> HwResult {
+    with_domains(|_, ddr| {
+        op(ddr)?;
+        if ddr.pending() {
+            // SAFETY: with_domains holds LOCK and pins LIVE.
+            unsafe { idle::queue(LIVE.load(Ordering::Acquire)) };
+        }
+        Ok(())
+    })
+}
+
+fn with_transition(op: impl FnOnce(&mut Controller) -> HwResult) -> HwResult {
+    with_domains(|ctl, ddr| {
+        let result = op(ctl);
+        // SAFETY: with_domains holds LOCK through the vote and requeue.
+        unsafe {
+            let s = LIVE.load(Ordering::Acquire);
+            let rates = ctl.current();
+            if let Err(e) = ddr.cpu((*s).running, rates) {
+                pr_err!("DDR floor update failed {}\n", e.to_errno());
+            }
+            if ddr.pending() || rates[1] > cpufreq::BIG[0].khz || rates[2] > cpufreq::PRIME[0].khz {
+                idle::queue(s);
+            }
+        }
+        result
+    })
 }
 
 unsafe fn unpublish(state: *mut State) {
     // SAFETY: CPUFreq has drained ->get. Stop the independent IRQ callback
     // before allowing Linux to release the devres allocation.
     unsafe {
-        LOCK.with(|| LIVE.store(ptr::null_mut(), Ordering::Release));
+        LOCK.with(|| {
+            LIVE.store(ptr::null_mut(), Ordering::Release);
+            let _ = (*state).ddr.release();
+        });
         let rc = ffi::cpu_pm_unregister_notifier(&raw mut (*state).pm_nb);
         if rc != 0 {
             pr_err!("CPU PM unregister failed: {}\n", rc);
@@ -101,6 +188,9 @@ unsafe extern "C" fn probe(pd: *mut b::platform_device) -> i32 {
             return -(b::ENOMEM as i32);
         };
         let Some(pmif) = Window::map(dev, 0x1002_7000, 0xe00) else {
+            return -(b::ENOMEM as i32);
+        };
+        let Some(ddr) = Window::map(dev, 0x1001_2000, 0x1000) else {
             return -(b::ENOMEM as i32);
         };
         let pmic = match rails::Pmic::get(dev) {
@@ -129,6 +219,8 @@ unsafe extern "C" fn probe(pd: *mut b::platform_device) -> i32 {
         d.verify = Some(opp::verify);
         d.get = Some(pll::get);
         d.target_index = Some(opp::target);
+        d.register_em = Some(opp::register_em);
+        FreezableWork::init(&raw mut (*s).idle, idle::sample);
 
         // devm_regulator_register can synchronously call VGPU operations.
         if let Err(err) = rails::register(dev, s) {
@@ -138,24 +230,48 @@ unsafe extern "C" fn probe(pd: *mut b::platform_device) -> i32 {
         if rc != 0 {
             return rc;
         }
-        if LIVE
-            .compare_exchange(ptr::null_mut(), s, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
+        // Serialize singleton ownership before touching shared DVFSRC.
+        let init = LOCK.with(|| {
+            if !LIVE.load(Ordering::Acquire).is_null() {
+                return Err(HwError::Busy);
+            }
+            let memory = Dvfsrc::start(ddr, &mut Firmware)?;
+            (&raw mut (*s).ddr).write(memory);
+            LIVE.store(s, Ordering::Release);
+            Ok(())
+        });
+        if let Err(err) = init {
             ffi::cpu_pm_unregister_notifier(&raw mut (*s).pm_nb);
-            return -(b::EBUSY as i32);
+            return err.to_errno();
         }
         let rc = ffi::cpufreq_register_driver(&raw mut (*s).driver);
         if rc != 0 {
             unpublish(s);
             return rc;
         }
+        let controls = match controls::register() {
+            Ok(trees) => trees,
+            Err(rc) => {
+                ffi::cpufreq_unregister_driver(&raw mut (*s).driver);
+                unpublish(s);
+                return rc;
+            }
+        };
         let rc = chopin_bus::chopin_bus_cpu_register_ops(&opp::OPS);
         if rc != 0 {
+            drop(controls);
             ffi::cpufreq_unregister_driver(&raw mut (*s).driver);
             unpublish(s);
             return rc;
         }
+        (&raw mut (*s).controls).write(controls);
+        LOCK.with(|| {
+            (*s).running = true;
+            if let Err(e) = (*s).ddr.cpu(true, (*s).controller.current()) {
+                pr_err!("DDR handoff failed {}\n", e.to_errno());
+            }
+            idle::queue(s);
+        });
         p::platform_set_drvdata(pd, s.cast::<c_void>());
         pr_info!(
             "MT6893 boot kHz: little={} big={} prime={}; PP/SP and modem defaults verified\n",
@@ -172,6 +288,8 @@ unsafe extern "C" fn remove(pd: *mut b::platform_device) {
     // is held while unregistering CPUFreq or the CPU PM notifier.
     unsafe {
         let state = p::platform_get_drvdata(pd).cast::<State>();
+        ptr::drop_in_place(&raw mut (*state).controls);
+        idle::stop(state);
         let rc = chopin_bus::chopin_bus_cpu_unregister_ops(&opp::OPS);
         if rc != 0 {
             pr_err!("CPU bus unregister failed: {}\n", rc);
@@ -187,13 +305,13 @@ impl kernel::Module for ChopinCpufreq {
         unsafe {
             LOCK.init(c"chopin_cpufreq");
             rails::init(owner);
-            kernel::error::to_result(DRIVER.register(
-                owner.as_ptr(),
-                c"chopin-cpu",
-                MATCHES.as_ptr(),
-                probe,
-                Some(remove),
-            ))?;
+            let drv = DRIVER.ptr();
+            (*drv).driver.name = c"chopin-cpu".as_ptr();
+            (*drv).driver.of_match_table = MATCHES.as_ptr();
+            (*drv).driver.pm = &raw const PM_OPS;
+            (*drv).probe = Some(probe);
+            (*drv).remove = Some(remove);
+            kernel::error::to_result(p::__platform_driver_register(drv, owner.as_ptr()))?;
         }
         Ok(Self)
     }
@@ -202,6 +320,6 @@ impl kernel::Module for ChopinCpufreq {
 impl Drop for ChopinCpufreq {
     fn drop(&mut self) {
         // SAFETY: module init successfully registered this driver.
-        unsafe { DRIVER.unregister() };
+        unsafe { p::platform_driver_unregister(DRIVER.ptr()) };
     }
 }

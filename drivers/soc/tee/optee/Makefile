@@ -3,6 +3,7 @@ obj-$(CONFIG_OPTEE) += optee.o
 optee-objs += core.o
 optee-objs += call.o
 optee-objs += notif.o
+optee-objs += mitee_memlog.o
 optee-objs += rpc.o
 optee-objs += protmem.o
 optee-objs += supp.o

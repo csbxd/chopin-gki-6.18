@@ -2,35 +2,42 @@
 #ifndef CHOPIN_VDEC_DPB_H
 #define CHOPIN_VDEC_DPB_H
 #include <linux/refcount.h>
+#include <media/videobuf2-dma-sg.h>
 
 /* MT6893 can display a CAPTURE frame before the decoder releases its
  * reference. 4.14 ION kept the IOVA valid for the life of the backing
- * buffer. Here the IOVA belongs to the specific vb2-dc attachment.
+ * buffer. Here the IOVA belongs to the specific vb2 attachment.
  * Keep that exact mapping, including its cookie and vmap, until both
  * vb2 and the hardware DPB have dropped it. No session-wide frame cache.
  */
 struct chopin_capture {
 	struct dma_buf *dbuf;
-	void *dc;
+	void *mem;
+	struct vb2_buffer *vb;
+	unsigned long size;
+	struct sg_table *sgt;
+	dma_addr_t addr;
 	refcount_t refs;
-	bool mapped;
 };
 
-static void *chopin_capture_new(void *dc, struct dma_buf *dbuf)
+static void *chopin_capture_new(void *mem, struct dma_buf *dbuf,
+				struct vb2_buffer *vb, unsigned long size)
 {
 	struct chopin_capture *plane;
 
-	if (IS_ERR_OR_NULL(dc))
-		return dc;
+	if (IS_ERR_OR_NULL(mem))
+		return mem;
 	plane = kzalloc(sizeof(*plane), GFP_KERNEL);
 	if (!plane) {
 		if (dbuf)
-			vb2_dma_contig_memops.detach_dmabuf(dc);
+			vb2_dma_sg_memops.detach_dmabuf(mem);
 		else
-			vb2_dma_contig_memops.put(dc);
+			vb2_dma_contig_memops.put(mem);
 		return ERR_PTR(-ENOMEM);
 	}
-	plane->dc = dc;
+	plane->mem = mem;
+	plane->vb = vb;
+	plane->size = size;
 	plane->dbuf = dbuf;
 	if (dbuf)
 		get_dma_buf(dbuf);
@@ -41,27 +48,59 @@ static void *chopin_capture_new(void *dc, struct dma_buf *dbuf)
 static void *chopin_capture_alloc(struct vb2_buffer *vb, struct device *dev,
 				   unsigned long size)
 {
-	return chopin_capture_new(vb2_dma_contig_memops.alloc(vb, dev, size), NULL);
+	return chopin_capture_new(vb2_dma_contig_memops.alloc(vb, dev, size), NULL, vb, size);
 }
 
 static void *chopin_capture_attach(struct vb2_buffer *vb, struct device *dev,
 				    struct dma_buf *dbuf, unsigned long size)
 {
-	return chopin_capture_new(vb2_dma_contig_memops.attach_dmabuf(vb, dev, dbuf, size),
-				   dbuf);
+	return chopin_capture_new(vb2_dma_sg_memops.attach_dmabuf(vb, dev, dbuf, size),
+				  dbuf, vb, size);
+}
+
+/* vb2-dc exposes only the IOVA. Import through vb2-sg so we can sync
+ * that same mapping, retaining vb2-dc's contiguous DMA prefix requirement.
+ * A single IOVA range need not be a single physical segment.
+ */
+static bool chopin_capture_contiguous(struct sg_table *sgt, unsigned long size)
+{
+	struct scatterlist *sg;
+	dma_addr_t next;
+	unsigned int i;
+
+	if (!sgt || !sgt->sgl || !sgt->nents)
+		return false;
+	next = sg_dma_address(sgt->sgl);
+	for_each_sgtable_dma_sg(sgt, sg, i) {
+		if (sg_dma_address(sg) != next)
+			return false;
+		if (sg_dma_len(sg) >= size)
+			return true;
+		size -= sg_dma_len(sg);
+		next += sg_dma_len(sg);
+	}
+	return false;
 }
 
 static int chopin_capture_map(void *priv)
 {
 	struct chopin_capture *plane = priv;
+	struct sg_table *sgt;
 	int rc;
 
-	if (plane->mapped)
+	if (plane->sgt)
 		return 0;
-	rc = vb2_dma_contig_memops.map_dmabuf(plane->dc);
-	if (!rc)
-		plane->mapped = true;
-	return rc;
+	rc = vb2_dma_sg_memops.map_dmabuf(plane->mem);
+	if (rc)
+		return rc;
+	sgt = vb2_dma_sg_memops.cookie(plane->vb, plane->mem);
+	if (!chopin_capture_contiguous(sgt, plane->size)) {
+		vb2_dma_sg_memops.unmap_dmabuf(plane->mem);
+		return -EFAULT;
+	}
+	plane->addr = sg_dma_address(sgt->sgl);
+	plane->sgt = sgt;
+	return 0;
 }
 
 static void chopin_capture_unmap(void *priv)
@@ -71,9 +110,9 @@ static void chopin_capture_unmap(void *priv)
 	/* vb2 calls unmap immediately before detach. A concurrent DPB
 	 * release cannot free the object while vb2 still owns its ref.
 	 */
-	if (plane->mapped && refcount_read(&plane->refs) == 1) {
-		vb2_dma_contig_memops.unmap_dmabuf(plane->dc);
-		plane->mapped = false;
+	if (plane->sgt && refcount_read(&plane->refs) == 1) {
+		vb2_dma_sg_memops.unmap_dmabuf(plane->mem);
+		plane->sgt = NULL;
 	}
 }
 
@@ -84,55 +123,75 @@ static void chopin_capture_put(void *priv)
 	if (!refcount_dec_and_test(&plane->refs))
 		return;
 	if (plane->dbuf) {
-		if (plane->mapped)
-			vb2_dma_contig_memops.unmap_dmabuf(plane->dc);
-		vb2_dma_contig_memops.detach_dmabuf(plane->dc);
+		if (plane->sgt)
+			vb2_dma_sg_memops.unmap_dmabuf(plane->mem);
+		vb2_dma_sg_memops.detach_dmabuf(plane->mem);
 		dma_buf_put(plane->dbuf);
 	} else {
-		vb2_dma_contig_memops.put(plane->dc);
+		vb2_dma_contig_memops.put(plane->mem);
 	}
 	kfree(plane);
 }
 
-static void *chopin_dc_priv(void *priv)
-{
-	return ((struct chopin_capture *)priv)->dc;
-}
-
 static void *chopin_capture_cookie(struct vb2_buffer *vb, void *priv)
 {
-	return vb2_dma_contig_memops.cookie(vb, chopin_dc_priv(priv));
+	struct chopin_capture *plane = priv;
+
+	if (plane->dbuf)
+		return &plane->addr;
+	return vb2_dma_contig_memops.cookie(vb, plane->mem);
 }
 
 static void *chopin_capture_vaddr(struct vb2_buffer *vb, void *priv)
 {
-	return vb2_dma_contig_memops.vaddr(vb, chopin_dc_priv(priv));
+	struct chopin_capture *plane = priv;
+
+	if (plane->dbuf)
+		return vb2_dma_sg_memops.vaddr(vb, plane->mem);
+	return vb2_dma_contig_memops.vaddr(vb, plane->mem);
 }
 
+/* Imported buffers are explicitly synchronized in the decoder's queue
+ * callbacks, which have the V4L2 cache hints and secure-session state.
+ */
 static void chopin_capture_prepare(void *priv)
 {
-	vb2_dma_contig_memops.prepare(chopin_dc_priv(priv));
+	struct chopin_capture *plane = priv;
+
+	if (!plane->dbuf)
+		vb2_dma_contig_memops.prepare(plane->mem);
 }
 
 static void chopin_capture_finish(void *priv)
 {
-	vb2_dma_contig_memops.finish(chopin_dc_priv(priv));
+	struct chopin_capture *plane = priv;
+
+	if (!plane->dbuf)
+		vb2_dma_contig_memops.finish(plane->mem);
 }
 
 static unsigned int chopin_capture_users(void *priv)
 {
-	return vb2_dma_contig_memops.num_users(chopin_dc_priv(priv));
+	struct chopin_capture *plane = priv;
+
+	if (plane->dbuf)
+		return vb2_dma_sg_memops.num_users(plane->mem);
+	return vb2_dma_contig_memops.num_users(plane->mem);
 }
 
 static int chopin_capture_mmap(void *priv, struct vm_area_struct *vma)
 {
-	return vb2_dma_contig_memops.mmap(chopin_dc_priv(priv), vma);
+	struct chopin_capture *plane = priv;
+
+	return vb2_dma_contig_memops.mmap(plane->mem, vma);
 }
 
 static struct dma_buf *chopin_capture_export(struct vb2_buffer *vb, void *priv,
 					      unsigned long flags)
 {
-	return vb2_dma_contig_memops.get_dmabuf(vb, chopin_dc_priv(priv), flags);
+	struct chopin_capture *plane = priv;
+
+	return vb2_dma_contig_memops.get_dmabuf(vb, plane->mem, flags);
 }
 
 static const struct vb2_mem_ops chopin_capture_ops = {

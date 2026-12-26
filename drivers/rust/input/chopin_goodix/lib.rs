@@ -20,7 +20,7 @@ use kernel::{bindings as b, prelude::*};
 use kmi::{
     clk, gpio,
     i2c::{self, i2c_client, i2c_driver},
-    irq, misc, platform,
+    input, irq, misc, platform,
     sync::{Mutex, Storage},
 };
 
@@ -67,6 +67,8 @@ struct State {
     clock: *mut b::clk,
     irq: u32,
     gates: Gates,
+    input: *mut input::input_dev,
+    keys: Keys,
     opens: usize,
     notifier_registered: bool,
 }
@@ -126,6 +128,15 @@ fn power(s: &State, on: bool) -> i32 {
     );
     0
 }
+// LOCK protects the session until remove disconnects STATE. The input core
+// unregisters managed devices during devres teardown after remove returns.
+fn reporter(dev: *mut input::input_dev) -> impl FnMut(u32, bool) {
+    move |code, down| unsafe {
+        input::input_report_key(dev, code, i32::from(down));
+        input::input_sync(dev);
+    }
+}
+
 impl State {
     fn irq(&mut self, on: bool) {
         self.gates.irq(on, |enable| unsafe {
@@ -156,6 +167,7 @@ impl State {
         })
     }
     fn exit(&mut self) {
+        self.keys.release(reporter(self.input));
         self.irq(false);
         self.clock(false);
         if self.notifier_registered {
@@ -309,6 +321,18 @@ unsafe extern "C" fn ioctl(file: *mut b::file, op: u32, arg: usize) -> isize {
                         0
                     }
                 }
+                IO_KEY | IO_NAV => {
+                    let mut record = [0u32; 2];
+                    let len = if op == IO_KEY { 8 } else { 4 };
+                    if b::copy_from_user(record.as_mut_ptr().cast(), arg as *const c_void, len) != 0
+                    {
+                        return -(b::EFAULT as isize);
+                    }
+                    state
+                        .keys
+                        .report(op, record, reporter(state.input))
+                        .map_or_else(|e| e.to_errno() as isize, |()| 0)
+                }
                 IO_CHIP => {
                     if arg == 0 {
                         return -(b::EFAULT as isize);
@@ -357,7 +381,18 @@ unsafe extern "C" fn probe(client: *mut i2c_client) -> i32 {
         if state.is_null() {
             return -(b::ENOMEM as i32);
         }
+        let input = input::devm_input_allocate_device(dev);
+        if input.is_null() {
+            return -(b::ENOMEM as i32);
+        }
+        (*input).name = c"uinput-goodix".as_ptr();
+        (*input).id.bustype = 0x06; // BUS_VIRTUAL
+        for code in capabilities() {
+            input::input_set_capability(input, input::EV_KEY, code);
+        }
         state.write(State {
+            input,
+            keys: Keys::default(),
             client,
             reset,
             clock,
@@ -368,6 +403,10 @@ unsafe extern "C" fn probe(client: *mut i2c_client) -> i32 {
         });
         (*NOTIFIER.ptr()).notifier_call = Some(display_notify);
         let rc = power(&*state, true);
+        if rc != 0 {
+            return rc;
+        }
+        let rc = input::input_register_device(input);
         if rc != 0 {
             return rc;
         }

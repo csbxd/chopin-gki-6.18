@@ -221,6 +221,125 @@ int main(void)
         subprocess.run([binary], check=True)
 
 
+def test_capture_mapping():
+    """Exercise the actual import/sync/DPB callbacks with distinct DMA and CPU segments."""
+    header = (root.parent / "compat_inc/chopin-vdec-dpb.h").read_text()
+    code = r"""
+#include <assert.h>
+#include <errno.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdlib.h>
+typedef uint64_t dma_addr_t;
+typedef int refcount_t;
+#define refcount_set(p,n) (*(p) = (n))
+#define refcount_read(p) (*(p))
+#define refcount_inc(p) (++*(p))
+#define refcount_dec_and_test(p) (!--*(p))
+#define kzalloc(n,flags) calloc(1,n)
+#define kfree free
+#define IS_ERR_OR_NULL(p) (!(p))
+#define ERR_PTR(e) ((void *)(intptr_t)(e))
+struct dma_buf { int refs; };
+#define get_dma_buf(b) (++(b)->refs)
+#define dma_buf_put(b) (--(b)->refs)
+struct scatterlist { dma_addr_t addr; unsigned len; };
+struct sg_table { struct scatterlist *sgl; unsigned nents, orig_nents; };
+#define sg_dma_address(s) ((s)->addr)
+#define sg_dma_len(s) ((s)->len)
+#define for_each_sgtable_dma_sg(t,s,i) for ((i)=0,(s)=(t)->sgl;(i)<(t)->nents;(i)++,(s)++)
+static int chopin_capture_ops;
+struct vb2_queue { int *mem_ops; void *dev; int dma_dir; };
+struct vb2_buffer {
+    struct vb2_queue *vb2_queue;
+    unsigned num_planes;
+    struct { void *mem_priv; bool dbuf_duplicated; struct dma_buf *dbuf; } planes[2];
+};
+struct mtk_video_dec_buf {
+    struct { struct vb2_buffer vb2_buf; } vb;
+    bool used;
+    struct chopin_capture *dpb[2];
+    struct { unsigned num_planes; struct { struct dma_buf *dmabuf; } fb_base[2]; } frame_buffer;
+};
+static int maps, unmaps, detaches, cleans, invalidates, map_error;
+static int map(void *p) { if (map_error) return -EIO; maps++; return 0; }
+static void unmap(void *p) { assert(++unmaps <= maps); }
+static void detach(void *p) { detaches++; }
+static void *cookie(struct vb2_buffer *vb, void *mem) { assert(vb); return mem; }
+static struct {
+    int (*map_dmabuf)(void *);
+    void (*unmap_dmabuf)(void *), (*detach_dmabuf)(void *);
+    void *(*cookie)(struct vb2_buffer *,void *);
+} vb2_dma_sg_memops = {map,unmap,detach,cookie};
+static struct { void (*put)(void *); void *(*cookie)(struct vb2_buffer *,void *); }
+    vb2_dma_contig_memops = {free,cookie};
+static void dma_sync_sgtable_for_device(void *dev, struct sg_table *sgt, int dir) {
+    assert(dev==sgt && dir==3 && sgt->orig_nents==17); cleans++;
+}
+static void dma_sync_sgtable_for_cpu(void *dev, struct sg_table *sgt, int dir) {
+    assert(dev==sgt && dir==3 && sgt->orig_nents==17); invalidates++;
+}
+""" + header[header.index("struct chopin_capture {"):header.index("static void *chopin_capture_alloc(")] + (
+        header[header.index("static bool chopin_capture_contiguous("):header.index("static void *chopin_capture_vaddr(")]
+    ) + function(header, "void chopin_dpb_hold(") + function(header, "static void chopin_dpb_drop(") + (
+        function(dec, "static void chopin_capture_sync(")
+    ) + r"""
+int main(void) {
+    struct scatterlist sg[] = {{0x100010000ULL,4096},{0x100011000ULL,4096}};
+    struct sg_table table = {sg,2,17};
+    struct dma_buf db = {0};
+    struct vb2_queue q = {&chopin_capture_ops,&table,3};
+    struct mtk_video_dec_buf slot = {0};
+    struct vb2_buffer *vb = &slot.vb.vb2_buf;
+    vb->vb2_queue=&q;
+    vb->num_planes=slot.frame_buffer.num_planes=2;
+    vb->planes[1].dbuf_duplicated=true;
+    assert(!chopin_capture_contiguous(NULL,1));
+    assert(!chopin_capture_contiguous(&table,8193));
+    void *p=chopin_capture_new(&table,&db,vb,8192);
+    map_error=1;
+    assert(chopin_capture_map(p)==-EIO && !unmaps);
+    map_error=0;
+    sg[1].addr++;
+    assert(chopin_capture_contiguous(&table,4096));
+    assert(chopin_capture_map(p)==-EFAULT && unmaps==1);
+    chopin_capture_put(p);
+    assert(!db.refs && detaches==1 && maps==unmaps);
+    sg[1].addr--;
+    for (int early=0; early<2; early++) {
+        p=chopin_capture_new(&table,&db,vb,8192);
+        vb->planes[0].mem_priv=vb->planes[1].mem_priv=p;
+        assert(!chopin_capture_map(p) && !chopin_capture_map(p));
+        assert(maps==unmaps+1 && db.refs==1);
+        assert(*(dma_addr_t *)chopin_capture_cookie(vb,p)==sg[0].addr);
+        for (int i=0; i<133; i++) {
+            chopin_capture_sync(vb,false);
+            chopin_capture_sync(vb,true);
+        }
+        assert(cleans==133*(early+1) && invalidates==cleans && maps==early+2);
+        chopin_dpb_hold(&slot,0);
+        chopin_dpb_hold(&slot,1);
+        slot.used=true;
+        if (early) chopin_dpb_drop(&slot);
+        chopin_capture_unmap(p);
+        chopin_capture_put(p);
+        vb->planes[0].mem_priv=vb->planes[1].mem_priv=NULL;
+        if (!early) assert(db.refs==1 && unmaps==maps-1);
+        chopin_dpb_drop(&slot);
+        assert(!db.refs && maps==unmaps && detaches==maps);
+    }
+}
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        binary = Path(tmp) / "capture"
+        subprocess.run(["cc", "-std=gnu11", "-Wall", "-Werror", "-fsanitize=address,undefined",
+                        "-fno-sanitize-recover=all", "-x", "c", "-", "-o", binary],
+                       input=code, text=True, check=True)
+        subprocess.run([binary], check=True)
+
+
 if __name__ == "__main__":
+    test_capture_mapping()
+    print("PASS capture SG validation, map rollback, bidirectional sync, duplicate planes and both DPB release orders")
     test_lifecycle()
     print("PASS display-off discovery, DIS vote, suspend/fault, VENC rollback, PM failure, 64 queue cycles, IRQ ownership, reset, timeout, LAT and encoder")

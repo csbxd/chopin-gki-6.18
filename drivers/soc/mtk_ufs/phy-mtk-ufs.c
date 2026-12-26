@@ -11,6 +11,7 @@
 #include <linux/module.h>
 #include <linux/phy/phy.h>
 #include <linux/platform_device.h>
+#include <linux/pm_runtime.h>
 
 #include "phy-mtk-io.h"
 
@@ -166,6 +167,14 @@ static int ufs_mtk_phy_probe(struct platform_device *pdev)
 	phy->dev = dev;
 
 	ret = ufs_mtk_phy_clk_init(phy);
+	if (ret)
+		return ret;
+
+	/*
+	 * phy_create() samples the provider's runtime PM state. Let the PHY
+	 * core hold the parent active for each successful phy_power_on().
+	 */
+	ret = devm_pm_runtime_enable(dev);
 	if (ret)
 		return ret;
 

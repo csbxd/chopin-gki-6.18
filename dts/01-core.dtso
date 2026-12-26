@@ -118,9 +118,11 @@
 	 * avoid hardware Auto-Hibern8 races during doorbell/DMA transitions.
 	 */
 	mediatek,ufs-disable-ah8;
-	clocks = <&infracfg_ao 0>;
-	clock-names = "ufs";
-	freq-table-hz = <0 0>;
+	mediatek,ufs-boost-crypt;
+	clocks = <&infracfg_ao 0>, <&topckgen 133>,
+		 <&topckgen 31>, <&topckgen 2>;
+	clock-names = "ufs", "crypt_mux", "crypt_lp", "crypt_perf";
+	freq-table-hz = <0 0>, <0 0>, <0 0>, <0 0>;
 	phys = <&boot_ufs_phy>;
 	vcc-supply = <&boot_ufs_vcc>;
 	status = "okay";

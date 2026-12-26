@@ -513,6 +513,7 @@ pub trait Backend: I2cBus + Delay + Telemetry + Default {
     fn set_fast(&self, on: bool) -> i32;
     fn request_poll(&self);
     fn arm_timeout(&self, ms: u32);
+    fn sync_brightness(&self, values: [u32; 5]);
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -559,6 +560,21 @@ pub struct Report {
     pub ma: i32,
 }
 impl Report {
+    // Stock exposes PD on the USB supply itself. Android classifies
+    // USB_PD as AC power. Extcon follows attachment independently.
+    pub fn mains(self) -> bool {
+        matches!(self.kind, 2 | 5)
+    }
+    pub fn pd_active(self) -> i32 {
+        match self.kind {
+            6 => 1,
+            8 => 2,
+            _ => 0,
+        }
+    }
+    pub fn online(self, mains: bool, suspended: bool) -> bool {
+        self.present && !suspended && mains == self.mains()
+    }
     pub fn new(c: Contract, port: u8) -> Self {
         if matches!(c.kind, 6 | 8) && c.online != 0 {
             return Self {
@@ -569,11 +585,13 @@ impl Report {
             };
         }
         let (kind, ma) = match port {
-            3 => (1, 1000),
-            _ if c.kind == 5 && c.ma >= 1500 => (5, c.ma),
+            // MT6360 SDP and CDP are data hosts. SDPNSTD (3) is
+            // ambiguous, so prefer a live elevated CC advertisement.
             2 => (1, 500),
-            4 | 6 => (2, 2000),
             5 => (3, 1500),
+            _ if c.online == 1 && c.kind == 5 && matches!(c.ma, 1500 | 3000) => (5, c.ma),
+            3 => (1, 1000),
+            4 | 6 => (2, 2000),
             _ => (0, 500),
         };
         Self {
@@ -913,6 +931,7 @@ impl<B: Backend> Hardware<B> {
                 policy::DCP.get(self.level).copied().unwrap_or(0).min(1500),
                 2000,
             ),
+            5 if self.report.ma == 3000 => (3000, 3000),
             5 => (1500, 2000),
             _ => (self.report.ma, self.report.ma),
         };
@@ -970,7 +989,125 @@ impl<B: Backend> Hardware<B> {
         Ok(m)
     }
 }
+/// Stock flashlight_core attributes. The ioctl uses one-based IDs, whereas
+/// these records use type 0, color temperature 0 or 1, and part 0.
+pub const FLASH_ATTRS: [(&core::ffi::CStr, u16); 7] = [
+    (c"flashlight_capability", 0o444),
+    (c"flashlight_charger", 0o664),
+    (c"flashlight_current", 0o664),
+    (c"flashlight_fault", 0o444),
+    (c"flashlight_pt", 0o664),
+    (c"flashlight_strobe", 0o664),
+    (c"flashlight_sw_disable", 0o664),
+];
+
+fn channel(kind: i32, ct: i32, part: i32) -> Io<usize> {
+    match (kind, ct, part) {
+        (0, 0, 0) => Ok(0),
+        (0, 1, 0) => Ok(1),
+        _ => Err(EINVAL),
+    }
+}
+
+fn record<const N: usize>(input: &[u8]) -> Io<[i32; N]> {
+    crate::hw_traits::sysfs_numbers(input).map_err(|_| EINVAL)
+}
+
+impl Flash {
+    /// torch_0/1 in mA (bounded by the LED class), switch_0/1 and chopin:torch.
+    /// Staged currents alone must never make an inactive channel appear lit.
+    pub fn brightness_values(&self) -> [u32; 5] {
+        let value = |bit, duty| {
+            if self.mask & bit == 0 {
+                0
+            } else {
+                policy::duty_ma(duty).min(255) as u32
+            }
+        };
+        let a = value(2, self.levels[0]);
+        let b = value(1, self.levels[1]);
+        [a, b, u32::from(a != 0), u32::from(b != 0), a.max(b)]
+    }
+}
+
+impl<B: Backend> Hardware<B> {
+    pub fn flash_fault(&mut self) -> Io<u8> {
+        Ok(self.read(0xe9)? & 0xc8)
+    }
+
+    // Stock mt6360_fled_is_ready checks CHG_STAT2.FLED_CHG_VINOVP.
+    pub fn flash_ready(&mut self) -> Io<[i32; 2]> {
+        let healthy = self.read(0xe1)? & 8 == 0 && self.flash_fault()? == 0;
+        Ok(self.flash.charger.map(|v| i32::from(healthy && v)))
+    }
+
+    pub fn flash_store(&mut self, name: &[u8], input: &[u8]) -> Io {
+        if !self.live {
+            return Err(ENODEV);
+        }
+        match name {
+            b"flashlight_current" => {
+                let [kind, ct, part] = record(input)?;
+                self.flash.selected = channel(kind, ct, part)? as i32;
+            }
+            b"flashlight_charger" => {
+                let [kind, ct, part, status] = record(input)?;
+                let ch = channel(kind, ct, part)?;
+                if !matches!(status, 0 | 1) {
+                    return Err(EINVAL);
+                }
+                *self.flash.charger.get_mut(ch).ok_or(EINVAL)? = status == 1;
+            }
+            b"flashlight_pt" => {
+                let pt = record(input)?;
+                if !matches!(pt, [0..=2, 0..=1, 0..=1, 0..=1]) {
+                    return Err(EINVAL);
+                }
+                self.flash.pt = pt;
+            }
+            b"flashlight_sw_disable" => {
+                let [0, status @ 0..=1] = record(input)? else {
+                    return Err(EINVAL);
+                };
+                self.flash.sw_disabled = status != 0;
+                if self.flash.sw_disabled {
+                    self.dark()?;
+                }
+            }
+            b"flashlight_strobe" => {
+                let [kind, ct, part, level, duration] = record(input)?;
+                let ch = channel(kind, ct, part)?;
+                if !(-1..=34).contains(&level) || !(0..=3000).contains(&duration) {
+                    return Err(EINVAL);
+                }
+                if level < 0 || duration == 0 {
+                    return self.dark();
+                }
+                // Use the existing deadline worker. Sleeping here would hold
+                // the PMU lock across the pulse and block emergency dark().
+                self.light(
+                    2 >> (ch & 1),
+                    [level as u8; 2],
+                    level >= 12,
+                    duration as u32,
+                )?;
+            }
+            _ => return Err(EINVAL),
+        }
+        Ok(())
+    }
+
+    fn publish_light(&self) {
+        self.bus.sync_brightness(self.flash.brightness_values());
+    }
+}
+
 pub struct Flash {
+    pub selected: i32,
+    pub sw_disabled: bool,
+    pub pt: [i32; 4],
+    charger: [bool; 2],
+    levels: [u8; 2],
     pub camera: bool,
     users: u32,
     drivers: u32,
@@ -984,6 +1121,11 @@ pub struct Flash {
 impl Default for Flash {
     fn default() -> Self {
         Self {
+            selected: 0,
+            sw_disabled: false,
+            pt: [0, 0, 0, 1],
+            charger: [true; 2],
+            levels: [0; 2],
             camera: false,
             users: 0,
             drivers: 0,
@@ -999,16 +1141,22 @@ impl Default for Flash {
 impl<B: Backend> Hardware<B> {
     pub fn dark(&mut self) -> Io {
         self.flash.deadline = 0;
-        self.flash.mask = 0;
-        self.flash.strobe = false;
         let rc = self.update(0x7e, 15, 0);
-        if rc.is_err() && self.live {
+        if rc.is_ok() {
+            self.flash.mask = 0;
+            self.flash.strobe = false;
+            self.publish_light();
+        } else if self.live {
             self.flash.deadline = self.bus.now().saturating_add(10);
             self.bus.arm_timeout(10);
         }
         rc
     }
     fn light(&mut self, mask: u8, levels: [u8; 2], strobe: bool, ms: u32) -> Io {
+        if mask != 0 && self.flash.sw_disabled {
+            self.publish_light();
+            return Err(EBUSY);
+        }
         self.dark()?;
         if mask == 0 {
             return Ok(());
@@ -1030,6 +1178,14 @@ impl<B: Backend> Hardware<B> {
         }
         self.flash.mask = mask;
         self.flash.strobe = strobe;
+        self.flash.levels = levels;
+        self.publish_light();
+        // Hardware cuts off flash mode even when userspace disables its timer.
+        let ms = if strobe && (ms == 0 || ms > 400) {
+            400
+        } else {
+            ms
+        };
         if ms != 0 {
             self.flash.deadline = self.bus.now().saturating_add(u64::from(ms));
             self.bus.arm_timeout(ms);
@@ -1133,6 +1289,10 @@ impl<B: Backend> Hardware<B> {
                     self.update(reg, 255, policy::strobe_code(duty))?;
                 }
                 self.flash.duty = duty;
+                if duty < 12 || self.flash.strobe {
+                    self.flash.levels = [duty; 2];
+                }
+                self.publish_light();
             }
             115 => {
                 let d = self.flash.duty;
@@ -1159,7 +1319,7 @@ impl<B: Backend> Hardware<B> {
                     230 => 11,
                     235 => policy::duty_ma(duty),
                     240 => 400,
-                    250 | 251 => i32::from(self.read(0xe9)? & 0xc8),
+                    250 | 251 => i32::from(self.flash_fault()?),
                     _ => return Err(-25),
                 }))
             }
@@ -2022,6 +2182,7 @@ mod tests {
         delay: MockDelay,
         time: u64,
         scheduled: Cell<u32>,
+        leds: Cell<[u32; 5]>,
         regs: BTreeMap<(u16, u8), u8>,
         pumps: RefCell<Vec<(bool, bool)>>,
         vbus: i32,
@@ -2092,6 +2253,9 @@ mod tests {
             0
         }
         fn request_poll(&self) {}
+        fn sync_brightness(&self, values: [u32; 5]) {
+            self.leds.set(values);
+        }
         fn arm_timeout(&self, ms: u32) {
             self.scheduled.set(ms)
         }
@@ -2222,6 +2386,91 @@ mod tests {
         assert_eq!(h.read(0x7e), Ok(0));
     }
     #[test]
+    fn camera_and_strobe_publish_confirmed_brightness() {
+        let mut h = hardware();
+        h.ioctl(110, 0).unwrap();
+        assert_eq!(h.bus.leds.get(), [0; 5]);
+        h.ioctl(115, 1).unwrap();
+        assert_eq!(h.bus.leds.get(), [25, 25, 1, 1, 25]);
+        h.ioctl(110, 3).unwrap();
+        assert_eq!(h.bus.leds.get(), [100, 100, 1, 1, 100]);
+        h.ioctl(115, 0).unwrap();
+        assert_eq!(h.bus.leds.get(), [0; 5]);
+        h.flash_store(b"flashlight_strobe", b"0 1 0 2 50\n")
+            .unwrap();
+        assert_eq!(h.read(0x7e), Ok(9));
+        assert_eq!(h.bus.leds.get(), [0, 75, 0, 1, 75]);
+        h.bus.time = 50;
+        h.bus.io.replies.push_back(Err(HwError::Io));
+        h.timeout();
+        assert_eq!(h.bus.leds.get(), [0, 75, 0, 1, 75]);
+        h.bus.time = 60;
+        h.timeout();
+        assert_eq!(h.bus.leds.get(), [0; 5]);
+        h.flash_store(b"flashlight_strobe", b"0 0 0 34 800")
+            .unwrap();
+        assert_eq!(h.bus.scheduled.get(), 400);
+        assert_eq!(h.bus.leds.get(), [255, 0, 1, 0, 255]);
+        h.flash_store(b"flashlight_strobe", b"0 0 0 -1 0").unwrap();
+        assert_eq!(h.bus.leds.get(), [0; 5]);
+    }
+
+    #[test]
+    fn flash_disable_blocks_ioctl_led_and_strobe() {
+        let mut h = hardware();
+        h.ioctl(115, 1).unwrap();
+        h.flash_store(b"flashlight_sw_disable", b"0 1").unwrap();
+        assert_eq!(h.read(0x7e), Ok(0));
+        assert_eq!(h.bus.leds.get(), [0; 5]);
+        assert_eq!(h.ioctl(115, 1), Err(EBUSY));
+        assert_eq!(h.brightness(7, 100), Err(EBUSY));
+        assert_eq!(
+            h.flash_store(b"flashlight_strobe", b"0 1 0 1 10"),
+            Err(EBUSY)
+        );
+        assert_eq!(h.flash_store(b"flashlight_sw_disable", b"1 0"), Err(EINVAL));
+        assert_eq!(h.read(0x7e), Ok(0));
+        h.flash_store(b"flashlight_sw_disable", b"0 0").unwrap();
+        h.ioctl(115, 1).unwrap();
+        assert_eq!(h.read(0x7e), Ok(11));
+    }
+
+    #[test]
+    fn flash_records_validate_before_mutating_and_use_live_flags() {
+        let mut h = hardware();
+        for bad in [
+            b"1 0 0 1 20".as_slice(),
+            b"0 2 0 1 10",
+            b"0 0 1 1 10",
+            b"0 1 0 35 10",
+            b"0 0 0 -2 100",
+            b"0 0 0 1 3001",
+            b"0 0 0 3 -1",
+            b"0 0 0 1",
+            b"0 0 0 1 2 3",
+            b"0 0 0 1 9999999999",
+        ] {
+            assert_eq!(h.flash_store(b"flashlight_strobe", bad), Err(EINVAL));
+        }
+        assert_eq!(h.read(0x7e), Ok(0));
+        assert_eq!(h.flash.pt, [0, 0, 0, 1]);
+        h.flash_store(b"flashlight_pt", b"2 1 1 0").unwrap();
+        assert_eq!(h.flash_store(b"flashlight_pt", b"0 0 2 0"), Err(EINVAL));
+        assert_eq!(h.flash.pt, [2, 1, 1, 0]);
+        h.flash_store(b"flashlight_current", b"0 1 0").unwrap();
+        assert_eq!(h.flash.selected, 1);
+        assert_eq!(h.flash_ready(), Ok([1, 1]));
+        h.flash_store(b"flashlight_charger", b"0 1 0 0").unwrap();
+        assert_eq!(h.flash_ready(), Ok([1, 0]));
+        h.bus.regs.insert((PMU, 0xe1), 8);
+        assert_eq!(h.flash_ready(), Ok([0, 0]));
+        h.bus.regs.insert((PMU, 0xe1), 0);
+        h.bus.regs.insert((PMU, 0xe9), 0xff);
+        assert_eq!(h.flash_fault(), Ok(0xc8));
+        assert_eq!(h.flash_ready(), Ok([0, 0]));
+    }
+
+    #[test]
     fn ioctl_flash_deadline_and_dark_retry() {
         let mut h = hardware();
         h.open();
@@ -2247,6 +2496,58 @@ mod tests {
         assert_eq!(h.read(0x7e), Ok(0));
         h.release().unwrap();
         assert!(!h.flash.camera);
+    }
+    #[test]
+    fn elevated_rp_overrides_nonstandard_but_never_data_hosts() {
+        let mut h = hardware();
+        h.bind_xm().unwrap();
+        h.role(false, true).unwrap();
+        h.bus.time = 20000;
+        h.bus.regs.insert((XM, 0x11), 7);
+        for ma in [1500, 3000] {
+            let c = Contract {
+                online: 1,
+                kind: 5,
+                ma,
+                max: ma,
+                ..Default::default()
+            };
+            for (port, kind, limit) in [(2, 1, 500), (5, 3, 1500), (3, 5, ma), (0, 5, ma)] {
+                h.report = Report::new(c, port);
+                let r = h.report;
+                assert_eq!((r.kind, r.ma, r.mv), (kind, limit, 5000));
+                assert_eq!(r.online(true, false), kind == 5);
+                assert_eq!(r.online(false, false), kind != 5);
+                assert_eq!(r.pd_active(), 0);
+                assert_eq!(r.quick_charge(true, false, 0), 0);
+                h.qc(c, 250).unwrap();
+                assert!(!h.hv);
+            }
+        }
+    }
+    #[test]
+    fn pd_uses_usb_supply_and_dedicated_chargers_use_mains() {
+        for (online, kind) in [(1, 6), (2, 8)] {
+            let c = Contract {
+                online,
+                kind: 8,
+                mv: 9000,
+                ma: 3000,
+                ..Default::default()
+            };
+            let r = Report::new(c, 3);
+            assert_eq!((r.kind, r.mv, r.ma), (kind, 9000, 3000));
+            assert!(r.online(false, false) && !r.online(true, false));
+            assert_eq!(r.pd_active(), online);
+            assert!(!r.online(true, true) && !r.online(false, true));
+            assert_eq!(r.quick_charge(true, false, 0), 1);
+        }
+        let mut r = Report::new(Contract::default(), 4);
+        for mv in [5000, 9000] {
+            r.mv = mv;
+            assert!(r.online(true, false) && !r.online(false, false));
+            assert_eq!(r.quick_charge(true, false, 0), i32::from(mv == 9000));
+        }
     }
     #[test]
     fn supply_reporting_and_apdo_tiers() {
@@ -2402,6 +2703,35 @@ mod tests {
         e
     }
     const CHALLENGE: &[u8] = b"5,000102030405060708090a0b0c0d0e0f";
+    #[test]
+    fn live_rp_and_data_host_limits_reach_the_buck() {
+        let mut e = engine();
+        for (port, ma, limit) in [
+            (3, 3000, 3000),
+            (3, 1500, 1500),
+            (2, 500, 500),
+            (5, 3000, 1500),
+        ] {
+            e.runtime.supply.0.set(Contract {
+                online: 1,
+                kind: 5,
+                mv: 5000,
+                ma,
+                lo: 5000,
+                hi: 5000,
+                max: ma,
+            });
+            e.runtime.hw(|h| {
+                h.bus.regs.insert((PMU, 0x27), port << 4);
+            });
+            assert_eq!(e.tick(), Ok(500));
+            e.runtime.hw(|h| {
+                assert_eq!(h.report.ma, limit);
+                assert_eq!(100 + 50 * i32::from(h.read(0x13).unwrap() >> 2), limit);
+            });
+        }
+    }
+
     #[test]
     fn authentication_requires_complete_read_in_this_session() {
         let mut e = engine();

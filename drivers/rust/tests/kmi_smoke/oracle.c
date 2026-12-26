@@ -318,3 +318,22 @@ PROBE(work_struct, func, void, return,
 REFERENCE(c_kmi_clk_provider_get, struct clk_hw *, return 0,
       struct of_phandle_args *a0, void *a1);
 static_assert(__same_type(&of_clk_hw_onecell_get, &c_kmi_clk_provider_get));
+
+#include <linux/proc_fs.h>
+#include <linux/energy_model.h>
+#include <linux/cpufreq.h>
+static_assert(sizeof(struct proc_ops) == 96);
+static_assert(offsetof(struct proc_ops, proc_open) == 8);
+static_assert(offsetof(struct proc_ops, proc_read) == 16);
+static_assert(offsetof(struct proc_ops, proc_read_iter) == 24);
+static_assert(offsetof(struct proc_ops, proc_write) == 32);
+static_assert(offsetof(struct proc_ops, proc_lseek) == 40);
+static_assert(offsetof(struct proc_ops, proc_release) == 48);
+static_assert(offsetof(struct proc_ops, proc_poll) == 56);
+PROBE(proc_ops, proc_open, int, return 0, struct inode *i, struct file *f);
+CHECK(proc_ops, proc_release, proc_open);
+PROBE(proc_ops, proc_read, ssize_t, return 0, struct file *f, char *p, size_t n, loff_t *o);
+PROBE(proc_ops, proc_write, ssize_t, return 0, struct file *f, const char *p, size_t n, loff_t *o);
+PROBE(proc_ops, proc_lseek, loff_t, return 0, struct file *f, loff_t o, int w);
+PROBE(em_data_callback, active_power, int, return 0, struct device *d, unsigned long *p, unsigned long *f);
+PROBE(cpufreq_driver, register_em, void, return, struct cpufreq_policy *p);

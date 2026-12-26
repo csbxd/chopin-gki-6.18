@@ -166,10 +166,311 @@ pub fn load(bus: &mut impl I2cBus, data: &[u8]) -> HwResult<[u16; WAVES]> {
     Ok(samples)
 }
 
+/// Chopin uses boost code 15 for both RAM and RTP. Never exceed the
+/// board setting, even if the part accepts a larger five-bit code.
+pub const MAX_VMAX: u8 = 0x0f;
+
+/// Clamp a raw sysfs boost code before narrowing it.
+pub fn vmax(value: u32) -> u8 {
+    value.min(u32::from(MAX_VMAX)) as u8
+}
+
+/// Program the board-limited boost setting.
+pub fn set_vmax(bus: &mut impl I2cBus, value: u8) -> HwResult {
+    // Preserve the non-voltage bits of the board's BSTDBG4 tuning.
+    write(bus, BST_VOL, 0x40 | (value.min(MAX_VMAX) << 1))
+}
+
+/// First FF custom ID backed by RTP.
+pub const RTP_FIRST: i16 = 10;
+/// Last Chopin FF custom ID.
+pub const RTP_LAST: i16 = 0xc5;
+/// Stock aw8697_rtp_name, indexed by sysfs file number. FF IDs start
+/// at 10. The final custom slot uses an optional raw vendor image.
+pub fn rtp_name(index: usize) -> HwResult<&'static core::ffi::CStr> {
+    static NAMES: [&core::ffi::CStr; (RTP_LAST - RTP_FIRST + 1) as usize] = [
+        c"aw8697_rtp_1.bin",
+        c"aw8697_rtp_1.bin",
+        c"aw8697_rtp_1.bin",
+        c"aw8697_rtp_1.bin",
+        c"aw8697_rtp_1.bin",
+        c"aw8697_rtp_1.bin",
+        c"aw8697_rtp_1.bin",
+        c"aw8697_rtp_1.bin",
+        c"aw8697_rtp_1.bin",
+        c"aw8697_rtp_1.bin",
+        c"aw8697_rtp_1.bin",
+        c"AcousticGuitar_RTP.bin",
+        c"Blues_RTP.bin",
+        c"Candy_RTP.bin",
+        c"Carousel_RTP.bin",
+        c"Celesta_RTP.bin",
+        c"Childhood_RTP.bin",
+        c"Country_RTP.bin",
+        c"Cowboy_RTP.bin",
+        c"Echo_RTP.bin",
+        c"Fairyland_RTP.bin",
+        c"Fantasy_RTP.bin",
+        c"Field_Trip_RTP.bin",
+        c"Glee_RTP.bin",
+        c"Glockenspiel_RTP.bin",
+        c"Ice_Latte_RTP.bin",
+        c"Kung_Fu_RTP.bin",
+        c"Leisure_RTP.bin",
+        c"Lollipop_RTP.bin",
+        c"MiMix2_RTP.bin",
+        c"Mi_RTP.bin",
+        c"MiHouse_RTP.bin",
+        c"MiJazz_RTP.bin",
+        c"MiRemix_RTP.bin",
+        c"Mountain_Spring_RTP.bin",
+        c"Orange_RTP.bin",
+        c"WindChime_RTP.bin",
+        c"Space_Age_RTP.bin",
+        c"ToyRobot_RTP.bin",
+        c"Vigor_RTP.bin",
+        c"Bottle_RTP.bin",
+        c"Bubble_RTP.bin",
+        c"Bullfrog_RTP.bin",
+        c"Burst_RTP.bin",
+        c"Chirp_RTP.bin",
+        c"Clank_RTP.bin",
+        c"Crystal_RTP.bin",
+        c"FadeIn_RTP.bin",
+        c"FadeOut_RTP.bin",
+        c"Flute_RTP.bin",
+        c"Fresh_RTP.bin",
+        c"Frog_RTP.bin",
+        c"Guitar_RTP.bin",
+        c"Harp_RTP.bin",
+        c"IncomingMessage_RTP.bin",
+        c"MessageSent_RTP.bin",
+        c"Moment_RTP.bin",
+        c"NotificationXylophone_RTP.bin",
+        c"Potion_RTP.bin",
+        c"Radar_RTP.bin",
+        c"Spring_RTP.bin",
+        c"Swoosh_RTP.bin",
+        c"Gesture_UpSlide_RTP.bin",
+        c"FOD_Motion_Planet_RTP.bin",
+        c"Charge_Wire_RTP.bin",
+        c"Charge_Wireless_RTP.bin",
+        c"Unlock_Failed_RTP.bin",
+        c"FOD_Motion1_RTP.bin",
+        c"FOD_Motion2_RTP.bin",
+        c"FOD_Motion3_RTP.bin",
+        c"FOD_Motion4_RTP.bin",
+        c"FOD_Motion_Aurora_RTP.bin",
+        c"FaceID_Wrong2_RTP.bin",
+        c"uninstall_animation_rtp.bin",
+        c"uninstall_dialog_rtp.bin",
+        c"screenshot_rtp.bin",
+        c"lockscreen_camera_entry_rtp.bin",
+        c"launcher_edit_rtp.bin",
+        c"launcher_icon_selection_rtp.bin",
+        c"taskcard_remove_rtp.bin",
+        c"task_cleanall_rtp.bin",
+        c"new_iconfolder_rtp.bin",
+        c"notification_remove_rtp.bin",
+        c"notification_cleanall_rtp.bin",
+        c"notification_setting_rtp.bin",
+        c"game_turbo_rtp.bin",
+        c"NFC_card_rtp.bin",
+        c"wakeup_voice_assistant_rtp.bin",
+        c"NFC_card_slow_rtp.bin",
+        c"POCO_RTP.bin",
+        c"aw8697_rtp_1.bin",
+        c"offline_countdown_RTP.bin",
+        c"scene_bomb_injury_RTP.bin",
+        c"scene_bomb_RTP.bin",
+        c"door_open_RTP.bin",
+        c"aw8697_rtp_1.bin",
+        c"scene_step_RTP.bin",
+        c"crawl_RTP.bin",
+        c"scope_on_RTP.bin",
+        c"scope_off_RTP.bin",
+        c"magazine_quick_RTP.bin",
+        c"grenade_RTP.bin",
+        c"scene_getshot_RTP.bin",
+        c"grenade_explosion_RTP.bin",
+        c"punch_RTP.bin",
+        c"pan_RTP.bin",
+        c"bandage_RTP.bin",
+        c"aw8697_rtp_1.bin",
+        c"scene_jump_RTP.bin",
+        c"vehicle_plane_RTP.bin",
+        c"scene_openparachute_RTP.bin",
+        c"scene_closeparachute_RTP.bin",
+        c"vehicle_collision_RTP.bin",
+        c"vehicle_buggy_RTP.bin",
+        c"vehicle_dacia_RTP.bin",
+        c"vehicle_moto_RTP.bin",
+        c"firearms_akm_RTP.bin",
+        c"firearms_m16a4_RTP.bin",
+        c"aw8697_rtp_1.bin",
+        c"firearms_awm_RTP.bin",
+        c"firearms_mini14_RTP.bin",
+        c"firearms_vss_RTP.bin",
+        c"firearms_qbz_RTP.bin",
+        c"firearms_ump9_RTP.bin",
+        c"firearms_dp28_RTP.bin",
+        c"firearms_s1897_RTP.bin",
+        c"aw8697_rtp_1.bin",
+        c"firearms_p18c_RTP.bin",
+        c"aw8697_rtp_1.bin",
+        c"aw8697_rtp_1.bin",
+        c"CFM_KillOne_RTP.bin",
+        c"CFM_Headshot_RTP.bin",
+        c"CFM_MultiKill_RTP.bin",
+        c"CFM_KillOne_Strong_RTP.bin",
+        c"CFM_Headshot_Strong_RTP.bin",
+        c"CFM_MultiKill_Strong_RTP.bin",
+        c"CFM_Weapon_Grenade_Explode_RTP.bin",
+        c"CFM_Weapon_Grenade_KillOne_RTP.bin",
+        c"CFM_ImpactFlesh_Normal_RTP.bin",
+        c"CFM_Weapon_C4_Installed_RTP.bin",
+        c"CFM_Hero_Appear_RTP.bin",
+        c"CFM_UI_Reward_OpenBox_RTP.bin",
+        c"CFM_UI_Reward_Task_RTP.bin",
+        c"CFM_Weapon_BLT_Shoot_RTP.bin",
+        c"Atlantis_RTP.bin",
+        c"DigitalUniverse_RTP.bin",
+        c"Reveries_RTP.bin",
+        c"FOD_Motion_Triang_RTP.bin",
+        c"FOD_Motion_Flare_RTP.bin",
+        c"FOD_Motion_Ripple_RTP.bin",
+        c"FOD_Motion_Spiral_RTP.bin",
+        c"gamebox_launch_rtp.bin",
+        c"Gesture_Back_Pull_RTP.bin",
+        c"Gesture_Back_Release_RTP.bin",
+        c"alert_rtp.bin",
+        c"feedback_negative_light_rtp.bin",
+        c"feedback_neutral_rtp.bin",
+        c"feedback_positive_rtp.bin",
+        c"fingerprint_record_rtp.bin",
+        c"lockdown_rtp.bin",
+        c"sliding_damping_rtp.bin",
+        c"todo_alldone_rtp.bin",
+        c"uninstall_animation_icon_rtp.bin",
+        c"signal_button_highlight_rtp.bin",
+        c"signal_button_negative_rtp.bin",
+        c"signal_button_rtp.bin",
+        c"signal_clock_high_rtp.bin",
+        c"signal_clock_rtp.bin",
+        c"signal_clock_unit_rtp.bin",
+        c"signal_inputbox_rtp.bin",
+        c"signal_key_high_rtp.bin",
+        c"signal_key_unit_rtp.bin",
+        c"signal_list_highlight_rtp.bin",
+        c"signal_list_rtp.bin",
+        c"signal_picker_rtp.bin",
+        c"signal_popup_rtp.bin",
+        c"signal_seekbar_rtp.bin",
+        c"signal_switch_rtp.bin",
+        c"signal_tab_rtp.bin",
+        c"signal_text_rtp.bin",
+        c"signal_transition_light_rtp.bin",
+        c"signal_transition_rtp.bin",
+        c"haptics_video_rtp.bin",
+        c"keyboard_clicky_down_rtp.bin",
+        c"keyboard_clicky_up_rtp.bin",
+        c"keyboard_linear_down_rtp.bin",
+        c"keyboard_linear_up_rtp.bin",
+        c"aw8697_rtp.bin",
+    ];
+    NAMES.get(index).copied().ok_or(HwError::Invalid)
+}
+
+const BURST: usize = BASE_ADDR as usize / 4;
+const FIFO_AF: u8 = 1 << 3;
+const RTP_DATA: u8 = 6;
+
+/// A single finite, 24 kHz, one-byte-per-sample waveform.
+pub struct Rtp {
+    /// Number of samples accepted by the FIFO.
+    pub sent: usize,
+    deadline: u64,
+    size: usize,
+}
+
+impl Rtp {
+    /// Validate a raw image and return its duration in milliseconds.
+    pub fn duration(size: usize) -> HwResult<u32> {
+        if !(1..=30_000 * 24).contains(&size) {
+            return Err(HwError::Invalid);
+        }
+        Ok((size as u32).div_ceil(24))
+    }
+
+    /// Configure the thresholds and prime the FIFO after GO.
+    pub fn start(bus: &mut impl I2cBus, data: &[u8], level: u16, now: u64) -> HwResult<Self> {
+        let duration = Self::duration(data.len())?;
+        let mut stream = Self {
+            sent: 0,
+            size: data.len(),
+            deadline: now.saturating_add(u64::from(duration) + 150),
+        };
+        address(bus, 0x23, BASE_ADDR / 4)?;
+        address(bus, 0x25, BASE_ADDR - BASE_ADDR / 4)?;
+        gain(bus, hw_gain(level))?;
+        read(bus, INT)?; // clear a previous DONE before GO
+        write(bus, CTRL, 0x46)?;
+        write(bus, GO, 1)?;
+        stream.fill(bus, data)?;
+        Ok(stream)
+    }
+
+    fn fill(&mut self, bus: &mut impl I2cBus, data: &[u8]) -> HwResult {
+        // AF is at 3/4 capacity, so one quarter is safe whenever AF
+        // is clear. Bound each visit even if the status bit sticks low.
+        let mut frame = [0u8; BURST + 1];
+        frame[0] = RTP_DATA;
+        for _ in 0..4 {
+            if self.sent == self.size || read(bus, 1)? & FIFO_AF != 0 {
+                break;
+            }
+            let end = self.sent.saturating_add(BURST).min(self.size);
+            let chunk = data.get(self.sent..end).ok_or(HwError::Invalid)?;
+            let packet = frame.get_mut(..=chunk.len()).ok_or(HwError::Invalid)?;
+            let payload = packet.get_mut(1..).ok_or(HwError::Invalid)?;
+            if payload.len() != chunk.len() {
+                return Err(HwError::Invalid);
+            }
+            payload.copy_from_slice(chunk);
+            bus.write(ADDR, packet)?;
+            self.sent = end;
+        }
+        Ok(())
+    }
+
+    /// Return true only after the final sample drains. DONE or standby
+    /// with bytes left indicates underrun, never restart the stale tail.
+    pub fn poll(&mut self, bus: &mut impl I2cBus, data: &[u8], now: u64) -> HwResult<bool> {
+        let status = read(bus, INT)?;
+        if status & 0xe6 != 0 || data.len() != self.size {
+            return Err(HwError::Io);
+        }
+        if status & 1 != 0 || read(bus, STATE)? & 15 == 0 {
+            return if self.sent == self.size {
+                Ok(true)
+            } else {
+                Err(HwError::Io)
+            };
+        }
+        if now >= self.deadline {
+            return Err(HwError::Timeout);
+        }
+        self.fill(bus, data)?;
+        Ok(false)
+    }
+}
+
 /// Requested vibration in stock FF units.
 #[derive(Default, Copy, Clone, Debug, Eq, PartialEq)]
 pub struct Effect {
-    /// One-based waveform.
+    /// Firmware slot, or None for RAM.
+    pub rtp: Option<usize>,
+    /// One-based RAM waveform.
     pub wave: u8,
     /// Milliseconds remaining.
     pub duration: u32,
@@ -218,16 +519,35 @@ impl Requests {
             return Err(HwError::Again);
         }
         Ok(Effect {
+            rtp: None,
             wave: index as u8 + 1,
             duration: u32::from(samples).div_ceil(24),
             level: magnitude.max(0) as u16,
         })
     }
+    /// Invalidate queued slices before freeing a waveform or draining work.
+    pub fn cancel(&mut self) {
+        self.current = -1;
+        self.next = Effect::default();
+        self.gain_pending = false;
+        self.sequence = self.sequence.wrapping_add(1);
+    }
+
+    /// Block new requests and cancel pending work before suspend or removal.
+    pub fn quiesce(&mut self) {
+        self.shutting_down = true;
+        self.cancel();
+    }
+
     /// Upload resets gain to the amplitude of this effect.
-    pub fn upload(&mut self, id: usize, e: Effect) -> HwResult {
+    pub fn upload(&mut self, id: usize, e: Effect) -> HwResult<bool> {
         *self.slots.get_mut(id).ok_or(HwError::Invalid)? = e;
         self.gain = e.level;
-        Ok(())
+        let replacing = self.next.rtp == Some(id);
+        if replacing {
+            self.cancel();
+        }
+        Ok(replacing)
     }
     /// Coalesce updates without losing the gain for the next slice.
     pub fn set_gain(&mut self, level: u16) {
@@ -344,6 +664,108 @@ mod tests {
         fn delay_us(&mut self, us: u32) {
             self.1.delay_us(us)
         }
+    }
+
+    #[test]
+    fn board_vmax_and_rtp_map_are_bounded() {
+        assert_eq!([0, 7, 15, 16, u32::MAX].map(vmax), [0, 7, 15, 15, 15]);
+        let mut b = MockI2c::default();
+        b.replies.push_back(Ok(vec![]));
+        set_vmax(&mut b, 255).unwrap();
+        assert_eq!(b.log[0].1, [BST_VOL, 0x5e]);
+        assert_eq!(rtp_name(0), Ok(c"aw8697_rtp_1.bin"));
+        assert_eq!(rtp_name(11), Ok(c"AcousticGuitar_RTP.bin"));
+        assert_eq!(rtp_name(186), Ok(c"keyboard_linear_up_rtp.bin"));
+        assert_eq!(rtp_name(187), Ok(c"aw8697_rtp.bin"));
+        assert_eq!(rtp_name(188), Err(HwError::Invalid));
+        assert_eq!(Rtp::duration(0), Err(HwError::Invalid));
+        assert_eq!(Rtp::duration(720001), Err(HwError::Invalid));
+        assert_eq!(Rtp::duration(513), Ok(22));
+    }
+
+    fn prime(b: &mut MockI2c, data: &[u8]) -> Rtp {
+        b.replies.extend((0..5).map(|_| Ok(vec![])));
+        b.replies.extend([
+            Ok(vec![1]),
+            Ok(vec![]),
+            Ok(vec![]),
+            Ok(vec![0]),
+            Ok(vec![]),
+            Ok(vec![FIFO_AF]),
+        ]);
+        let r = Rtp::start(b, data, 32767, 1).unwrap();
+        assert_eq!(r.sent, BURST);
+        assert_eq!(b.log[0].1, [0x23, 2]);
+        assert_eq!(b.log[2].1, [0x25, 6]);
+        assert_eq!(b.log[6].1, [CTRL, 0x46]);
+        assert_eq!(b.log[7].1, [GO, 1]);
+        assert_eq!(b.log[9].1[0], RTP_DATA);
+        assert_eq!(&b.log[9].1[1..], &data[..BURST]);
+        r
+    }
+
+    #[test]
+    fn rtp_refill_waits_for_drain_then_stops() {
+        let mut b = TimedBus::default();
+        let mut data = [42; BURST + 1];
+        data[BURST] = 77;
+        let mut r = prime(&mut b.0, &data);
+        b.0.replies
+            .extend([Ok(vec![0]), Ok(vec![8]), Ok(vec![0]), Ok(vec![])]);
+        assert_eq!(r.poll(&mut b, &data, 9), Ok(false));
+        assert_eq!(r.sent, data.len());
+        assert_eq!(b.0.log.last().unwrap().1, [RTP_DATA, 77]);
+        b.0.replies
+            .extend([Ok(vec![1]), Ok(vec![0]), Ok(vec![0]), Ok(vec![])]);
+        assert_eq!(r.poll(&mut b, &data, 25), Ok(true));
+        assert_eq!(stop(&mut b), Ok(false));
+        assert_eq!(b.0.log.last().unwrap().1, [CTRL, STANDBY]);
+    }
+
+    #[test]
+    fn rtp_underrun_fault_and_stuck_fifo_are_terminal() {
+        let data = [1; BURST + 1];
+        for (status, state, error) in [
+            (1, 8, HwError::Io),
+            (0, 0, HwError::Io),
+            (4, 8, HwError::Io),
+            (0, 8, HwError::Timeout),
+        ] {
+            let mut b = MockI2c::default();
+            let mut r = prime(&mut b, &data);
+            b.replies.extend([Ok(vec![status]), Ok(vec![state])]);
+            assert_eq!(r.poll(&mut b, &data, 200), Err(error));
+            assert_eq!(r.sent, BURST);
+        }
+    }
+
+    #[test]
+    fn rtp_replacement_stop_and_suspend_cancel_continuations() {
+        let mut q = Requests {
+            samples: [24; WAVES],
+            ..Default::default()
+        };
+        let e = Effect {
+            rtp: Some(0),
+            duration: 123,
+            level: 100,
+            wave: 0,
+        };
+        assert_eq!(q.upload(0, e), Ok(false));
+        q.play(0, 1).unwrap();
+        assert_eq!(q.upload(0, e), Ok(true));
+        assert_eq!(q.next, Effect::default());
+        q.play(0, 1).unwrap();
+        q.play(0, 0).unwrap();
+        assert_eq!(q.next.duration, 0);
+        q.play(0, 1).unwrap();
+        let seq = q.sequence;
+        q.quiesce();
+        assert_ne!(q.sequence, seq);
+        assert_eq!(q.next, Effect::default());
+        assert_eq!(q.play(0, 1), Err(HwError::Io));
+        q.shutting_down = false;
+        assert_eq!(q.play(0, 0), Ok(false));
     }
 
     #[test]
@@ -495,6 +917,7 @@ mod tests {
         let mut b = MockI2c::default();
         b.replies.extend((0..6).map(|_| Ok(vec![])));
         let e = Effect {
+            rtp: None,
             wave: 11,
             level: 1,
             duration: 15000,

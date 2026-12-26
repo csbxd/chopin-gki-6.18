@@ -248,6 +248,155 @@ pub const IMAGE: u32 = 0x9fa00000;
 pub const SHARED: u32 = 0x8f000000;
 /// Size in bytes of each SCP reservation.
 pub const BYTES: usize = 0x500000;
+// LK v0x38 header lives at TCM + 4. Keep the opaque tail, including the
+// extra word beyond the 13 fields named by the stock AP header.
+const LOADER: usize = 0x2000;
+const DRAM: usize = 0x200000;
+const DRAM_SIZE: usize = 0x5a880;
+const BANKS: usize = 2 * DRAM_SIZE.next_multiple_of(1024);
+const _: () = assert!(DRAM + BANKS + DRAM_SIZE <= BYTES);
+/// Fixed layout checked before the first release. Recovery never follows
+/// addresses supplied by a running (or crashed) firmware.
+pub const LK_INFO: [u32; 8] = [
+    IMAGE,
+    LOADER as u32,
+    IMAGE + LOADER as u32,
+    0x14d800,
+    IMAGE + DRAM as u32,
+    DRAM_SIZE as u32,
+    IMAGE + (DRAM + BANKS) as u32,
+    0x38,
+];
+
+const RSTN_CLR: usize = 0;
+const RSTN_SET: usize = 4;
+const WDT_IRQ: usize = 0x30;
+const REBOOT: usize = 0x54;
+const STATUS: usize = 0x70;
+
+/// Stock scp_irq.c waits for both reboot GPRs, even for a single watchdog.
+/// Clear only the latched sources after the grace period or bounded timeout.
+pub fn ack_watchdog(
+    [c0, c1]: &mut [impl Mmio; 2],
+    mut wait: impl FnMut() -> bool,
+    settle: impl FnOnce(),
+) -> HwResult<bool> {
+    let a = c0.read32(WDT_IRQ)? & 1;
+    let b = c1.read32(WDT_IRQ)? & 1;
+    if a | b == 0 {
+        return Ok(false);
+    }
+    loop {
+        let ready = (c0.read32(REBOOT)?, c1.read32(REBOOT)?);
+        if ready == (0x34, 0x34) || !wait() {
+            break;
+        }
+    }
+    settle();
+    if a != 0 {
+        c0.write32(WDT_IRQ, a)?;
+    }
+    if b != 0 {
+        c1.write32(WDT_IRQ, b)?;
+    }
+    Ok(true)
+}
+
+/// Both cores can access shared TCM. Park both before rewriting any memory.
+/// A wedged core must not prevent the forced reset when the wait expires.
+pub fn hold_reset(
+    cores: &mut [impl Mmio; 2],
+    watchdog: bool,
+    mut wait: impl FnMut() -> bool,
+    barrier: impl FnOnce(),
+) -> HwResult {
+    if watchdog {
+        let [c0, c1] = cores;
+        while c0.read32(STATUS)? & c1.read32(STATUS)? & 2 == 0 && wait() {}
+    }
+    for core in &mut *cores {
+        core.write32(RSTN_SET, 1)?;
+    }
+    if watchdog {
+        for core in &mut *cores {
+            core.write32(REBOOT, 1)?;
+        }
+    }
+    barrier();
+    for core in cores {
+        core.read32(RSTN_SET)?;
+    }
+    Ok(())
+}
+
+/// Like mt6885/scp_awake.c, stage only the loader and region descriptor.
+/// The loader consumes the separate firmware image itself.
+pub fn restore_memory(
+    clk: &mut impl Mmio,
+    tcm: &mut impl Mmio,
+    image: &mut impl Mmio,
+    region: &[u32; 14],
+) -> HwResult {
+    for off in [0x80, 0x84, 0x2c, 0x94] {
+        if clk.read32(off)? != 0 {
+            return Err(HwError::Io);
+        }
+    }
+    for off in (0..SCP_TCM as usize).step_by(4) {
+        tcm.write32(off, if off < LOADER { image.read32(off)? } else { 0 })?;
+    }
+    for (i, &v) in region.iter().enumerate() {
+        tcm.write32(4 + 4 * i, v)?;
+    }
+    for off in (0..BANKS).step_by(4) {
+        let v = if off < DRAM_SIZE {
+            image.read32(DRAM + BANKS + off)?
+        } else {
+            0
+        };
+        image.write32(DRAM + off, v)?;
+    }
+    Ok(())
+}
+
+/// Drop stale AP-owned RX latches while both cores are held. TX SET is
+/// peer-cleared. The separate SPM wake latch can outlive its mailbox IRQ.
+pub fn reset_mailboxes(cfg: &mut impl Mmio, rx: &mut [impl Mmio; 4]) -> HwResult {
+    for (reg, mask) in rx.iter_mut().zip(RX_OWNED) {
+        let pins = reg.read32(0)? & mask;
+        if pins != 0 {
+            reg.write32(0, pins)?;
+        }
+    }
+    clear_spm(cfg)
+}
+
+/// Publish the shared window and release core zero only. Its loader brings
+/// up the other core. Read back the posted release before polling READY.
+pub fn release_loader(core: &mut impl Mmio) -> HwResult {
+    core.write32(0x44, SHARED)?;
+    core.write32(0x48, BYTES as u32)?;
+    if core.read32(0x44)? != SHARED || core.read32(0x48)? != BYTES as u32 {
+        return Err(HwError::Io);
+    }
+    core.write32(RSTN_CLR, 1)?;
+    core.read32(RSTN_CLR)?;
+    Ok(())
+}
+
+/// Request the stock ATF 26 MHz resource for reset and balance every
+/// successful vote, including if the loader times out. Stock proceeds on
+/// firmware without this service. The board's scp_sel clock is critical.
+pub fn recovery_clock<T>(mut smc: impl FnMut(u32, u32) -> i32, boot: impl FnOnce() -> T) -> T {
+    const SCP_DVFS_CTRL: u32 = 0xc2000232;
+    let voted = smc(SCP_DVFS_CTRL, 1) == 0;
+    let result = boot();
+    if voted {
+        smc(SCP_DVFS_CTRL, 0);
+    }
+    result
+}
+
 /// Sensor FIFO physical address.
 pub const FIFO_ADDR: u32 = SHARED + 0x4e300;
 /// Logger control block address.
@@ -514,7 +663,7 @@ impl Hub {
                 3 | 11 => mag && gyro,
                 9 | 10 | 15 => gyro,
                 20 => mag,
-                8 | 89 | 77 | 80 | 81 | 84 | 90 | 91 => als,
+                89 | 77 | 80 | 81 | 84 | 90 | 91 => als,
                 17 | 18 | 19 | 22 | 25 | 27 | 78 => true,
                 _ => false,
             };
@@ -1040,6 +1189,25 @@ pub enum Packet {
     Ignore,
 }
 
+/// Drain one bounded burst, rechecking the pin after each receipt. Return
+/// true at a reply boundary so the caller can inspect its single reply slot.
+pub fn drain_pool(
+    initial: u32,
+    mut status: impl FnMut() -> u32,
+    mut receive: impl FnMut() -> Packet,
+) -> bool {
+    for i in 0..16 {
+        let pins = if i == 0 { initial } else { status() };
+        if pins & POOL_IN == 0 {
+            break;
+        }
+        if matches!(receive(), Packet::Chre(_) | Packet::Response) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Classify only the bytes covered by the mailbox envelope.
 pub fn classify(id: u32, core0: bool, ready: bool, data: &[u8]) -> Packet {
     match (id, data) {
@@ -1066,6 +1234,39 @@ mod tests {
             events: [[0; EVENT]; DEPTH],
         }
     }
+
+    #[test]
+    fn pool_drain_stops_at_first_reply() {
+        let first = reply(&interrupt(7, MASK));
+        let second = reply(&interrupt(8, UNMASK));
+        let mut burst = [
+            Packet::Notice(None),
+            Packet::Notice(Some(44)),
+            Packet::Chre(first),
+            Packet::Chre(second),
+        ]
+        .into_iter();
+        assert!(drain_pool(POOL_IN, || POOL_IN, || burst.next().unwrap()));
+        assert_eq!(burst.next(), Some(Packet::Chre(second)));
+        for packet in [Packet::Chre(None), Packet::Response] {
+            let mut single = Some(packet);
+            assert!(drain_pool(POOL_IN, || POOL_IN, || single.take().unwrap()));
+        }
+    }
+
+    #[test]
+    fn pool_drain_checks_pin_and_bounds_stuck_input() {
+        let mut count = 0;
+        let mut consume = || {
+            count += 1;
+            Packet::Notice(None)
+        };
+        assert!(!drain_pool(0, || unreachable!(), &mut consume));
+        assert!(!drain_pool(POOL_IN, || 1, &mut consume));
+        assert!(!drain_pool(POOL_IN, || POOL_IN, consume));
+        assert_eq!(count, 17);
+    }
+
     #[test]
     fn crc_and_stock_config() {
         assert_eq!(crc(&[]), 0xffff_ffff);
@@ -1190,6 +1391,209 @@ mod tests {
         Access::{Read, Write},
         MockMmio, MockRegmap,
     };
+
+    // Real RX latches implement write-one-to-clear, unlike a register map.
+    #[derive(Default)]
+    struct Latch(u32);
+    impl Mmio for Latch {
+        fn read32(&mut self, off: usize) -> HwResult<u32> {
+            assert_eq!(off, 0);
+            Ok(self.0)
+        }
+        fn write32(&mut self, off: usize, val: u32) -> HwResult {
+            assert_eq!(off, 0);
+            self.0 &= !val;
+            Ok(())
+        }
+    }
+
+    struct Memory(std::vec::Vec<u32>);
+    impl Mmio for Memory {
+        fn read32(&mut self, off: usize) -> HwResult<u32> {
+            assert_eq!(off % 4, 0);
+            Ok(self.0[off / 4])
+        }
+        fn write32(&mut self, off: usize, val: u32) -> HwResult {
+            assert_eq!(off % 4, 0);
+            self.0[off / 4] = val;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn watchdog_both_cores_restore_loader_and_accept_fresh_ready() {
+        let mut cores: [MockMmio; 2] = Default::default();
+        cores[0].regs.extend([(0x30, 1), (0x54, 0x34), (0x70, 2)]);
+        cores[1].script(0x54, [Ok(0), Ok(0x34)]);
+        cores[1].script(0x70, [Ok(1), Ok(3)]);
+        let mut polls = 0;
+        let mut settled = false;
+        assert!(ack_watchdog(
+            &mut cores,
+            || {
+                polls += 1;
+                polls < 3
+            },
+            || settled = true
+        )
+        .unwrap());
+        assert!(settled);
+        assert_eq!(polls, 1);
+        assert_eq!(cores[0].log.last(), Some(&Write(0x30, 1)));
+        assert!(!cores[1].log.contains(&Write(0x30, 1)));
+        let mut barrier = false;
+        hold_reset(
+            &mut cores,
+            true,
+            || {
+                polls += 1;
+                polls < 4
+            },
+            || barrier = true,
+        )
+        .unwrap();
+        assert!(barrier);
+        assert_eq!(polls, 2);
+        for core in &cores {
+            assert!(core
+                .log
+                .ends_with(&[Write(4, 1), Write(0x54, 1), Read(4, Ok(1))]));
+        }
+
+        assert_eq!(
+            LK_INFO,
+            [0x9fa00000, 0x2000, 0x9fa02000, 0x14d800, 0x9fc00000, 0x5a880, 0x9fcb5800, 0x38]
+        );
+        let mut region = [0x12345678; 14];
+        region[..8].copy_from_slice(&LK_INFO);
+        let mut tcm = Memory(std::vec![!0; 0x180000 / 4]);
+        let mut image = Memory((1..=BYTES as u32 / 4).collect());
+        let pristine = image.0.clone();
+        restore_memory(&mut MockMmio::default(), &mut tcm, &mut image, &region).unwrap();
+        assert_eq!(tcm.0[0], pristine[0]);
+        assert_eq!(tcm.0[1..15], region);
+        assert_eq!(tcm.0[15..0x800], pristine[15..0x800]);
+        assert!(tcm.0[0x800..].iter().all(|&v| v == 0));
+        assert_eq!(image.0[..DRAM / 4], pristine[..DRAM / 4]);
+        let start = DRAM / 4;
+        let backup = 0x2b5800 / 4;
+        let words = 0x5a880 / 4;
+        assert_eq!(
+            image.0[start..start + words],
+            pristine[backup..backup + words]
+        );
+        assert!(image.0[start + words..backup].iter().all(|&v| v == 0));
+        assert_eq!(image.0[backup..], pristine[backup..]);
+
+        let mut cfg = MockMmio::default();
+        let mut rx = RX_OWNED.map(|pins| Latch(pins | 1 << 31));
+        reset_mailboxes(&mut cfg, &mut rx).unwrap();
+        assert!(rx.iter().all(|reg| reg.0 == 1 << 31));
+        assert_eq!(cfg.log, [Write(0x94, 1)]);
+        release_loader(&mut cores[0]).unwrap();
+        assert!(cores[0].log.ends_with(&[
+            Write(0x44, SHARED),
+            Write(0x48, BYTES as u32),
+            Read(0x44, Ok(SHARED)),
+            Read(0x48, Ok(BYTES as u32)),
+            Write(0, 1),
+            Read(0, Ok(1))
+        ]));
+        assert!(!cores[1].log.contains(&Write(0, 1)));
+
+        let mut base = MockMmio::default();
+        base.regs.insert(160, SCP_TCM);
+        let [ready, pool, ..] = &mut rx;
+        let status = ready.0;
+        assert_eq!(
+            receive_boot(&mut base, ready, false, status),
+            Ok((None, false))
+        );
+        ready.0 |= 1 << 20;
+        let status = ready.0;
+        assert_eq!(
+            receive_boot(&mut base, ready, false, status),
+            Ok((Some(SCP_TCM), false))
+        );
+        base.regs.extend([(136, 3), (140, 4), (144, 0x600)]);
+        pool.0 |= 0x20000;
+        let mut bytes = [0; 112];
+        let (id, len) = receive_pool(&mut base, pool, &mut bytes).unwrap().unwrap();
+        assert!(matches!(
+            classify(id, true, true, &bytes[..len]),
+            Packet::Init
+        ));
+        assert_eq!((ready.0, pool.0), (1 << 31, 1 << 31));
+    }
+
+    #[test]
+    fn stalled_watchdog_forces_reset_and_timeout_retry_skips_reboot_gprs() {
+        for fired in 0..4 {
+            let mut cores: [MockMmio; 2] = Default::default();
+            for (i, core) in cores.iter_mut().enumerate() {
+                core.regs.insert(0x30, (fired >> i) & 1);
+            }
+            let wdt = ack_watchdog(&mut cores, || false, || assert_ne!(fired, 0)).unwrap();
+            assert_eq!(wdt, fired != 0);
+            hold_reset(&mut cores, wdt, || false, || ()).unwrap();
+            for (i, core) in cores.iter().enumerate() {
+                assert_eq!(core.log.contains(&Write(0x30, 1)), fired & (1 << i) != 0);
+                assert!(core.log.contains(&Write(4, 1)));
+                assert_eq!(core.log.contains(&Write(0x54, 1)), wdt);
+                assert_eq!(core.log.contains(&Read(0x70, Ok(0))), wdt);
+                assert!(!core.log.contains(&Write(0, 1)));
+            }
+        }
+    }
+
+    #[test]
+    fn recovery_refuses_powered_down_memory_or_bad_window() {
+        for off in [0x80, 0x84, 0x2c, 0x94] {
+            let mut clk = MockMmio::default();
+            clk.regs.insert(off, 1);
+            let mut tcm = MockMmio::default();
+            let mut image = MockMmio::default();
+            assert_eq!(
+                restore_memory(&mut clk, &mut tcm, &mut image, &[0; 14]),
+                Err(HwError::Io)
+            );
+            assert!(tcm.log.is_empty() && image.log.is_empty());
+        }
+        for off in [0x44, 0x48] {
+            let mut core = MockMmio::default();
+            core.script(off, [Ok(0)]);
+            assert_eq!(release_loader(&mut core), Err(HwError::Io));
+            assert!(!core.log.contains(&Write(0, 1)));
+        }
+    }
+
+    #[test]
+    fn recovery_balances_clock_on_boot_failure_and_clears_orphan_spm() {
+        let mut calls = std::vec::Vec::new();
+        let result = recovery_clock(
+            |fid, req| {
+                calls.push((fid, req));
+                0
+            },
+            || Err::<(), _>(HwError::Timeout),
+        );
+        assert_eq!(result, Err(HwError::Timeout));
+        assert_eq!(calls, [(0xc2000232, 1), (0xc2000232, 0)]);
+        calls.clear();
+        recovery_clock(
+            |fid, req| {
+                calls.push((fid, req));
+                -1
+            },
+            || (),
+        );
+        assert_eq!(calls, [(0xc2000232, 1)]);
+        let mut cfg = MockMmio::default();
+        let mut rx: [MockMmio; 4] = Default::default();
+        reset_mailboxes(&mut cfg, &mut rx).unwrap();
+        assert_eq!(cfg.log, [Write(0x94, 1)]);
+        assert!(rx.iter().all(|r| r.log == [Read(0, Ok(0))]));
+    }
 
     #[test]
     fn suspend_samples_all_four_before_clear() {
@@ -1369,6 +1773,29 @@ mod tests {
         assert!(r.accepted(WRITE_EVENT));
         r.status = 0;
         assert!(!r.accepted(WRITE_EVENT));
+    }
+
+    #[test]
+    fn als_provides_elliptic_but_never_invents_optical_proximity() {
+        let mut h = Hub::default();
+        let mut p = [0; 112];
+        for ty in types().filter(|&ty| physical(ty) && ty != 8) {
+            p[0] = ty - 1;
+            p[8] = b'x';
+            h.identity(&p);
+        }
+        p[0] = 7;
+        p[8] = 0;
+        h.identity(&p);
+        h.discover().unwrap();
+        assert!(h.slot(8).is_err());
+        assert!(h.slot(89).is_ok());
+        assert_eq!(h.present.count_ones(), 25);
+        p[8..10].copy_from_slice(b"ir");
+        h.identity(&p);
+        h.discover().unwrap();
+        assert!(h.slot(8).is_ok());
+        assert!(h.slot(89).is_ok());
     }
 
     #[test]

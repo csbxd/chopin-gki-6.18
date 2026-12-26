@@ -19,6 +19,8 @@
 #include <linux/slab.h>
 #include <linux/sysfs.h>
 #include <linux/uaccess.h>
+#include <mali_kbase.h>
+#include <device/mali_kbase_device.h>
 #include "ged_bridge_id.h"
 
 extern u32 chopin_mfg_get_cur_freq(void);
@@ -246,6 +248,46 @@ static int chopin_ged_ge_info(void __user *in_ptr, u32 in_sz,
 	return copy_to_user(out_ptr, &out, sizeof(out)) ? -EFAULT : 0;
 }
 
+/* Read Kbase's last devfreq interval without advancing its metrics cursor.
+ * JM time counters are in units of 256 ns.
+ */
+static unsigned int chopin_gpu_busy(u32 *busy_us)
+{
+	const struct list_head *devices = kbase_device_get_list();
+	struct kbase_device *kbdev;
+	struct device *dev = NULL;
+	unsigned long busy = 0, total = 0;
+
+	if (!list_empty(devices)) {
+		kbdev = list_first_entry(devices, struct kbase_device, entry);
+		dev = get_device(kbdev->dev);
+	}
+	kbase_device_put_list(devices);
+	if (!dev)
+		return 0;
+
+	/* Remove holds the device lock while waiting for GED readers. */
+	if (!device_trylock(dev)) {
+		put_device(dev);
+		return 0;
+	}
+	kbdev = dev_get_drvdata(dev);
+	if (kbdev && !IS_ERR_OR_NULL(kbdev->devfreq) && chopin_mfg_get_cur_freq()) {
+		struct devfreq *df = kbdev->devfreq;
+
+		mutex_lock(&df->lock);
+		busy = df->last_status.busy_time;
+		total = df->last_status.total_time;
+		mutex_unlock(&df->lock);
+	}
+	device_unlock(dev);
+	put_device(dev);
+
+	if (busy_us)
+		*busy_us = div_u64((u64)busy * 256, NSEC_PER_USEC);
+	return total ? div64_u64((u64)busy * 100, total) : 0;
+}
+
 static long chopin_ged_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
 	struct GED_BRIDGE_PACKAGE pkg;
@@ -268,7 +310,26 @@ static long chopin_ged_ioctl(struct file *file, unsigned int cmd, unsigned long 
 	case GED_BRIDGE_COMMAND_GE_INFO:
 		return chopin_ged_ge_info(pkg.pvParamIn, pkg.i32InBufferSize,
 					  pkg.pvParamOut, pkg.i32OutBufferSize);
+	case GED_BRIDGE_COMMAND_QUERY_INFO: {
+		struct GED_BRIDGE_IN_QUERY_INFO in;
+		struct GED_BRIDGE_OUT_QUERY_INFO out = {};
+
+		if (pkg.i32InBufferSize < (int)sizeof(in) ||
+		    pkg.i32OutBufferSize < (int)sizeof(out))
+			goto unhandled;
+		if (copy_from_user(&in, pkg.pvParamIn, sizeof(in)))
+			return -EFAULT;
+		if (in.eType == GED_LOADING || in.eType == GED_IDLE) {
+			unsigned int busy = chopin_gpu_busy(NULL);
+
+			out.retrieve = in.eType == GED_LOADING ? busy : 100 - busy;
+		} else {
+			goto unhandled;
+		}
+		return copy_to_user(pkg.pvParamOut, &out, sizeof(out)) ? -EFAULT : 0;
+	}
 	case GED_BRIDGE_COMMAND_QUERY_GPU_DVFS_INFO: {
+		u32 busy_us = 0;
 		u32 cur_khz = chopin_mfg_get_cur_freq() ?: 350000;
 		struct GED_BRIDGE_OUT_QUERY_GPU_DVFS_INFO out = {
 			.eError = GED_OK,
@@ -278,8 +339,9 @@ static long chopin_ged_ioctl(struct file *file, unsigned int cmd, unsigned long 
 			.target_fps = 120,
 			.target_fps_margin = 0,
 			.eara_fps_margin = 0,
-			.gpu_time = 0,
 		};
+		chopin_gpu_busy(&busy_us);
+		out.gpu_time = busy_us;
 		if (pkg.pvParamOut && pkg.i32OutBufferSize >= sizeof(out))
 			return copy_to_user(pkg.pvParamOut, &out, sizeof(out)) ? -EFAULT : 0;
 		return 0;
@@ -297,6 +359,7 @@ static long chopin_ged_ioctl(struct file *file, unsigned int cmd, unsigned long 
 		return 0;
 	}
 	default:
+unhandled:
 		/* All other GED queries/hints/timestamps/tuner return GED_OK (0) cleanly! */
 		if (pkg.pvParamOut && pkg.i32OutBufferSize > 0) {
 			u32 n = min_t(u32, pkg.i32OutBufferSize, sizeof(zero_out));
@@ -350,8 +413,9 @@ static int gpufreq_opp_dump_show(struct seq_file *m, void *v)
 	int i;
 
 	for (i = 0; i < ARRAY_SIZE(chopin_gpu_opps_khz); i++)
-		seq_printf(m, "[%02d] freq = %u, vgpu = %u, vsram = 75000, posdiv = 4\n",
-			   i, chopin_gpu_opps_khz[i], chopin_gpu_opps_vgpu[i]);
+		seq_printf(m, "[%02d] freq = %u, vgpu = %u, vsram = 75000, posdiv = %u\n",
+			   i, chopin_gpu_opps_khz[i], chopin_gpu_opps_vgpu[i],
+			   chopin_gpu_opps_khz[i] <= 370000 ? 8U : 4U);
 	return 0;
 }
 
@@ -396,12 +460,8 @@ static struct kobj_attribute attr_total_gpu_freq_level_count = __ATTR_RO(total_g
 static ssize_t gpu_utilization_show(struct kobject *kobj,
 				    struct kobj_attribute *attr, char *buf)
 {
-	u32 cur = chopin_mfg_get_cur_freq();
-	unsigned int busy = 0;
+	unsigned int busy = chopin_gpu_busy(NULL);
 
-	/* Only report non-zero utilization when frequency scaled above base 350 MHz */
-	if (cur > 350000)
-		busy = clamp_t(unsigned int, ((cur - 350000U) * 100U) / (836000U - 350000U), 1U, 100U);
 	return sysfs_emit(buf, "%u 0 %u\n", busy, 100U - busy);
 }
 static struct kobj_attribute attr_gpu_utilization = __ATTR_RO(gpu_utilization);

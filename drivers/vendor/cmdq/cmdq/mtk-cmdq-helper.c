@@ -148,6 +148,7 @@ struct cmdq_base *cmdq_register_device(struct device *dev)
 			break;
 		clt_base->subsys[idx].base = spec.args[0];
 		clt_base->subsys[idx].id = spec.args[1];
+		of_node_put(spec.np);
 	}
 	clt_base->count = idx;
 
@@ -1821,9 +1822,11 @@ s32 cmdq_pkt_flush_async(struct cmdq_pkt *pkt,
 #endif
 
 	mutex_lock(&client->chan_mutex);
+	pkt->task_alloc = false;
 	err = mbox_send_message(client->chan, pkt);
-	if (!pkt->task_alloc)
-		err = -ENOMEM;
+	/* Rejected packets have no callback. The caller owns the unwind. */
+	if (err >= 0 && !pkt->task_alloc)
+		err = -EIO;
 	/* We can send next packet immediately, so just call txdone. */
 	mbox_client_txdone(client->chan, 0);
 	mutex_unlock(&client->chan_mutex);
@@ -1997,6 +2000,8 @@ s32 cmdq_pkt_flush_threaded(struct cmdq_pkt *pkt,
 	INIT_WORK(&item_q->work, cmdq_pkt_flush_q_cb_work);
 	err = cmdq_pkt_flush_async(pkt, cmdq_pkt_flush_q_cb, item_q);
 #endif
+	if (err < 0)
+		kfree(item_q);
 	return err;
 }
 EXPORT_SYMBOL(cmdq_pkt_flush_threaded);

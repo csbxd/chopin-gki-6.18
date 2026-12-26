@@ -43,7 +43,6 @@ module! {
 type Res<T = ()> = core::result::Result<T, i32>;
 const ENODEV: i32 = -(b::ENODEV as i32);
 const ENOMEM: i32 = -(b::ENOMEM as i32);
-const EIO: i32 = -(b::EIO as i32);
 const EINVAL: i32 = -(b::EINVAL as i32);
 const EBUSY: i32 = -(b::EBUSY as i32);
 const EAGAIN: i32 = -(b::EAGAIN as i32);
@@ -75,6 +74,10 @@ fn checked<T>(ptr: *mut T) -> Res<*mut T> {
 }
 fn sleep(lo: usize, hi: usize) {
     unsafe { b::usleep_range_state(lo, hi, b::TASK_UNINTERRUPTIBLE) }
+}
+fn reset_barrier() {
+    // Stock uses a full-system completion barrier at both reset transitions.
+    unsafe { core::arch::asm!("dsb sy", options(nostack, preserves_flags)) }
 }
 fn deadline(ms: i64) -> i64 {
     unsafe { b::ktime_get() }.saturating_add(ms.saturating_mul(1_000_000))
@@ -173,9 +176,6 @@ impl State {
     }
 
     fn handoff(&self) -> bool {
-        const INFO: [u32; 8] = [
-            IMAGE, 0x2000, 0x9fa02000, 0x14d800, 0x9fc00000, 0x5a880, 0x9fcb5800, 0x38,
-        ];
         self.clk.read(0) == 0x100
             && [4, 0x80, 0x84, 0x2c, 0x94]
                 .iter()
@@ -185,67 +185,69 @@ impl State {
                 .all(|c| c.read(0) == 0xff00 && c.read(0x70) == 0)
             && self.core0.read(0x54) == 0
             && self.core0.read(0x48) == 0
-            && INFO
+            && wire::LK_INFO
                 .iter()
                 .enumerate()
                 .all(|(i, &v)| self.tcm.read(4 + 4 * i) == v)
     }
 
-    // Only entered after this driver validated and released the staged LK
-    // image. Never follow firmware-provided pointers during recovery.
+    fn ack_watchdog(&mut self) -> Res<bool> {
+        let end = deadline(200);
+        let fired = wire::ack_watchdog(
+            &mut [self.core0, self.core1],
+            || {
+                if expired(end) {
+                    return false;
+                }
+                sleep(10, 20);
+                true
+            },
+            || sleep(10, 20),
+        )
+        .map_err(|e| e.to_errno())?;
+        self.wdt |= fired;
+        Ok(fired)
+    }
+
     fn restore(&mut self) -> Res {
-        if self.wdt {
-            let end = deadline(1000);
-            while self.core0.read(0x70) & 2 == 0 && !expired(end) {
+        // A wake failure can queue recovery before the IRQ thread gets
+        // LOCK. The watchdog line may also be masked on a failed retry.
+        self.ack_watchdog()?;
+        let end = deadline(1000);
+        wire::hold_reset(
+            &mut [self.core0, self.core1],
+            self.wdt,
+            || {
+                if expired(end) {
+                    return false;
+                }
                 sleep(19000, 20000);
-            }
-        }
-        self.core0.write(4, 1);
-        if self.wdt {
-            self.core0.write(0x54, 1);
-        }
-        unsafe {
-            b::wmb();
-        }
-        self.core0.read(4);
-        if [0x80, 0x84, 0x2c, 0x94]
-            .iter()
-            .any(|&i| self.clk.read(i) != 0)
-        {
-            return Err(EIO);
-        }
-        for i in (0..SCP_TCM as usize).step_by(4) {
-            self.tcm
-                .write(i, if i < 0x2000 { self.image.read(i) } else { 0 });
-        }
-        for (i, &v) in self.region.iter().enumerate() {
-            self.tcm.write(4 + 4 * i, v);
-        }
-        // Two 1 KiB-rounded working banks precede the pristine DRAM copy.
-        const BANKS: usize = 0xb5800;
-        const _: () = assert!(0x200000 + BANKS + 0x5a880 <= BYTES);
-        let pool = self.image.at(0x200000);
-        for i in (0..BANKS).step_by(4) {
-            pool.write(i, if i < 0x5a880 { pool.read(BANKS + i) } else { 0 });
-        }
-        let mut pins = [0; 4];
-        for ((mb, mask), status) in [self.m1, self.m2, self.m3, self.m4]
-            .into_iter()
-            .zip(wire::RX_OWNED)
-            .zip(&mut pins)
-        {
-            *status = mb.rx.read(0) & mask;
-            mb.rx.write(0, *status);
-        }
-        if wire::pending(pins) {
-            wire::clear_spm(&mut self.cfg).map_err(|e| e.to_errno())?;
-        }
+                true
+            },
+            reset_barrier,
+        )
+        .map_err(|e| e.to_errno())?;
+        wire::restore_memory(&mut self.clk, &mut self.tcm, &mut self.image, &self.region)
+            .map_err(|e| e.to_errno())?;
+        wire::reset_mailboxes(
+            &mut self.cfg,
+            &mut [self.m1.rx, self.m2.rx, self.m3.rx, self.m4.rx],
+        )
+        .map_err(|e| e.to_errno())?;
         self.resets = self.resets.saturating_add(1);
         self.wdt = false;
         Ok(())
     }
 
     fn boot(&mut self) -> Res {
+        // Drop the old handshake even if restoration fails with reset held.
+        self.awake = false;
+        self.ready = [0; 2];
+        self.initialized = false;
+        self.configured = false;
+        self.logger_init = false;
+        self.logger_sent = false;
+        self.hf.restart();
         if self.owned {
             self.restore()?;
         } else {
@@ -256,13 +258,6 @@ impl State {
                 *v = self.tcm.read(4 + 4 * i);
             }
         }
-        self.awake = false;
-        self.ready = [0; 2];
-        self.initialized = false;
-        self.configured = false;
-        self.logger_init = false;
-        self.logger_sent = false;
-        self.hf.restart();
         for (i, v) in [0x504c5402, 24, 0, 24, 32, 0x100000, 0, 0]
             .into_iter()
             .enumerate()
@@ -273,12 +268,8 @@ impl State {
         unsafe {
             b::wmb();
         }
-        self.core0.write(0x44, SHARED);
-        self.core0.write(0x48, BYTES as u32);
-        if self.core0.read(0x44) != SHARED || self.core0.read(0x48) != BYTES as u32 {
-            return Err(EIO);
-        }
-        self.core0.write(0, 1);
+        wire::release_loader(&mut self.core0).map_err(|e| e.to_errno())?;
+        reset_barrier();
         self.owned = true;
         let end = deadline(5500);
         loop {
@@ -327,7 +318,11 @@ impl State {
         }
         self.started = false;
         self.reset = false;
-        let ret = self.boot();
+        let ret = if self.owned {
+            wire::recovery_clock(platform::scp_resource, || self.boot())
+        } else {
+            self.boot()
+        };
         if self.logger_sent {
             self.stats.logger_bytes = self.logger.read(28);
             self.logger.write(8, 0);
@@ -363,12 +358,15 @@ impl State {
             return;
         }
         self.reset = true;
-        {
-            scp_status(1);
-            if self.sensors {
-                if let Some(ms) = self.hf.retry_delay() {
-                    scp_schedule(ms);
-                }
+        scp_status(1);
+        if self.sensors {
+            // A new failure gets its own budget, independent of pending
+            // sensor configuration retries. Failed boots retain the count.
+            if self.started {
+                self.hf.retries = 0;
+            }
+            if let Some(ms) = self.hf.retry_delay() {
+                scp_schedule(ms);
             }
         }
     }
@@ -412,18 +410,7 @@ unsafe extern "C" fn irq_thread(line: i32, data: *mut c_void) -> b::irqreturn_t 
             if rx.read(0) & !wire::POOL_IN == 0 {
                 return Ok(());
             }
-        } else if (s.core0.read(0x30) | s.core1.read(0x30)) & 1 != 0 {
-            let end = deadline(200);
-            while s.core0.read(0x54) != 0x34 && !expired(end) {
-                sleep(10, 20);
-            }
-            sleep(10, 20);
-            for core in [s.core0, s.core1] {
-                if core.read(0x30) & 1 != 0 {
-                    core.write(0x30, 1);
-                }
-            }
-            s.wdt = true;
+        } else if s.ack_watchdog()? {
             s.request_reset();
         } else {
             return Ok(());

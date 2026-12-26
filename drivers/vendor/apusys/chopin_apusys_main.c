@@ -47,17 +47,37 @@ static int __init chopin_apusys_init(void)
 	}
 
 	/* 4. Reviser & MNOC (depend on bound apusys_power & APU IOMMU) */
-	reviser_init();
-	mnoc_init();
+	ret = reviser_init();
+	if (ret)
+		goto err_mdw;
+	ret = mnoc_init();
+	if (ret)
+		goto err_reviser;
 
 	/* 5. Compute engines: EDMA, VPU 4.0 (3-core), MDLA 2.1 (2-core) */
-	edma_init();
-	vpu_init();
-	mdlactl_init();
+	ret = edma_init();
+	if (ret)
+		goto err_mnoc;
+	ret = vpu_init();
+	if (ret)
+		goto err_edma;
+	ret = mdlactl_init();
+	if (ret)
+		goto err_vpu;
 
 	pr_info("chopin-apusys: MT6893 APUSYS NPU initialization complete\n");
 	return 0;
 
+err_vpu:
+	vpu_exit();
+err_edma:
+	edma_exit();
+err_mnoc:
+	mnoc_exit();
+err_reviser:
+	reviser_exit();
+err_mdw:
+	mdw_exit();
 err_iommu:
 	chopin_apu_iommu_exit();
 err_power:

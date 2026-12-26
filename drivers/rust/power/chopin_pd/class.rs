@@ -354,10 +354,16 @@ impl Classes {
                 fwnode,
                 ..mem::zeroed()
             };
-            this.pd = checked(parent(c"/battery", dev, |p| {
-                power_supply_register(p, PD.ptr(), &cfg)
-            }))?;
-            this.typec = checked(power_supply_register(dev, TYPEC.ptr(), &mem::zeroed()))?;
+            // Keep both supplies under the policy-visible battery subtree.
+            // A transient missing parent must not leave them on the PMU bus.
+            parent(c"/battery", ptr::null_mut(), |p| -> Io<()> {
+                if p.is_null() {
+                    return Err(-(b::EPROBE_DEFER as i32));
+                }
+                this.pd = checked(power_supply_register(p, PD.ptr(), &cfg))?;
+                this.typec = checked(power_supply_register(p, TYPEC.ptr(), &mem::zeroed()))?;
+                Ok(())
+            })?;
             SYS.register(
                 c"chopin_pd",
                 dev,

@@ -172,6 +172,7 @@ struct mtk_spi {
 	u32 spi_clk_hz;
 	struct completion spimem_done;
 	bool use_spimem;
+	bool clocks_enabled;
 	struct device *dev;
 	dma_addr_t tx_dma;
 	dma_addr_t rx_dma;
@@ -1172,6 +1173,33 @@ static const struct spi_controller_mem_caps mtk_spi_mem_caps = {
 	.per_op_freq = true,
 };
 
+static void mtk_spi_disable_clocks(struct mtk_spi *mdata)
+{
+	if (!mdata->clocks_enabled)
+		return;
+	mdata->clocks_enabled = false;
+
+	if (mdata->dev_comp->no_need_unprepare) {
+		clk_disable(mdata->spi_clk);
+		clk_disable(mdata->spi_hclk);
+	} else {
+		clk_disable_unprepare(mdata->spi_clk);
+		clk_disable_unprepare(mdata->spi_hclk);
+	}
+}
+
+static void mtk_spi_release_resources(void *data)
+{
+	struct mtk_spi *mdata = data;
+
+	mtk_spi_disable_clocks(mdata);
+	cpu_latency_qos_remove_request(&mdata->qos_request);
+	if (mdata->dev_comp->no_need_unprepare) {
+		clk_unprepare(mdata->spi_clk);
+		clk_unprepare(mdata->spi_hclk);
+	}
+}
+
 static int mtk_spi_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -1302,6 +1330,9 @@ static int mtk_spi_probe(struct platform_device *pdev)
 	}
 
 	cpu_latency_qos_add_request(&mdata->qos_request, PM_QOS_DEFAULT_VALUE);
+	ret = devm_add_action_or_reset(dev, mtk_spi_release_resources, mdata);
+	if (ret)
+		return ret;
 
 	if (mdata->dev_comp->need_pad_sel) {
 		if (mdata->pad_num != host->num_chipselect)
@@ -1348,99 +1379,66 @@ static void mtk_spi_remove(struct platform_device *pdev)
 
 	spi_unregister_controller(host);
 
-	cpu_latency_qos_remove_request(&mdata->qos_request);
 	if (mdata->use_spimem && !completion_done(&mdata->spimem_done))
 		complete(&mdata->spimem_done);
 
-	ret = pm_runtime_get_sync(&pdev->dev);
+	ret = pm_runtime_resume_and_get(&pdev->dev);
 	if (ret < 0) {
 		dev_warn(&pdev->dev, "Failed to resume hardware (%pe)\n", ERR_PTR(ret));
 	} else {
-		/*
-		 * If pm runtime resume failed, clks are disabled and
-		 * unprepared. So don't access the hardware and skip clk
-		 * unpreparing.
-		 */
-		mtk_spi_reset(mdata);
-
-		if (mdata->dev_comp->no_need_unprepare) {
-			clk_unprepare(mdata->spi_clk);
-			clk_unprepare(mdata->spi_hclk);
-		}
+		if (mdata->clocks_enabled)
+			mtk_spi_reset(mdata);
+		pm_runtime_put_noidle(&pdev->dev);
 	}
-
-	pm_runtime_put_noidle(&pdev->dev);
 	pm_runtime_disable(&pdev->dev);
+	mtk_spi_disable_clocks(mdata);
 }
 
 #ifdef CONFIG_PM_SLEEP
+static int mtk_spi_runtime_suspend(struct device *dev);
+static int mtk_spi_runtime_resume(struct device *dev);
+
 static int mtk_spi_suspend(struct device *dev)
 {
-	int ret;
 	struct spi_controller *host = dev_get_drvdata(dev);
-	struct mtk_spi *mdata = spi_controller_get_devdata(host);
+	int ret;
 
 	ret = spi_controller_suspend(host);
 	if (ret)
 		return ret;
 
-	if (!pm_runtime_suspended(dev)) {
-		clk_disable_unprepare(mdata->spi_clk);
-		clk_disable_unprepare(mdata->spi_hclk);
-	}
-
+	if (!pm_runtime_suspended(dev))
+		mtk_spi_runtime_suspend(dev);
 	pinctrl_pm_select_sleep_state(dev);
-
 	return 0;
 }
 
 static int mtk_spi_resume(struct device *dev)
 {
-	int ret;
 	struct spi_controller *host = dev_get_drvdata(dev);
-	struct mtk_spi *mdata = spi_controller_get_devdata(host);
+	bool resume_clks = !pm_runtime_suspended(dev);
+	int ret;
 
 	pinctrl_pm_select_default_state(dev);
-
-	if (!pm_runtime_suspended(dev)) {
-		ret = clk_prepare_enable(mdata->spi_clk);
-		if (ret < 0) {
-			dev_err(dev, "failed to enable spi_clk (%d)\n", ret);
+	if (resume_clks) {
+		ret = mtk_spi_runtime_resume(dev);
+		if (ret)
 			return ret;
-		}
-
-		ret = clk_prepare_enable(mdata->spi_hclk);
-		if (ret < 0) {
-			dev_err(dev, "failed to enable spi_hclk (%d)\n", ret);
-			clk_disable_unprepare(mdata->spi_clk);
-			return ret;
-		}
 	}
 
 	ret = spi_controller_resume(host);
-	if (ret < 0) {
-		clk_disable_unprepare(mdata->spi_clk);
-		clk_disable_unprepare(mdata->spi_hclk);
-	}
-
+	if (ret && resume_clks)
+		mtk_spi_runtime_suspend(dev);
 	return ret;
 }
 #endif /* CONFIG_PM_SLEEP */
 
-#ifdef CONFIG_PM
 static int mtk_spi_runtime_suspend(struct device *dev)
 {
 	struct spi_controller *host = dev_get_drvdata(dev);
 	struct mtk_spi *mdata = spi_controller_get_devdata(host);
 
-	if (mdata->dev_comp->no_need_unprepare) {
-		clk_disable(mdata->spi_clk);
-		clk_disable(mdata->spi_hclk);
-	} else {
-		clk_disable_unprepare(mdata->spi_clk);
-		clk_disable_unprepare(mdata->spi_hclk);
-	}
-
+	mtk_spi_disable_clocks(mdata);
 	return 0;
 }
 
@@ -1477,9 +1475,9 @@ static int mtk_spi_runtime_resume(struct device *dev)
 		}
 	}
 
+	mdata->clocks_enabled = true;
 	return 0;
 }
-#endif /* CONFIG_PM */
 
 static const struct dev_pm_ops mtk_spi_pm = {
 	SET_SYSTEM_SLEEP_PM_OPS(mtk_spi_suspend, mtk_spi_resume)

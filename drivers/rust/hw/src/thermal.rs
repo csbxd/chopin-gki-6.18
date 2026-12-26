@@ -159,14 +159,47 @@ pub fn mtktsbattery(mut read: impl FnMut(&'static CStr) -> Option<i32>) -> i32 {
 }
 
 // BIG and PRIME share an upper bound. cpufreq rounds down to each cluster's
-// OPP. Step down immediately; release one step per sample with 2 C hysteresis.
+// OPP. Step down immediately; release one step per sample with 3 C hysteresis.
 const STEPS: [(i32, i32); 5] = [
-    (82000, 2200000),
-    (86000, 1985000),
-    (90000, 1740000),
-    (94000, 1451000),
-    (98000, 1162000),
+    (98000, 2354000),
+    (101000, 2200000),
+    (104000, 1985000),
+    (107000, 1740000),
+    (110000, 1451000),
 ];
+
+/// The same chassis fallback as the board_sensor_temp sysfs attribute.
+pub const CHASSIS_ZONE: &CStr = c"lcd_therm";
+
+/// Millidegrees. Never use the virtual zone's synthetic fallback to relax caps.
+#[derive(Clone, Copy, Default)]
+pub struct Skin {
+    board: Option<i32>,
+    sensors: Option<i32>,
+    scene: i32,
+}
+
+impl Skin {
+    /// Sample chassis thermistor as fallback before `board_sensor_temp` arrives.
+    /// Never include `mtktsAP`: it sits on the SoC (negative weight in
+    /// `VIRTUAL-SENSOR`) and exceeds 40 C even at room-temperature idle.
+    pub fn sensors(&mut self, mut read: impl FnMut(&'static CStr) -> Option<i32>) {
+        self.sensors = read(CHASSIS_ZONE).filter(|&v| v > 0);
+    }
+    /// Retain the latest virtual board temperature in millidegrees Celsius.
+    pub fn board(&mut self, mc: Option<i32>) {
+        self.board = mc.filter(|&v| v > 0);
+    }
+    /// Select the Xiaomi thermal scene.
+    pub fn scene(&mut self, scene: i32) {
+        self.scene = scene;
+    }
+    fn cool_normal(self) -> bool {
+        // Match `thermal-normal.conf` (`sconfig == 0`), where real skin
+        // throttling starts at `VIRTUAL-SENSOR >= 39_000` mC.
+        self.scene == 0 && self.board.or(self.sensors).is_some_and(|mc| mc < 39_000)
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Limit {
@@ -177,7 +210,12 @@ struct Limit {
 }
 
 impl Limit {
-    fn effective(&self, thermal: i32) -> i32 {
+    fn effective(&self, thermal: i32, cool_a78: bool) -> i32 {
+        // Normal profile SS-CPU4/7 starts at 15 C. Its high-frequency
+        // baseline is not a skin limit. Preserve the raw vote for hot entry.
+        if cool_a78 && self.requested >= 1_985_000 {
+            return thermal;
+        }
         match (self.requested, thermal) {
             (user, cap) if cap <= 0 => user,
             (user, _) if user <= 0 => thermal,
@@ -188,6 +226,8 @@ impl Limit {
 
 /// Merge per-cluster userspace requests with the die safety limits.
 pub struct Policy {
+    /// Inputs for interpreting A78 userspace votes.
+    pub skin: Skin,
     limits: [Limit; 3],
     step: usize,
 }
@@ -195,6 +235,7 @@ pub struct Policy {
 impl Default for Policy {
     fn default() -> Self {
         Self {
+            skin: Skin::default(),
             limits: [Limit {
                 requested: -1,
                 applied: Some(-1),
@@ -238,6 +279,8 @@ impl Policy {
         if requested < -1 || fields.next().is_some() {
             return Err(HwError::Invalid);
         }
+        // Both HAL release spellings represent the same absent vote.
+        let requested = if requested == 0 { -1 } else { requested };
         let thermal = if cluster == 0 { -1 } else { self.thermal() };
         let slot = &mut self.limits[cluster as usize];
         slot.applied = None;
@@ -245,7 +288,7 @@ impl Policy {
             requested,
             applied: None,
         };
-        let cap = next.effective(thermal);
+        let cap = next.effective(thermal, cluster != 0 && self.skin.cool_normal());
         send(cluster, cap)?;
         next.applied = Some(cap);
         *slot = next;
@@ -265,24 +308,12 @@ impl Policy {
             } else if want < self.step
                 && STEPS
                     .get(self.step.saturating_sub(1))
-                    .is_some_and(|s| mc < s.0.saturating_sub(2000))
+                    .is_some_and(|s| mc < s.0.saturating_sub(3000))
             {
                 self.step -= 1;
             }
         }
-        let thermal = self.thermal();
-        let mut pending = false;
-        for (idx, limit) in self.limits.iter_mut().enumerate() {
-            let cap = limit.effective(if idx == 0 { -1 } else { thermal });
-            if Some(cap) != limit.applied {
-                if send(idx as i32, cap).is_ok() {
-                    limit.applied = Some(cap);
-                } else {
-                    limit.applied = None;
-                    pending = true;
-                }
-            }
-        }
+        let pending = self.refresh(&mut send).is_err();
         if self.step > 0 || pending || peak.is_some_and(|mc| mc >= 80000) {
             100
         } else if peak.is_none_or(|mc| mc >= 65000) {
@@ -290,6 +321,27 @@ impl Policy {
         } else {
             2000
         }
+    }
+
+    /// Reevaluate retained votes immediately after board or scene changes.
+    pub fn refresh(&mut self, mut send: impl FnMut(i32, i32) -> HwResult) -> HwResult {
+        let thermal = self.thermal();
+        let mut result = Ok(());
+        for (idx, limit) in self.limits.iter_mut().enumerate() {
+            let cap = limit.effective(
+                if idx == 0 { -1 } else { thermal },
+                idx != 0 && self.skin.cool_normal(),
+            );
+            if Some(cap) != limit.applied {
+                if let Err(e) = send(idx as i32, cap) {
+                    limit.applied = None;
+                    result = Err(e);
+                } else {
+                    limit.applied = Some(cap);
+                }
+            }
+        }
+        result
     }
 
     /// Withdraw this provider's active votes after draining the sampler.
@@ -307,30 +359,7 @@ impl Policy {
     }
 }
 
-/// Decimal sysfs input with Linux-style optional sign and whitespace.
-pub fn integer(input: &[u8]) -> HwResult<i32> {
-    if input.len() > 32 {
-        return Err(HwError::Invalid);
-    }
-    let (negative, digits) = match input.trim_ascii() {
-        [b'-', rest @ ..] => (true, rest),
-        [b'+', rest @ ..] => (false, rest),
-        digits => (false, digits),
-    };
-    if digits.is_empty() {
-        return Err(HwError::Invalid);
-    }
-    digits.iter().try_fold(0i32, |value, &byte| {
-        if !byte.is_ascii_digit() {
-            return Err(HwError::Invalid);
-        }
-        let digit = i32::from(byte - b'0');
-        value
-            .checked_mul(10)
-            .and_then(|v| v.checked_add(if negative { -digit } else { digit }))
-            .ok_or(HwError::Invalid)
-    })
-}
+pub use crate::hw_traits::integer;
 
 /// Bounded text attributes, including the last accepted CPU request.
 pub struct Text<const N: usize> {
@@ -431,14 +460,15 @@ mod tests {
     #[test]
     fn thresholds_hold_on_missing_feedback_and_relax_one_step_at_a_time() {
         let mut p = Policy::default();
-        assert_eq!(p.sample(Some(81999), |_, _| panic!()), 100);
+        assert_eq!(p.sample(Some(97999), |_, _| panic!()), 100);
         for (mc, cap) in [
-            (82000, 2200000),
-            (86000, 1985000),
-            (90000, 1740000),
-            (94000, 1451000),
-            (98000, 1162000),
+            (98000, 2354000),
+            (101000, 2200000),
+            (104000, 1985000),
+            (107000, 1740000),
+            (110000, 1451000),
         ] {
+            p.sample(Some(mc - 1), |_, _| panic!());
             let mut log = Vec::new();
             assert_eq!(
                 p.sample(Some(mc), |i, v| {
@@ -448,10 +478,11 @@ mod tests {
                 100
             );
             assert_eq!(log, [(1, cap), (2, cap)]);
+            p.sample(Some(mc - 3000), |_, _| panic!());
         }
         p.sample(None, |_, _| panic!());
-        p.sample(Some(96000), |_, _| panic!());
-        for cap in [1451000, 1740000, 1985000, 2200000, -1] {
+        p.sample(Some(107000), |_, _| panic!());
+        for cap in [1740000, 1985000, 2200000, 2354000, -1] {
             p.sample(Some(60000), |_, v| {
                 assert_eq!(v, cap);
                 Ok(())
@@ -459,6 +490,38 @@ mod tests {
             assert_eq!(p.thermal(), cap);
         }
         assert_eq!(p.sample(Some(60000), |_, _| panic!()), 2000);
+    }
+
+    #[test]
+    fn release_spellings_respect_active_step_and_hysteresis() {
+        for release in [b"cpu4 0".as_slice(), b"cpu6 -1"] {
+            let mut p = Policy::default();
+            let mut votes = Vec::new();
+            let mut send = |i, max| {
+                votes.push((i, max));
+                Ok(())
+            };
+            p.request(b"cpu4 1900000", &mut send).unwrap();
+            p.request(release, &mut send).unwrap();
+            p.sample(Some(98000), &mut send);
+            p.request(b"cpu4 1800000", &mut send).unwrap();
+            p.request(release, &mut send).unwrap();
+            p.sample(Some(95000), |_, _| panic!());
+            p.sample(Some(94999), &mut send);
+            assert_eq!(
+                votes,
+                [
+                    (1, 1900000),
+                    (1, -1),
+                    (1, 2354000),
+                    (2, 2354000),
+                    (1, 1800000),
+                    (1, 2354000),
+                    (1, -1),
+                    (2, -1)
+                ]
+            );
+        }
     }
 
     #[test]
@@ -470,7 +533,7 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        p.sample(Some(99000), |i, v| {
+        p.sample(Some(112000), |i, v| {
             log.push((i, v));
             Err(HwError::Again)
         });
@@ -492,9 +555,9 @@ mod tests {
             log,
             [
                 (1, 1050000),
-                (2, 1162000),
-                (2, 1162000),
-                (1, 1162000),
+                (2, 1451000),
+                (2, 1451000),
+                (1, 1451000),
                 (0, 1800000)
             ]
         );
@@ -504,6 +567,87 @@ mod tests {
         })
         .unwrap();
         assert!(log.ends_with(&[(0, -1), (1, -1), (2, -1)]));
+    }
+
+    #[test]
+    fn chassis_fallback_ignores_soc_heat_and_requires_valid_feedback() {
+        let mut skin = Skin::default();
+        for mc in [None, Some(0), Some(31_400), Some(38_999), Some(39_000)] {
+            skin.sensors(|name| match name {
+                n if n == c"lcd_therm" => mc,
+                n if n == c"quiet_therm" => Some(40_662),
+                _ => None,
+            });
+            assert_eq!(skin.cool_normal(), matches!(mc, Some(1..=38_999)));
+        }
+        skin.board(Some(31_400));
+        assert!(skin.cool_normal());
+        skin.board(None);
+        assert!(!skin.cool_normal());
+    }
+
+    #[test]
+    fn cool_normal_only_suppresses_a78_baseline_and_reapplies_on_crossing() {
+        let mut p = Policy::default();
+        p.request(b"cpu7 2032000", |_, v| {
+            assert_eq!(v, 2032000);
+            Ok(())
+        })
+        .unwrap();
+        p.skin.board(Some(37_999));
+        p.refresh(|i, v| {
+            assert_eq!((i, v), (2, -1));
+            Ok(())
+        })
+        .unwrap();
+        for (input, want) in [
+            (b"cpu4 1985000", -1),
+            (b"cpu6 1984999", 1984999),
+            (b"cpu0 2000000", 2000000),
+            (b"cpu4 2200000", -1),
+        ] {
+            p.request(input, |_, v| {
+                assert_eq!(v, want);
+                Ok(())
+            })
+            .unwrap();
+        }
+        // Warm lcd_therm must not override a cool VIRTUAL-SENSOR board reading.
+        p.skin.board(Some(38_999));
+        p.skin
+            .sensors(|n| Some(if n == c"lcd_therm" { 40_662 } else { 43_033 }));
+        p.refresh(|_, _| panic!("cool VIRTUAL-SENSOR must not cap"))
+            .unwrap();
+        let mut log = Vec::new();
+        let mut record = |i, v| {
+            log.push((i, v));
+            Ok(())
+        };
+        // Crossing 39 C on VIRTUAL-SENSOR immediately restores the held votes.
+        p.skin.board(Some(39_000));
+        p.refresh(&mut record).unwrap();
+        // Clearing board falls back to lcd_therm (< 39 C unlocks, >= 39 C caps).
+        p.skin.board(None);
+        p.skin
+            .sensors(|n| Some(if n == c"lcd_therm" { 35_000 } else { 45_000 }));
+        p.refresh(&mut record).unwrap();
+        p.skin.scene(1);
+        p.refresh(&mut record).unwrap();
+        p.skin.scene(0);
+        p.sample(Some(111000), &mut record);
+        assert_eq!(
+            log,
+            [
+                (1, 2200000),
+                (2, 2032000),
+                (1, -1),
+                (2, -1),
+                (1, 2200000),
+                (2, 2032000),
+                (1, 1451000),
+                (2, 1451000)
+            ]
+        );
     }
 
     #[test]

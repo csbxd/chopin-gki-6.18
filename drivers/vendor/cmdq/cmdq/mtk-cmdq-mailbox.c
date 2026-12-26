@@ -153,7 +153,7 @@ struct cmdq {
 	void __iomem		*base;
 	phys_addr_t		base_pa;
 	u8			hwid;
-	u32			irq;
+	int			irq;
 	struct workqueue_struct	*buf_dump_wq;
 	struct cmdq_thread	thread[CMDQ_THR_MAX_COUNT];
 	u32			prefetch;
@@ -264,20 +264,28 @@ static void cmdq_lock_wake_lock(struct cmdq *cmdq, bool lock)
 
 static s32 cmdq_clk_enable(struct cmdq *cmdq)
 {
-	s32 usage, err, err_timer;
+	s32 usage, err;
 	unsigned long flags;
 
 	cmdq_trace_ex_begin("%s", __func__);
 
 	spin_lock_irqsave(&cmdq->lock, flags);
 
-	usage = atomic_inc_return(&cmdq->usage);
-
+	if (cmdq->suspended) {
+		err = -EBUSY;
+		goto out;
+	}
 	err = clk_enable(cmdq->clock);
-	if (usage <= 0 || err < 0)
-		cmdq_err("ref count error after inc:%d err:%d suspend:%s",
-			usage, err, cmdq->suspended ? "true" : "false");
-	else if (usage == 1) {
+	if (err)
+		goto out;
+	err = clk_enable(cmdq->clock_timer);
+	if (err) {
+		clk_disable(cmdq->clock);
+		goto out;
+	}
+
+	usage = atomic_inc_return(&cmdq->usage);
+	if (usage == 1) {
 		cmdq_log("cmdq begin mbox");
 		if (cmdq->prefetch)
 			writel(cmdq->prefetch,
@@ -292,10 +300,7 @@ static s32 cmdq_clk_enable(struct cmdq *cmdq)
 		cmdq_init(cmdq);
 	}
 
-	err_timer = clk_enable(cmdq->clock_timer);
-	if (err_timer < 0)
-		cmdq_err("timer clk fail:%d", err_timer);
-
+out:
 	spin_unlock_irqrestore(&cmdq->lock, flags);
 
 	cmdq_trace_ex_end();
@@ -312,20 +317,13 @@ static void cmdq_clk_disable(struct cmdq *cmdq)
 
 	spin_lock_irqsave(&cmdq->lock, flags);
 
+	if (WARN_ON(!atomic_read(&cmdq->usage))) {
+		spin_unlock_irqrestore(&cmdq->lock, flags);
+		cmdq_trace_ex_end();
+		return;
+	}
 	usage = atomic_dec_return(&cmdq->usage);
-
-#if IS_ENABLED(CONFIG_MTK_CMDQ_MBOX_EXT)
-	if (usage == -1)
-		cmdq_util_aee("CMDQ",
-			"%s cmdq:%pa suspend:%d usage:%d pair:%d user:%d",
-			__func__, &cmdq->base_pa, cmdq->suspended, usage,
-			cmdq->pair, atomic_read(&cmdq->user));
-#endif
-	if (usage < 0) {
-		/* print error but still try close */
-		cmdq_err("ref count error after dec:%d suspend:%s",
-			usage, cmdq->suspended ? "true" : "false");
-	} else if (usage == 0) {
+	if (usage == 0) {
 		cmdq_log("cmdq shutdown mbox");
 		/* clear tpr mask */
 		writel(0, cmdq->base + CMDQ_TPR_MASK);
@@ -485,6 +483,7 @@ static void cmdq_thread_disable(struct cmdq *cmdq, struct cmdq_thread *thread)
 		MMP_THD(thread, cmdq), CMDQ_THR_DISABLED);
 #endif
 	cmdq_thread_reset(cmdq, thread);
+	writel(0, thread->base + CMDQ_THR_IRQ_ENABLE);
 	writel(CMDQ_THR_DISABLED, thread->base + CMDQ_THR_ENABLE_TASK);
 #if IS_ENABLED(CONFIG_MACH_MT6873) || IS_ENABLED(CONFIG_MACH_MT6853)
 	if (cmdq_thread_ddr_user_check(thread->idx)) {
@@ -678,8 +677,9 @@ static void cmdq_task_exec(struct cmdq_pkt *pkt, struct cmdq_thread *thread)
 
 	cmdq = dev_get_drvdata(thread->chan->mbox->dev);
 
-	/* Client should not flush new tasks if suspended. */
-	WARN_ON(cmdq->suspended);
+	/* The first task rechecks admission under the clock lock. */
+	if (READ_ONCE(cmdq->suspended))
+		return;
 
 	buf = list_first_entry_or_null(&pkt->buf, typeof(*buf),
 			list_entry);
@@ -690,10 +690,8 @@ static void cmdq_task_exec(struct cmdq_pkt *pkt, struct cmdq_thread *thread)
 	dma_handle = buf->pa_base;
 
 	task = kzalloc(sizeof(*task), GFP_ATOMIC);
-	if (!task) {
-		cmdq_task_callback(pkt, -ENOMEM);
+	if (!task)
 		return;
-	}
 	pkt->task_alloc = true;
 
 #if IS_ENABLED(CONFIG_MMPROFILE)
@@ -709,8 +707,15 @@ static void cmdq_task_exec(struct cmdq_pkt *pkt, struct cmdq_thread *thread)
 	task->exec_time = sched_clock();
 
 	if (list_empty(&thread->task_busy_list)) {
-		WARN_ON(cmdq_clk_enable(cmdq) < 0);
-		WARN_ON(cmdq_thread_reset(cmdq, thread) < 0);
+		int ret = cmdq_clk_enable(cmdq);
+
+		if (ret || cmdq_thread_reset(cmdq, thread) < 0) {
+			if (!ret)
+				cmdq_clk_disable(cmdq);
+			pkt->task_alloc = false;
+			kfree(task);
+			return;
+		}
 
 		cmdq_log("task %pa size:%zu thread->base=0x%p thread:%u",
 			&task->pa_base, pkt->cmd_buf_size, thread->base,
@@ -976,36 +981,19 @@ static irqreturn_t cmdq_irq_handler(int irq, void *dev)
 {
 	struct cmdq *cmdq = dev;
 	unsigned long irq_status, flags = 0L;
-	int bit, i;
+	int bit;
 	bool secure_irq = false;
 	struct cmdq_task *task, *tmp;
 	struct list_head removes;
 
-#if IS_ENABLED(CONFIG_MTK_CMDQ_MBOX_EXT)
-	if (atomic_read(&cmdq->usage) == -1)
-		cmdq_util_aee("CMDQ",
-			"%s irq:%d cmdq:%pa suspend:%d usage:%d pair:%d user:%d",
-			__func__, irq, &cmdq->base_pa, cmdq->suspended,
-			atomic_read(&cmdq->usage), cmdq->pair,
-			atomic_read(&cmdq->user));
-#endif
-	if (atomic_read(&cmdq->usage) <= 0) {
-		if (cmdq->suspended)
-			return IRQ_HANDLED;
-
-		cmdq_clk_enable(cmdq);
-		cmdq_thread_dump_all(cmdq);
-
-		for (i = 0; i < ARRAY_SIZE(cmdq->thread); i++)
-			if (cmdq->thread[i].chan) {
-				cmdq_dump_core(cmdq->thread[i].chan);
-				break;
-			}
-		cmdq_clk_disable(cmdq);
-		return IRQ_HANDLED;
+	/* A shared IRQ must never power up an idle controller. */
+	spin_lock_irqsave(&cmdq->lock, flags);
+	if (!atomic_read(&cmdq->usage) || cmdq->suspended) {
+		spin_unlock_irqrestore(&cmdq->lock, flags);
+		return IRQ_NONE;
 	}
-
 	irq_status = readl(cmdq->base + CMDQ_CURR_IRQ_STATUS) & CMDQ_IRQ_MASK;
+	spin_unlock_irqrestore(&cmdq->lock, flags);
 	cmdq_log("gce:%lx irq: %#x, %#x",
 		(unsigned long)cmdq->base_pa, (u32)irq_status,
 		(u32)(irq_status ^ CMDQ_IRQ_MASK));
@@ -1026,7 +1014,8 @@ static irqreturn_t cmdq_irq_handler(int irq, void *dev)
 		}
 
 		spin_lock_irqsave(&thread->chan->lock, flags);
-		cmdq_thread_irq_handler(cmdq, thread, &removes);
+		if (!list_empty(&thread->task_busy_list))
+			cmdq_thread_irq_handler(cmdq, thread, &removes);
 		spin_unlock_irqrestore(&thread->chan->lock, flags);
 	}
 
@@ -1646,13 +1635,8 @@ static void cmdq_mbox_thread_stop(struct cmdq_thread *thread)
 	 * so check this condition again.
 	 */
 	cmdq_thread_irq_handler(cmdq, thread, &removes);
-	if (list_empty(&thread->task_busy_list)) {
-		cmdq_err("thread:%u empty after irq handle in disable thread",
-			thread->idx);
-		cmdq_thread_resume(thread);
-		spin_unlock_irqrestore(&thread->chan->lock, flags);
-		return;
-	}
+	if (list_empty(&thread->task_busy_list))
+		goto unlock;
 
 	list_for_each_entry_safe(task, tmp, &thread->task_busy_list,
 		list_entry) {
@@ -1662,6 +1646,7 @@ static void cmdq_mbox_thread_stop(struct cmdq_thread *thread)
 
 	cmdq_thread_disable(cmdq, thread);
 	cmdq_clk_disable(cmdq);
+unlock:
 	spin_unlock_irqrestore(&thread->chan->lock, flags);
 
 	list_for_each_entry_safe(task, tmp, &removes, list_entry) {
@@ -1676,29 +1661,34 @@ void cmdq_mbox_channel_stop(struct mbox_chan *chan)
 }
 EXPORT_SYMBOL(cmdq_mbox_channel_stop);
 
+static int cmdq_prepare_clocks(struct cmdq *cmdq)
+{
+	int ret = clk_prepare(cmdq->clock);
+
+	if (ret)
+		return ret;
+	ret = clk_prepare(cmdq->clock_timer);
+	if (ret)
+		clk_unprepare(cmdq->clock);
+	return ret;
+}
+
 static int cmdq_suspend(struct device *dev)
 {
 	struct cmdq *cmdq = dev_get_drvdata(dev);
-	struct cmdq_thread *thread;
-	int i;
-	bool task_running = false;
+	unsigned long flags;
 
-	cmdq->suspended = true;
-
-	for (i = 0; i < ARRAY_SIZE(cmdq->thread); i++) {
-		thread = &cmdq->thread[i];
-		if (!list_empty(&thread->task_busy_list)) {
-			cmdq_mbox_thread_stop(thread);
-			task_running = true;
-			cmdq_err("thread %d running", i);
-		}
+	/* Each nonempty thread owns one vote until its IRQ is masked. */
+	spin_lock_irqsave(&cmdq->lock, flags);
+	if (atomic_read(&cmdq->usage)) {
+		spin_unlock_irqrestore(&cmdq->lock, flags);
+		return -EBUSY;
 	}
+	WRITE_ONCE(cmdq->suspended, true);
+	spin_unlock_irqrestore(&cmdq->lock, flags);
 
-	if (task_running) {
-		dev_warn(dev, "exist running task(s) in suspend\n");
-		schedule();
-	}
-
+	synchronize_irq(cmdq->irq);
+	flush_workqueue(cmdq->timeout_wq);
 	clk_unprepare(cmdq->clock_timer);
 	clk_unprepare(cmdq->clock);
 	return 0;
@@ -1707,22 +1697,51 @@ static int cmdq_suspend(struct device *dev)
 static int cmdq_resume(struct device *dev)
 {
 	struct cmdq *cmdq = dev_get_drvdata(dev);
+	unsigned long flags;
+	int ret = cmdq_prepare_clocks(cmdq);
 
-	WARN_ON(clk_prepare(cmdq->clock) < 0);
-	WARN_ON(clk_prepare(cmdq->clock_timer) < 0);
-	cmdq->suspended = false;
+	if (ret)
+		return ret;
+	spin_lock_irqsave(&cmdq->lock, flags);
+	WRITE_ONCE(cmdq->suspended, false);
+	spin_unlock_irqrestore(&cmdq->lock, flags);
 	return 0;
+}
+
+static void cmdq_release_resources(struct cmdq *cmdq)
+{
+	if (cmdq->timeout_wq)
+		destroy_workqueue(cmdq->timeout_wq);
+	if (cmdq->buf_dump_wq)
+		destroy_workqueue(cmdq->buf_dump_wq);
+	while (atomic_read(&cmdq->usage) > 0)
+		cmdq_clk_disable(cmdq);
+	if (cmdq->wake_lock_ptr)
+		wakeup_source_unregister(cmdq->wake_lock_ptr);
 }
 
 static void cmdq_remove(struct platform_device *pdev)
 {
 	struct cmdq *cmdq = platform_get_drvdata(pdev);
+	unsigned long flags;
+	bool prepared;
+	int i;
 
-	destroy_workqueue(cmdq->buf_dump_wq);
+	spin_lock_irqsave(&cmdq->lock, flags);
+	prepared = !cmdq->suspended;
+	WRITE_ONCE(cmdq->suspended, true);
+	spin_unlock_irqrestore(&cmdq->lock, flags);
+	devm_free_irq(&pdev->dev, cmdq->irq, cmdq);
+	/* Timeout callbacks can drop the channel lock while using a packet. */
+	for (i = 0; i < ARRAY_SIZE(cmdq->thread); i++)
+		timer_shutdown_sync(&cmdq->thread[i].timeout);
+	flush_workqueue(cmdq->timeout_wq);
 	mbox_controller_unregister(&cmdq->mbox);
-	clk_unprepare(cmdq->clock_timer);
-	clk_unprepare(cmdq->clock);
-	return;
+	cmdq_release_resources(cmdq);
+	if (prepared) {
+		clk_unprepare(cmdq->clock_timer);
+		clk_unprepare(cmdq->clock);
+	}
 }
 
 static int cmdq_mbox_send_data(struct mbox_chan *chan, void *data)
@@ -1857,6 +1876,10 @@ static void cmdq_config_default_token(struct device *dev, struct cmdq *cmdq)
 	cmdq->token_cnt = count;
 	cmdq->tokens = devm_kcalloc(dev, count, sizeof(*cmdq->tokens),
 		GFP_KERNEL);
+	if (!cmdq->tokens) {
+		cmdq->token_cnt = 0;
+		return;
+	}
 	ret = of_property_read_u16_array(dev->of_node,
 		"default_tokens", cmdq->tokens, count);
 	if (ret < 0) {
@@ -1869,7 +1892,7 @@ static void cmdq_config_init_buf(struct device *dev, struct cmdq *cmdq)
 {
 	u32 i, *va;
 
-	cmdq->init_cmds_base = dma_alloc_coherent(dev, CMDQ_INIT_BUF_SIZE,
+	cmdq->init_cmds_base = dmam_alloc_coherent(dev, CMDQ_INIT_BUF_SIZE,
 		&cmdq->init_cmds, GFP_KERNEL);
 	cmdq_msg("init cmd buffer:%#lx (%#lx)",
 		(unsigned long)cmdq->init_cmds_base,
@@ -1918,16 +1941,8 @@ static int cmdq_probe(struct platform_device *pdev)
 	}
 
 	cmdq->irq = platform_get_irq(pdev, 0);
-	if (!cmdq->irq) {
-		cmdq_err("failed to get irq");
-		return -EINVAL;
-	}
-	err = devm_request_irq(dev, cmdq->irq, cmdq_irq_handler, IRQF_SHARED,
-			       "mtk_cmdq", cmdq);
-	if (err < 0) {
-		cmdq_err("failed to register ISR (%d)", err);
-		return err;
-	}
+	if (cmdq->irq < 0)
+		return cmdq->irq;
 
 	plat_data = (struct gce_plat *)of_device_get_match_data(dev);
 	if (!plat_data) {
@@ -1949,20 +1964,16 @@ static int cmdq_probe(struct platform_device *pdev)
 
 	cmdq_config_prefetch(dev->of_node, cmdq);
 	cmdq_config_default_token(dev, cmdq);
-	cmdq_config_init_buf(dev, cmdq);
 	cmdq_config_dma_mask(dev);
+	cmdq_config_init_buf(dev, cmdq);
 
 	cmdq->clock = devm_clk_get(dev, "gce");
-	if (IS_ERR(cmdq->clock)) {
-		cmdq_err("failed to get gce clk");
-		cmdq->clock = NULL;
-	}
+	if (IS_ERR(cmdq->clock))
+		return PTR_ERR(cmdq->clock);
 
 	cmdq->clock_timer = devm_clk_get(dev, "gce-timer");
-	if (IS_ERR(cmdq->clock_timer)) {
-		cmdq_err("failed to get gce timer clk");
-		cmdq->clock_timer = NULL;
-	}
+	if (IS_ERR(cmdq->clock_timer))
+		return PTR_ERR(cmdq->clock_timer);
 
 	cmdq->mbox.dev = dev;
 	cmdq->mbox.chans = devm_kcalloc(dev, CMDQ_THR_MAX_COUNT,
@@ -1978,9 +1989,10 @@ static int cmdq_probe(struct platform_device *pdev)
 	cmdq->mbox.txdone_irq = false;
 	cmdq->mbox.txdone_poll = false;
 
-	cmdq->dma_va = cmdq_mbox_buf_alloc(dev, &cmdq->dma_pa);
-	if (!cmdq->dma_va || !cmdq->dma_pa)
-		cmdq_err("cmdq_mbox_buf_alloc failed");
+	cmdq->dma_va = dmam_alloc_coherent(dev, CMDQ_BUF_ALLOC_SIZE,
+					   &cmdq->dma_pa, GFP_KERNEL);
+	if (!cmdq->dma_va)
+		return -ENOMEM;
 	for (i = 0; i < ARRAY_SIZE(cmdq->gpr); i++)
 		cmdq->gpr[i] = -1;
 
@@ -1998,37 +2010,46 @@ static int cmdq_probe(struct platform_device *pdev)
 	}
 	cmdq->pair = true;
 
-	err = mbox_controller_register(&cmdq->mbox);
-	if (err < 0) {
-		cmdq_err("failed to register mailbox:%d", err);
-		return err;
-	}
-	dev_notice(dev, "register mailbox successfully\n");
-
-	cmdq->buf_dump_wq = alloc_ordered_workqueue(
-			"%s", WQ_MEM_RECLAIM | WQ_HIGHPRI,
-			"cmdq_buf_dump");
-
-	cmdq->timeout_wq = create_singlethread_workqueue(
-		"cmdq_timeout_handler");
-
 	platform_set_drvdata(pdev, cmdq);
-	WARN_ON(clk_prepare(cmdq->clock) < 0);
-	WARN_ON(clk_prepare(cmdq->clock_timer) < 0);
-
-	cmdq->wake_lock_ptr = wakeup_source_register(dev, "cmdq_gce");
-
 	spin_lock_init(&cmdq->lock);
-	clk_enable(cmdq->clock);
-	cmdq_init(cmdq);
-	clk_disable(cmdq->clock);
-
+	cmdq->buf_dump_wq = alloc_ordered_workqueue("cmdq_buf_dump",
+						 WQ_MEM_RECLAIM | WQ_HIGHPRI);
+	cmdq->timeout_wq = create_singlethread_workqueue("cmdq_timeout_handler");
+	cmdq->wake_lock_ptr = wakeup_source_register(dev, "cmdq_gce");
+	if (!cmdq->buf_dump_wq || !cmdq->timeout_wq || !cmdq->wake_lock_ptr) {
+		err = -ENOMEM;
+		goto release;
+	}
+	err = cmdq_prepare_clocks(cmdq);
+	if (err)
+		goto release;
 	cmdq_mmp_init();
+	err = cmdq_clk_enable(cmdq);
+	if (err)
+		goto unprepare;
+	cmdq_clk_disable(cmdq);
+
+	err = devm_request_irq(dev, cmdq->irq, cmdq_irq_handler, IRQF_SHARED,
+			       "mtk_cmdq", cmdq);
+	if (err)
+		goto unprepare;
+	err = mbox_controller_register(&cmdq->mbox);
+	if (err) {
+		devm_free_irq(dev, cmdq->irq, cmdq);
+		goto unprepare;
+	}
 
 #ifdef CONFIG_MTK_CMDQ_MBOX_EXT
 	cmdq->hwid = cmdq_util_track_ctrl(cmdq, cmdq->base_pa, false);
 #endif
 	return 0;
+
+unprepare:
+	clk_unprepare(cmdq->clock_timer);
+	clk_unprepare(cmdq->clock);
+release:
+	cmdq_release_resources(cmdq);
+	return err;
 }
 
 static const struct dev_pm_ops cmdq_pm_ops = {
@@ -2116,13 +2137,14 @@ void cmdq_mbox_enable(void *chan)
 #endif
 		return;
 	}
+	if (cmdq_clk_enable(cmdq))
+		return;
 	atomic_inc(&cmdq->user);
 
 	user_usage = atomic_inc_return(&thread->user_usage);
 	WARN_ON(user_usage <= 0);
 	if (user_usage <= 0)
 		cmdq_util_user_err(chan, "user_usage:%d", user_usage);
-	cmdq_clk_enable(cmdq);
 }
 
 void cmdq_mbox_disable(void *chan)
@@ -2158,7 +2180,6 @@ void cmdq_mbox_disable(void *chan)
 #endif
 		return;
 	}
-	atomic_dec(&cmdq->user);
 	user_usage = atomic_dec_return(&thread->user_usage);
 	WARN_ON(user_usage < 0);
 	if (user_usage < 0) {
@@ -2167,6 +2188,7 @@ void cmdq_mbox_disable(void *chan)
 				__func__, thread->idx, user_usage);
 		return;
 	}
+	atomic_dec(&cmdq->user);
 	cmdq_clk_disable(cmdq);
 }
 

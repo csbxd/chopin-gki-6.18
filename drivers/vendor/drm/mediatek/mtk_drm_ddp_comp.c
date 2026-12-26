@@ -15,6 +15,8 @@
  */
 
 #include <linux/clk.h>
+#include <linux/pm_runtime.h>
+#include <linux/interrupt.h>
 #include <linux/iopoll.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
@@ -466,7 +468,22 @@ struct mtk_ddp_comp *mtk_ddp_comp_find_by_id(struct drm_crtc *crtc,
 	return NULL;
 }
 
-static void mtk_ddp_comp_set_larb(struct device *dev, struct device_node *node,
+static void mtk_ddp_put_device(void *data)
+{
+	put_device(data);
+}
+
+static void mtk_ddp_put_clk(void *data)
+{
+	clk_put(data);
+}
+
+/* A component may appear in multiple modes on the same display. */
+static DEFINE_MUTEX(ddp_power_lock);
+static unsigned int ddp_users[DDP_COMPONENT_ID_MAX];
+static struct clk *ovl_fbdc_clk[DDP_COMPONENT_ID_MAX];
+
+static int mtk_ddp_comp_set_larb(struct device *dev, struct device_node *node,
 				  struct mtk_ddp_comp *comp)
 {
 	int ret;
@@ -479,22 +496,23 @@ static void mtk_ddp_comp_set_larb(struct device *dev, struct device_node *node,
 
 	larb_node = of_parse_phandle(node, "mediatek,larb", 0);
 
-	if (larb_node) {
-		larb_pdev = of_find_device_by_node(larb_node);
-		if (larb_pdev)
-			comp->larb_dev = &larb_pdev->dev;
-		of_node_put(larb_node);
-	}
-
-	if (!comp->larb_dev)
-		return;
+	if (!larb_node)
+		return 0;
+	larb_pdev = of_find_device_by_node(larb_node);
+	of_node_put(larb_node);
+	if (!larb_pdev)
+		return -EPROBE_DEFER;
+	comp->larb_dev = &larb_pdev->dev;
+	ret = devm_add_action_or_reset(dev, mtk_ddp_put_device, comp->larb_dev);
+	if (ret)
+		return ret;
 
 	ret = of_property_read_u32(node,
 				"mediatek,smi-id", &larb_id);
 	if (ret) {
 		dev_err(comp->larb_dev,
 			"read smi-id failed:%d\n", ret);
-		return;
+		return ret;
 	}
 	comp->larb_id = larb_id;
 
@@ -506,6 +524,7 @@ static void mtk_ddp_comp_set_larb(struct device *dev, struct device_node *node,
 		DDPPR_ERR("%s: smi-id:%d\n", mtk_dump_comp_str(comp),
 				comp->larb_id);
 	}
+	return 0;
 }
 
 unsigned int mtk_drm_find_possible_crtc_by_comp(struct drm_device *drm,
@@ -538,6 +557,7 @@ int mtk_ddp_comp_init(struct device *dev, struct device_node *node,
 	enum mtk_ddp_comp_type type;
 	struct platform_device *comp_pdev = NULL;
 	struct resource res;
+	int ret;
 
 	DDPINFO("%s+\n", __func__);
 
@@ -553,8 +573,27 @@ int mtk_ddp_comp_init(struct device *dev, struct device_node *node,
 	/* get the first clk in the device node */
 	comp->clk = of_clk_get(node, 0);
 	if (IS_ERR(comp->clk)) {
+		if (PTR_ERR(comp->clk) == -EPROBE_DEFER)
+			return -EPROBE_DEFER;
 		comp->clk = NULL;
-		DDPPR_ERR("comp:%d get clock fail!\n", comp_id);
+	} else {
+		ret = devm_add_action_or_reset(dev, mtk_ddp_put_clk, comp->clk);
+		if (ret)
+			return ret;
+	}
+	if (type == MTK_DISP_OVL) {
+		struct clk *clk = of_clk_get(node, 1);
+
+		if (IS_ERR(clk)) {
+			if (PTR_ERR(clk) == -EPROBE_DEFER)
+				return -EPROBE_DEFER;
+			clk = NULL;
+		} else {
+			ret = devm_add_action_or_reset(dev, mtk_ddp_put_clk, clk);
+			if (ret)
+				return ret;
+		}
+		ovl_fbdc_clk[comp_id] = clk;
 	}
 
 	if (comp_id == DDP_COMPONENT_BLS || comp_id == DDP_COMPONENT_PWM0) {
@@ -577,7 +616,9 @@ int mtk_ddp_comp_init(struct device *dev, struct device_node *node,
 	else
 		comp->irq = of_irq_get(node, 0);
 
-	comp->regs = of_iomap(node, 0);
+	comp->regs = devm_ioremap(dev, res.start, resource_size(&res));
+	if (!comp->regs)
+		return -ENOMEM;
 	DDPINFO("[DRM]regs_pa:0x%lx, regs:0x%p, node:%s\n",
 		(unsigned long)comp->regs_pa, comp->regs, node->full_name);
 
@@ -589,6 +630,9 @@ int mtk_ddp_comp_init(struct device *dev, struct device_node *node,
 	}
 
 	comp->cmdq_base = cmdq_register_device(&comp_pdev->dev);
+	put_device(&comp_pdev->dev);
+	if (!comp->cmdq_base)
+		return -ENOMEM;
 
 #if 0
 	/* TODO: if no subsys id, use 99 instead. CMDQ owner would define 99 in
@@ -599,7 +643,9 @@ int mtk_ddp_comp_init(struct device *dev, struct device_node *node,
 #endif
 
 	/* handle larb resources */
-	mtk_ddp_comp_set_larb(dev, node, comp);
+	ret = mtk_ddp_comp_set_larb(dev, node, comp);
+	if (ret)
+		return ret;
 
 	DDPINFO("%s-\n", __func__);
 
@@ -628,38 +674,90 @@ void mtk_ddp_comp_unregister(struct drm_device *drm, struct mtk_ddp_comp *comp)
 		private->ddp_comp[comp->id] = NULL;
 }
 
-void mtk_ddp_comp_clk_prepare(struct mtk_ddp_comp *comp)
+int mtk_ddp_power_get(struct mtk_ddp_comp *comp);
+
+int mtk_ddp_power_get(struct mtk_ddp_comp *comp)
 {
-	int ret;
+	int id = comp->id;
+	int type = mtk_ddp_comp_get_type(id);
+	bool runtime = type == MTK_DISP_OVL || type == MTK_DISP_RDMA;
+	int ret = 0;
 
-	if (comp == NULL)
-		return;
-
-#ifdef CONFIG_MTK_SMI_EXT
-	if (comp->larb_dev)
-		smi_bus_prepare_enable(comp->larb_id, MTK_DDP_COMP_USER);
-#endif
-
-	if (comp->clk) {
-		ret = clk_prepare_enable(comp->clk);
-		if (ret)
-			DDPPR_ERR("clk prepare enable failed:%s\n",
-				mtk_dump_comp_str(comp));
+	if (type < 0)
+		return -EINVAL;
+	mutex_lock(&ddp_power_lock);
+	if (ddp_users[id]) {
+		ddp_users[id]++;
+		goto out;
 	}
-}
-
-void mtk_ddp_comp_clk_unprepare(struct mtk_ddp_comp *comp)
-{
-	if (comp == NULL)
-		return;
-
-	if (comp->clk)
+#ifdef CONFIG_MTK_SMI_EXT
+	if (comp->larb_dev) {
+		ret = smi_bus_prepare_enable(comp->larb_id, MTK_DDP_COMP_USER);
+		if (ret)
+			goto out;
+	}
+#endif
+	if (runtime) {
+		ret = pm_runtime_resume_and_get(comp->dev);
+		if (ret < 0)
+			goto put_larb;
+	}
+	ret = clk_prepare_enable(comp->clk);
+	if (ret)
+		goto put_runtime;
+	ret = clk_prepare_enable(ovl_fbdc_clk[id]);
+	if (ret) {
 		clk_disable_unprepare(comp->clk);
+		goto put_runtime;
+	}
+	ddp_users[id] = 1;
+	goto out;
 
+put_runtime:
+	if (runtime)
+		pm_runtime_put(comp->dev);
+put_larb:
 #ifdef CONFIG_MTK_SMI_EXT
 	if (comp->larb_dev)
 		smi_bus_disable_unprepare(comp->larb_id, MTK_DDP_COMP_USER);
 #endif
+out:
+	mutex_unlock(&ddp_power_lock);
+	if (ret)
+		dev_err(comp->dev, "DDP component %d power up failed: %d\n", id, ret);
+	return ret;
+}
+
+void mtk_ddp_comp_clk_prepare(struct mtk_ddp_comp *comp)
+{
+	if (comp)
+		mtk_ddp_power_get(comp);
+}
+
+void mtk_ddp_comp_clk_unprepare(struct mtk_ddp_comp *comp)
+{
+	int type;
+
+	if (!comp || (unsigned int)comp->id >= DDP_COMPONENT_ID_MAX)
+		return;
+	mutex_lock(&ddp_power_lock);
+	if (!ddp_users[comp->id] || --ddp_users[comp->id])
+		goto out;
+
+	/* The CRTC flushes its stop packet before unpreparing the path. */
+	type = mtk_ddp_comp_get_type(comp->id);
+	if ((type == MTK_DISP_OVL || type == MTK_DISP_RDMA) && comp->irq > 0)
+		synchronize_irq(comp->irq);
+	clk_disable_unprepare(ovl_fbdc_clk[comp->id]);
+	clk_disable_unprepare(comp->clk);
+	if (type == MTK_DISP_OVL || type == MTK_DISP_RDMA)
+		pm_runtime_put(comp->dev);
+#ifdef CONFIG_MTK_SMI_EXT
+	if (comp->larb_dev)
+		smi_bus_disable_unprepare(comp->larb_id, MTK_DDP_COMP_USER);
+#endif
+out:
+	mutex_unlock(&ddp_power_lock);
 }
 
 #ifdef CONFIG_MTK_IOMMU_V2

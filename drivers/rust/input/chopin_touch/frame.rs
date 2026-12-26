@@ -30,6 +30,12 @@ pub(super) unsafe fn report(p: &mut Panel) {
             }
             return;
         }
+        if let Some(changed) = p.display.palm_event(&packet) {
+            if changed {
+                sysfs::DEVICE.notify(c"palm_sensor");
+            }
+            return;
+        }
         let Some(slots) = touch::decode(&packet) else {
             return;
         };

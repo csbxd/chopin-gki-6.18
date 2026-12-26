@@ -10,6 +10,7 @@ pub mod hw_traits;
 #[path = "../../kmi/mod.rs"]
 mod kmi;
 mod spi_ops;
+mod sysfs;
 #[path = "../../hw/src/touch.rs"]
 pub mod touch;
 
@@ -149,6 +150,11 @@ impl Panel {
     unsafe fn sleep(&mut self) {
         self.blank_pending = false;
         unsafe {
+            if self.display.palm_enabled() {
+                if let Err(e) = self.chip.set_palm(&mut self.bus, false) {
+                    pr_warn!("touch palm disable failed ({})\n", e.to_errno());
+                }
+            }
             if self.modes[14] != 0
                 && self.chip.sleep(&mut self.bus, true).is_ok()
                 && irq::enable_irq_wake((*self.bus.spi).irq as u32) == 0
@@ -195,10 +201,15 @@ unsafe extern "C" fn resume_worker(work: *mut b::work_struct) {
             p.display.resumed(p.ready);
             if p.ready {
                 for (mode, &value) in p.modes.iter().enumerate() {
-                    if value != 0 {
+                    if value != 0 && mode != 14 {
                         if let Err(e) = p.chip.set_mode(&mut p.bus, mode, value) {
                             pr_warn!("touch mode restore failed ({})\n", e.to_errno());
                         }
+                    }
+                }
+                if p.display.palm_enabled() {
+                    if let Err(e) = p.chip.set_palm(&mut p.bus, true) {
+                        pr_warn!("touch palm restore failed ({})\n", e.to_errno());
                     }
                 }
                 p.mask(false);
@@ -228,10 +239,14 @@ unsafe extern "C" fn bus_display(on: bool) {
             }
             LOCK.with(|| {
                 let p = &mut (*st).panel;
+                let changed = p.display.on != on;
                 match p.display.display(on) {
                     touch::Transition::Reload => queue_resume(st),
                     touch::Transition::Blank => {
                         frame::release(p);
+                        if p.display.clear_palm() {
+                            sysfs::DEVICE.notify(c"palm_sensor");
+                        }
                         if p.display.pm_suspended {
                             p.blank_pending = true
                         } else {
@@ -239,6 +254,9 @@ unsafe extern "C" fn bus_display(on: bool) {
                         }
                     }
                     touch::Transition::Idle => (),
+                }
+                if changed {
+                    sysfs::DEVICE.notify(c"suspend_state");
                 }
             });
         });
@@ -309,6 +327,11 @@ unsafe extern "C" fn ioctl(_: *mut b::file, cmd: u32, arg: usize) -> isize {
     let stock = magic == STOCK_MAGIC;
     let mut v = [0i32; 4];
     let nr = cmd & 255;
+    // Stock SET_LONG_VALUE carries a word count followed by a payload.
+    // NT36672C has no setModeLongValue callback. Never send the count to SPI.
+    if stock && nr == 7 {
+        return -(b::EOPNOTSUPP as isize);
+    }
     unsafe {
         if b::copy_from_user(
             v.as_mut_ptr().cast(),
@@ -356,20 +379,25 @@ unsafe extern "C" fn ioctl(_: *mut b::file, cmd: u32, arg: usize) -> isize {
             match nr {
                 0 | 6 | 7 => {
                     let value = if nr == 6 { def } else { value };
-                    if mode == 14 && (nr == 7 || !(0..=1).contains(&value)) {
+                    if mode != 14 && touch::command(mode as usize, value).is_none() {
+                        return -(b::EOPNOTSUPP as isize);
+                    }
+                    if !(0..=max).contains(&value) || (mode == 14 && nr == 7) {
                         return EINVAL;
                     }
-                    *slot = value;
-                    if p.ready
-                        && p.display.mode == touch::PanelMode::Active
-                        && !p.display.pm_suspended
-                    {
+                    // DT2W is applied on blank. Hardware modes can be deferred
+                    // across a reload, but never commit a failed SPI request.
+                    if mode != 14 && p.display.mode == touch::PanelMode::Active {
+                        if !p.ready || p.display.pm_suspended {
+                            return -(b::EAGAIN as isize);
+                        }
                         if let Err(e) = p.chip.set_mode(&mut p.bus, mode as usize, value) {
                             return e.to_errno() as isize;
                         }
                     }
+                    *slot = value;
                     v[0] = 0;
-                    if stock && nr != 7 {
+                    if stock {
                         4
                     } else {
                         0
@@ -436,10 +464,6 @@ unsafe extern "C" fn probe(spi_dev: *mut spi_device) -> i32 {
         p.input = input_dev;
         p.chip = touch::Controller::default();
         p.display.on = true;
-        p.fw_buf = b::devm_kmalloc(dev, touch::FW_SIZE, b::GFP_KERNEL).cast();
-        if p.fw_buf.is_null() {
-            return ENOMEM;
-        }
         b::init_work_with_key(
             &raw mut (*st).resume_work,
             Some(resume_worker),
@@ -454,7 +478,6 @@ unsafe extern "C" fn probe(spi_dev: *mut spi_device) -> i32 {
         if let Err(rc) = fw::load(p) {
             return probe_error("firmware", rc);
         }
-        p.ready = true;
         let rc = input::input_register_device(input_dev);
         if rc != 0 {
             return probe_error("input_register_device", rc);
@@ -486,6 +509,11 @@ unsafe extern "C" fn probe(spi_dev: *mut spi_device) -> i32 {
         }) {
             return -(b::EBUSY as i32);
         }
+        if let Err(rc) = sysfs::register(dev) {
+            LOCK.with(|| STATE.ptr().write(ptr::null_mut()));
+            return probe_error("touch class", rc);
+        }
+        LOCK.with(|| (*st).panel.ready = true);
         let rc = MISC.register(dev);
         (*st).misc_registered = rc == 0;
         if rc != 0 {
@@ -511,13 +539,17 @@ unsafe extern "C" fn remove(spi_dev: *mut spi_device) {
             chopin_bus::chopin_bus_touch_unregister_ops(&BUS_OPS);
         }
         b::cancel_work_sync(&raw mut (*st).resume_work);
+        // Drain IRQ notifications under LOCK before unregistering the class.
+        LOCK.with(|| {
+            STATE.ptr().write(ptr::null_mut());
+            (*st).panel.ready = false;
+        });
+        sysfs::DEVICE.unregister();
         if (*st).misc_registered {
             MISC.unregister();
         }
         LOCK.with(|| {
-            STATE.ptr().write(ptr::null_mut());
             let p = &mut (*st).panel;
-            p.ready = false;
             if p.display.mode == touch::PanelMode::GestureWake {
                 let _ = irq::disable_irq_wake((*spi_dev).irq as u32);
             }

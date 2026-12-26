@@ -86,16 +86,7 @@ pub(super) unsafe extern "C" fn show(
                 }
                 .as_ptr()
             ),
-            b"pd_active" => emit!(
-                c"%d\n",
-                if !pd {
-                    0
-                } else if apdo {
-                    2
-                } else {
-                    1
-                }
-            ),
+            b"pd_active" => emit!(c"%d\n", r.pd_active()),
             b"pd_type" => emit!(
                 c"%d\n",
                 if !pd {

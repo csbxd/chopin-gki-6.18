@@ -181,6 +181,11 @@ pub fn drivers(args: &Args) -> Result {
         ));
     }
     // Fail before publishing even a partial dist.
+    for &(name, nodes, imports) in INTERFACES {
+        if let Some(path) = artifacts.get(name) {
+            check_interface(name, &crate::read(path)?, nodes, imports)?;
+        }
+    }
     if let Some(path) = artifacts.get("chopin_cam_sensor.ko") {
         check_sensor(&crate::read(path)?)?;
     }
@@ -197,6 +202,83 @@ pub fn drivers(args: &Args) -> Result {
     fs::create_dir_all(&build.dist).map_err(io)?;
     for (name, path) in artifacts {
         fs::copy(&path, build.dist.join(name)).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    Ok(())
+}
+
+// Check the NUL-terminated userspace names as well as the versioned kernel
+// entry points. Only check artifacts produced by the selected Kleaf target.
+const INTERFACES: &[(&str, &[&str], &[&str])] = &[
+    (
+        "optee.ko",
+        &["mitee_log"],
+        &[
+            "memremap",
+            "memunmap",
+            "proc_create_data",
+            "proc_remove",
+            "panic_notifier_list",
+            "atomic_notifier_chain_register",
+            "atomic_notifier_chain_unregister",
+        ],
+    ),
+    (
+        "mtk-smi.ko",
+        &["MTK_SMI"],
+        &[
+            "class_create",
+            "device_create",
+            "cdev_add",
+            "compat_ptr_ioctl",
+        ],
+    ),
+    (
+        "chopin_touch.ko",
+        &[
+            "touch_dev",
+            "palm_sensor",
+            "prox_sensor",
+            "suspend_state",
+            "touch_thp_noisefilter",
+        ],
+        &["class_create", "device_create_with_groups", "sysfs_notify"],
+    ),
+    (
+        "chopin_pmu.ko",
+        &[
+            "flashlight_core",
+            "flashlight_capability",
+            "flashlight_charger",
+            "flashlight_current",
+            "flashlight_fault",
+            "flashlight_pt",
+            "flashlight_strobe",
+            "flashlight_sw_disable",
+        ],
+        &[
+            "class_create",
+            "device_create_with_groups",
+            "led_classdev_register_ext",
+        ],
+    ),
+];
+
+fn check_interface(name: &str, data: &[u8], nodes: &[&str], imports: &[&str]) -> Result {
+    for node in nodes {
+        let needle = format!("{node}\0");
+        if !data.windows(needle.len()).any(|w| w == needle.as_bytes()) {
+            return Err(format!("{name} missing {node}"));
+        }
+    }
+    let module = chopin_kmi::parse_module(data)?;
+    for import in imports {
+        if !module
+            .versions
+            .iter()
+            .any(|(crc, symbol)| *crc != 0 && symbol == import)
+        {
+            return Err(format!("{name} missing versioned import {import}"));
+        }
     }
     Ok(())
 }
@@ -480,6 +562,23 @@ impl Drop for KsuStage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parity_rejects_missing_and_partial_node_names_before_dist_copy() {
+        for &(module, nodes, imports) in INTERFACES {
+            let mut data = Vec::new();
+            for name in nodes {
+                data.extend(name.as_bytes());
+                data.extend(b"_old\0");
+                let err = check_interface(module, &data, nodes, imports).unwrap_err();
+                assert_eq!(err, format!("{module} missing {name}"));
+                data.extend(name.as_bytes());
+                data.push(0);
+            }
+            // A file containing just the names is still not an ELF module.
+            assert!(check_interface(module, &data, nodes, imports).is_err());
+        }
+    }
 
     #[test]
     fn sensor_requires_all_four_nodes_without_legacy_alias() {

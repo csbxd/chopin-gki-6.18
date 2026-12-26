@@ -55,6 +55,7 @@ struct Data {
     bus: Client,
     gauge: Gauge,
     design_uah: i32,
+    pack: gauge::Pack,
 }
 
 // Pinned by devres until sysfs, both power supplies and work have drained.
@@ -231,14 +232,18 @@ unsafe extern "C" fn probe(client: *mut i2c_client) -> i32 {
         }
         let node = (*dev).of_node;
         let mut design = 5_000_000;
+        let mut recharge = 0;
         let mut gauge = Gauge::default();
         gauge.shutdown_delay_enabled =
             node.is_null() || b::of_property_read_bool(node, c"bq,shutdown-delay-enable".as_ptr());
         if !node.is_null() {
             let _ =
+                kmi::of::of_property_read_u32(node, c"bq,recharge-voltage".as_ptr(), &mut recharge);
+            let _ =
                 kmi::of::of_property_read_u32(node, c"bq,charge-full-design".as_ptr(), &mut design);
         }
         let mut bus = Client(client);
+        let pack = gauge::Pack::read(&mut bus, &mut Sleep, recharge);
         gauge.refresh(&mut bus, &mut Sleep, now_ms());
         state.write(State {
             refresh: core::mem::zeroed(),
@@ -248,6 +253,7 @@ unsafe extern "C" fn probe(client: *mut i2c_client) -> i32 {
                 bus,
                 gauge,
                 design_uah: design as i32,
+                pack,
             },
         });
         FreezableWork::init(&raw mut (*state).refresh, refresh);

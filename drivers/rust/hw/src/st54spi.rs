@@ -104,27 +104,85 @@ pub fn completed(status: i32, count: usize) -> isize {
         count as isize
     }
 }
-/// Select active pins before pulsing reset and idle pins after shutdown.
-pub fn power(
+/// Requests serialized with all SPI transfers.
+#[derive(Clone, Copy)]
+pub enum Request {
+    /// First open starts communication.
+    Open,
+    /// Last close releases implicit power.
+    Close,
+    /// Explicit HAL power level, retained across close if asserted.
+    Hold(bool),
+    /// Ignore remaining handles and the HAL latch.
+    Remove,
+}
+
+/// ST54H power ownership. Keep the open count separate from explicit power.
+#[derive(Default)]
+pub struct Power {
+    users: u32,
+    hold: bool,
     on: bool,
-    has_reset: bool,
-    mut pins: impl FnMut(bool),
-    mut reset: impl FnMut(bool),
-    d: &mut impl Delay,
-) {
-    if on {
-        pins(true);
+}
+
+impl Power {
+    /// True only after the GPIO and pinctrl sequence completed.
+    pub fn powered(&self) -> bool {
+        self.on
     }
-    if has_reset {
-        reset(false);
-        if on {
-            d.delay_us(5000);
-            reset(true);
-            d.delay_us(5000);
+
+    /// An explicit power-off may stop the caller's session but cannot
+    /// interrupt another open file. Failed opens acquire no reference.
+    pub fn apply(
+        &mut self,
+        request: Request,
+        mut pins: impl FnMut(bool) -> i32,
+        mut reset: impl FnMut(bool) -> i32,
+        d: &mut impl Delay,
+    ) -> i32 {
+        let (users, hold, on) = match request {
+            Request::Open => {
+                let Some(n) = self.users.checked_add(1) else {
+                    return -75;
+                };
+                (n, self.hold, true)
+            }
+            Request::Close => {
+                let Some(n) = self.users.checked_sub(1) else {
+                    return HwError::Invalid.to_errno();
+                };
+                (n, self.hold, self.hold || (n != 0 && self.on))
+            }
+            Request::Hold(hold) => (self.users, hold, hold || self.users > 1),
+            Request::Remove => (0, false, false),
+        };
+        if on && !self.on {
+            let rc = reset(true);
+            if rc < 0 {
+                return rc;
+            }
+            d.delay_us(1000);
+            let rc = pins(true);
+            if rc < 0 {
+                reset(false);
+                pins(false);
+                return rc;
+            }
+            d.delay_us(4000);
+            self.on = true;
         }
-    }
-    if !on {
-        pins(false);
+        self.users = users;
+        self.hold = hold;
+        if !on && (self.on || matches!(request, Request::Remove)) {
+            d.delay_us(2000);
+            let rc = reset(false);
+            if rc < 0 {
+                return rc;
+            }
+            self.on = false;
+            return pins(false);
+        }
+        0
     }
 }
 #[derive(Default)]
@@ -245,15 +303,69 @@ mod tests {
     }
     #[test]
     fn power_cycle() {
+        use Request::*;
+        let mut power = Power::default();
         let mut d = MockDelay::default();
         let mut pins = Vec::new();
         let mut reset = Vec::new();
-        for on in [true, false] {
-            power(on, true, |v| pins.push(v), |v| reset.push(v), &mut d)
+        for (request, expected) in [
+            (Open, true),
+            (Open, true),
+            (Hold(false), true),
+            (Close, true),
+            (Hold(true), true),
+            (Close, true),
+            (Open, true),
+            (Hold(false), false),
+            (Hold(true), true),
+            (Remove, false),
+        ] {
+            assert_eq!(
+                power.apply(
+                    request,
+                    |v| {
+                        pins.push(v);
+                        0
+                    },
+                    |v| {
+                        reset.push(v);
+                        0
+                    },
+                    &mut d
+                ),
+                0
+            );
+            assert_eq!(power.powered(), expected);
         }
-        assert_eq!(pins, [true, false]);
-        assert_eq!(reset, [false, true, false]);
-        assert_eq!(d.elapsed_us, 10000);
+        assert_eq!(pins, [true, false, true, false]);
+        assert_eq!(reset, pins);
+        assert_eq!(d.elapsed_us, 14000);
+    }
+
+    #[test]
+    fn failed_open_rolls_back_power_and_reference() {
+        let mut p = Power::default();
+        let mut reset = Vec::new();
+        assert_eq!(
+            p.apply(
+                Request::Open,
+                |_| -110,
+                |v| {
+                    reset.push(v);
+                    0
+                },
+                &mut MockDelay::default()
+            ),
+            -110
+        );
+        assert_eq!(reset, [true, false]);
+        assert!(!p.powered());
+        assert_eq!(p.users, 0);
+        assert_eq!(
+            p.apply(Request::Open, |_| 0, |_| -5, &mut MockDelay::default()),
+            -5
+        );
+        assert_eq!(p.users, 0);
     }
 
     #[test]

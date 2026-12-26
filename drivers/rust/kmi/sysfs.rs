@@ -12,7 +12,16 @@ impl Borrowed<'_, b::kobject> {
 pub(crate) type Show =
     unsafe extern "C" fn(*mut b::device, *mut b::device_attribute, *mut core::ffi::c_char) -> isize;
 
-/// A read-only device in its own class. N includes the terminating null.
+pub(crate) type Store = unsafe extern "C" fn(
+    *mut b::device,
+    *mut b::device_attribute,
+    *const core::ffi::c_char,
+    usize,
+) -> isize;
+
+pub(crate) type Entry = (&'static CStr, u16, Show, Option<Store>);
+
+/// A device in its own class. N includes the terminating null.
 pub(crate) struct ClassDevice<const N: usize> {
     entries: Storage<[b::device_attribute; N]>,
     attrs: Storage<[*mut b::attribute; N]>,
@@ -45,7 +54,31 @@ impl<const N: usize> ClassDevice<N> {
         group: Option<&'static CStr>,
         entries: &[(&'static CStr, Show)],
     ) -> Result<(), i32> {
-        if entries.len() >= N {
+        unsafe {
+            self.register_attrs(
+                class,
+                parent,
+                name,
+                group,
+                entries
+                    .iter()
+                    .map(|&(attr, show)| (attr, 0o444, show, None)),
+            )
+        }
+    }
+
+    /// # Safety
+    /// Same lifetime and serialization contract as register, including stores.
+    pub(crate) unsafe fn register_attrs(
+        &'static self,
+        class: &'static CStr,
+        parent: *mut b::device,
+        name: &'static CStr,
+        group: Option<&'static CStr>,
+        entries: impl ExactSizeIterator<Item = Entry>,
+    ) -> Result<(), i32> {
+        let count = entries.len();
+        if count >= N {
             return Err(-(b::EINVAL as i32));
         }
         unsafe {
@@ -54,14 +87,15 @@ impl<const N: usize> ClassDevice<N> {
                 return Err(cls as i32);
             }
             let attrs = self.attrs.ptr().cast::<*mut b::attribute>();
-            for (i, (attr, show)) in entries.iter().enumerate() {
+            for (i, (attr, mode, show, store)) in (0..count).zip(entries) {
                 let entry = self.entries.ptr().cast::<b::device_attribute>().add(i);
                 (*entry).attr.name = attr.as_ptr();
-                (*entry).attr.mode = 0o444;
-                (*entry).show = Some(*show);
+                (*entry).attr.mode = mode;
+                (*entry).show = Some(show);
+                (*entry).store = store;
                 *attrs.add(i) = &raw mut (*entry).attr;
             }
-            *attrs.add(entries.len()) = ptr::null_mut();
+            *attrs.add(count) = ptr::null_mut();
             (*self.group.ptr()).attrs = attrs;
             (*self.group.ptr()).name = group.map_or(ptr::null(), CStr::as_ptr);
             let groups = self.groups.ptr().cast::<*const b::attribute_group>();
@@ -82,6 +116,17 @@ impl<const N: usize> ClassDevice<N> {
             *self.class.ptr() = cls;
             *self.dev.ptr() = dev;
             Ok(())
+        }
+    }
+
+    /// # Safety
+    /// The caller must exclude registration and removal during this call.
+    pub(crate) unsafe fn notify(&'static self, name: &CStr) {
+        unsafe {
+            let dev = self.dev.ptr().read();
+            if !dev.is_null() {
+                b::sysfs_notify(&raw mut (*dev).kobj, ptr::null(), name.as_ptr());
+            }
         }
     }
 

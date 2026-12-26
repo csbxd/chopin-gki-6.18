@@ -61,7 +61,7 @@ struct State {
     xfer_scratch: [core::mem::MaybeUninit<spi::spi_transfer>; MAX_XFERS],
     speed: u32,
     bits: u8,
-    powered: bool,
+    power: Power,
 }
 
 static DRIVER: Storage<spi_driver> = Storage::zeroed();
@@ -157,16 +157,23 @@ impl hw_traits::Delay for Sleep {
         unsafe { b::usleep_range_state(us as usize, us as usize + 1000, b::TASK_UNINTERRUPTIBLE) }
     }
 }
-unsafe fn pins(state: *mut State, on: bool) {
+// IO_LOCK pins all four devres handles until the transition is complete.
+unsafe fn power(state: *mut State, request: Request) -> i32 {
     unsafe {
-        let p = if on {
-            (*state).pins_spi
-        } else {
-            (*state).pins_idle
-        };
-        if !p.is_null() {
-            let _ = pinctrl_select_state((*state).pinctrl, p);
-        }
+        let State {
+            power,
+            pinctrl,
+            pins_spi,
+            pins_idle,
+            reset,
+            ..
+        } = &mut *state;
+        power.apply(
+            request,
+            |on| pinctrl_select_state(*pinctrl, if on { *pins_spi } else { *pins_idle }),
+            |on| gpio::gpiod_direction_output(*reset, i32::from(on)),
+            &mut Sleep,
+        )
     }
 }
 unsafe fn message(state: *mut State, count: usize) -> isize {
@@ -174,6 +181,9 @@ unsafe fn message(state: *mut State, count: usize) -> isize {
         return 0;
     }
     unsafe {
+        if !(*state).power.powered() {
+            return -(b::ESHUTDOWN as isize);
+        }
         // IO_LOCK pins the live allocation, message list and buffers until spi_sync returns.
         let mut plan = Message::default();
         let mut msg = core::mem::MaybeUninit::<spi::spi_message>::uninit();
@@ -283,21 +293,13 @@ unsafe extern "C" fn ioctl(file: *mut b::file, cmd: u32, arg: usize) -> isize {
                 (*state).speed = settings.speed;
                 rc as isize
             }
-            ST54SPI_IOC_RD_POWER => user_read(arg, &u32::from((*state).powered)),
+            ST54SPI_IOC_RD_POWER => user_read(arg, &u32::from((*state).power.powered())),
             ST54SPI_IOC_WR_POWER => {
                 let mut value = 0u32;
                 if let Err(e) = user_write(arg, &mut value) {
                     return e;
                 }
-                power(
-                    value != 0,
-                    !(*state).reset.is_null(),
-                    |on| pins(state, on),
-                    |on| gpio::gpiod_set_value_cansleep((*state).reset, i32::from(on)),
-                    &mut Sleep,
-                );
-                (*state).powered = value != 0;
-                0
+                power(state, Request::Hold(value != 0)) as isize
             }
             _ => {
                 let count = match message_count(cmd) {
@@ -328,17 +330,12 @@ unsafe extern "C" fn open(_: *mut b::inode, file: *mut b::file) -> i32 {
                 return ENODEV as i32;
             }
             (*file).private_data = GENERATION.ptr().read() as *mut c_void;
-            pins(state, true);
-            0
+            power(state, Request::Open)
         })
     }
 }
 unsafe extern "C" fn release(_: *mut b::inode, file: *mut b::file) -> i32 {
-    access(file, |s| unsafe {
-        pins(s, false);
-        0
-    });
-    0
+    access(file, |s| unsafe { power(s, Request::Close) as isize }) as i32
 }
 unsafe extern "C" fn probe(spi_device: *mut spi_device) -> i32 {
     unsafe {
@@ -353,31 +350,33 @@ unsafe extern "C" fn probe(spi_device: *mut spi_device) -> i32 {
         if b::IS_ERR(reset.cast()) {
             return b::PTR_ERR(reset.cast()) as i32;
         }
+        // A missing optional descriptor cannot power the board's ST54H.
+        if reset.is_null() {
+            return ENODEV as i32;
+        }
         let speed = if (*spi_device).max_speed_hz == 0 {
             5_000_000
         } else {
             (*spi_device).max_speed_hz
         };
         (*spi_device).bits_per_word = 8;
-        let mut pinctrl = devm_pinctrl_get(dev);
-        let mut pins_idle = ptr::null_mut();
-        let mut pins_spi = ptr::null_mut();
+        let pinctrl = devm_pinctrl_get(dev);
         if b::IS_ERR(pinctrl) {
-            pinctrl = ptr::null_mut();
-        } else if !pinctrl.is_null() {
-            pins_idle = pinctrl_lookup_state(pinctrl, c"pinctrl_state_mode_idle".as_ptr());
-            if b::IS_ERR(pins_idle) {
-                pins_idle = ptr::null_mut();
-            }
-            pins_spi = pinctrl_lookup_state(pinctrl, c"pinctrl_state_mode_spi".as_ptr());
-            if b::IS_ERR(pins_spi) {
-                pins_spi = ptr::null_mut();
-            }
-            if !pins_idle.is_null() {
-                let _ = pinctrl_select_state(pinctrl, pins_idle);
-            }
+            return b::PTR_ERR(pinctrl) as i32;
         }
-
+        let pins_idle = pinctrl_lookup_state(pinctrl, c"pinctrl_state_mode_idle".as_ptr());
+        if b::IS_ERR(pins_idle) {
+            return b::PTR_ERR(pins_idle) as i32;
+        }
+        let pins_spi = pinctrl_lookup_state(pinctrl, c"pinctrl_state_mode_spi".as_ptr());
+        if b::IS_ERR(pins_spi) {
+            return b::PTR_ERR(pins_spi) as i32;
+        }
+        let rc = pinctrl_select_state(pinctrl, pins_idle);
+        if rc < 0 {
+            return rc;
+        }
+        (*state).power = Power::default();
         (*state).spi = spi_device;
         (*state).reset = reset;
         (*state).pinctrl = pinctrl;
@@ -409,7 +408,15 @@ unsafe extern "C" fn probe(spi_device: *mut spi_device) -> i32 {
 unsafe extern "C" fn remove(_: *mut spi_device) {
     unsafe {
         MISC.unregister();
-        IO_LOCK.with(|| STATE.ptr().write(ptr::null_mut()));
+        IO_LOCK.with(|| {
+            let state = STATE.ptr().replace(ptr::null_mut());
+            if !state.is_null() {
+                let rc = power(state, Request::Remove);
+                if rc < 0 {
+                    pr_warn!("ST54H power off failed ({})\n", rc);
+                }
+            }
+        });
     }
 }
 impl kernel::Module for ChopinSt54 {

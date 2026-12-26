@@ -7,6 +7,7 @@
 #define _UFS_MEDIATEK_H
 
 #include <linux/bitops.h>
+#include <linux/mutex.h>
 #include <linux/pm_qos.h>
 
 /*
@@ -169,6 +170,11 @@ struct ufs_mtk_mcq_intr_info {
 	u8 qid;
 };
 
+struct ufs_mtk_freq_qos {
+	struct cpufreq_policy *policy;
+	struct freq_qos_request req;
+};
+
 struct ufs_mtk_host {
 	struct phy *mphy;
 	struct regulator *reg_va09;
@@ -181,6 +187,10 @@ struct ufs_mtk_host {
 	struct ufs_mtk_clk mclk;
 	struct ufs_mtk_hw_ver hw_ver;
 	struct pm_qos_request req_cpu_dma_latency;
+	struct mutex freq_qos_lock;
+	struct notifier_block cpufreq_nb;
+	bool cpufreq_nb_registered;
+	struct ufs_mtk_freq_qos freq_qos[3];
 	enum ufs_mtk_host_caps caps;
 	bool mphy_powered_on;
 	bool unipro_lpm;
@@ -195,7 +205,6 @@ struct ufs_mtk_host {
 	bool is_mcq_intr_enabled;
 	int mcq_nr_intr;
 	struct ufs_mtk_mcq_intr_info mcq_intr_info[UFSHCD_MAX_Q_NR];
-	struct device *phy_dev;
 };
 
 /* MTK delay of autosuspend: 500 ms */

@@ -4,7 +4,13 @@
  * Author: Yong Wu <yong.wu@mediatek.com>
  */
 #include <linux/arm-smccc.h>
+#include <linux/cdev.h>
 #include <linux/clk.h>
+#include <linux/compat.h>
+#include <linux/fs.h>
+#include <linux/slab.h>
+#include <linux/uaccess.h>
+#include "smi_bwc.h"
 #include <linux/component.h>
 #include <linux/device.h>
 #include <linux/err.h>
@@ -977,14 +983,196 @@ static struct platform_driver * const smidrivers[] = {
 	&mtk_smi_larb_driver,
 };
 
+/* Stock BWC bookkeeping. Each open file owns only its own scenario votes. */
+struct smi_votes {
+	u32 refs[SMI_BWC_SCEN_CNT];
+};
+
+static DEFINE_SPINLOCK(bwc_lock);
+static struct smi_votes bwc_total;
+static struct MTK_SMI_BWC_MM_INFO bwc_info;
+static u32 max_cam_bw;
+static dev_t bwc_devt;
+static struct cdev bwc_cdev;
+static struct class *bwc_class;
+
+static int bwc_open(struct inode *inode, struct file *file)
+{
+	file->private_data = kzalloc(sizeof(struct smi_votes), GFP_KERNEL);
+	return file->private_data ? nonseekable_open(inode, file) : -ENOMEM;
+}
+
+static int bwc_release(struct inode *inode, struct file *file)
+{
+	struct smi_votes *votes = file->private_data;
+	int i;
+
+	spin_lock(&bwc_lock);
+	for (i = 0; i < SMI_BWC_SCEN_CNT; ++i)
+		bwc_total.refs[i] -= votes->refs[i];
+	spin_unlock(&bwc_lock);
+	kfree(votes);
+	return 0;
+}
+
+static int bwc_vote(struct smi_votes *votes, struct MTK_SMI_BWC_CONF conf)
+{
+	u32 i = conf.scen;
+
+	if (i >= SMI_BWC_SCEN_CNT)
+		return -EINVAL;
+	guard(spinlock)(&bwc_lock);
+	if (conf.b_on) {
+		if (bwc_total.refs[i] == U32_MAX)
+			return -EOVERFLOW;
+		bwc_total.refs[i]++;
+		votes->refs[i]++;
+	} else if (votes->refs[i]) {
+		bwc_total.refs[i]--;
+		votes->refs[i]--;
+	}
+	return 0;
+}
+
+static int bwc_set(struct MTK_SMI_BWC_INFO_SET set)
+{
+	int *pair;
+
+	guard(spinlock)(&bwc_lock);
+	switch (set.property) {
+	case SMI_BWC_INFO_CON_PROFILE:
+		bwc_info.concurrent_profile = set.value1;
+		return 0;
+	case SMI_BWC_INFO_SENSOR_SIZE:
+		pair = bwc_info.sensor_size;
+		break;
+	case SMI_BWC_INFO_VIDEO_RECORD_SIZE:
+		pair = bwc_info.video_record_size;
+		break;
+	case SMI_BWC_INFO_DISP_SIZE:
+		pair = bwc_info.display_size;
+		break;
+	case SMI_BWC_INFO_TV_OUT_SIZE:
+		pair = bwc_info.tv_out_size;
+		break;
+	case SMI_BWC_INFO_FPS:
+		bwc_info.fps = set.value1;
+		return 0;
+	case SMI_BWC_INFO_VIDEO_ENCODE_CODEC:
+		bwc_info.video_encode_codec = set.value1;
+		return 0;
+	case SMI_BWC_INFO_VIDEO_DECODE_CODEC:
+		bwc_info.video_decode_codec = set.value1;
+		return 0;
+	case SMI_BWC_INFO_HW_OVL_LIMIT:
+		bwc_info.hw_ovl_limit = set.value1;
+		return 0;
+	default:
+		return -EINVAL;
+	}
+	pair[0] = set.value1;
+	pair[1] = set.value2;
+	return 0;
+}
+
+static long bwc_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+{
+	void __user *user = (void __user *)arg;
+	struct MTK_SMI_BWC_MM_INFO info;
+	struct MTK_SMI_BWC_INFO_SET set;
+	struct MTK_SMI_BWC_CONF conf;
+	struct MTK_MMDVFS_CMD dvfs;
+	struct MTK_MMDVFS_QOS_CMD qos;
+
+	switch (cmd) {
+	case MTK_IOC_SMI_BWC_CONF:
+		if (copy_from_user(&conf, user, sizeof(conf)))
+			return -EFAULT;
+		return bwc_vote(file->private_data, conf);
+	case MTK_IOC_SMI_BWC_INFO_SET:
+		if (copy_from_user(&set, user, sizeof(set)))
+			return -EFAULT;
+		return bwc_set(set);
+	case MTK_IOC_SMI_BWC_INFO_GET:
+		spin_lock(&bwc_lock);
+		info = bwc_info;
+		spin_unlock(&bwc_lock);
+		return copy_to_user(user, &info, sizeof(info)) ? -EFAULT : 0;
+	case MTK_IOC_MMDVFS_CMD:
+		if (copy_from_user(&dvfs, user, sizeof(dvfs)))
+			return -EFAULT;
+		if (dvfs.type > MTK_MMDVFS_CMD_TYPE_STEP_SET &&
+		    dvfs.type != MTK_MMDVFS_CMD_TYPE_VPU_STEP_SET &&
+		    dvfs.type != MTK_MMDVFS_CMD_TYPE_VPU_STEP_GET)
+			return -EINVAL;
+		if (dvfs.type <= MTK_MMDVFS_CMD_TYPE_QUERY &&
+		    (u32)dvfs.scen >= SMI_BWC_SCEN_CNT)
+			return -EINVAL;
+		dvfs.ret = 0;
+		return copy_to_user(user, &dvfs, sizeof(dvfs)) ? -EFAULT : 0;
+	case MTK_IOC_MMDVFS_QOS_CMD:
+		if (copy_from_user(&qos, user, sizeof(qos)))
+			return -EFAULT;
+		if (qos.type != MTK_MMDVFS_QOS_CMD_TYPE_SET)
+			return -EINVAL;
+		WRITE_ONCE(max_cam_bw, qos.max_cam_bw);
+		qos.ret = 0;
+		return copy_to_user(user, &qos, sizeof(qos)) ? -EFAULT : 0;
+	default:
+		return -ENOTTY;
+	}
+}
+
+static const struct file_operations bwc_fops = {
+	.owner = THIS_MODULE,
+	.open = bwc_open,
+	.release = bwc_release,
+	.unlocked_ioctl = bwc_ioctl,
+	.compat_ioctl = compat_ptr_ioctl,
+};
+
 static int __init mtk_smi_init(void)
 {
-	return platform_register_drivers(smidrivers, ARRAY_SIZE(smidrivers));
+	struct device *dev;
+	int ret;
+
+	ret = platform_register_drivers(smidrivers, ARRAY_SIZE(smidrivers));
+	if (ret)
+		return ret;
+	ret = alloc_chrdev_region(&bwc_devt, 0, 1, "MTK_SMI");
+	if (ret)
+		goto unregister_drivers;
+	bwc_class = class_create("MTK_SMI");
+	if (IS_ERR(bwc_class)) {
+		ret = PTR_ERR(bwc_class);
+		goto unregister_region;
+	}
+	cdev_init(&bwc_cdev, &bwc_fops);
+	bwc_cdev.owner = THIS_MODULE;
+	ret = cdev_add(&bwc_cdev, bwc_devt, 1);
+	if (ret)
+		goto destroy_class;
+	dev = device_create(bwc_class, NULL, bwc_devt, NULL, "MTK_SMI");
+	if (!IS_ERR(dev))
+		return 0;
+	ret = PTR_ERR(dev);
+	cdev_del(&bwc_cdev);
+destroy_class:
+	class_destroy(bwc_class);
+unregister_region:
+	unregister_chrdev_region(bwc_devt, 1);
+unregister_drivers:
+	platform_unregister_drivers(smidrivers, ARRAY_SIZE(smidrivers));
+	return ret;
 }
 module_init(mtk_smi_init);
 
 static void __exit mtk_smi_exit(void)
 {
+	device_destroy(bwc_class, bwc_devt);
+	cdev_del(&bwc_cdev);
+	class_destroy(bwc_class);
+	unregister_chrdev_region(bwc_devt, 1);
 	platform_unregister_drivers(smidrivers, ARRAY_SIZE(smidrivers));
 }
 module_exit(mtk_smi_exit);

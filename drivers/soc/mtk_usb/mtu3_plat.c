@@ -47,7 +47,7 @@ int ssusb_check_clocks(struct ssusb_mtk *ssusb, u32 ex_clks)
 	return 0;
 }
 
-static int wait_for_ip_sleep(struct ssusb_mtk *ssusb)
+static int wait_for_ip_sleep(struct ssusb_mtk *ssusb, bool retain_usb2)
 {
 	bool sleep_check = true;
 	u32 value;
@@ -61,9 +61,11 @@ static int wait_for_ip_sleep(struct ssusb_mtk *ssusb)
 
 	/* wait for ip enter sleep mode */
 	ret = readl_poll_timeout(ssusb->ippc_base + U3D_SSUSB_IP_PW_STS1, value,
-				 (value & SSUSB_IP_SLEEP_STS), 100, 100000);
+				 (value & SSUSB_IP_SLEEP_STS), 100,
+				 retain_usb2 ? 2000 : 100000);
 	if (ret) {
-		dev_err(ssusb->dev, "ip sleep failed!!!\n");
+		if (!retain_usb2)
+			dev_err(ssusb->dev, "ip sleep failed!!!\n");
 		ret = -EBUSY;
 	} else {
 		/* workaround: avoid wrong wakeup signal latch for some soc */
@@ -516,6 +518,7 @@ static struct device *chopin_usb_retained_dev;
 static int mtu3_suspend_common(struct device *dev, pm_message_t msg)
 {
 	struct ssusb_mtk *ssusb = dev_get_drvdata(dev);
+	bool retain_usb2;
 	int ret = 0;
 
 	dev_dbg(dev, "%s\n", __func__);
@@ -542,13 +545,17 @@ static int mtu3_suspend_common(struct device *dev, pm_message_t msg)
 		return -EINVAL;
 	}
 
-	ret = wait_for_ip_sleep(ssusb);
+	/* An active D+ pullup can keep the IP awake throughout s2idle.
+	 * Give an idle port a short chance to sleep before retaining clocks.
+	 */
+	retain_usb2 = msg.event == PM_EVENT_SUSPEND &&
+		(ssusb->dr_mode == USB_DR_MODE_PERIPHERAL ||
+		 (ssusb->dr_mode == USB_DR_MODE_OTG && !ssusb->is_host)) &&
+		of_device_is_compatible(dev->of_node, "xiaomi,chopin-mtu3") &&
+		of_property_read_bool(dev->of_node, "xiaomi,retain-usb2-s2idle");
+	ret = wait_for_ip_sleep(ssusb, retain_usb2);
 	if (ret) {
-		if (ret == -EBUSY && msg.event == PM_EVENT_SUSPEND &&
-		    (ssusb->dr_mode == USB_DR_MODE_PERIPHERAL ||
-		     (ssusb->dr_mode == USB_DR_MODE_OTG && !ssusb->is_host)) &&
-		    of_device_is_compatible(dev->of_node, "xiaomi,chopin-mtu3") &&
-		    of_property_read_bool(dev->of_node, "xiaomi,retain-usb2-s2idle")) {
+		if (ret == -EBUSY && retain_usb2) {
 			dev_dbg(dev, "chopin USB2 busy, retaining clocks for suspend\n");
 			WRITE_ONCE(chopin_usb_retained_dev, dev);
 			return 0;

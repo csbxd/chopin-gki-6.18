@@ -5,7 +5,7 @@ use super::*;
 use hw_traits::{HwError, HwResult, Regmap};
 use kmi::regmap::{regmap_read, regmap_update_bits_base, regmap_write};
 
-use wire::{le32, put, Packet, LOGGER_TX, POOL_IN};
+use wire::{le32, put, Packet, LOGGER_TX};
 
 struct Infra(*mut b::regmap);
 impl Regmap for Infra {
@@ -159,19 +159,22 @@ impl State {
         Ok(())
     }
 
-    fn pool_receive(&mut self, mut mb: Mailbox, core0: bool) {
+    fn pool_receive(&mut self, mut mb: Mailbox, core0: bool) -> Packet {
         let mut bytes = [0; 112];
         let Ok(Some((id, len))) = wire::receive_pool(&mut mb.base, &mut mb.rx, &mut bytes) else {
             self.stats.malformed = self.stats.malformed.saturating_add(1);
-            return;
+            return Packet::Ignore;
         };
         self.stats.packets = self.stats.packets.wrapping_add(1);
         self.stats.ids |= 1 << id;
-        let Some(data) = bytes.get(..len) else { return };
+        let Some(data) = bytes.get(..len) else {
+            return Packet::Ignore;
+        };
         if id == 3 && len >= 4 && bytes[1] < 32 {
             self.stats.actions |= 1 << bytes[1];
         }
-        match wire::classify(id, core0, self.ready(), data) {
+        let packet = wire::classify(id, core0, self.ready(), data);
+        match packet {
             Packet::Audio => api::notify_elliptic(len, bytes.as_mut_ptr()),
             Packet::Init => {
                 self.stats.notify = self.stats.notify.wrapping_add(1);
@@ -213,6 +216,7 @@ impl State {
             }
             Packet::Ignore => {}
         }
+        packet
     }
 
     pub(super) fn receive(&mut self) {
@@ -235,23 +239,27 @@ impl State {
                 self.logger_init |= logger;
             }
         }
-        if b & POOL_IN != 0 {
-            self.pool_receive(self.m2, true);
-        }
-        if d & POOL_IN != 0 {
-            self.pool_receive(self.m4, false);
+        // Both cores share the reply slots. Let the waiter inspect a reply
+        // before consuming another packet from either mailbox.
+        for (mb, status, core0) in [(self.m2, b, true), (self.m4, d, false)] {
+            if wire::drain_pool(status, || mb.rx.read(0), || self.pool_receive(mb, core0)) {
+                break;
+            }
         }
         if wire::pending(pins) {
             let _ = wire::clear_spm(&mut self.cfg);
         }
     }
 
-    fn service(&mut self, ms: i64) {
+    fn service(&mut self, ms: i64, done: impl Fn(&Self) -> bool) -> bool {
         let end = deadline(ms);
         loop {
             self.receive();
+            if done(self) {
+                return true;
+            }
             if expired(end) {
-                break;
+                return false;
             }
             sleep(350, 650);
         }
@@ -268,9 +276,9 @@ impl State {
         let req = wire::query(sensor, action, param, now, ticks);
         self.pool_send(self.m2, 3, &req)?;
         let end = deadline(if action == 10 {
-            160
+            250
         } else if self.sensors {
-            30
+            150
         } else {
             90
         });
@@ -302,13 +310,15 @@ impl State {
             s.receive();
             let mut prior = s.stats.messages;
             let mut err = ETIMEDOUT;
-            let late = deadline(80);
+            let late = deadline(1000);
             // Retransmit the identical sequence. A flush is never retried.
             for attempt in 0..attempts {
                 if attempt != 0 {
-                    s.service(4);
-                    if prior != s.stats.messages && s.reply.seq == s.seq && s.reply.accepted(reason)
-                    {
+                    if s.service(50, |s| {
+                        prior != s.stats.messages
+                            && s.reply.seq == s.seq
+                            && s.reply.accepted(reason)
+                    }) {
                         s.stats.late = s.stats.late.saturating_add(1);
                         s.stats.recovered = s.stats.recovered.saturating_add(1);
                         return Ok(());
@@ -322,7 +332,7 @@ impl State {
                     err = e;
                     continue;
                 }
-                let end = deadline(160);
+                let end = deadline(1500);
                 loop {
                     s.receive();
                     if prior != s.stats.messages && s.reply.seq == s.seq {
@@ -389,7 +399,7 @@ impl State {
         self.command(1, 0, 102400, 0, &[])?;
         let on = self.command(1, 1, 102400, 0, &[]);
         if on.is_ok() {
-            self.service(1200);
+            self.service(1200, |_| false);
         }
         let off = self.command(1, 0, 102400, 0, &[]);
         self.stats.off = off.is_ok();
@@ -501,6 +511,14 @@ unsafe fn diagnostics(s: &State, buf: *mut c_char, which: u32) -> i32 {
         }
     } else if which == 0 {
         emit!(c"attempted=%u owned=%u result=%d ready=%u ready_size=%x init=%u config=%u info=%u resets=%u\n",(s.owned||s.last!=0) as u32,s.owned as u32,s.last,s.ready() as u32,s.ready[0],s.initialized as u32,s.configured as u32,h.present&1,s.resets);
+        // seen[] is a lifetime OR and busy counts failed sends.
+        emit!(
+            c"mbox2_rx_now=%x mbox2_tx_now=%x reset_pending=%u wdt_irq=%x,%x status=%x,%x reboot=%x,%x\n",
+            s.m2.rx.read(0), s.m2.tx.read(0), s.reset as u32,
+            s.core0.read(0x30), s.core1.read(0x30),
+            s.core0.read(0x70), s.core1.read(0x70),
+            s.core0.read(0x54), s.core1.read(0x54)
+        );
         emit!(
             c"mbox3=%x mbox4=%x ready1_size=%x\n",
             st.seen[2],

@@ -76,6 +76,12 @@ impl kernel::Module for Smoke {
             queue_unfreezable_work);
         link!(of: of_property_read_u32, of_property_read_bool, of_property_read_string, of_parse_phandle);
         link!(b: compat_ptr_ioctl);
+        use kmi::proc;
+        link!(proc: proc_mkdir, proc_create_data, proc_remove);
+        link!(b: single_open, seq_read, seq_lseek, single_release, seq_printf,
+            em_dev_register_perf_domain, em_pd_get, get_cpu_device, freq_qos_add_request,
+            freq_qos_update_request, freq_qos_remove_request, cpufreq_cpu_get, cpufreq_cpu_put,
+            get_cpu_idle_time, available_idle_cpu, refresh_frequency_limits);
         use misc::Misc;
         use platform::PlatformDriver;
         link!(Misc: init, init_ops, register, unregister);

@@ -340,6 +340,8 @@ pub enum Command {
 enum Phase {
     Idle,
     WaitCaps,
+    ProbeCaps,
+    ResetCaps,
     Refresh,
     Accept,
     PowerReady,
@@ -576,7 +578,7 @@ impl Pd {
         if self.source {
             self.advertise(now)
         } else {
-            self.state(Phase::WaitCaps, now, 465);
+            self.state(Phase::ResetCaps, now, 465);
             Action::None
         }
     }
@@ -599,7 +601,8 @@ impl Pd {
         if !success {
             return match self.phase {
                 Phase::Advertise if self.active.position == 0 => Action::None,
-                Phase::Identity
+                Phase::ProbeCaps
+                | Phase::Identity
                 | Phase::Svids
                 | Phase::Extended
                 | Phase::Vendor(_)
@@ -621,7 +624,7 @@ impl Pd {
                 self.active = self.pending;
                 self.finish(0, now)
             }
-            Phase::Accept | Phase::Refresh | Phase::SoftAccept => {
+            Phase::ProbeCaps | Phase::Accept | Phase::Refresh | Phase::SoftAccept => {
                 self.deadline = now.saturating_add(30);
                 Action::None
             }
@@ -800,7 +803,16 @@ impl Pd {
                 self.ctrl(6, now)
             }
             Phase::Accept | Phase::PowerReady | Phase::SoftAccept => Action::HardReset,
-            Phase::WaitCaps if self.active.position != 0 => Action::HardReset,
+            // LK may have consumed every advertisement. Probe once per
+            // attach. A failed or discarded TX leaves Rp and VBUS alone.
+            Phase::WaitCaps => {
+                self.state(Phase::ProbeCaps, now, 30);
+                self.ctrl(7, now)
+            }
+            // GoodCRC but no response: the source may remember LK's
+            // MessageID 0 and have discarded our request as a duplicate.
+            Phase::ProbeCaps => self.soft_reset(now),
+            Phase::ResetCaps if self.active.position != 0 => Action::HardReset,
             Phase::Idle if self.active.pps && now >= self.keepalive => {
                 if self.sink_tx_ng {
                     self.keepalive = now.saturating_add(20);
@@ -1601,12 +1613,15 @@ mod tests {
         Objects::from(&[0x2601912c, 0x2d12c, 0xc0c8217c, 0xc0dc217f])
     }
     fn rx(pd: &mut Pd, kind: u16, id: u16, data: Objects) -> Action {
+        rx_at(pd, kind, id, data, 100)
+    }
+    fn rx_at(pd: &mut Pd, kind: u16, id: u16, data: Objects, now: u64) -> Action {
         pd.receive(
             Message {
                 header: kind | (id << 9) | 0x180 | (u16::from(data.count) << 12),
                 data,
             },
-            100,
+            now,
         )
     }
     fn ready() -> Pd {
@@ -1969,6 +1984,97 @@ mod tests {
         assert_eq!(c.read_message(), Err(INVALID));
         assert_eq!(c.alerts(), Err(TIMEOUT));
     }
+    #[test]
+    fn boot_sink_gets_caps_and_requests_nine_volts() {
+        let mut p = Pd::new(board(), decode_cc(0x13, 0x4a), 0);
+        assert_eq!(p.tick(464), Action::None);
+        let Action::Send(get) = p.tick(465) else {
+            panic!()
+        };
+        assert_eq!(get.header, 0x87);
+        assert_eq!(p.transmitted(true, 470), Action::None);
+        assert_eq!(p.next(), 500);
+        let Action::Send(req) = rx_at(&mut p, 1, 6, caps(), 471) else {
+            panic!()
+        };
+        assert_eq!(req.header, 0x1282);
+        assert_eq!(req.data.words[0], 0x2304b12c);
+        p.transmitted(true, 475);
+        assert_eq!(rx_at(&mut p, 3, 7, Objects::default(), 476), Action::None);
+        assert_eq!(rx_at(&mut p, 6, 0, Objects::default(), 500), Action::None);
+        assert!(p.ready());
+        assert_eq!((p.active.mv, p.active.ma), (9000, 3000));
+    }
+
+    #[test]
+    fn boot_sink_stale_id_resets_once_after_goodcrc() {
+        let mut p = Pd::new(board(), decode_cc(0x13, 0x4a), 0);
+        p.tick(465);
+        p.transmitted(true, 470);
+        assert_eq!(p.tick(499), Action::None);
+        let Action::Send(reset) = p.tick(500) else {
+            panic!()
+        };
+        assert_eq!(reset.header, 0x8d);
+        p.transmitted(true, 501);
+        rx_at(&mut p, 3, 0, Objects::default(), 502);
+        assert_eq!(p.phase, Phase::ResetCaps);
+        assert_eq!(p.tick(p.next()), Action::None);
+        assert_eq!(p.next(), u64::MAX);
+        let Action::Send(req) = rx_at(&mut p, 1, 1, caps(), 970) else {
+            panic!()
+        };
+        assert_eq!(req.header, 0x1282);
+    }
+
+    #[test]
+    fn boot_partner_soft_reset_restarts_both_message_ids() {
+        let mut p = Pd::new(board(), decode_cc(0x13, 0x4a), 0);
+        p.tick(465);
+        p.transmitted(true, 466);
+        let Action::Send(accept) = rx_at(&mut p, 13, 0, Objects::default(), 467) else {
+            panic!()
+        };
+        assert_eq!(accept.header, 0x83);
+        assert_eq!(p.transmitted(true, 468), Action::None);
+        let Action::Send(req) = rx_at(&mut p, 1, 1, caps(), 469) else {
+            panic!()
+        };
+        assert_eq!(req.header, 0x1282);
+        assert_eq!(p.transmitted(true, 470), Action::None);
+        assert_eq!(rx_at(&mut p, 3, 2, Objects::default(), 471), Action::None);
+        assert_eq!(rx_at(&mut p, 6, 3, Objects::default(), 500), Action::None);
+        assert!(p.ready());
+    }
+
+    #[test]
+    fn boot_typec_probe_failure_never_cycles_vbus() {
+        for alert in [0, 0x10, 0x20] {
+            let mut p = port();
+            sample(&mut p, 1, 0x13, true);
+            sample(&mut p, 111, 0x13, true);
+            sample(&mut p, 576, 0x13, true);
+            assert_eq!(p.pd.phase, Phase::ProbeCaps);
+            p.tcpc.0.regs.insert(ALERT, alert);
+            sample(&mut p, 606, 0x13, true);
+            sample(&mut p, 5000, 0x13, true);
+            assert_eq!(p.pd.active, Contract::typec(3000));
+            assert_eq!(p.pd.tx_id, 0);
+            assert_eq!(p.pd.next(), u64::MAX);
+            assert_eq!(p.tcpc.0.regs[&TRANSMIT], 2 << 4);
+            assert_eq!(p.platform.power.get(), (false, true));
+            assert_eq!(p.platform.seq.get(), 0);
+            assert!(p.vbus && p.recovery == 0);
+        }
+    }
+
+    #[test]
+    fn fresh_caps_bypass_probe() {
+        let p = ready();
+        assert_eq!(p.tx_id, 1);
+        assert_eq!((p.active.mv, p.active.ma), (9000, 3000));
+    }
+
     #[test]
     fn debounce_restarts_on_rp_change_and_waits_for_vbus() {
         let mut p = port();

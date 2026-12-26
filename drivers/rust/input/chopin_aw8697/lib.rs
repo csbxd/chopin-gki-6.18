@@ -10,7 +10,7 @@ pub mod hw_traits;
 #[path = "../../kmi/mod.rs"]
 mod kmi;
 
-use aw8697::{Effect, Requests, SLOTS, WAVES};
+use aw8697::{Effect, Requests, Rtp, RTP_FIRST, RTP_LAST, SLOTS, WAVES};
 use core::ffi::c_char;
 use ff::{ff_effect, FfDevice, FF_CONSTANT, FF_CUSTOM, FF_GAIN, FF_PERIODIC};
 use hw_traits::{Delay, HwError, HwResult, I2cBus};
@@ -56,6 +56,21 @@ impl I2cBus for Borrowed<'_, i2c_client> {
                 0 => Ok(()),
                 rc => Err(HwError::Errno(rc)),
             },
+            ([6, ..], []) if tx.len() <= 513 => {
+                // One register prefix per FIFO burst. The adapter copies
+                // the immutable write buffer into its own DMA storage.
+                let mut msg = i2c::i2c_msg {
+                    addr,
+                    flags: 0,
+                    len: tx.len() as u16,
+                    buf: tx.as_ptr().cast_mut(),
+                };
+                match unsafe { i2c::i2c_transfer((*self.ptr()).adapter, &mut msg, 1) } {
+                    1 => Ok(()),
+                    rc if rc < 0 => Err(HwError::Errno(rc)),
+                    _ => Err(HwError::Io),
+                }
+            }
             _ => Err(HwError::Invalid),
         }
     }
@@ -99,6 +114,10 @@ struct Motor {
     duration: u32,
     gain: u8,
     index: u8,
+    vmax: u8,
+    stream: Option<Rtp>,
+    // One immutable waveform per FF slot, plus one for sysfs.
+    images: [Option<FirmwareGuard>; SLOTS + 1],
 }
 
 unsafe fn requests<R>(d: *mut Device, f: impl FnOnce(&mut Requests) -> R) -> R {
@@ -184,35 +203,80 @@ unsafe fn device(input: *mut input_dev) -> *mut Device {
     unsafe { b::dev_get_drvdata(&raw mut (*input).dev).cast() }
 }
 
+unsafe extern "C" {
+    fn ktime_get_boot_fast_ns() -> u64;
+}
+
+fn now_ms() -> u64 {
+    unsafe { ktime_get_boot_fast_ns() / 1_000_000 }
+}
+
+// Firmware requests can sleep. Resolve them on upload/store outside IO,
+// so a missing file fails synchronously without starving an active FIFO.
+unsafe fn waveform(d: *mut Device, index: usize, slot: usize) -> HwResult<(FirmwareGuard, Effect)> {
+    let spec = firmware::FirmwareSpec {
+        name: aw8697::rtp_name(index)?,
+        stage: firmware::FirmwareStage::VendorRoot,
+    };
+    let dev = unsafe { Borrowed::new(&raw mut (*(*d).client).dev) };
+    let fw = FirmwareGuard::request(dev, spec).map_err(HwError::Errno)?;
+    let duration = Rtp::duration(fw.as_slice().len())?;
+    Ok((
+        fw,
+        Effect {
+            rtp: Some(slot),
+            duration,
+            ..Effect::default()
+        },
+    ))
+}
+
 unsafe extern "C" fn aw_upload(input: *mut input_dev, e: *mut ff_effect, _: *mut ff_effect) -> i32 {
     unsafe {
         let d = device(input);
         if e.is_null() || !(0..SLOTS as i16).contains(&(*e).id) || (*e).replay.delay != 0 {
             return INVALID;
         }
+        let slot = (*e).id as usize;
+        let mut image = None;
         let config = match (*e).type_ {
             FF_CONSTANT => Effect {
+                rtp: None,
                 wave: WAVES as u8,
                 duration: u32::from((*e).replay.length).min(15000),
                 level: (*e).u.constant.level.max(0) as u16,
             },
             FF_PERIODIC => {
                 let p = (*e).u.periodic;
-                if p.waveform != FF_CUSTOM || p.custom_len != 6 || p.custom_data.is_null() {
+                // Linux counts s16 samples. Xiaomi also sends the byte count.
+                if p.waveform != FF_CUSTOM
+                    || !matches!(p.custom_len, 3 | 6)
+                    || p.custom_data.is_null()
+                {
                     return INVALID;
                 }
                 let mut data = [0_i16; 3];
                 if b::copy_from_user(data.as_mut_ptr().cast(), p.custom_data.cast(), 6) != 0 {
                     return -(b::EFAULT as i32);
                 }
-                let effect = match requests(d, |q| {
-                    ready(d, q)?;
-                    q.click(data[0], p.magnitude)
-                }) {
-                    Ok(click) => click,
-                    Err(e) => return e.to_errno(),
+                let effect = if (RTP_FIRST..=RTP_LAST).contains(&data[0]) {
+                    let (fw, mut effect) = match waveform(d, (data[0] - RTP_FIRST) as usize, slot) {
+                        Ok(pair) => pair,
+                        Err(e) => return e.to_errno(),
+                    };
+                    image = Some(fw);
+                    effect.level = p.magnitude.max(0) as u16;
+                    effect
+                } else {
+                    match requests(d, |q| {
+                        ready(d, q)?;
+                        q.click(data[0], p.magnitude)
+                    }) {
+                        Ok(click) => click,
+                        Err(e) => return e.to_errno(),
+                    }
                 };
-                data[1] = 0;
+                data[1] = (effect.duration / 1000) as i16;
                 data[2] = effect.duration as i16;
                 if b::copy_to_user(p.custom_data.cast(), data.as_ptr().cast(), 6) != 0 {
                     return -(b::EFAULT as i32);
@@ -221,12 +285,24 @@ unsafe extern "C" fn aw_upload(input: *mut input_dev, e: *mut ff_effect, _: *mut
             }
             _ => return INVALID,
         };
-        requests(d, |q| {
-            if q.shutting_down {
-                return -(b::EIO as i32);
+        IO.with(|| {
+            let Some(target) = (*d).motor.images.get_mut(slot) else {
+                return INVALID;
+            };
+            let result = requests(d, |q| {
+                if q.shutting_down {
+                    return Err(HwError::Io);
+                }
+                if q.upload(slot, config)? {
+                    FreezableWork::schedule(&raw mut (*d).play, 0);
+                }
+                Ok(())
+            });
+            if let Err(e) = result {
+                return e.to_errno();
             }
-            q.upload((*e).id as usize, config)
-                .map_or_else(|e| e.to_errno(), |()| 0)
+            *target = image;
+            0
         })
     }
 }
@@ -275,6 +351,16 @@ unsafe extern "C" fn aw_play(input: *mut input_dev, id: i32, value: i32) -> i32 
     }
 }
 
+unsafe fn schedule_play(d: *mut Device, seq: u32, ms: u32) {
+    unsafe {
+        requests(d, |q| {
+            if !q.shutting_down && q.sequence == seq {
+                FreezableWork::schedule(&raw mut (*d).play, ticks(ms));
+            }
+        });
+    }
+}
+
 unsafe extern "C" fn play_work(w: *mut b::work_struct) {
     unsafe {
         let d = kernel::container_of!(w, Device, play.delayed.work);
@@ -287,6 +373,21 @@ unsafe extern "C" fn play_work(w: *mut b::work_struct) {
             let m = &mut (*d).motor;
             let mut bus = Borrowed::new((*d).client);
             let result: HwResult = (|| {
+                if m.playing == seq {
+                    if let Some(stream) = &mut m.stream {
+                        let slot = effect.rtp.ok_or(HwError::Invalid)?;
+                        let fw = m
+                            .images
+                            .get(slot)
+                            .and_then(Option::as_ref)
+                            .ok_or(HwError::Invalid)?;
+                        if !stream.poll(&mut bus, fw.as_slice(), now_ms())? {
+                            schedule_play(d, seq, 8);
+                            return Ok(());
+                        }
+                    }
+                }
+                m.stream = None;
                 if m.active {
                     let done = aw8697::stop(&mut bus)?;
                     m.done = m.done.saturating_add(u32::from(done));
@@ -300,22 +401,34 @@ unsafe extern "C" fn play_work(w: *mut b::work_struct) {
                 if m.left == 0 {
                     return Ok(());
                 }
-                effect.duration = m.left;
-                let slice = aw8697::launch(&mut bus, effect, &samples)?;
+                aw8697::set_vmax(&mut bus, m.vmax)?;
+                let slice = if let Some(slot) = effect.rtp {
+                    let fw = m
+                        .images
+                        .get(slot)
+                        .and_then(Option::as_ref)
+                        .ok_or(HwError::Invalid)?;
+                    m.stream = Some(Rtp::start(&mut bus, fw.as_slice(), effect.level, now_ms())?);
+                    m.left = 0;
+                    // No interrupt pin in the Chopin DT. Poll well inside
+                    // the 64 ms of audio buffered at almost-full.
+                    8
+                } else {
+                    effect.duration = m.left;
+                    let slice = aw8697::launch(&mut bus, effect, &samples)?;
+                    m.left = m.left.saturating_sub(slice);
+                    slice
+                };
                 m.starts = m.starts.saturating_add(1);
                 m.active = true;
-                m.left = m.left.saturating_sub(slice);
                 // Schedule even the final stop. A newer request already moved
                 // this work to zero delay and must not be postponed.
-                requests(d, |q| {
-                    if !q.shutting_down && q.sequence == seq {
-                        FreezableWork::schedule(&raw mut (*d).play, ticks(slice));
-                    }
-                });
+                schedule_play(d, seq, slice);
                 Ok(())
             })();
             if let Err(e) = result {
                 m.active = false;
+                m.stream = None;
                 m.left = 0;
                 m.faults = m.faults.saturating_add(1);
                 gpio::gpiod_set_value_cansleep((*d).reset, 1);
@@ -331,8 +444,8 @@ unsafe extern "C" fn play_work(w: *mut b::work_struct) {
     }
 }
 
-static ATTRS: Storage<[b::device_attribute; 7]> = Storage::zeroed();
-static PTRS: Storage<[*mut b::attribute; 8]> = Storage::zeroed();
+static ATTRS: Storage<[b::device_attribute; 9]> = Storage::zeroed();
+static PTRS: Storage<[*mut b::attribute; 10]> = Storage::zeroed();
 static GROUP: Storage<b::attribute_group> = Storage::zeroed();
 
 unsafe fn attr_index(attr: *mut b::device_attribute) -> usize {
@@ -355,6 +468,14 @@ unsafe extern "C" fn show(
                 2 => return b::sysfs_emit(out, c"0x%02x\n".as_ptr(), u32::from(m.gain)) as isize,
                 3 => u32::from(m.index),
                 4 => 1767,
+                5 => return b::sysfs_emit(out, c"0x%02x\n".as_ptr(), u32::from(m.vmax)) as isize,
+                6 => {
+                    return b::sysfs_emit(
+                        out,
+                        c"rtp play: %u\n".as_ptr(),
+                        m.stream.as_ref().map_or(0, |s| s.sent as u32),
+                    ) as isize
+                }
                 _ => return INVALID as isize,
             };
             b::sysfs_emit(out, c"%u\n".as_ptr(), value) as isize
@@ -374,21 +495,37 @@ unsafe extern "C" fn store(
             return INVALID as isize;
         }
         let d = b::dev_get_drvdata(dev).cast::<Device>();
+        let rtp = if attr_index(attr) == 6 && v != 0 {
+            match waveform(d, v as usize, SLOTS) {
+                Ok(pair) => Some(pair),
+                Err(e) => return e.to_errno() as isize,
+            }
+        } else {
+            None
+        };
         IO.with(|| {
             let m = &mut (*d).motor;
             match attr_index(attr) {
-                0 => {
-                    let e = Effect {
-                        wave: m.index,
-                        duration: if v == 0 {
-                            0
-                        } else if m.duration == 0 {
-                            20
-                        } else {
-                            m.duration
-                        },
-                        level: (u32::from(m.gain) * 32767 / 128) as u16,
+                0 | 6 => {
+                    let (image, mut e) = match rtp {
+                        Some((fw, e)) => (Some(fw), e),
+                        None => (
+                            None,
+                            Effect {
+                                rtp: None,
+                                wave: m.index,
+                                duration: if v == 0 {
+                                    0
+                                } else if m.duration == 0 {
+                                    20
+                                } else {
+                                    m.duration
+                                },
+                                level: 0,
+                            },
+                        ),
                     };
+                    e.level = (u32::from(m.gain) * 32767 / 128) as u16;
                     let result: HwResult = requests(d, |q| {
                         ready(d, q)?;
                         q.submit(-1, e)?;
@@ -398,6 +535,19 @@ unsafe extern "C" fn store(
                     if let Err(e) = result {
                         return e.to_errno() as isize;
                     }
+                    m.images[SLOTS] = image;
+                }
+                5 => {
+                    if requests(d, |q| q.shutting_down) {
+                        return -(b::ENODEV as isize);
+                    }
+                    let code = aw8697::vmax(v);
+                    if m.active {
+                        if let Err(e) = aw8697::set_vmax(&mut Borrowed::new((*d).client), code) {
+                            return e.to_errno() as isize;
+                        }
+                    }
+                    m.vmax = code;
                 }
                 1 => m.duration = v.min(15000),
                 2 => m.gain = v.clamp(1, 128) as u8,
@@ -420,7 +570,7 @@ profile::select_profile! {
                 let d = b::dev_get_drvdata(dev).cast::<Device>();
                 IO.with(|| {
                     let m = &(*d).motor;
-                    if attr_index(attr) == 5 {
+                    if attr_index(attr) == 7 {
                         return b::sysfs_emit(
                             out,
                             c"starts=%u done=%u stops=%u idle=%u faults=%u recoveries=%u\n".as_ptr(),
@@ -456,8 +606,8 @@ profile::select_profile! {
         }
         unsafe fn debug_attrs() {
             unsafe {
-                add_attr(5, c"effects", debug_show);
-                add_attr(6, c"reg", debug_show);
+                add_attr(7, c"effects", debug_show);
+                add_attr(8, c"reg", debug_show);
             }
         }
     }
@@ -470,9 +620,13 @@ unsafe fn add_attr(i: usize, name: &'static core::ffi::CStr, read: kmi::sysfs::S
     unsafe {
         let entry = ATTRS.ptr().cast::<b::device_attribute>().add(i);
         (*entry).attr.name = name.as_ptr();
-        (*entry).attr.mode = if i < 4 { 0o644 } else { 0o444 };
+        (*entry).attr.mode = if matches!(i, 0..=3 | 5 | 6) {
+            0o644
+        } else {
+            0o444
+        };
         (*entry).show = Some(read);
-        if i < 4 {
+        if matches!(i, 0..=3 | 5 | 6) {
             (*entry).store = Some(store)
         }
         PTRS.ptr()
@@ -484,9 +638,17 @@ unsafe fn add_attr(i: usize, name: &'static core::ffi::CStr, read: kmi::sysfs::S
 
 unsafe fn init_attrs() {
     unsafe {
-        for (i, name) in [c"activate", c"duration", c"gain", c"index", c"f0_value"]
-            .into_iter()
-            .enumerate()
+        for (i, name) in [
+            c"activate",
+            c"duration",
+            c"gain",
+            c"index",
+            c"f0_value",
+            c"vmax",
+            c"rtp",
+        ]
+        .into_iter()
+        .enumerate()
         {
             add_attr(i, name, show);
         }
@@ -518,12 +680,13 @@ unsafe extern "C" fn probe(client: *mut i2c_client) -> i32 {
         }
         (*state).client = client;
         (*state).reset = reset_pin;
-        (*state).motor = Motor {
+        (&raw mut (*state).motor).write(Motor {
+            vmax: aw8697::MAX_VMAX,
             duration: 20,
             gain: 128,
             index: WAVES as u8,
             ..Motor::default()
-        };
+        });
         (*state).requests = IrqLock::new(Requests::default());
         FreezableWork::init(&raw mut (*state).play, play_work);
         FreezableWork::init(&raw mut (*state).gain, gain_work);
@@ -571,10 +734,10 @@ unsafe extern "C" fn probe(client: *mut i2c_client) -> i32 {
     }
 }
 
-unsafe extern "C" fn shutdown(client: *mut i2c_client) {
+unsafe fn quiesce(d: *mut Device, removing: bool) {
     unsafe {
-        let d = i2c::i2c_get_clientdata(client).cast::<Device>();
-        requests(d, |q| q.shutting_down = true);
+        let client = (*d).client;
+        requests(d, Requests::quiesce);
         FreezableWork::drain(&raw mut (*d).firmware);
         FreezableWork::drain(&raw mut (*d).play);
         FreezableWork::drain(&raw mut (*d).gain);
@@ -583,10 +746,48 @@ unsafe extern "C" fn shutdown(client: *mut i2c_client) {
                 let _ = aw8697::stop(&mut Borrowed::new(client));
                 (*d).motor.active = false;
             }
+            (*d).motor.stream = None;
+            (*d).motor.left = 0;
+            if removing {
+                (*d).motor.images = Default::default();
+            }
+            requests(d, |q| q.samples = [0; WAVES]);
             gpio::gpiod_set_value_cansleep((*d).reset, 1);
         });
     }
 }
+
+unsafe extern "C" fn shutdown(client: *mut i2c_client) {
+    unsafe { quiesce(i2c::i2c_get_clientdata(client).cast(), true) }
+}
+unsafe extern "C" fn suspend(dev: *mut b::device) -> i32 {
+    unsafe { quiesce(b::dev_get_drvdata(dev).cast(), false) }
+    0
+}
+unsafe extern "C" fn resume(dev: *mut b::device) -> i32 {
+    unsafe {
+        let d = b::dev_get_drvdata(dev).cast::<Device>();
+        IO.with(|| {
+            if let Err(e) = reset(d) {
+                return e.to_errno();
+            }
+            requests(d, |q| {
+                q.shutting_down = false;
+                FreezableWork::queue(&raw mut (*d).firmware, 0);
+            });
+            0
+        })
+    }
+}
+static PM: b::dev_pm_ops = b::dev_pm_ops {
+    suspend: Some(suspend),
+    resume: Some(resume),
+    freeze: Some(suspend),
+    thaw: Some(resume),
+    poweroff: Some(suspend),
+    restore: Some(resume),
+    ..unsafe { core::mem::zeroed() }
+};
 
 impl kernel::Module for ChopinAw8697 {
     fn init(owner: &'static ThisModule) -> Result<Self> {
@@ -595,6 +796,7 @@ impl kernel::Module for ChopinAw8697 {
             IO.init(c"chopin_aw8697");
             let driver = DRIVER.ptr();
             (*driver).probe = Some(probe);
+            (*driver).driver.pm = &PM;
             (*driver).remove = Some(shutdown);
             (*driver).shutdown = Some(shutdown);
             (*driver).driver.name = c"chopin-aw8697".as_ptr();

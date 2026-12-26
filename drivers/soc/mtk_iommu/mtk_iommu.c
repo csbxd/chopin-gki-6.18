@@ -893,8 +893,10 @@ static struct iommu_device *mtk_iommu_probe_device(struct device *dev)
 
 	link = device_link_add(dev, larbdev,
 			       DL_FLAG_PM_RUNTIME | DL_FLAG_STATELESS);
-	if (!link)
+	if (!link) {
 		dev_err(dev, "Unable to link %s\n", dev_name(larbdev));
+		return ERR_PTR(-ENODEV);
+	}
 	return &data->iommu;
 }
 

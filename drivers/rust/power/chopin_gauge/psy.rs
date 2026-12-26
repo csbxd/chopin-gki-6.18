@@ -6,8 +6,9 @@ use core::{
 };
 use kernel::bindings as b;
 use kmi::power_supply::*;
-pub(crate) static PROPS: [power_supply_property; 21] = [
+pub(crate) static PROPS: [power_supply_property; 22] = [
     POWER_SUPPLY_PROP_PRESENT,
+    POWER_SUPPLY_PROP_HEALTH,
     POWER_SUPPLY_PROP_STATUS,
     POWER_SUPPLY_PROP_VOLTAGE_NOW,
     POWER_SUPPLY_PROP_CURRENT_NOW,
@@ -70,14 +71,24 @@ unsafe extern "C" fn get(
                     put(v, r.remaining_capacity_mah.saturating_mul(1000))
                 }
                 POWER_SUPPLY_PROP_CYCLE_COUNT => put(v, r.cycle_count),
-                POWER_SUPPLY_PROP_TECHNOLOGY => put(v, 1),
+                POWER_SUPPLY_PROP_TECHNOLOGY => put(v, super::gauge::TECHNOLOGY_LIPO),
+                POWER_SUPPLY_PROP_HEALTH => put(v, r.health() as i32),
                 POWER_SUPPLY_PROP_AUTHENTIC => put(v, r.authentic as i32),
 
-                POWER_SUPPLY_PROP_TIME_TO_EMPTY_NOW => put(v, r.tte_min),
-                POWER_SUPPLY_PROP_TIME_TO_FULL_NOW => put(v, r.ttf_min),
+                POWER_SUPPLY_PROP_TIME_TO_EMPTY_NOW | POWER_SUPPLY_PROP_TIME_TO_FULL_NOW => {
+                    let seconds = if p == POWER_SUPPLY_PROP_TIME_TO_EMPTY_NOW {
+                        r.time_to_empty()
+                    } else {
+                        r.time_to_full()
+                    };
+                    let Some(seconds) = seconds else {
+                        return -(b::ENODATA as i32);
+                    };
+                    put(v, seconds);
+                }
                 POWER_SUPPLY_PROP_CURRENT_MAX => put(v, r.charging_current_ma.saturating_mul(1000)),
                 POWER_SUPPLY_PROP_VOLTAGE_MAX => put(v, r.charging_voltage_mv.saturating_mul(1000)),
-                POWER_SUPPLY_PROP_INTERNAL_RESISTANCE => put(v, r.resistance_id),
+                POWER_SUPPLY_PROP_INTERNAL_RESISTANCE => return -(b::ENODATA as i32),
                 POWER_SUPPLY_PROP_STATE_OF_HEALTH => put(v, r.soh),
                 POWER_SUPPLY_PROP_MODEL_NAME => (*v).strval = c"bq27z561".as_ptr(),
                 _ => return -(kernel::bindings::EINVAL as i32),
@@ -119,7 +130,7 @@ unsafe extern "C" fn writable(_: *mut power_supply, p: power_supply_property) ->
 // property already supplies the writable authentic file on both.
 struct Extras<const N: usize> {
     entries: kmi::sync::Storage<[b::device_attribute; N]>,
-    attrs: kmi::sync::Storage<[*mut b::attribute; 5]>,
+    attrs: kmi::sync::Storage<[*mut b::attribute; 10]>,
     group: kmi::sync::Storage<b::attribute_group>,
     groups: kmi::sync::Storage<[*const b::attribute_group; 2]>,
 }
@@ -135,7 +146,7 @@ impl<const N: usize> Extras<N> {
     }
 
     unsafe fn init(&'static self, names: &[&'static CStr; N]) {
-        const { assert!(N < 5) };
+        const { assert!(N < 10) };
         unsafe {
             let attrs = self.attrs.ptr().cast::<*mut b::attribute>();
             for (i, name) in names.iter().enumerate() {
@@ -153,7 +164,7 @@ impl<const N: usize> Extras<N> {
 }
 
 static BATTERY: Extras<1> = Extras::new();
-static BMS: Extras<4> = Extras::new();
+static BMS: Extras<9> = Extras::new();
 
 pub(super) fn groups(bms: bool) -> *mut *const b::attribute_group {
     if bms {
@@ -172,12 +183,17 @@ unsafe extern "C" fn show(
         let state = power_supply_get_drvdata(b::dev_get_drvdata(dev).cast()).cast::<State>();
         let name = kmi::ffi::c_bytes((*attr).attr.name);
         with_data(state, |data| {
-            if !data.gauge.ready {
+            if !data.gauge.ready && name != b"chip_ok" {
                 return -(b::ENODATA as isize);
             }
             let r = &data.gauge.reading;
             let value = match name {
                 b"charge_done" => i32::from(r.charge_done()),
+                b"chip_ok" => i32::from(data.gauge.chip_ok()),
+                b"capacity_raw" => r.capacity_raw(),
+                b"shutdown_delay" => i32::from(r.shutdown_delayed()),
+                b"recharge_vbat" => data.pack.recharge_vbat(),
+                b"termination_current" => data.pack.termination_current(),
                 b"soh" => r.bms_soh(data.design_uah),
                 b"soc_decimal" => r.raw_soc % 100,
                 b"soc_decimal_rate" => 60,
@@ -193,6 +209,11 @@ pub(crate) unsafe fn init_desc() {
     unsafe {
         BATTERY.init(&[c"charge_done"]);
         BMS.init(&[
+            c"chip_ok",
+            c"capacity_raw",
+            c"shutdown_delay",
+            c"recharge_vbat",
+            c"termination_current",
             c"soh",
             c"soc_decimal",
             c"soc_decimal_rate",

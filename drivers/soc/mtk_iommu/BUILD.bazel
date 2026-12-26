@@ -3,7 +3,7 @@ load("@kleaf//build/kernel/kleaf:kernel.bzl", "ddk_module")
 
 ddk_module(
     name = "mtk_smi",
-    srcs = ["mtk-smi.c"],
+    srcs = ["mtk-smi.c", "smi_bwc.h"],
     hdrs = ["mtk_smi.h"],
     includes = ["."],
     out = "mtk-smi.ko",

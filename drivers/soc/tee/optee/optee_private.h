@@ -234,6 +234,7 @@ struct optee_ops {
  * @revision:			OP-TEE OS revision
  */
 struct optee {
+	struct mitee_memlog *mitee_memlog;
 	struct tee_device *supp_teedev;
 	struct tee_device *teedev;
 	const struct optee_ops *ops;

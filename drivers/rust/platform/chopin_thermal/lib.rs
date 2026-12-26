@@ -68,11 +68,13 @@ fn set_cap(cluster: i32, khz: i32) -> HwResult {
 
 unsafe extern "C" fn sample(_: *mut b::work_struct) {
     let peak = thermal::peak(read_zone);
+    let lcd = read_zone(thermal::CHASSIS_ZONE);
     // SAFETY: no zone lock is held while taking the bridge mutex. Stop sets
     // RUNNING under the same mutex before synchronously draining this work.
     unsafe {
         LOCK.with(|| {
             if RUNNING.load(Ordering::Acquire) {
+                (*POLICY.ptr()).skin.sensors(|_| lcd);
                 let ms = (*POLICY.ptr()).sample(peak, set_cap);
                 FreezableWork::queue(SAMPLER.ptr(), b::__msecs_to_jiffies(ms));
             }
@@ -117,7 +119,7 @@ static CDEV_OPS: th::thermal_cooling_device_ops = th::thermal_cooling_device_ops
     ..unsafe { mem::zeroed() }
 };
 
-static SCENE: AtomicI32 = AtomicI32::new(-1);
+static SCENE: AtomicI32 = AtomicI32::new(0);
 static SCREEN: AtomicBool = AtomicBool::new(true);
 static BOOST: Storage<Text<127>> = Storage::zeroed();
 static BOARD: Storage<Text<127>> = Storage::zeroed();
@@ -231,14 +233,14 @@ unsafe extern "C" fn show(
             Screen => i32::from(SCREEN.load(Ordering::Acquire)),
             Usb => usb_online(),
             BoardName => return b::sysfs_emit(buf, c"VIRTUAL-SENSOR\n".as_ptr()) as isize,
-            Boost => return text(buf, &BOOST, true),
+            Boost => return text(buf, &BOOST, false),
             Limits => return text(buf, &CPU_LIMITS, true),
             BoardTemp => {
                 let n = text(buf, &BOARD, false);
                 if n != 0 {
                     return n;
                 }
-                let Some(mc) = read_zone(c"lcd_therm") else {
+                let Some(mc) = read_zone(thermal::CHASSIS_ZONE) else {
                     return -(b::ENODATA as isize);
                 };
                 mc
@@ -255,19 +257,29 @@ fn update(kind: &Kind, bytes: &[u8]) -> HwResult<bool> {
             Ok(*notify)
         }
         Scene => {
-            SCENE.store(thermal::integer(bytes)?, Ordering::Release);
-            Ok(true)
-        }
-        Screen => {
-            SCREEN.store(thermal::integer(bytes)? != 0, Ordering::Release);
+            let scene = thermal::integer(bytes)?;
+            // Publish the new scene and immediately restore any retained caps.
+            unsafe {
+                LOCK.with(|| {
+                    SCENE.store(scene, Ordering::Release);
+                    (*POLICY.ptr()).skin.scene(scene);
+                    (*POLICY.ptr()).refresh(set_cap)
+                })
+            }?;
             Ok(true)
         }
         Boost => {
-            unsafe { LOCK.with(|| (*BOOST.ptr()).set(bytes.trim_ascii_end())) };
+            unsafe { LOCK.with(|| (*BOOST.ptr()).set(bytes)) };
             Ok(true)
         }
         BoardTemp => {
-            unsafe { LOCK.with(|| (*BOARD.ptr()).set(bytes)) };
+            unsafe {
+                LOCK.with(|| {
+                    (*BOARD.ptr()).set(bytes);
+                    (*POLICY.ptr()).skin.board(thermal::integer(bytes).ok());
+                    (*POLICY.ptr()).refresh(set_cap)
+                })
+            }?;
             Ok(false)
         }
         Limits => unsafe {
@@ -277,7 +289,7 @@ fn update(kind: &Kind, bytes: &[u8]) -> HwResult<bool> {
                 Ok(false)
             })
         },
-        BoardName | Usb => Err(HwError::Invalid),
+        BoardName | Usb | Screen => Err(HwError::Invalid),
     }
 }
 
@@ -348,12 +360,16 @@ unsafe fn register() -> Result {
         {
             entry.attr.name = name.as_ptr();
             entry.show = Some(show);
-            entry.attr.mode = if matches!(kind, BoardName | Usb) {
-                0o444
+            // The stock class advertises 0664 even for show-only entries.
+            // Screen and USB state come exclusively from their providers.
+            entry.attr.mode = if matches!(kind, Boost) || *name == c"charge_control" {
+                0o644
             } else {
-                entry.store = Some(store);
                 0o664
             };
+            if !matches!(kind, BoardName | Usb | Screen) {
+                entry.store = Some(store);
+            }
             *slot = &raw mut entry.attr;
         }
         (*GROUP.ptr()).attrs = ATTR_PTRS.ptr().cast();

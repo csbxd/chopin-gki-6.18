@@ -248,6 +248,7 @@ struct mtk_rdma_cfg_info {
  */
 struct mtk_disp_rdma {
 	struct mtk_ddp_comp ddp_comp;
+	unsigned int prepared;
 	struct drm_crtc *crtc;
 	const struct mtk_disp_rdma_data *data;
 	struct drm_device *drm_dev;
@@ -441,14 +442,12 @@ static int mtk_rdma_io_cmd(struct mtk_ddp_comp *comp, struct cmdq_pkt *handle,
 
 static void mtk_rdma_start(struct mtk_ddp_comp *comp, struct cmdq_pkt *handle)
 {
-	int ret;
 	struct mtk_disp_rdma *rdma = comp_to_rdma(comp);
 	const struct mtk_disp_rdma_data *data = rdma->data;
 	bool en = 1;
 
-	ret = pm_runtime_get_sync(comp->dev);
-	if (ret < 0)
-		DRM_ERROR("Failed to enable power domain: %d\n", ret);
+	if (!comp_to_rdma(comp)->prepared)
+		return;
 
 	mtk_ddp_write_mask(comp, MATRIX_INT_MTX_SEL_DEFAULT,
 			   DISP_REG_RDMA_SIZE_CON_0, 0xff0000, handle);
@@ -465,11 +464,12 @@ static void mtk_rdma_start(struct mtk_ddp_comp *comp, struct cmdq_pkt *handle)
 
 static void mtk_rdma_stop(struct mtk_ddp_comp *comp, struct cmdq_pkt *handle)
 {
-	int ret;
 	bool en = 0;
 	struct mtk_disp_rdma *rdma = comp_to_rdma(comp);
 	const struct mtk_disp_rdma_data *data = rdma->data;
 
+	if (!rdma->prepared)
+		return;
 	mtk_ddp_write(comp, 0x0, DISP_REG_RDMA_INT_ENABLE, handle);
 	mtk_ddp_write(comp, RDMA_SOFT_RESET, DISP_REG_RDMA_GLOBAL_CON, handle);
 	mtk_ddp_write(comp, 0x0, DISP_REG_RDMA_GLOBAL_CON, handle);
@@ -479,11 +479,6 @@ static void mtk_rdma_stop(struct mtk_ddp_comp *comp, struct cmdq_pkt *handle)
 		data->sodi_config(comp->mtk_crtc->base.dev, comp->id, handle,
 				  &en);
 
-	if (atomic_read(&comp->dev->power.usage_count) > 0) {
-		ret = pm_runtime_put(comp->dev);
-		if (ret < 0)
-			DRM_ERROR("Failed to disable power domain: %d\n", ret);
-	}
 }
 
 /* TODO RDMA1, wrot sram */
@@ -836,6 +831,9 @@ static void mtk_rdma_config(struct mtk_ddp_comp *comp,
 	unsigned int w;
 	struct mtk_disp_rdma *rdma = comp_to_rdma(comp);
 	bool *rdma_memory_mode = comp->comp_mode;
+
+	if (!rdma->prepared)
+		return;
 
 	//for dual pipe one layer
 	if (comp->mtk_crtc->is_dual_pipe) {
@@ -1256,13 +1254,17 @@ int mtk_rdma_analysis(struct mtk_ddp_comp *comp)
 	return 0;
 }
 
+int mtk_ddp_power_get(struct mtk_ddp_comp *comp);
+
 static void mtk_rdma_prepare(struct mtk_ddp_comp *comp)
 {
 #if defined(CONFIG_DRM_MTK_SHADOW_REGISTER_SUPPORT)
 	struct mtk_disp_rdma *rdma = comp_to_rdma(comp);
 #endif
 
-	mtk_ddp_comp_clk_prepare(comp);
+	if (mtk_ddp_power_get(comp))
+		return;
+	comp_to_rdma(comp)->prepared++;
 
 #if defined(CONFIG_DRM_MTK_SHADOW_REGISTER_SUPPORT)
 	if (rdma->data->support_shadow) {
@@ -1286,6 +1288,11 @@ static void mtk_rdma_prepare(struct mtk_ddp_comp *comp)
 
 static void mtk_rdma_unprepare(struct mtk_ddp_comp *comp)
 {
+	struct mtk_disp_rdma *rdma = comp_to_rdma(comp);
+
+	if (!rdma->prepared)
+		return;
+	rdma->prepared--;
 	mtk_ddp_comp_clk_unprepare(comp);
 }
 

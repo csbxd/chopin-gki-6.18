@@ -99,6 +99,9 @@ impl Backend for Bus {
     fn request_poll(&self) {
         queue(&POLL, 0)
     }
+    fn sync_brightness(&self, values: [u32; 5]) {
+        flash::sync_brightness(values)
+    }
     fn arm_timeout(&self, ms: u32) {
         queue(&flash::TIMEOUT, ms)
     }

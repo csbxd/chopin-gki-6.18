@@ -532,13 +532,20 @@ unsafe fn find(c: &mut Client, id: u32) -> Ret<*mut *mut Handle> {
         Err(INVALID)
     }
 }
-unsafe fn take(c: &mut Client, buf: *mut Buf) -> Ret<u32> {
+// One DMA-BUF reference, independent of any ION handle or installed fd.
+struct BufRef(*mut Buf);
+impl Drop for BufRef {
+    fn drop(&mut self) {
+        unsafe { dma_buf_put(self.0) }
+    }
+}
+
+unsafe fn take(c: &mut Client, buf: BufRef) -> Ret<u32> {
     unsafe {
         let mut h = c.head;
         let mut id = 1;
         while !h.is_null() {
-            if (*h).buf == buf {
-                dma_buf_put(buf);
+            if (*h).buf == buf.0 {
                 (*h).refs = (*h).refs.checked_add(1).ok_or(RANGE)?;
                 return Ok((*h).id);
             }
@@ -546,19 +553,13 @@ unsafe fn take(c: &mut Client, buf: *mut Buf) -> Ret<u32> {
             h = (*h).next;
         }
         if id > i32::MAX as u32 {
-            dma_buf_put(buf);
             return Err(RANGE);
         }
-        let h = match alloc::<Handle>(1) {
-            Ok(h) => h,
-            Err(e) => {
-                dma_buf_put(buf);
-                return Err(e);
-            }
-        };
+        let h = alloc::<Handle>(1)?;
         (*h).id = id;
         (*h).refs = 1;
-        (*h).buf = buf;
+        (*h).buf = buf.0;
+        mem::forget(buf); // drop_handle now owns the reference.
         (*h).next = c.head;
         c.head = h;
         Ok(id)
@@ -661,7 +662,21 @@ unsafe fn pin_address(st: &mut Locked, h: *mut Handle, nr: u32, arg: usize) -> R
         put(arg.wrapping_add(32), &((*(*h).buf).size as u32))
     }
 }
-unsafe fn custom(st: &mut Locked, c: &mut Client, arg: usize, compat: bool) -> Ret {
+// VFS keeps c live through the ioctl. Concurrent ioctls may mutate its list,
+// so form the exclusive borrow only inside the session lock.
+unsafe fn with_client<T>(
+    c: *mut Client,
+    f: impl FnOnce(&mut Locked, &mut Client) -> Ret<T>,
+) -> Ret<T> {
+    LOCK.with(|st| {
+        if st.power.prepared() {
+            return Err(AGAIN);
+        }
+        unsafe { f(st, &mut *c) }
+    })
+}
+
+unsafe fn custom(c: *mut Client, arg: usize, compat: bool) -> Ret {
     unsafe {
         let (ty, ptr) = if compat {
             let w = words::<2>(arg)?;
@@ -671,54 +686,61 @@ unsafe fn custom(st: &mut Locked, c: &mut Client, arg: usize, compat: bool) -> R
             (w[0], wide(&w, 2))
         };
         let sub = words::<1>(ptr)?[0];
-        if (ty, sub) == (0, 4) {
-            return copy_in(c.name.as_mut_ptr(), ptr.wrapping_add(8), 48);
-        }
-        let id = words::<3>(ptr)?[2];
-        let h = *find(c, id)?;
-        let buf = (*h).buf;
-        let data = ptr.checked_add(if compat { 12 } else { 16 }).ok_or(FAULT)?;
-        match (ty, sub) {
-            (0, 0) => {
-                let w = words::<2>(ptr.wrapping_add(if compat { 16 } else { 24 }))?;
+        if (ty, sub) == (0, 0) {
+            let id = words::<3>(ptr)?[2];
+            let w = words::<2>(ptr.wrapping_add(if compat { 16 } else { 24 }))?;
+            let buf = with_client(c, |_, c| {
+                let buf = (**find(c, id)?).buf;
                 if w[0] as usize > (*buf).size || w[1] > 8 {
                     return Err(INVALID);
                 }
-                check(dma_buf_begin_cpu_access(buf, 0))?;
-                check(dma_buf_end_cpu_access(buf, 0))
-            }
-            (1, 1) => copy_in((*h).label.as_mut_ptr(), data, 64),
-            (1, 2) => put(data, &(*h).label),
-            (1, 0 | 5 | 8) => {
-                let [port, secure] = words::<2>(data)?;
-                if secure != 0 {
-                    return Err(UNSUPPORTED);
+                if get_file_active(&raw mut (*buf).file).is_null() {
+                    return Err(NOENT);
                 }
-                if sub != 8 {
-                    return Ok(());
-                }
-                let ep = endpoint(port).ok_or(UNSUPPORTED)?;
-                let addr = (*h).pins.hold(st, buf, ep, true)?;
-                let out = ptr.checked_add(if compat { 32 } else { 40 }).ok_or(FAULT)?;
-                put(out, &addr)?;
-                if compat {
-                    put(out.wrapping_add(8), &((*buf).size as u32))
-                } else {
-                    put(out.wrapping_add(8), &(*buf).size)
-                }
-            }
-            _ => Err(UNSUPPORTED),
+                Ok(BufRef(buf))
+            })?;
+            check(dma_buf_begin_cpu_access(buf.0, 0))?;
+            return check(dma_buf_end_cpu_access(buf.0, 0));
         }
+        with_client(c, |st, c| {
+            if (ty, sub) == (0, 4) {
+                return copy_in(c.name.as_mut_ptr(), ptr.wrapping_add(8), 48);
+            }
+            let id = words::<3>(ptr)?[2];
+            let h = *find(c, id)?;
+            let buf = (*h).buf;
+            let data = ptr.checked_add(if compat { 12 } else { 16 }).ok_or(FAULT)?;
+            match (ty, sub) {
+                (1, 1) => copy_in((*h).label.as_mut_ptr(), data, 64),
+                (1, 2) => put(data, &(*h).label),
+                (1, 0 | 5 | 8) => {
+                    let [port, secure] = words::<2>(data)?;
+                    if secure != 0 {
+                        return Err(UNSUPPORTED);
+                    }
+                    if sub != 8 {
+                        return Ok(());
+                    }
+                    let ep = endpoint(port).ok_or(UNSUPPORTED)?;
+                    let addr = (*h).pins.hold(st, buf, ep, true)?;
+                    let out = ptr.checked_add(if compat { 32 } else { 40 }).ok_or(FAULT)?;
+                    put(out, &addr)?;
+                    if compat {
+                        put(out.wrapping_add(8), &((*buf).size as u32))
+                    } else {
+                        put(out.wrapping_add(8), &(*buf).size)
+                    }
+                }
+                _ => Err(UNSUPPORTED),
+            }
+        })
     }
 }
-pub(crate) unsafe fn ioctl(
-    st: &mut Locked,
-    c: &mut Client,
-    nr: u32,
-    size: usize,
-    arg: usize,
-) -> Ret {
+pub(crate) unsafe fn ioctl(c: *mut Client, nr: u32, size: usize, arg: usize) -> Ret {
     unsafe {
+        if power::preparing() {
+            return Err(AGAIN);
+        }
         match nr {
             0 | 5 => {
                 let (buf, off) = if nr == 5 {
@@ -747,15 +769,18 @@ pub(crate) unsafe fn ioctl(
                     dma_heap_put(heap);
                     (checked(buf)?, if size == 20 { 16 } else { 24 })
                 };
-                let id = take(c, buf)?;
-                if let Err(e) = put(arg.wrapping_add(off), &id) {
-                    drop_id(st, c, id)?;
-                    return Err(e);
-                }
-                Ok(())
+                let buf = BufRef(buf);
+                with_client(c, |st, c| {
+                    let id = take(c, buf)?;
+                    if let Err(e) = put(arg.wrapping_add(off), &id) {
+                        drop_id(st, c, id)?;
+                        return Err(e);
+                    }
+                    Ok(())
+                })
             }
-            1 => drop_id(st, c, words::<1>(arg)?[0]),
-            2 | 4 => {
+            1 => with_client(c, |st, c| drop_id(st, c, words::<1>(arg)?[0])),
+            2 | 4 => with_client(c, |_, c| {
                 let h = *find(c, words::<1>(arg)?[0])?;
                 let fd = get_unused_fd_flags(0x80000);
                 check(fd)?;
@@ -770,13 +795,11 @@ pub(crate) unsafe fn ioctl(
                 }
                 fd_install(fd as _, file);
                 Ok(())
-            }
-            6 => custom(st, c, arg, size == 8),
+            }),
+            6 => custom(c, arg, size == 8),
             7 => {
-                let buf = checked(dma_buf_get(words::<2>(arg)?[1] as i32))?;
-                let rc = dma_buf_end_cpu_access(buf, 0);
-                dma_buf_put(buf);
-                check(rc)
+                let buf = BufRef(checked(dma_buf_get(words::<2>(arg)?[1] as i32))?);
+                check(dma_buf_end_cpu_access(buf.0, 0))
             }
             8 => {
                 let w = words::<6>(arg)?;

@@ -661,6 +661,7 @@ static struct clk_hw *chopin_scpsys_of_xlate(struct of_phandle_args *clkspec, vo
  * Part 3: Real SMI LARB0/LARB1 enable/disable + WRR port-6 weight=7
  * ======================================================================== */
 static struct platform_device *g_larb_pdev[2];
+static unsigned int g_larb_votes[2];
 static void __iomem *g_larb_base[2];
 static void __iomem *g_smi_common_base;
 static DEFINE_MUTEX(g_smi_lock);
@@ -708,6 +709,7 @@ int chopin_disp_smi_enable(int larb_id, const char *user)
 	ret = pm_runtime_resume_and_get(&g_larb_pdev[larb_id]->dev);
 	if (ret < 0)
 		goto out;
+	g_larb_votes[larb_id]++;
 	/* Enforce MT6885/MT6893 smi_conf.h WRR weight=7 on ports 5, 6, 7 */
 	if (chopin_dis_hw_is_on()) {
 		void __iomem *b = g_larb_base[larb_id];
@@ -763,8 +765,10 @@ int chopin_disp_smi_disable(int larb_id, const char *user)
 		return 0;
 
 	mutex_lock(&g_smi_lock);
-	if (g_larb_pdev[larb_id] && pm_runtime_enabled(&g_larb_pdev[larb_id]->dev))
+	if (g_larb_votes[larb_id]) {
+		g_larb_votes[larb_id]--;
 		pm_runtime_put_sync(&g_larb_pdev[larb_id]->dev);
+	}
 	mutex_unlock(&g_smi_lock);
 	return 0;
 }

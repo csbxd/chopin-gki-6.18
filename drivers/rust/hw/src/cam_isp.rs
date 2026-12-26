@@ -276,6 +276,27 @@ pub fn codec_ready(io: &impl Fabric, failed: bool, preparing: bool) -> HwResult 
     check_live(io, false)
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MdpIdle {
+    Keep,
+    DelayMs(u32),
+    Deactivate,
+}
+
+/// Last close and suspend pass None to bypass the inter-frame grace period.
+pub fn mdp_idle(active: bool, jobs: usize, failed: bool, elapsed_ns: Option<u64>) -> MdpIdle {
+    if !active || jobs != 0 || failed {
+        return MdpIdle::Keep;
+    }
+    match elapsed_ns {
+        Some(ns) if ns < 100_000_000 => {
+            let ms = (100_000_000 - ns).div_ceil(1_000_000);
+            MdpIdle::DelayMs(u32::try_from(ms).unwrap_or(100))
+        }
+        _ => MdpIdle::Deactivate,
+    }
+}
+
 /// A last fput or a supplier's runtime suspend may still be in progress.
 /// Drop the adapter lock between attempts so the owner can actually leave.
 pub fn drain_suspend(
@@ -1260,6 +1281,28 @@ pub fn package_update(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mdp_idle_grace_restarts_after_resubmit() {
+        use MdpIdle::{Deactivate, DelayMs, Keep};
+        assert_eq!(mdp_idle(true, 0, false, Some(0)), DelayMs(100));
+        assert_eq!(mdp_idle(true, 1, false, Some(100_000_000)), Keep);
+        // A stale callback sees the age of the latest completion.
+        assert_eq!(mdp_idle(true, 0, false, Some(2_500_000)), DelayMs(98));
+        assert_eq!(mdp_idle(true, 0, false, Some(99_999_999)), DelayMs(1));
+        assert_eq!(mdp_idle(true, 0, false, Some(100_000_000)), Deactivate);
+        assert_eq!(mdp_idle(false, 0, false, Some(100_000_000)), Keep);
+    }
+
+    #[test]
+    fn mdp_close_and_suspend_only_release_idle_healthy_votes() {
+        use MdpIdle::{Deactivate, Keep};
+        assert_eq!(mdp_idle(true, 0, false, None), Deactivate);
+        assert_eq!(mdp_idle(false, 0, false, None), Keep);
+        assert_eq!(mdp_idle(true, 1, false, None), Keep);
+        assert_eq!(mdp_idle(true, 0, true, None), Keep);
+        assert_eq!(mdp_idle(true, 0, true, Some(0)), Keep);
+    }
+
     #[test]
     fn ioctl_encodings() {
         for (node, cmd, nr, len) in [

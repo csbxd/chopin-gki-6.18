@@ -7,6 +7,7 @@ ddk_module(
         "frame.rs",
         "fw.rs",
         "spi_ops.rs",
+        "sysfs.rs",
         "//chopin/drivers/rust/kmi",
         "//chopin/drivers/rust/core/chopin_bus:api.rs",
         "//chopin/drivers/rust/hw:hw_traits",

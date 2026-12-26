@@ -166,7 +166,14 @@ static int chopin_dvdd2_fallback(bool on)
 #define DSC_RC_TGT_OFFSET_HI        3
 #define DSC_RC_TGT_OFFSET_LO        3
 
-static struct regulator *disp_dvdd;
+struct k10a_panel {
+	struct lcm lcm;
+	struct regulator *vm18;
+	struct regulator *dvdd;
+	bool vm18_on;
+	bool dvdd_on;
+	bool retained;
+};
 
 static char bl_tb0[] = {0x51, 0x3, 0xff};
 static char *panel_name = "panel_name=dsi_k10a_42_02_0b_dsc_vdo";
@@ -400,170 +407,76 @@ static void lcm_panel_init(struct drm_panel *panel)
 	pr_info("%s- k10a-42-02-0b \n", __func__);
 }
 
-static struct regulator *disp_vm18;
-
-static int lcm_panel_vm18_regulator_init(struct device *dev)
+static int lcm_panel_vm18_enable(struct k10a_panel *p)
 {
-	static int regulator_inited;
-	int ret = 0;
+	int ret;
 
-	if (regulator_inited)
+	if (p->vm18_on || !p->vm18)
+		return 0;
+	ret = regulator_set_voltage(p->vm18, 1800000, 1800000);
+	if (ret)
 		return ret;
+	ret = regulator_enable(p->vm18);
+	if (!ret)
+		p->vm18_on = true;
+	return ret;
+}
 
-	/* please only get regulator once in a driver */
-	disp_vm18 = regulator_get_optional(dev, "vm18");
-	if (IS_ERR_OR_NULL(disp_vm18)) { /* handle return value */
-		disp_vm18 = NULL;
-		regulator_inited = 1;
+static int lcm_panel_dvdd_enable(struct k10a_panel *p)
+{
+	int ret;
+
+	if (p->dvdd_on)
 		return 0;
-	}
-
-	regulator_inited = 1;
-	return ret; /* must be 0 */
+	ret = p->dvdd ? regulator_enable(p->dvdd) : chopin_dvdd2_fallback(true);
+	if (!ret)
+		p->dvdd_on = true;
+	return ret;
 }
 
-static int lcm_panel_vm18_enable(struct device *dev)
+static void lcm_panel_dvdd_disable(struct k10a_panel *p)
 {
-	int ret = 0;
-	int retval = 0;
-	int status = 0;
+	int ret;
 
-	pr_err("%s +\n",__func__);
-
-	lcm_panel_vm18_regulator_init(dev);
-	if (!disp_vm18)
-		return 0;
-
-	/* set voltage with min & max*/
-	ret = regulator_set_voltage(disp_vm18, 1800000, 1800000);
-	if (ret < 0)
-		pr_err("set voltage disp_vci fail, ret = %d\n", ret);
-	retval |= ret;
-
-	status = regulator_is_enabled(disp_vm18);
-	pr_err("%s regulator_is_enabled=%d\n",__func__,status);
-	if(!status){
-	/* enable regulator */
-		ret = regulator_enable(disp_vm18);
-		if (ret < 0)
-			pr_err("enable regulator disp_vci fail, ret = %d\n", ret);
-			retval |= ret;
-	}
-
-	pr_err("%s -\n",__func__);
-	return retval;
-}
-static unsigned int start_up = 1;
-static int lcm_panel_vm18_disable(struct device *dev)
-{
-	int ret = 0;
-	int retval = 0;
-
-	pr_err("%s +\n",__func__);
-
-	lcm_panel_vm18_regulator_init(dev);
-	if (!disp_vm18)
-		return 0;
-
-	if(start_up) {
-		pr_err("%s enable regulator\n",__func__);
-		/* enable regulator */
-		ret = regulator_enable(disp_vm18);
-		if (ret < 0)
-			pr_err("enable regulator disp_vci fail, ret = %d\n", ret);
-			retval |= ret;
-
-			start_up = 0;
-	}
-
-	ret = regulator_disable(disp_vm18);
-	if (ret < 0)
-		pr_err("disable regulator disp_vci fail, ret = %d\n", ret);
-	retval |= ret;
-
-	pr_err("%s -\n",__func__);
-
-	return retval;
+	if (!p->dvdd_on)
+		return;
+	ret = p->dvdd ? regulator_disable(p->dvdd) : chopin_dvdd2_fallback(false);
+	if (ret)
+		dev_err(p->lcm.dev, "DVDD disable failed: %d\n", ret);
+	else
+		p->dvdd_on = false;
 }
 
-static int lcm_panel_dvdd_regulator_init(struct device *dev)
+static void lcm_panel_power_off(void *data)
 {
-	static int regulator_inited;
-	int ret = 0;
+	struct k10a_panel *p = data;
 
-	if (regulator_inited)
-		return ret;
-
-	/* please only get regulator once in a driver */
-	disp_dvdd = regulator_get_optional(dev, "dvdd");
-	if (IS_ERR_OR_NULL(disp_dvdd)) {
-		disp_dvdd = NULL;
-		regulator_inited = 1;
-		return 0;
+	lcm_panel_dvdd_disable(p);
+	if (p->vm18_on) {
+		usleep_range(4000, 5000);
+		if (regulator_disable(p->vm18))
+			dev_err(p->lcm.dev, "VM18 disable failed\n");
+		else
+			p->vm18_on = false;
 	}
-
-	regulator_inited = 1;
-	return ret; /* must be 0 */
+	p->retained = false;
 }
 
-static int lcm_panel_dvdd_enable(struct device *dev)
+static int lcm_panel_supplies(struct k10a_panel *p)
 {
-	int ret = 0;
-	int retval = 0;
-	int status = 0;
+	struct device *dev = p->lcm.dev;
 
-	pr_err("%s +\n",__func__);
-
-	lcm_panel_dvdd_regulator_init(dev);
-
-	if (!disp_dvdd)
-		return chopin_dvdd2_fallback(true);
-	status = regulator_is_enabled(disp_dvdd);
-	pr_err("%s regulator_is_enabled=%d\n",__func__,status);
-	if(!status){
-	/* enable regulator */
-		ret = regulator_enable(disp_dvdd);
-		if (ret < 0)
-			pr_err("enable regulator disp_dvdd fail, ret = %d\n", ret);
-			retval |= ret;
-	}
-
-	pr_err("%s -\n",__func__);
-	return retval;
-}
-
-static unsigned int dvdd_start_up = 1;
-static int lcm_panel_dvdd_disable(struct device *dev)
-{
-	int ret = 0;
-	int retval = 0;
-
-	pr_err("%s +\n",__func__);
-
-	lcm_panel_dvdd_regulator_init(dev);
-
-	if (!disp_dvdd)
-		return chopin_dvdd2_fallback(false);
-	if(dvdd_start_up) {
-		pr_err("%s enable regulator\n",__func__);
-		/* enable regulator */
-		ret = regulator_enable(disp_dvdd);
-		if (ret < 0)
-			pr_err("enable regulator disp_dvdd fail, ret = %d\n", ret);
-			retval |= ret;
-
-			dvdd_start_up = 0;
-	}
-
-	if (!disp_dvdd) return 0;
-	ret = regulator_disable(disp_dvdd);
-	if (ret < 0)
-		pr_err("disable regulator disp_vci fail, ret = %d\n", ret);
-	retval |= ret;
-
-	pr_err("%s -\n",__func__);
-
-	return retval;
+	p->vm18 = devm_regulator_get_optional(dev, "vm18");
+	if (IS_ERR(p->vm18))
+		p->vm18 = NULL;
+	/* Stock DT points dvdd-supply at an unbound i2c_lcd_dvdd node, so
+	 * regulator_get_optional() returns -EPROBE_DEFER while chopin_wl2866d
+	 * supplies DVDD2 via chopin_dvdd2_fallback(). Never defer forever.
+	 */
+	p->dvdd = devm_regulator_get_optional(dev, "dvdd");
+	if (IS_ERR(p->dvdd))
+		p->dvdd = NULL;
+	return devm_add_action_or_reset(dev, lcm_panel_power_off, p);
 }
 
 static int lcm_disable(struct drm_panel *panel)
@@ -590,6 +503,7 @@ static int lcm_disable(struct drm_panel *panel)
 static int lcm_unprepare(struct drm_panel *panel)
 {
 	struct lcm *ctx = panel_to_lcm(panel);
+	struct k10a_panel *p = container_of(ctx, struct k10a_panel, lcm);
 
 	pr_info("%s +\n", __func__);
 
@@ -611,17 +525,13 @@ static int lcm_unprepare(struct drm_panel *panel)
 		gpiod_set_value(ctx->bias_pos, 0);
 		devm_gpiod_put(ctx->dev, ctx->bias_pos);
 
-		/* DVDD Power off */
-		lcm_panel_dvdd_disable(ctx->dev);
-
-		usleep_range(4 * 1000, 5 * 1000);
-		/* VDDI Power off */
-		lcm_panel_vm18_disable(ctx->dev);
+		lcm_panel_power_off(p);
 
 	} else {
 		/* DVDD Power off */
 		pr_info("%s retaining touch bias for wake\n", __func__);
-		lcm_panel_dvdd_disable(ctx->dev);
+		p->retained = true;
+		lcm_panel_dvdd_disable(p);
 	}
 
 	ctx->error = 0;
@@ -644,6 +554,7 @@ static int lcm_unprepare(struct drm_panel *panel)
 static int lcm_prepare(struct drm_panel *panel)
 {
 	struct lcm *ctx = panel_to_lcm(panel);
+	struct k10a_panel *p = container_of(ctx, struct k10a_panel, lcm);
 	int ret;
 
 	pr_info("%s+\n", __func__);
@@ -652,16 +563,18 @@ static int lcm_prepare(struct drm_panel *panel)
 
 	ctx->error = 0;
 
-	if (!chopin_bus_touch_gesture_enabled() || get_panel_dead_flag()) {
+	if (!p->retained || get_panel_dead_flag()) {
 		/* VDDI Power on */
-		lcm_panel_vm18_enable(ctx->dev);
+		ret = lcm_panel_vm18_enable(p);
+		if (ret)
+			return ret;
 		udelay(1 * 1000);
 
 		/* DVDD Power on */
 		/* enable regulator */
-		ret = lcm_panel_dvdd_enable(ctx->dev);
+		ret = lcm_panel_dvdd_enable(p);
 		if (ret < 0) {
-			lcm_panel_vm18_disable(ctx->dev);
+			lcm_panel_power_off(p);
 			return ret;
 		}
 		udelay(1 * 1000);
@@ -669,6 +582,10 @@ static int lcm_prepare(struct drm_panel *panel)
 		/* AVDD&AVEE Power on*/
 		ctx->bias_pos =
 			devm_gpiod_get_index(ctx->dev, "bias", 0, GPIOD_OUT_HIGH);
+		if (IS_ERR(ctx->bias_pos)) {
+			lcm_panel_power_off(p);
+			return PTR_ERR(ctx->bias_pos);
+		}
 		gpiod_set_value(ctx->bias_pos, 1);
 		devm_gpiod_put(ctx->dev, ctx->bias_pos);
 		usleep_range(2 * 1000, 3 * 1000);
@@ -678,7 +595,7 @@ static int lcm_prepare(struct drm_panel *panel)
 	} else {
 		/* DVDD Power on */
 		/* enable regulator */
-		ret = lcm_panel_dvdd_enable(ctx->dev);
+		ret = lcm_panel_dvdd_enable(p);
 		if (ret < 0)
 			return ret;
 	}
@@ -686,8 +603,11 @@ static int lcm_prepare(struct drm_panel *panel)
 	//lcm_panel_init(ctx);
 
 	ret = ctx->error;
-	if (ret < 0)
-		lcm_unprepare(panel);
+	if (ret < 0) {
+		lcm_panel_power_off(p);
+		return ret;
+	}
+	p->retained = false;
 
 	ctx->prepared = true;
 	ctx->hbm_en = false;
@@ -1671,18 +1591,23 @@ static const struct drm_panel_funcs lcm_drm_funcs = {
 static int lcm_probe(struct mipi_dsi_device *dsi)
 {
 	struct device *dev = &dsi->dev;
+	struct k10a_panel *p;
 	struct lcm *ctx;
 	struct device_node *backlight;
 	int ret;
 
 	pr_info("%s+\n", __func__);
-	ctx = devm_kzalloc(dev, sizeof(struct lcm), GFP_KERNEL);
-	if (!ctx)
+	p = devm_kzalloc(dev, sizeof(*p), GFP_KERNEL);
+	if (!p)
 		return -ENOMEM;
+	ctx = &p->lcm;
 
 	mipi_dsi_set_drvdata(dsi, ctx);
 
 	ctx->dev = dev;
+	ret = lcm_panel_supplies(p);
+	if (ret)
+		return ret;
 	dsi->lanes = 4;
 	dsi->format = MIPI_DSI_FMT_RGB888;
 	dsi->mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_VIDEO_SYNC_PULSE |
@@ -1716,6 +1641,19 @@ static int lcm_probe(struct mipi_dsi_device *dsi)
 	{
 		bool lk_on = chopin_lk_display_active();
 
+		if (lk_on) {
+			ret = lcm_panel_vm18_enable(p);
+			if (ret)
+				return ret;
+			/* The bootloader already asserted the direct DVDD fallback. */
+			if (p->dvdd) {
+				ret = lcm_panel_dvdd_enable(p);
+				if (ret)
+					return ret;
+			} else {
+				p->dvdd_on = true;
+			}
+		}
 		ctx->prepared = lk_on;
 		ctx->enabled = lk_on;
 		drm_panel_init(&ctx->panel, dev, &lcm_drm_funcs, DRM_MODE_CONNECTOR_DSI);
@@ -1729,14 +1667,19 @@ static int lcm_probe(struct mipi_dsi_device *dsi)
 
 
 	ret = mipi_dsi_attach(dsi);
-	if (ret < 0)
+	if (ret < 0) {
 		drm_panel_remove(&ctx->panel);
+		return ret;
+	}
 
 #if defined(CONFIG_MTK_PANEL_EXT)
 	mtk_panel_tch_handle_reg(&ctx->panel);
 	ret = mtk_panel_ext_create(dev, &ext_params, &ext_funcs, &ctx->panel);
-	if (ret < 0)
+	if (ret < 0) {
+		mipi_dsi_detach(dsi);
+		drm_panel_remove(&ctx->panel);
 		return ret;
+	}
 
 #endif
 

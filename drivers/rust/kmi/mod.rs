@@ -40,6 +40,7 @@ pub(crate) mod notifier;
 pub(crate) mod of;
 pub(crate) mod platform;
 pub(crate) mod power_supply;
+pub(crate) mod proc;
 // Only Bazel's selected source tree has a unique module path.
 #[rustfmt::skip]
 #[allow(unreachable_pub)] // Public profile API shared by private DDK modules.

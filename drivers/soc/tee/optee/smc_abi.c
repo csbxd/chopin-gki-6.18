@@ -29,6 +29,7 @@
 #include <linux/types.h>
 #include <linux/workqueue.h>
 #include "optee_private.h"
+#include "mitee_memlog.h"
 #include "optee_smc.h"
 #include "optee_rpc_cmd.h"
 #include <linux/kmemleak.h>
@@ -936,6 +937,7 @@ static int optee_smc_do_call_with_arg(struct tee_context *ctx,
 				     param.a4, param.a5, param.a6, param.a7,
 				     &res);
 		trace_optee_invoke_fn_end(&param, &res);
+		mitee_memlog_returned(optee);
 
 		if (res.a0 == OPTEE_SMC_RETURN_ETHREAD_LIMIT) {
 			/*
@@ -1546,6 +1548,8 @@ static void optee_smc_remove(struct platform_device *pdev)
 	optee_smc_notif_uninit_irq(optee);
 
 	optee_remove_common(optee);
+	/* All SMC callers have drained. */
+	mitee_memlog_remove(optee);
 
 	if (optee->smc.memremaped_shm)
 		memunmap(optee->smc.memremaped_shm);
@@ -1971,6 +1975,9 @@ register_tee:
 		if (rc)
 			goto err_disable_shm_cache;
 	} else {
+		rc = mitee_memlog_probe(optee);
+		if (rc)
+			dev_warn(&pdev->dev, "MiTEE logging unavailable (%d)\n", rc);
 		pr_info("chopin: MiTEE static transport registered\n");
 	}
 

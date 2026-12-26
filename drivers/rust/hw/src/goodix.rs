@@ -22,6 +22,10 @@ pub const IO_CLK_OFF: u32 = 0x6706;
 pub const IO_POWER_ON: u32 = 0x6707;
 /// Leave the always-on rail powered.
 pub const IO_POWER_OFF: u32 = 0x6708;
+/// GF_IOC_INPUT_KEY_EVENT takes two 32-bit words on both ABIs.
+pub const IO_KEY: u32 = 0x4008_6709;
+/// GF_IOC_NAV_EVENT takes a 32-bit navigation enum.
+pub const IO_NAV: u32 = 0x4004_670e;
 /// Mask reports during sleep.
 pub const IO_SLEEP: u32 = 0x670a;
 /// Query firmware status.
@@ -51,6 +55,76 @@ pub const MI_DISP_DPMS_ON: i32 = 0;
 pub const MI_DISP_DPMS_POWERDOWN: i32 = 5;
 /// Zero-padded Android event size.
 pub const NLMSG_PAYLOAD: usize = 16;
+
+const SELECT: u32 = 0x161;
+const BTN_C: u32 = 0x132;
+const CAMERA: u32 = 212;
+// Up, down, left, right, click, heavy, long press and double click.
+const NAV: [u32; 8] = [103, 108, 105, 106, 114, 216, 217, 115];
+
+/// Advertise exactly the events the HAL can generate.
+pub fn capabilities() -> impl Iterator<Item = u32> {
+    [SELECT, BTN_C, CAMERA].into_iter().chain(NAV)
+}
+
+/// The sensor holds HOME and HOME_DOUBLE_CLICK until an explicit release.
+/// Other gestures are pulses. Never release a held HOME for a POWER pulse.
+#[derive(Default)]
+pub struct Keys {
+    home: bool,
+    double: bool,
+}
+
+impl Keys {
+    /// Translate stock ioctl records into synchronized Linux key transitions.
+    pub fn report(
+        &mut self,
+        op: u32,
+        [id, value]: [u32; 2],
+        mut emit: impl FnMut(u32, bool),
+    ) -> HwResult {
+        let pulse = match op {
+            IO_NAV if id <= 2 => return Ok(()), // none, finger up/down
+            IO_NAV => *NAV
+                .get(id.saturating_sub(3) as usize)
+                .ok_or(HwError::Invalid)?,
+            IO_KEY if value <= 1 => match id {
+                1 | 6 => {
+                    let (code, held) = if id == 1 {
+                        (SELECT, &mut self.home)
+                    } else {
+                        (BTN_C, &mut self.double)
+                    };
+                    let down = value == 1;
+                    if *held != down {
+                        *held = down;
+                        emit(code, down);
+                    }
+                    return Ok(());
+                }
+                // Stock POWER is KEY_SELECT, not a second KEY_POWER wakeup.
+                2 if value == 1 && !self.home => SELECT,
+                5 if value == 1 => CAMERA,
+                0 | 2..=5 => return Ok(()),
+                _ => return Err(HwError::Invalid),
+            },
+            _ => return Err(HwError::Invalid),
+        };
+        emit(pulse, true);
+        emit(pulse, false);
+        Ok(())
+    }
+
+    /// Drop held levels on HAL exit or last close.
+    pub fn release(&mut self, mut emit: impl FnMut(u32, bool)) {
+        if core::mem::take(&mut self.home) {
+            emit(SELECT, false);
+        }
+        if core::mem::take(&mut self.double) {
+            emit(BTN_C, false);
+        }
+    }
+}
 
 fn crc8_msb(data: &[u8]) -> u8 {
     let mut crc = 0u8;
@@ -235,5 +309,60 @@ mod tests {
             assert!(!enable);
             0
         });
+    }
+
+    #[test]
+    fn key_levels_and_pulses_balance_on_exit() {
+        let mut keys = Keys::default();
+        let mut events = std::vec::Vec::new();
+        let mut emit = |k, v| events.push((k, v));
+        for record in [
+            [1, 1],
+            [1, 1],
+            [2, 1],
+            [1, 0],
+            [2, 1],
+            [2, 0],
+            [5, 1],
+            [6, 1],
+        ] {
+            keys.report(IO_KEY, record, &mut emit).unwrap();
+        }
+        keys.release(&mut emit);
+        keys.release(&mut emit);
+        assert_eq!(
+            events,
+            [
+                (SELECT, true),
+                (SELECT, false),
+                (SELECT, true),
+                (SELECT, false),
+                (CAMERA, true),
+                (CAMERA, false),
+                (BTN_C, true),
+                (BTN_C, false)
+            ]
+        );
+    }
+
+    #[test]
+    fn navigation_is_bounded_and_uses_advertised_keys() {
+        let mut keys = Keys::default();
+        let mut events = std::vec::Vec::new();
+        for id in 0..=10 {
+            keys.report(IO_NAV, [id, 0], |k, v| events.push((k, v)))
+                .unwrap();
+        }
+        for (pair, code) in events.as_chunks::<2>().0.iter().zip(NAV) {
+            assert!(capabilities().any(|k| k == code));
+            assert_eq!(*pair, [(code, true), (code, false)]);
+        }
+        assert_eq!(events.len(), 16);
+        for (op, record) in [(IO_KEY, [1, 2]), (IO_NAV, [u32::MAX, 0]), (IO_KEY, [7, 1])] {
+            assert_eq!(
+                keys.report(op, record, |_, _| unreachable!()),
+                Err(HwError::Invalid)
+            );
+        }
     }
 }

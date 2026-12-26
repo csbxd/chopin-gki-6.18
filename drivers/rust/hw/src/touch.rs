@@ -1,16 +1,58 @@
 // SPDX-License-Identifier: GPL-2.0-only
-//! Novatek NT36672C FW02 protocol, display transitions and Type B contacts.
+//! Novatek NT36672C protocol, display transitions and Type B contacts.
 #![forbid(unsafe_code)]
 
 use crate::hw_traits::{Delay, HwError, HwResult, SpiBus};
 
-/// Maximum size of the pinned FW02 image.
+/// Size of the pinned K10A FW02 image.
 pub const FW_SIZE: usize = 139_264;
 /// Digest of the verified panel-specific runtime image, checked on cache fill.
 pub const FW_DIGEST: [u8; 32] = [
     0x11, 0x04, 0x54, 0xa1, 0xba, 0xdf, 0xb7, 0xac, 0x2e, 0x43, 0x45, 0x94, 0x46, 0x5f, 0xdb, 0xc8,
     0x03, 0x42, 0x20, 0x0e, 0x59, 0x58, 0x0a, 0xab, 0xf2, 0xfb, 0x4f, 0xaa, 0xcf, 0x2b, 0xfd, 0xff,
 ];
+/// Stock panel-specific image or the default image for an unknown panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Firmware {
+    /// K10A 36_02_0a.
+    First,
+    /// K10A 42_02_0b.
+    Second,
+    /// No usable panel identity.
+    DefaultFirst,
+}
+
+impl Firmware {
+    /// Exact /chosen/bootargs tokens, as emitted by the K10A bootloader.
+    pub fn select(args: &[u8]) -> Self {
+        match args
+            .split(u8::is_ascii_whitespace)
+            .find_map(|arg| arg.strip_prefix(b"panel_name="))
+        {
+            Some(b"dsi_k10a_36_02_0a_dsc_vdo") => Self::First,
+            Some(b"dsi_k10a_42_02_0b_dsc_vdo") => Self::Second,
+            _ => Self::DefaultFirst,
+        }
+    }
+
+    /// SHA-256 from the matching phone-vendor and built-vendor inventories.
+    pub fn digest(self) -> [u8; 32] {
+        match self {
+            Self::First => [
+                0xcf, 0x8, 0x2b, 0x38, 0x83, 0xf2, 0xbc, 0x37, 0xe4, 0x3f, 0xc3, 0x64, 0x17, 0x8f,
+                0xe9, 0xfb, 0x7d, 0x5, 0x5e, 0x1b, 0x35, 0xa9, 0x2e, 0xe1, 0x1e, 0xbf, 0x21, 0x95,
+                0xc9, 0x78, 0xa9, 0xc6,
+            ],
+            Self::Second => FW_DIGEST,
+            Self::DefaultFirst => [
+                0xcb, 0xd6, 0x81, 0x5f, 0x79, 0xcb, 0xac, 0x75, 0x4d, 0xa1, 0x22, 0x95, 0x44, 0x3e,
+                0xbc, 0x4f, 0x3, 0x5c, 0xb7, 0x78, 0x64, 0xa4, 0x46, 0x10, 0x9, 0x3c, 0xdc, 0xef,
+                0xa2, 0xa4, 0x6, 0xac,
+            ],
+        }
+    }
+}
+
 /// Number of Type B contact slots.
 pub const SLOTS: usize = 10;
 /// Bytes including checksum, excluding SPI command and dummy byte.
@@ -18,6 +60,7 @@ pub const BYTES: usize = 65;
 const EVENT: u32 = 0x22d00;
 const CMD: u32 = EVENT + 0x50;
 const BAD_IMAGE: HwError = HwError::Errno(-74);
+#[cfg(test)]
 const REGIONS: [(u32, u32, u32); 5] = [
     (0x100, 0, 0x124ec),
     (0x180d0, 0x27110, 0x44f8),
@@ -110,6 +153,7 @@ pub enum PanelMode {
 /// Display policy, independent of system sleep. Failed reloads remain retryable.
 #[derive(Default)]
 pub struct Display {
+    settings: Settings,
     /// Last valid frame.
     pub slots: Slots,
     /// Current controller mode.
@@ -159,7 +203,7 @@ impl Display {
     }
 }
 
-/// Translate Xiaomi touch feature values into FW02 host commands.
+/// Translate Xiaomi touch feature values into Novatek host commands.
 pub fn command(mode: usize, val: i32) -> Option<[u8; 2]> {
     Some(match mode {
         2 => [0x71, val.clamp(0, 2) as u8],
@@ -186,6 +230,50 @@ pub fn supported(id: [u8; 6]) -> bool {
 fn region(data: &[u8], offset: usize, len: usize) -> HwResult<&[u8]> {
     data.get(offset..offset.checked_add(len).ok_or(BAD_IMAGE)?)
         .ok_or(BAD_IMAGE)
+}
+
+// The pinned images need not use identical SRAM offsets. Stock
+// nvt_bin_header_parser encodes inclusive sizes and skips reserved entries.
+fn partitions(fw: &[u8], mut visit: impl FnMut(u32, &[u8]) -> HwResult) -> HwResult {
+    fn word(data: &[u8], off: usize) -> HwResult<u32> {
+        Ok(u32::from_le_bytes(
+            region(data, off, 4)?.try_into().map_err(|_| BAD_IMAGE)?,
+        ))
+    }
+    let header = word(fw, 0)? as usize;
+    if !(0x30..=0x1000).contains(&header) || header & 15 != 0 {
+        return Err(BAD_IMAGE);
+    }
+    let mut upload = |src: u32, addr: u32, size: u32| {
+        let len = size.checked_add(1).ok_or(BAD_IMAGE)?;
+        if addr.checked_add(len).ok_or(BAD_IMAGE)? > 0x3f000 {
+            return Err(BAD_IMAGE);
+        }
+        visit(addr, region(fw, src as usize, len as usize)?)
+    };
+    for entry in region(fw, 0, 24)?.as_chunks::<12>().0 {
+        let size = word(entry, 8)?;
+        if size == 0 {
+            return Err(BAD_IMAGE);
+        }
+        upload(word(entry, 0)?, word(entry, 4)?, size)?;
+    }
+    let flags = word(fw, 0x28)?;
+    let count = if flags & 16 != 0 { flags & 15 } else { 0 };
+    let info = region(fw, 0x30, header.saturating_sub(0x30))?;
+    let overlays = region(fw, word(fw, 12)? as usize, count as usize * 16)?;
+    for entry in info
+        .as_chunks::<16>()
+        .0
+        .iter()
+        .chain(overlays.as_chunks::<16>().0)
+    {
+        let size = word(entry, 4)?;
+        if size != 0 {
+            upload(word(entry, 8)?, word(entry, 0)?, size)?;
+        }
+    }
+    Ok(())
 }
 
 /// HW CRC v2 calculates the CRC. Only ILM is immutable after reset.
@@ -287,21 +375,22 @@ impl Controller {
 
     /// Set a supported Xiaomi feature.
     pub fn set_mode(&mut self, bus: &mut impl SpiBus, mode: usize, val: i32) -> HwResult {
-        if let Some(cmd) = command(mode, val) {
-            self.write(bus, CMD, &cmd)?
-        }
-        Ok(())
+        let cmd = command(mode, val).ok_or(HwError::Errno(-95))?;
+        self.write(bus, CMD, &cmd)
     }
 
-    /// Reset, upload five page-bounded SRAM regions and start hardware CRC v2.
+    /// Stock pocket/palm switch uses a single command byte, no argument.
+    pub fn set_palm(&mut self, bus: &mut impl SpiBus, enabled: bool) -> HwResult {
+        self.write(bus, CMD, &[if enabled { 0x73 } else { 0x74 }])
+    }
+
+    /// Reset, upload page-bounded SRAM regions and start hardware CRC v2.
     pub fn start(&mut self, bus: &mut (impl SpiBus + Delay), fw: &[u8]) -> HwResult {
-        if fw.len() != FW_SIZE {
-            return Err(BAD_IMAGE);
-        }
+        // Reject any malformed region before resetting a working panel.
+        partitions(fw, |_, _| Ok(()))?;
         self.page = u32::MAX;
         self.reset(bus)?;
-        for (src, mut addr, len) in REGIONS {
-            let mut bytes = region(fw, src as usize, len as usize)?;
+        partitions(fw, |mut addr, mut bytes| {
             while !bytes.is_empty() {
                 let n = bytes.len().min(128 - (addr as usize & 127));
                 let (chunk, rest) = bytes.split_at(n);
@@ -309,7 +398,8 @@ impl Controller {
                 bytes = rest;
                 addr = addr.checked_add(n as u32).ok_or(HwError::Range)?;
             }
-        }
+            Ok(())
+        })?;
         for (i, len_reg) in [0x3f118, 0x3f130].into_iter().enumerate() {
             let off = i as u32 * 4;
             self.write(bus, 0x3f128 + off, region(fw, i * 12 + 4, 3)?)?;
@@ -336,9 +426,206 @@ impl Controller {
     }
 }
 
+/// Stock sysfs names and modes. The two 0644 status files have no store
+/// callback in xiaomi_touch.c. Their values come from the display and driver.
+pub const ATTRS: [(&core::ffi::CStr, u16); 21] = [
+    (c"touch_vendor", 0o444),
+    (c"panel_vendor", 0o444),
+    (c"panel_display", 0o444),
+    (c"panel_color", 0o444),
+    (c"palm_sensor", 0o664),
+    (c"prox_sensor", 0o664),
+    (c"suspend_state", 0o644),
+    (c"clicktouch_raw", 0o664),
+    (c"enable_touch_raw", 0o664),
+    (c"enable_touch_delta", 0o664),
+    (c"update_rawdata", 0o644),
+    (c"touch_thp_tx_num", 0o444),
+    (c"touch_thp_rx_num", 0o444),
+    (c"touch_thp_x_resolution", 0o444),
+    (c"touch_thp_y_resolution", 0o444),
+    (c"touch_thp_downthd", 0o664),
+    (c"touch_thp_upthd", 0o664),
+    (c"touch_thp_movethd", 0o664),
+    (c"touch_thp_islandthd", 0o664),
+    (c"touch_thp_smooth", 0o664),
+    (c"touch_thp_noisefilter", 0o664),
+];
+
+/// Vendor IDs are single bytes without a trailing newline.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Reading {
+    /// Raw vendor or panel identifier.
+    Id(u8),
+    /// Decimal value followed by a newline.
+    Number(i32),
+}
+
+#[derive(Default)]
+struct Settings {
+    palm_enabled: bool,
+    palm_detected: bool,
+    prox: i32,
+    raw: i32,
+    delta: i32,
+    down: i32,
+    up: i32,
+    movement: i32,
+    island: i32,
+    smooth: i32,
+    noise: i32,
+}
+
+impl Display {
+    /// Requested detector state is distinct from the last sensor report.
+    pub fn palm_enabled(&self) -> bool {
+        self.settings.palm_enabled
+    }
+
+    /// Commit only after an active controller accepts the command. A blank
+    /// panel always reloads before becoming active again.
+    pub fn configure_palm(
+        &mut self,
+        input: &[u8],
+        send: impl FnOnce(bool) -> HwResult,
+    ) -> HwResult<bool> {
+        let [value] = crate::hw_traits::sysfs_numbers(input)?;
+        let enabled = match value {
+            0 => false,
+            1 => true,
+            _ => return Err(HwError::Invalid),
+        };
+        if self.mode == PanelMode::Active {
+            if self.pm_suspended {
+                return Err(HwError::Again);
+            }
+            send(enabled)?;
+        }
+        self.settings.palm_enabled = enabled;
+        Ok(!enabled && self.clear_palm())
+    }
+
+    /// Notify only on a change in the sensor value.
+    pub fn clear_palm(&mut self) -> bool {
+        core::mem::take(&mut self.settings.palm_detected)
+    }
+
+    /// Consume a checksummed Novatek protocol-page 4 event.
+    pub fn palm_event(&mut self, packet: &[u8; BYTES]) -> Option<bool> {
+        if !self.palm_enabled() || packet[0] >> 3 != 30 || packet[1] != 4 || !checksum(packet) {
+            return None;
+        }
+        let detected = match packet[2] {
+            3 => true,
+            4 => false,
+            _ => return None,
+        };
+        Some(core::mem::replace(&mut self.settings.palm_detected, detected) != detected)
+    }
+
+    /// Always return a snapshot. In particular prox_sensor never waits for an IRQ.
+    pub fn read_attr(&self, name: &[u8]) -> HwResult<Reading> {
+        use Reading::*;
+        let s = &self.settings;
+        Ok(match name {
+            b"touch_vendor" => Id(b'4'),
+            b"panel_display" | b"panel_vendor" => Id(b'B'),
+            b"panel_color" => Id(b'2'),
+            b"touch_thp_tx_num" => Number(18),
+            b"touch_thp_rx_num" => Number(32),
+            b"touch_thp_x_resolution" => Number(1080),
+            b"touch_thp_y_resolution" => Number(2400),
+            b"suspend_state" => Number(i32::from(!self.on)),
+            b"clicktouch_raw" | b"update_rawdata" => Number(1),
+            b"palm_sensor" => Number(i32::from(s.palm_detected)),
+            b"prox_sensor" => Number(s.prox),
+            b"enable_touch_raw" => Number(s.raw),
+            b"enable_touch_delta" => Number(s.delta),
+            b"touch_thp_downthd" => Number(s.down),
+            b"touch_thp_upthd" => Number(s.up),
+            b"touch_thp_movethd" => Number(s.movement),
+            b"touch_thp_islandthd" => Number(s.island),
+            b"touch_thp_smooth" => Number(s.smooth),
+            b"touch_thp_noisefilter" => Number(s.noise),
+            _ => return Err(HwError::Invalid),
+        })
+    }
+
+    /// Return whether the kernel should notify pollers. clicktouch_raw is a
+    /// trigger with a constant ready value, as on the stock device.
+    pub fn write_attr(&mut self, name: &[u8], input: &[u8]) -> HwResult<bool> {
+        let [value] = crate::hw_traits::sysfs_numbers(input)?;
+        if value < 0 {
+            return Err(HwError::Invalid);
+        }
+        let s = &mut self.settings;
+        let slot = match name {
+            b"clicktouch_raw" => return Ok(true),
+            b"prox_sensor" if value <= 1 => &mut s.prox,
+            b"enable_touch_raw" if value <= 1 => &mut s.raw,
+            b"enable_touch_delta" if value <= 1 => &mut s.delta,
+            b"touch_thp_downthd" => &mut s.down,
+            b"touch_thp_upthd" => &mut s.up,
+            b"touch_thp_movethd" => &mut s.movement,
+            b"touch_thp_islandthd" => &mut s.island,
+            b"touch_thp_smooth" => &mut s.smooth,
+            b"touch_thp_noisefilter" => &mut s.noise,
+            _ => return Err(HwError::Invalid),
+        };
+        Ok(core::mem::replace(slot, value) != value)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stock_attributes_track_display_and_notify_on_changes() {
+        use Reading::*;
+        let mut d = Display::default();
+        d.display(true);
+        assert_eq!(d.read_attr(b"suspend_state"), Ok(Number(0)));
+        d.display(false);
+        assert_eq!(d.read_attr(b"suspend_state"), Ok(Number(1)));
+        assert_eq!(d.read_attr(b"touch_vendor"), Ok(Id(b'4')));
+        assert_eq!(d.read_attr(b"panel_display"), Ok(Id(b'B')));
+        assert_eq!(d.read_attr(b"panel_color"), Ok(Id(b'2')));
+        for (name, mode) in ATTRS {
+            let n = name.to_bytes();
+            assert!(d.read_attr(n).is_ok());
+            if mode != 0o664 {
+                assert!(d.write_attr(n, b"1").is_err());
+            } else if n == b"palm_sensor" {
+                assert_eq!(d.configure_palm(b"1", |_| Ok(())), Ok(false));
+                assert_eq!(d.read_attr(n), Ok(Number(0)));
+            } else if n == b"clicktouch_raw" {
+                assert_eq!(d.write_attr(n, b"1"), Ok(true));
+            } else {
+                let (input, value) = if n.starts_with(b"touch_thp") {
+                    (b"25".as_slice(), 25)
+                } else {
+                    (b"1\n".as_slice(), 1)
+                };
+                assert_eq!(d.read_attr(n), Ok(Number(0)));
+                assert_eq!(d.write_attr(n, input), Ok(true));
+                assert_eq!(d.write_attr(n, input), Ok(false));
+                assert_eq!(d.read_attr(n), Ok(Number(value)));
+            }
+        }
+        for bad in [
+            b"".as_slice(),
+            b"2",
+            b"-1",
+            b"1 0",
+            b"2147483648",
+            b"1\0",
+            &[b' '; 129],
+        ] {
+            assert_eq!(d.write_attr(b"prox_sensor", bad), Err(HwError::Invalid));
+            assert_eq!(d.read_attr(b"prox_sensor"), Ok(Number(1)));
+        }
+    }
     use crate::mock::MockSpi;
     use std::vec;
 
@@ -527,13 +814,50 @@ mod tests {
     }
 
     #[test]
+    fn bootloader_panel_names_select_pinned_images() {
+        assert_eq!(
+            Firmware::select(b"foo panel_name=dsi_k10a_42_02_0b_dsc_vdo bar"),
+            Firmware::Second
+        );
+        assert_eq!(
+            Firmware::select(b"panel_name=dsi_k10a_36_02_0a_dsc_vdo"),
+            Firmware::First
+        );
+        for bad in [
+            b"".as_slice(),
+            b"xpanel_name=dsi_k10a_42_02_0b_dsc_vdo",
+            b"panel_name=dsi_k10a_42_02_0b_dsc_vdo_x",
+        ] {
+            assert_eq!(Firmware::select(bad), Firmware::DefaultFirst);
+        }
+        assert_ne!(Firmware::First.digest(), Firmware::Second.digest());
+    }
+
+    fn test_image() -> std::vec::Vec<u8> {
+        let mut fw = vec![0; FW_SIZE];
+        fw[0x28] = 0x12;
+        for (i, (src, addr, len)) in REGIONS.into_iter().enumerate() {
+            let pos = [0, 12, 0xf0, 0x180d0, 0x180e0][i];
+            let fields = if i < 2 {
+                [src, addr, len - 1]
+            } else {
+                [addr, len - 1, src]
+            };
+            for (slot, value) in fw[pos..].as_chunks_mut::<4>().0.iter_mut().zip(fields) {
+                slot.copy_from_slice(&value.to_le_bytes());
+            }
+        }
+        fw
+    }
+
+    #[test]
     fn boot_programs_both_crc_engines_but_reads_only_ilm() {
         let mut bus = BootBus {
             ready: true,
             ..BootBus::default()
         };
         let mut c = Controller::default();
-        let mut image = vec![0; FW_SIZE];
+        let mut image = test_image();
         image[24..32].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
         c.start(&mut bus, &image).unwrap();
         assert_eq!(bus.delay.elapsed_us, 16000);
@@ -555,10 +879,10 @@ mod tests {
             writes.as_slice(),
             &[
                 (0x3f128, vec![0; 3]),
-                (0x3f118, vec![0; 3]),
+                (0x3f118, vec![0xeb, 0x24, 1]),
                 (0x3f100, vec![1, 2, 3, 4]),
-                (0x3f12c, vec![0; 3]),
-                (0x3f130, vec![0; 3]),
+                (0x3f12c, vec![0x10, 0x71, 2]),
+                (0x3f130, vec![0xf7, 0x44, 0]),
                 (0x3f104, vec![5, 6, 7, 8]),
                 (0x3f30e, vec![0x83]),
                 (0x22d60, vec![0]),
@@ -573,8 +897,11 @@ mod tests {
         let mut bus = BootBus::default();
         let mut c = Controller::default();
         assert_eq!(c.start(&mut bus, &[0; 32]), Err(BAD_IMAGE));
+        let mut bad = test_image();
+        bad[0x180d4..0x180d8].fill(0xff);
+        assert_eq!(c.start(&mut bus, &bad), Err(BAD_IMAGE));
         assert!(bus.spi.log.is_empty());
-        assert_eq!(c.start(&mut bus, &vec![0; FW_SIZE]), Err(HwError::Timeout));
+        assert_eq!(c.start(&mut bus, &test_image()), Err(HwError::Timeout));
         assert_eq!(bus.delay.elapsed_us, 606000);
     }
 
@@ -593,5 +920,52 @@ mod tests {
             assert_eq!(command(mode, val), Some(cmd));
         }
         assert_eq!(command(14, 1), None);
+    }
+
+    #[test]
+    fn palm_switch_and_reports_are_independent() {
+        let mut d = Display::default();
+        let mut c = Controller::default();
+        let mut bus = BootBus::default();
+        assert_eq!(
+            d.configure_palm(b"1", |_| Err(HwError::Timeout)),
+            Err(HwError::Timeout)
+        );
+        assert!(!d.palm_enabled());
+        assert_eq!(
+            d.configure_palm(b"2", |_| unreachable!()),
+            Err(HwError::Invalid)
+        );
+        assert_eq!(
+            d.configure_palm(b"1", |on| c.set_palm(&mut bus, on)),
+            Ok(false)
+        );
+        let mut p = [0; BYTES];
+        p[..3].copy_from_slice(&[30 << 3, 4, 3]);
+        assert_eq!(d.palm_event(&p), None);
+        p[64] = 9;
+        assert_eq!(d.palm_event(&p), Some(true));
+        assert_eq!(d.palm_event(&p), Some(false));
+        assert_eq!(d.read_attr(b"palm_sensor"), Ok(Reading::Number(1)));
+        p[2] = 4;
+        p[64] = 8;
+        assert_eq!(d.palm_event(&p), Some(true));
+        assert_eq!(
+            d.configure_palm(b"0", |on| c.set_palm(&mut bus, on)),
+            Ok(false)
+        );
+        assert_eq!(bus.writes, [(CMD, vec![0x73]), (CMD, vec![0x74])]);
+        d.display(false);
+        assert_eq!(d.configure_palm(b"1", |_| unreachable!()), Ok(false));
+        assert!(d.palm_enabled());
+    }
+
+    #[test]
+    fn mode_errors_reach_caller() {
+        let mut c = Controller::default();
+        let mut bus = MockSpi::default();
+        bus.replies.push_back(Err(HwError::Errno(-121)));
+        assert_eq!(c.set_mode(&mut bus, 7, 2), Err(HwError::Errno(-121)));
+        assert_eq!(c.set_mode(&mut bus, 19, 1), Err(HwError::Errno(-95)));
     }
 }
