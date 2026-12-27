@@ -6858,7 +6858,6 @@ static int mtk_dsi_bind(struct device *dev, struct device *master, void *data)
 	return 0;
 
 err_unregister:
-	mipi_dsi_host_unregister(&dsi->host);
 	mtk_ddp_comp_unregister(drm, &dsi->ddp_comp);
 	return ret;
 }
@@ -6873,7 +6872,6 @@ static void mtk_dsi_unbind(struct device *dev, struct device *master,
 		return;
 
 	mtk_dsi_destroy_conn_enc(dsi);
-	mipi_dsi_host_unregister(&dsi->host);
 	mtk_ddp_comp_unregister(drm, &dsi->ddp_comp);
 	mi_disp_feature_detach_display(dsi, MI_DISP_PRIMARY, MI_INTF_DSI);
 }
@@ -6995,18 +6993,89 @@ static int mtk_dsi_probe(struct platform_device *pdev)
 	dsi->mi_cfg.bl_wait_frame = true;
 #endif
 
-	ret = mipi_dsi_host_register(&dsi->host);
-	if (ret < 0) {
-		dev_err(dev, "failed to register DSI host: %d\n", ret);
-		return -EPROBE_DEFER;
-	}
 	of_id = of_match_device(mtk_dsi_of_match, &pdev->dev);
 	if (!of_id) {
 		dev_err(dev, "DSI device match failed\n");
-		goto error;
+		return -ENODEV;
 	}
 
 	dsi->driver_data = (struct mtk_dsi_driver_data *)of_id->data;
+
+	dsi->engine_clk = devm_clk_get(dev, "engine");
+	if (IS_ERR(dsi->engine_clk)) {
+		ret = PTR_ERR(dsi->engine_clk);
+		dev_err(dev, "Failed to get engine clock: %d\n", ret);
+#ifndef CONFIG_FPGA_EARLY_PORTING
+		return ret;
+#endif
+	}
+
+	dsi->digital_clk = devm_clk_get(dev, "digital");
+	if (IS_ERR(dsi->digital_clk)) {
+		ret = PTR_ERR(dsi->digital_clk);
+		dev_err(dev, "Failed to get digital clock: %d\n", ret);
+#ifndef CONFIG_FPGA_EARLY_PORTING
+		return ret;
+#endif
+	}
+
+	dsi->hs_clk = devm_clk_get(dev, "hs");
+	if (IS_ERR(dsi->hs_clk)) {
+		ret = PTR_ERR(dsi->hs_clk);
+		dev_err(dev, "Failed to get hs clock: %d\n", ret);
+#ifndef CONFIG_FPGA_EARLY_PORTING
+		return ret;
+#endif
+	}
+
+	regs = platform_get_resource(pdev, IORESOURCE_MEM, 0);
+	dsi->regs = devm_ioremap_resource(dev, regs);
+	if (IS_ERR(dsi->regs)) {
+		ret = PTR_ERR(dsi->regs);
+		dev_err(dev, "Failed to ioremap memory: %d\n", ret);
+#ifndef CONFIG_FPGA_EARLY_PORTING
+		return ret;
+#endif
+	}
+
+	dsi->phy = devm_phy_get(dev, "dphy");
+	if (IS_ERR(dsi->phy)) {
+		ret = PTR_ERR(dsi->phy);
+		dev_err(dev, "Failed to get MIPI-DPHY: %d\n", ret);
+		return ret;
+	}
+
+	comp_id = mtk_ddp_comp_get_id(dev->of_node, MTK_DSI);
+	if (comp_id < 0) {
+		dev_err(dev, "Failed to identify by alias: %d\n", comp_id);
+		ret = comp_id;
+		return ret;
+	}
+
+	ret = mtk_ddp_comp_init(dev, dev->of_node, &dsi->ddp_comp, comp_id,
+				&mtk_dsi_funcs);
+	if (ret) {
+		dev_err(dev, "Failed to initialize component: %d\n", ret);
+		return ret;
+	}
+
+	/* init wq */
+	init_dsi_wq(dsi);
+
+	irq_num = platform_get_irq(pdev, 0);
+	if (irq_num < 0) {
+		dev_err(&pdev->dev, "failed to request dsi irq resource\n");
+		return irq_num;
+	}
+
+	/* Registering the host probes its children synchronously. Resolve
+	 * suppliers first, and tie host lifetime to probe, not DRM bind.
+	 */
+	ret = mipi_dsi_host_register(&dsi->host);
+	if (ret < 0) {
+		dev_err(dev, "failed to register DSI host: %d\n", ret);
+		return ret;
+	}
 
 	if (!dsi->is_slave) {
 		endpoint = of_graph_get_next_endpoint(dev->of_node, NULL);
@@ -7039,74 +7108,7 @@ static int mtk_dsi_probe(struct platform_device *pdev)
 		}
 	}
 
-	dsi->engine_clk = devm_clk_get(dev, "engine");
-	if (IS_ERR(dsi->engine_clk)) {
-		ret = PTR_ERR(dsi->engine_clk);
-		dev_err(dev, "Failed to get engine clock: %d\n", ret);
-#ifndef CONFIG_FPGA_EARLY_PORTING
-		goto error;
-#endif
-	}
-
-	dsi->digital_clk = devm_clk_get(dev, "digital");
-	if (IS_ERR(dsi->digital_clk)) {
-		ret = PTR_ERR(dsi->digital_clk);
-		dev_err(dev, "Failed to get digital clock: %d\n", ret);
-#ifndef CONFIG_FPGA_EARLY_PORTING
-		goto error;
-#endif
-	}
-
-	dsi->hs_clk = devm_clk_get(dev, "hs");
-	if (IS_ERR(dsi->hs_clk)) {
-		ret = PTR_ERR(dsi->hs_clk);
-		dev_err(dev, "Failed to get hs clock: %d\n", ret);
-#ifndef CONFIG_FPGA_EARLY_PORTING
-		goto error;
-#endif
-	}
-
-	regs = platform_get_resource(pdev, IORESOURCE_MEM, 0);
-	dsi->regs = devm_ioremap_resource(dev, regs);
-	if (IS_ERR(dsi->regs)) {
-		ret = PTR_ERR(dsi->regs);
-		dev_err(dev, "Failed to ioremap memory: %d\n", ret);
-#ifndef CONFIG_FPGA_EARLY_PORTING
-		goto error;
-#endif
-	}
-
-	dsi->phy = devm_phy_get(dev, "dphy");
-	if (IS_ERR(dsi->phy)) {
-		ret = PTR_ERR(dsi->phy);
-		dev_err(dev, "Failed to get MIPI-DPHY: %d\n", ret);
-		goto error;
-	}
-
-	comp_id = mtk_ddp_comp_get_id(dev->of_node, MTK_DSI);
-	if (comp_id < 0) {
-		dev_err(dev, "Failed to identify by alias: %d\n", comp_id);
-		ret = comp_id;
-		goto error;
-	}
-
-	ret = mtk_ddp_comp_init(dev, dev->of_node, &dsi->ddp_comp, comp_id,
-				&mtk_dsi_funcs);
-	if (ret) {
-		dev_err(dev, "Failed to initialize component: %d\n", ret);
-		goto error;
-	}
-
-	/* init wq */
-	init_dsi_wq(dsi);
-
-	irq_num = platform_get_irq(pdev, 0);
-	if (irq_num < 0) {
-		dev_err(&pdev->dev, "failed to request dsi irq resource\n");
-		ret = -EPROBE_DEFER;
-		goto error;
-	}
-
+	init_waitqueue_head(&dsi->irq_wait_queue);
 	irq_set_status_flags(irq_num, IRQ_TYPE_LEVEL_HIGH);
 	ret = devm_request_irq(
 		&pdev->dev, irq_num, dsi->driver_data->irq_handler,
@@ -7115,11 +7117,9 @@ static int mtk_dsi_probe(struct platform_device *pdev)
 		DDPAEE("%s:%d, failed to request irq:%d ret:%d\n",
 				__func__, __LINE__,
 				irq_num, ret);
-		ret = -EPROBE_DEFER;
 		goto error;
 	}
 
-	init_waitqueue_head(&dsi->irq_wait_queue);
 #ifndef CONFIG_MTK_DISP_NO_LK
 	if (chopin_lk_display_active()) {
 #ifndef CONFIG_FPGA_EARLY_PORTING
@@ -7148,7 +7148,7 @@ static int mtk_dsi_probe(struct platform_device *pdev)
 	return 0;
 error:
 	mipi_dsi_host_unregister(&dsi->host);
-	return -EPROBE_DEFER;
+	return ret;
 }
 
 static void mtk_dsi_remove(struct platform_device *pdev)
@@ -7157,6 +7157,7 @@ static void mtk_dsi_remove(struct platform_device *pdev)
 
 	mtk_output_dsi_disable(dsi, false);
 	component_del(&pdev->dev, &mtk_dsi_component_ops);
+	mipi_dsi_host_unregister(&dsi->host);
 
 	return;
 }

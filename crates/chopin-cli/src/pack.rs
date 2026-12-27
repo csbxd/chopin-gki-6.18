@@ -3,7 +3,10 @@ mod signatures;
 use chopin_bootimg::{
     BootImageV2, decode_os_version, dtbo::assemble_boot_image, encode_os_version,
 };
-use chopin_cpio::{Entry, ramdisk::pack_checked_modules_ramdisk};
+use chopin_cpio::{
+    Entry,
+    ramdisk::{Recovery, pack_checked_boot_ramdisk},
+};
 use chopin_kmi::{depgraph::DepGraph, parse_module};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -26,15 +29,62 @@ pub fn ramdisk(args: &Args) -> Result {
         })
         .collect::<Result<Vec<_>>>()?;
     let load_order = module_order(args, &graph)?;
-    let packed = pack_checked_modules_ramdisk(
+    let recovery = recovery_order(graph.dependencies())?;
+    let guard = match (&recovery, args.get("--recovery-guard")) {
+        (Some(_), Some(path)) => read(Path::new(path))?,
+        (Some(_), None) => return Err("Chopin requires --recovery-guard FILE".into()),
+        (None, Some(_)) => return Err("guard needs combined Chopin recovery".into()),
+        (None, None) => Vec::new(),
+    };
+    let policy = args
+        .get("--recovery-policy")
+        .map(|path| read(Path::new(path)))
+        .transpose()?;
+    if policy.is_some() && recovery.is_none() {
+        return Err("policy needs combined Chopin recovery".into());
+    }
+    let packed = pack_checked_boot_ramdisk(
         &read(args.path("--base-ramdisk")?)?,
         &files,
         &load_order,
+        recovery.as_deref().map(|order| Recovery {
+            order,
+            guard: Some(&guard),
+            policy: policy.as_deref(),
+        }),
         &graph.modules_dep(),
         &firmware,
         |entries| validate_archive(entries, &firmware, args),
     )?;
     write(output, &packed)
+}
+
+// Android init falls back to modules.load when recovery has no list.
+// chopin_audio can return ENODEV before Android DSP resources are available.
+// Apply this board policy only to a combined Chopin Android/recovery image.
+fn recovery_order(deps: &BTreeMap<String, BTreeSet<String>>) -> Result<Option<Vec<String>>> {
+    if !deps.contains_key("chopin_drm.ko") || !deps.contains_key("chopin_audio.ko") {
+        return Ok(None);
+    }
+    let order = include_str!("../../../drivers/modules.recovery")
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    let mut seen = BTreeSet::new();
+    for name in &order {
+        let required = deps
+            .get(name)
+            .ok_or_else(|| format!("recovery module missing: {name}"))?;
+        if let Some(dep) = required.iter().find(|dep| !seen.contains(*dep)) {
+            return Err(format!("recovery: {name} must load after {dep}"));
+        }
+        if !seen.insert(name.clone()) {
+            return Err(format!("duplicate recovery module: {name}"));
+        }
+    }
+    Ok(Some(order))
 }
 
 fn module_order(args: &Args, graph: &DepGraph) -> Result<Vec<String>> {
@@ -246,6 +296,50 @@ pub fn boot(args: &Args) -> Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovery_is_independent_and_dependency_closed() {
+        let mut deps = include_str!("../../../drivers/modules.order")
+            .lines()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.starts_with('#'))
+            .map(|name| (name.to_owned(), BTreeSet::<String>::new()))
+            .collect::<BTreeMap<_, _>>();
+        let list = recovery_order(&deps).unwrap().unwrap();
+        assert_eq!(list.first().unwrap(), "chopin_wdt.ko");
+        assert_eq!(list.len(), 46);
+        assert!(
+            !list
+                .iter()
+                .any(|s| matches!(s.as_str(), "chopin_audio.ko" | "chopin_modem.ko"))
+        );
+        let drm = list.iter().position(|s| s == "chopin_drm.ko").unwrap();
+        for supplier in [
+            "chopin_cam_sensor.ko",
+            "chopin_cam_isp.ko",
+            "chopin_vcodec.ko",
+        ] {
+            assert!(list[..drm].iter().any(|s| s == supplier));
+        }
+        for required in [
+            "chopin_drm.ko",
+            "chopin_touch.ko",
+            "chopin_keypad.ko",
+            "mtk-pmic-keys.ko",
+            "mtu3.ko",
+            "ufs-mediatek.ko",
+            "chopin_thermal.ko",
+            "chopin_pmu.ko",
+        ] {
+            assert!(list.iter().any(|s| s == required));
+        }
+        deps.get_mut("chopin_drm.ko")
+            .unwrap()
+            .insert("chopin_audio.ko".into());
+        assert!(recovery_order(&deps).is_err());
+        deps.remove("chopin_audio.ko");
+        assert!(recovery_order(&deps).unwrap().is_none());
+    }
 
     #[test]
     fn overrides_each_os_field_independently() {

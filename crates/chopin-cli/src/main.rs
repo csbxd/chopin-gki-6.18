@@ -18,7 +18,7 @@ const USAGE: &str = "Usage: chopin <command> [options]
   depgraph --modules-dir DIR --symvers FILE [--kmi-list FILE] [--format text|markdown|json|dot]
   pack-ramdisk --dist DIR --base-ramdisk FILE --output FILE [--symvers FILE]
                [--firmware RELPATH=FILE]... [--module NAME.ko]...
-               [--modules-load FILE] [--require-signed] [--allow-missing-firmware]
+               [--modules-load FILE] [--recovery-guard FILE] [--recovery-policy FILE] [--require-signed] [--allow-missing-firmware]
   pack-boot --kernel FILE --ramdisk FILE --dtb FILE --output FILE [--dtbo FILE]...
             [--cmdline STRING] [--base-boot FILE] [--page-size N]
             [--os-version A.B.C] [--os-patch-level YYYY-MM]
@@ -65,6 +65,8 @@ fn run() -> Result {
             "--symvers",
             "--load-order",
             "--modules-load",
+            "--recovery-guard",
+            "--recovery-policy",
             "--require-signed",
             "--allow-missing-firmware",
             "--firmware",

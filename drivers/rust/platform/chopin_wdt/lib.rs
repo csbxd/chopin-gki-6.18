@@ -161,6 +161,9 @@ unsafe extern "C" fn probe(pdev: *mut b::platform_device) -> i32 {
             return -(b::ENOMEM as i32);
         }
         (*state).base = base;
+        if let Err(err) = controller(state).mark_kernel_stage() {
+            return err.to_errno();
+        }
         let rc = policy::probe(state, dev);
         if rc != 0 {
             return rc;

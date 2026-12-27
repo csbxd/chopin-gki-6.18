@@ -100,6 +100,18 @@ int mtk_panel_detach(struct mtk_panel_ctx *ctx)
 	return 0;
 }
 
+static void mtk_panel_ext_release(void *data)
+{
+	struct mtk_panel_ctx *ctx = data;
+
+	mutex_lock(&panel_ext_lock);
+	list_del_init(&ctx->list);
+	if (panel_rst_ctx.panel == ctx->panel)
+		panel_rst_ctx.panel = NULL;
+	mtk_panel_detach(ctx);
+	mutex_unlock(&panel_ext_lock);
+}
+
 int mtk_panel_ext_create(struct device *dev,
 			 struct mtk_panel_params *ext_params,
 			 struct mtk_panel_funcs *ext_funcs,
@@ -121,10 +133,14 @@ int mtk_panel_ext_create(struct device *dev,
 	ext->funcs = ext_funcs;
 	ext_ctx->ext = ext;
 
-	mtk_panel_add(ext_ctx);
+	/* Publish only a fully initialized context. Release before either
+	 * managed allocation (or the owning panel) can disappear.
+	 */
 	mtk_panel_attach(ext_ctx, panel);
+	mtk_panel_add(ext_ctx);
+	mtk_panel_tch_handle_reg(panel);
 
-	return 0;
+	return devm_add_action_or_reset(dev, mtk_panel_ext_release, ext_ctx);
 }
 
 struct mtk_panel_ext *find_panel_ext(struct drm_panel *panel)
@@ -136,8 +152,10 @@ struct mtk_panel_ext *find_panel_ext(struct drm_panel *panel)
 
 	list_for_each_entry(ctx, &panel_ext_list, list) {
 		if (ctx->panel == panel) {
+			struct mtk_panel_ext *ext = ctx->ext;
+
 			mutex_unlock(&panel_ext_lock);
-			return ctx->ext;
+			return ext;
 		}
 	}
 

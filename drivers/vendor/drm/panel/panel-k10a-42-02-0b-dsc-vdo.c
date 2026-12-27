@@ -1680,7 +1680,6 @@ static int lcm_probe(struct mipi_dsi_device *dsi)
 	}
 
 #if defined(CONFIG_MTK_PANEL_EXT)
-	mtk_panel_tch_handle_reg(&ctx->panel);
 	ret = mtk_panel_ext_create(dev, &ext_params, &ext_funcs, &ctx->panel);
 	if (ret < 0) {
 		mipi_dsi_detach(dsi);
@@ -1700,7 +1699,9 @@ static void lcm_remove(struct mipi_dsi_device *dsi)
 {
 	struct lcm *ctx = mipi_dsi_get_drvdata(dsi);
 
-	mipi_dsi_detach(dsi);
+	/* Host unregister may already have detached this peripheral. */
+	if (dsi->attached)
+		mipi_dsi_detach(dsi);
 	drm_panel_remove(&ctx->panel);
 }
 

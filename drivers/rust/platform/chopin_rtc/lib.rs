@@ -212,6 +212,37 @@ unsafe extern "C" fn alarm_irq(_: i32, data: *mut c_void) -> b::irqreturn {
     b::irqreturn::IRQ_HANDLED
 }
 
+// Use the blocking reboot notifier, before device_shutdown() and before
+// interrupts are disabled. PMIC register access and WRTGR polling may sleep.
+struct Restart {
+    block: b::notifier_block,
+    clock: Clock,
+}
+
+#[allow(improper_ctypes)]
+unsafe extern "C" {
+    fn devm_register_reboot_notifier(dev: *mut b::device, nb: *mut b::notifier_block) -> i32;
+}
+
+unsafe extern "C" fn reboot(nb: *mut b::notifier_block, event: usize, data: *mut c_void) -> i32 {
+    const SYS_RESTART: usize = 1; // linux/reboot.h
+    if event == SYS_RESTART && !data.is_null() {
+        // SAFETY: the notifier owns a pinned devres allocation. The reboot
+        // core supplies a NUL-terminated command for the duration of the call.
+        unsafe {
+            let mut clock = (*kernel::container_of!(nb, Restart, block)).clock;
+            let cmd = kmi::ffi::c_bytes(data.cast());
+            if cmd == b"bootloader" {
+                match LOCK.with(|| clock.mark_bootloader(cmd)) {
+                    Ok(()) => pr_info!("MT6359: bootloader RTC flag committed\n"),
+                    Err(e) => pr_err!("MT6359: bootloader RTC flag failed ({})\n", e.to_errno()),
+                }
+            }
+        }
+    }
+    b::NOTIFY_DONE as i32
+}
+
 // pm_wakeirq.h. Let the PM core arm this shared functional IRQ only during suspend.
 #[allow(improper_ctypes)]
 unsafe extern "C" {
@@ -263,6 +294,22 @@ unsafe extern "C" fn probe(pdev: *mut b::platform_device) -> i32 {
             base: (*res).start as u32,
             rtc,
         });
+        let restart = platform::devm_kzalloc(dev, core::mem::size_of::<Restart>(), b::GFP_KERNEL)
+            .cast::<Restart>();
+        if restart.is_null() {
+            return -(b::ENOMEM as i32);
+        }
+        restart.write(Restart {
+            block: b::notifier_block {
+                notifier_call: Some(reboot),
+                ..Default::default()
+            },
+            clock: *state,
+        });
+        let rc = devm_register_reboot_notifier(dev, &raw mut (*restart).block);
+        if rc < 0 {
+            return rc;
+        }
         platform::platform_set_drvdata(pdev, state.cast());
         (*rtc).ops = &OPS;
         (*rtc).range_min = calendar::RANGE_MIN;

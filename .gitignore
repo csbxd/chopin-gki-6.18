@@ -12,3 +12,6 @@ __pycache__/
 out/
 target/
 drivers/vendor/src/
+
+# Local release signing material
+/.signing/

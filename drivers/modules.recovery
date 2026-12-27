@@ -1,0 +1,57 @@
+# PixelOS first-stage recovery. LK may not provide Android's ADSP handoff.
+# Keep the full Android list in modules.order. Recovery uses software rendering.
+chopin_wdt.ko
+chopin_irq.ko
+chopin_bus.ko
+chopin_rpmb.ko
+
+# Clocks, pins, RTC, PMIC and hardware keys
+chopin-ccf.ko
+chopin_clk.ko
+clk-mt6893-apmixedsys.ko
+clk-mt6893-topckgen.ko
+mtk-eint.ko
+pinctrl-mt6893.ko
+mtk-pmic-wrap.ko
+mt6397-core.ko
+mt6358-irq.ko
+mtk-pmic-keys.ko
+mt6359-regulator.ko
+chopin_rtc.ko
+
+# Storage, USB gadget, SPI and I2C
+phy-mtk-ufs.ko
+ufs-mediatek.ko
+phy-mtk-tphy.ko
+mtu3.ko
+spi-mt65xx.ko
+chopin_i2c_ap.ko
+i2c-mt65xx.ko
+chopin_wl2866d.ko
+
+# Thermal management, display suppliers and trusted storage
+lvts_thermal.ko
+chopin_lpm.ko
+chopin_thermal.ko
+chopin_cpufreq.ko
+mtk-smi.ko
+mtk_iommu.ko
+mtk_cmdq.ko
+tee.ko
+rpmb-core.ko
+optee.ko
+
+# Power, input and display
+chopin_gauge.ko
+chopin_cp.ko
+chopin_pd.ko
+chopin_et7480.ko
+chopin_pmu.ko
+chopin_keypad.ko
+chopin_touch.ko
+# Camera and video clocks feed the display SMI/IOMMU larbs.
+chopin_cam_sensor.ko
+chopin_cam_isp.ko
+chopin_vcodec.ko
+chopin_drm.ko
+mtk-pm-domains.ko

@@ -1234,11 +1234,13 @@
    "pub struct mutex {\n    pub owner: atomic_long_t,\n    pub wait_lock: raw_spinlock_t,\n    pub osq: optimistic_spin_queue,\n    pub wait_list: list_head,\n    pub android_oem_data1: u64_,\n}"
   ],
   "net": [
-   "fields",
+   "fields\u00b9",
    {
     "": 4480,
     "@": 64,
-    "__bindgen_padding_0": 792,
+    "__bindgen_anon_1.__kabi_ignored1": 792,
+    "__bindgen_anon_1.nft": 792,
+    "__bindgen_padding_0": 808,
     "__bindgen_padding_1": 3256,
     "bpf": 3192,
     "can": 4232,
@@ -1292,7 +1294,7 @@
     "xdp": 4400,
     "xfrm": 3264
    },
-   "pub struct net {\n    pub passive: refcount_t,\n    pub rules_mod_lock: spinlock_t,\n    pub dev_base_seq: ffi::c_uint,\n    pub ifindex: u32_,\n    pub nsid_lock: spinlock_t,\n    pub fnhe_genid: atomic_t,\n    pub list: list_head,\n    pub exit_list: list_head,\n    pub defer_free_list: llist_node,\n    pub cleanup_list: llist_node,\n    pub ptype_all: list_head,\n    pub ptype_specific: list_head,\n    pub key_domain: *mut key_tag,\n    pub user_ns: *mut user_namespace,\n    pub ucounts: *mut ucounts,\n    pub netns_ids: idr,\n    pub ns: ns_common,\n    pub refcnt_tracker: ref_tracker_dir,\n    pub notrefcnt_tracker: ref_tracker_dir,\n    pub dev_base_head: list_head,\n    pub proc_net: *mut proc_dir_entry,\n    pub proc_net_stat: *mut proc_dir_entry,\n    pub sysctls: ctl_table_set,\n    pub rtnl: *mut sock,\n    pub genl_sock: *mut sock,\n    pub uevent_sock: *mut uevent_sock,\n    pub dev_name_head: *mut hlist_head,\n    pub dev_index_head: *mut hlist_head,\n    pub dev_by_index: xarray,\n    pub netdev_chain: raw_notifier_head,\n    pub hash_mix: u32_,\n    pub loopback_dev: *mut net_device,\n    pub rules_ops: list_head,\n    pub core: netns_core,\n    pub mib: netns_mib,\n    pub packet: netns_packet,\n    pub unx: netns_unix,\n    pub nexthop: netns_nexthop,\n    pub __bindgen_padding_0: [u64; 5usize],\n    pub ipv4: netns_ipv4,\n    pub ipv6: netns_ipv6,\n    pub ieee802154_lowpan: netns_ieee802154_lowpan,\n    pub nf: netns_nf,\n    pub ct: netns_ct,\n    pub wext_nlevents: sk_buff_head,\n    pub gen_: *mut net_generic,\n    pub bpf: netns_bpf,\n    pub __bindgen_padding_1: u64,\n    pub xfrm: netns_xfrm,\n    pub net_cookie: u64_,\n    pub can: netns_can,\n    pub xdp: netns_xdp,\n    pub diag_nlsk: *mut sock,\n}"
+   "pub struct net {\n    pub passive: refcount_t,\n    pub rules_mod_lock: spinlock_t,\n    pub dev_base_seq: ffi::c_uint,\n    pub ifindex: u32_,\n    pub nsid_lock: spinlock_t,\n    pub fnhe_genid: atomic_t,\n    pub list: list_head,\n    pub exit_list: list_head,\n    pub defer_free_list: llist_node,\n    pub cleanup_list: llist_node,\n    pub ptype_all: list_head,\n    pub ptype_specific: list_head,\n    pub key_domain: *mut key_tag,\n    pub user_ns: *mut user_namespace,\n    pub ucounts: *mut ucounts,\n    pub netns_ids: idr,\n    pub ns: ns_common,\n    pub refcnt_tracker: ref_tracker_dir,\n    pub notrefcnt_tracker: ref_tracker_dir,\n    pub dev_base_head: list_head,\n    pub proc_net: *mut proc_dir_entry,\n    pub proc_net_stat: *mut proc_dir_entry,\n    pub sysctls: ctl_table_set,\n    pub rtnl: *mut sock,\n    pub genl_sock: *mut sock,\n    pub uevent_sock: *mut uevent_sock,\n    pub dev_name_head: *mut hlist_head,\n    pub dev_index_head: *mut hlist_head,\n    pub dev_by_index: xarray,\n    pub netdev_chain: raw_notifier_head,\n    pub hash_mix: u32_,\n    pub loopback_dev: *mut net_device,\n    pub rules_ops: list_head,\n    pub core: netns_core,\n    pub mib: netns_mib,\n    pub packet: netns_packet,\n    pub unx: netns_unix,\n    pub nexthop: netns_nexthop,\n    pub __bindgen_anon_1: net__bindgen_ty_1,\n    pub __bindgen_padding_0: [u64; 3usize],\n    pub ipv4: netns_ipv4,\n    pub ipv6: netns_ipv6,\n    pub ieee802154_lowpan: netns_ieee802154_lowpan,\n    pub nf: netns_nf,\n    pub ct: netns_ct,\n    pub wext_nlevents: sk_buff_head,\n    pub gen_: *mut net_generic,\n    pub bpf: netns_bpf,\n    pub __bindgen_padding_1: u64,\n    pub xfrm: netns_xfrm,\n    pub net_cookie: u64_,\n    pub can: netns_can,\n    pub xdp: netns_xdp,\n    pub diag_nlsk: *mut sock,\n}"
   ],
   "netlink_kernel_cfg": [
    "fields",
@@ -11132,6 +11134,30 @@
      96,
      "struct netns_nexthop",
      "struct netns_nexthop"
+    ],
+    [
+     "<anon39>",
+     6336,
+     0,
+     16,
+     "union (anon)",
+     "union (anon)"
+    ],
+    [
+     "<anon39>.nft",
+     6336,
+     0,
+     16,
+     "struct netns_nftables",
+     "struct netns_nftables"
+    ],
+    [
+     "<anon39>.__kabi_ignored1",
+     6336,
+     0,
+     1,
+     "unsigned char",
+     "unsigned char"
     ],
     [
      "ipv4",

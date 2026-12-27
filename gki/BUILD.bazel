@@ -25,3 +25,9 @@ genrule(
     cmd = "cat $(SRCS) > $@",
     visibility = ["//visibility:public"],
 )
+
+filegroup(
+    name = "csbxd_kmi",
+    srcs = ["symbols/csbxd"],
+    visibility = ["//visibility:public"],
+)

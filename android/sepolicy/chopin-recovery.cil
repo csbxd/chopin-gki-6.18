@@ -1,0 +1,23 @@
+; Recovery only. Coldboot restores ueventd's scheduling priority.
+(allow ueventd self (capability (sys_nice)))
+; The preloader mapper enumerates the recovery ramdisk's bin directory.
+(allow update_engine rootfs (dir (read open getattr)))
+; PixelOS reads last-boot logs and power-supply status when starting the UI.
+(allow recovery pstorefs (dir (search read open getattr)))
+(allow recovery pstorefs (file (read open getattr)))
+(allow recovery sysfs_power_supply (dir (search read open getattr)))
+(allow recovery sysfs_power_supply (file (read open getattr)))
+(allow recovery sysfs_power_supply (lnk_file (read getattr)))
+
+; Keep the kernel's internal devtmpfs separate from Android's tmpfs /dev.
+; Only the kernel maintains nodes there when preloader dm devices appear.
+(type chopin_devtmpfs)
+(roletype object_r chopin_devtmpfs)
+(typeattributeset fs_type (chopin_devtmpfs))
+(fsuse trans devtmpfs (u object_r chopin_devtmpfs ((s0) (s0))))
+(allow kernel chopin_devtmpfs (dir (search getattr write add_name remove_name create setattr rmdir)))
+(allow kernel chopin_devtmpfs (blk_file (create getattr setattr unlink)))
+(allow chopin_devtmpfs chopin_devtmpfs (filesystem (associate)))
+
+; PixelOS VolumeManager scans /sys/block at recovery startup.
+(allow recovery sysfs_loop (dir (open read search getattr)))

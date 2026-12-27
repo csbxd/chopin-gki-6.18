@@ -41,6 +41,9 @@ const AL_MASK: u32 = 0x08;
 const MASK_DOW: u32 = 1 << 4;
 const TC_SEC: u32 = 0x0a;
 const AL_SEC: u32 = 0x18;
+// MT6358 misc uses DSN + 0x34. The RTC MFD resource starts at DSN + 8.
+const PDN1: u32 = 0x2c;
+const FAST_BOOT: u32 = 1 << 13;
 const PDN2: u32 = 0x2e;
 const PWRON_ALARM: u32 = 1 << 4;
 // Relative to BBPU (0x588). MT6358/9 WRTGR is 0x5c2, unlike MT6397 (+0x3c).
@@ -135,6 +138,20 @@ pub trait ClockIo: Regmap + Delay {
     fn write_fields(&mut self, reg: u32, data: &Fields) -> HwResult;
     /// Monotonic nanoseconds for busy deadlines.
     fn now_ns(&self) -> i64;
+
+    /// LK consumes PDN1.FAST_BOOT on the next reset. Do not touch the
+    /// factory-reset field, normal restart, fastbootd or the alarm words.
+    fn mark_bootloader(&mut self, command: &[u8]) -> HwResult {
+        if command != b"bootloader" {
+            return Ok(());
+        }
+        self.update_bits(PDN1, FAST_BOOT, FAST_BOOT)?;
+        self.trigger()?;
+        if self.read(PDN1)? & FAST_BOOT == 0 {
+            return Err(HwError::Io);
+        }
+        Ok(())
+    }
 
     /// Program and commit a valid date.
     fn set_time(&mut self, time: &Time) -> HwResult {
@@ -235,6 +252,48 @@ mod tests {
             }
             Ok(())
         }
+    }
+
+    #[test]
+    fn bootloader_sets_only_the_stock_fast_bit_and_commits_it() {
+        let mut map = MockRegmap::default();
+        map.0.regs.insert(0x2c, 0xc5bf);
+        map.mark_bootloader(b"bootloader").unwrap();
+        assert_eq!(
+            map.0.log,
+            [
+                Access::Read(0x2c, Ok(0xc5bf)),
+                Access::Write(0x2c, 0xe5bf),
+                Access::Write(0x3a, 1),
+                Access::Read(0, Ok(0)),
+                Access::Read(0x2c, Ok(0xe5bf)),
+            ]
+        );
+    }
+
+    #[test]
+    fn unrelated_reboots_leave_all_rtc_state_untouched() {
+        let mut map = MockRegmap::default();
+        for cmd in [
+            &b""[..],
+            b"shell",
+            b"recovery",
+            b"fastboot",
+            b"bootloader-extra",
+            b"kpoc",
+        ] {
+            map.mark_bootloader(cmd).unwrap();
+        }
+        assert!(map.0.log.is_empty());
+    }
+
+    #[test]
+    fn bootloader_reports_lost_writes_and_bus_errors() {
+        let mut map = MockRegmap::default();
+        map.0.script(PDN1 as _, [Ok(0), Ok(0)]);
+        assert_eq!(map.mark_bootloader(b"bootloader"), Err(HwError::Io));
+        map.0.script(BBPU as _, [Err(HwError::Timeout)]);
+        assert_eq!(map.mark_bootloader(b"bootloader"), Err(HwError::Timeout));
     }
 
     #[test]

@@ -642,7 +642,7 @@ impl Hub {
             return;
         }
         let elapsed = now.saturating_sub(self.last_time);
-        if self.last_time == 0 || elapsed > 10_000_000_000 || elapsed < 0 {
+        if self.last_time == 0 || elapsed > 10_000_000_000 || elapsed.is_negative() {
             self.tail = 0;
             self.count = 0;
         } else if elapsed < 10_000_000 {

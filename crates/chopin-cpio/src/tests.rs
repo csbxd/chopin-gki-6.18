@@ -218,3 +218,125 @@ fn only_kernel_gzip_accepts_appended_data_and_still_rejects_corruption() {
     bytes[end - 8] ^= 1; // CRC of second member
     assert!(crate::gzip_decompress_kernel(&bytes).is_err());
 }
+
+#[test]
+fn recovery_list_replaces_only_its_own_policy() {
+    use crate::ramdisk::pack_checked_boot_ramdisk;
+    let base = gzip_compress(
+        &write_newc(&[
+            Entry::file(
+                "./lib/modules/modules.load.recovery",
+                b"stale.ko\n".to_vec(),
+            ),
+            Entry::file("lib/modules/modules.load.charger", b"core.ko\n".to_vec()),
+        ])
+        .unwrap(),
+    )
+    .unwrap();
+    let modules = [
+        ("core.ko".to_owned(), vec![1]),
+        ("audio.ko".to_owned(), vec![2]),
+    ];
+    let normal = ["core.ko".to_owned(), "audio.ko".to_owned()];
+    let pack = |order: Option<&[String]>| {
+        pack_checked_boot_ramdisk(
+            &base,
+            &modules,
+            &normal,
+            order.map(|order| crate::ramdisk::Recovery {
+                order,
+                guard: None,
+                policy: None,
+            }),
+            "core.ko:\naudio.ko: core.ko\n",
+            &[],
+            |_| Ok(()),
+        )
+    };
+    let data = pack(Some(&normal[..1])).unwrap();
+    let files = read_newc(&gzip_decompress(&data).unwrap()).unwrap();
+    assert_eq!(
+        files
+            .iter()
+            .filter(|e| e.name.ends_with("modules.load.recovery"))
+            .count(),
+        1
+    );
+    let contents = |name| &files.iter().find(|e| e.name == name).unwrap().data;
+    assert_eq!(contents("lib/modules/modules.load.recovery"), b"core.ko\n");
+    assert_eq!(contents("lib/modules/modules.load"), b"core.ko\naudio.ko\n");
+    assert_eq!(contents("lib/modules/modules.load.charger"), b"core.ko\n");
+    assert_eq!(contents("lib/modules/audio.ko"), &[2]);
+    let old = read_newc(&gzip_decompress(&pack(None).unwrap()).unwrap()).unwrap();
+    assert!(
+        old.iter()
+            .any(|e| e.name.ends_with("modules.load.recovery") && e.data == b"stale.ko\n")
+    );
+    for invalid in [
+        vec![],
+        vec!["missing.ko".to_owned()],
+        vec!["core.ko".to_owned(); 2],
+    ] {
+        assert!(pack(Some(&invalid)).is_err());
+    }
+}
+
+#[test]
+fn guarded_service_keeps_recovery_domain_socket_and_stock_executable() {
+    use crate::ramdisk::{Recovery, pack_checked_boot_ramdisk};
+    let init = "system/etc/init/hw/init.rc";
+    let service = "service recovery /system/bin/recovery\n    socket recovery stream 422 system system\n    seclabel u:r:recovery:s0\n";
+    let mut guard = [0; 120];
+    guard[..6].copy_from_slice(b"\x7fELF\x02\x01");
+    guard[16] = 3;
+    guard[18] = 183;
+    guard[32] = 64;
+    guard[54] = 56;
+    guard[56] = 1;
+    guard[64] = 1;
+    guard[68] = 5;
+    let policy = b"\x8c\xff\x7c\xf9\x08\0\0\0SE Linux\x1e\0\0\0policy";
+    let pack = |rc: &str, bytes: &[u8]| {
+        let base = gzip_compress(
+            &write_newc(&[
+                Entry::file(init, rc.as_bytes().to_vec()),
+                Entry::file("sepolicy", policy[..20].to_vec()),
+                Entry::file("system/bin/recovery", vec![12]),
+            ])
+            .unwrap(),
+        )
+        .unwrap();
+        let order = ["a.ko".to_owned()];
+        pack_checked_boot_ramdisk(
+            &base,
+            &[("a.ko".to_owned(), vec![1])],
+            &order,
+            Some(Recovery {
+                order: &order,
+                guard: Some(bytes),
+                policy: Some(policy),
+            }),
+            "a.ko:\n",
+            &[],
+            |_| Ok(()),
+        )
+    };
+    let packed = pack(service, &guard).unwrap();
+    let files = read_newc(&gzip_decompress(&packed).unwrap()).unwrap();
+    let find = |path| files.iter().find(|e| e.name == path).unwrap();
+    assert_eq!(
+        find(init).data,
+        service
+            .replace("/system/bin/recovery", "/system/bin/chopin-recovery-guard")
+            .as_bytes()
+    );
+    assert_eq!(find("system/bin/recovery").data, [12]);
+    assert_eq!(find("sepolicy").data, policy);
+    assert_eq!(find("system/bin/chopin-recovery-guard").mode, 0o100_755);
+    assert!(pack(service, &[]).is_err());
+    let mut dynamic = guard;
+    dynamic[64] = 3;
+    assert!(pack(service, &dynamic).is_err());
+    assert!(pack(&service.repeat(2), &guard).is_err());
+    assert!(pack("service recovery /system/bin/recovery --sideload\n", &guard).is_err());
+}

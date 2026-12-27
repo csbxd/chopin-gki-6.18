@@ -13,12 +13,12 @@ Pure Android 17 GKI (`android17-6.18-lts`, 6.18.67) + out-of-tree Kleaf DDK driv
 
 | Layer | Path | Contents |
 |---|---|---|
-| **1. Pure GKI Core** | [`gki/`](gki/) | Pinned `android17-6.18-lts` manifest, `kvm`/`droidspaces`/`ksu`/`gki_common` config fragments, 3 generic GKI patches, KernelSU pin |
+| **1. Pure GKI Core** | [`gki/`](gki/) | Pinned `android17-6.18-lts` manifest, `kvm`/`droidspaces`/`ksu`/`gki_common` config fragments, 5 generic GKI patches, KernelSU pin |
 | **2a. First-Party Rust Drivers** | [`drivers/rust/`](drivers/rust/) | BTF/kCFI-verified GKI KMI layer (`kmi/`), Tier-0 core bus & vendor hooks (`chopin_bus`, `chopin_irq`, `chopin_rpmb`), Tier-1 platform (9), Tier-2 67W power/PD/TCPC (4), Tier-3 input/peripherals/SCP (9), Tier-4 camera (3) |
 | **2b. Upstream SoC DDK** | [`drivers/soc/`](drivers/soc/) | 24 upstream Linux 6.18 out-of-tree DDK modules (`cfg80211`, MTK clocks, pinctrl, PMIC/MT6359, UFS, USB/MTU3, SPI, I2C, LVTS, IOMMU/SMI, TEE/OP-TEE/MiTEE) |
 | **2c. Vendor DDK** | [`drivers/vendor/`](drivers/vendor/) | 16 decoupled vendor modules (`mtk_cmdq` split out of `chopin_vcodec`, `chopin_drm`, `chopin_vcodec`, `chopin_mali`, `chopin_audio`, `chopin_modem`, `chopin_apusys`, 9 connectivity modules) |
 | **3. Device Tree Overlays** | [`dts/`](dts/) | 8 modular hardware overlays (`01-core.dtso` .. `08-conn.dtso`) |
-| **4. Android Userspace** | [`android/`](android/) | Android 17 `frameworks/av` Codec2 patch + `pool.S` module, Rust `chopin-handset` KSU module, SELinux policy |
+| **4. Android Userspace** | [`android/`](android/) | Android 17 `frameworks/av` Codec2 patch + `pool.S` module, Rust `chopin-handset` KSU module, [Recovery guard and policy](android/handset/README.md#recovery-entry) |
 | **5. Rust Tooling Workspace** | [`crates/`](crates/) | Pure-Rust zero-dependency Cargo workspace (`chopin-cli`, `chopin-kmi`, `chopin-cpio`, `chopin-bootimg`, `chopin-ccodec-tool`, `chopin-handset`) |
 | **Documentation** | [`docs/`](docs/) | [`architecture.md`](docs/architecture.md), [`dependency-tree.md`](docs/dependency-tree.md), [`parity-4.14.md`](docs/parity-4.14.md) |
 
@@ -33,8 +33,9 @@ cargo fmt --all -- --check
 # 2. Device tree overlays
 for f in dts/*.dtso; do dtc -@ -I dts -O dtb -o /tmp/$(basename "$f" .dtso).dtbo "$f"; done
 
-# 3. Out-of-tree 68-module Kleaf DDK build (from Kleaf workspace with this repo linked at chopin/)
-tools/bazel build //chopin/drivers:dist
+# 3. Out-of-tree release Kleaf DDK build (from Kleaf workspace with this repo linked at chopin/)
+tools/bazel build --config=release --user_kmi_symbol_lists=//chopin/gki:csbxd_kmi \
+  --defconfig_fragment=//chopin/gki:gki_defconfig //chopin/drivers:dist
 
 # 4. Pure-Rust KMI & dependency DAG verification
 cargo run -p chopin-cli -- depgraph --modules-dir <dist> --symvers <Module.symvers> --kmi-list <abi_symbollist.raw>

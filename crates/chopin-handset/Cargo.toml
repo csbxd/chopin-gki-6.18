@@ -1,5 +1,6 @@
 [package]
 name = "chopin-handset"
+default-run = "chopin-handset"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

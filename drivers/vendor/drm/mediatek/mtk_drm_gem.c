@@ -387,48 +387,29 @@ out:
 
 static int mtk_drm_gem_object_mmap(struct drm_gem_object *obj,
 				   struct vm_area_struct *vma)
-
 {
-	int ret;
 	struct mtk_drm_gem_obj *mtk_gem = to_mtk_gem_obj(obj);
 	struct mtk_drm_private *priv = obj->dev->dev_private;
 
-	/*
-	 * dma_alloc_attrs() allocated a struct page table for mtk_gem, so clear
-	 * VM_PFNMAP flag that was set by drm_gem_mmap_obj()/drm_gem_mmap().
+	/* With a custom GEM mmap callback the driver owns the VMA flags.
+	 * The DMA allocation has a fixed size and must not enter core dumps.
 	 */
+	vm_flags_set(vma, VM_DONTEXPAND | VM_DONTDUMP);
 	vm_flags_clear(vma, VM_PFNMAP);
 	vma->vm_pgoff = 0;
 
-	ret = dma_mmap_attrs(priv->dma_dev, vma, mtk_gem->cookie,
-			     mtk_gem->dma_addr, obj->size, mtk_gem->dma_attrs);
-
-	return ret;
+	return dma_mmap_attrs(priv->dma_dev, vma, mtk_gem->cookie,
+			      mtk_gem->dma_addr, obj->size, mtk_gem->dma_attrs);
 }
 
 int mtk_drm_gem_mmap_buf(struct drm_gem_object *obj, struct vm_area_struct *vma)
 {
-	int ret;
-
-	ret = drm_gem_mmap_obj(obj, obj->size, vma);
-	if (ret)
-		return ret;
-
-	return mtk_drm_gem_object_mmap(obj, vma);
+	return drm_gem_mmap_obj(obj, obj->size, vma);
 }
 
 int mtk_drm_gem_mmap(struct file *filp, struct vm_area_struct *vma)
 {
-	struct drm_gem_object *obj;
-	int ret;
-
-	ret = drm_gem_mmap(filp, vma);
-	if (ret)
-		return ret;
-
-	obj = vma->vm_private_data;
-
-	return mtk_drm_gem_object_mmap(obj, vma);
+	return drm_gem_mmap(filp, vma);
 }
 
 #if defined(CONFIG_MTK_IOMMU_V2)

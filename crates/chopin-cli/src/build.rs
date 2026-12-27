@@ -108,6 +108,22 @@ impl Build {
         cmd
     }
 
+    // DDK modules and the kernel must agree on CONFIG_USER_NS, ABI,
+    // the release name and the symbol list. Preserve unrelated targets.
+    fn kernel_command(&self, action: &str, chopin: bool) -> Command {
+        let mut cmd = self.bazel(action);
+        if chopin {
+            if !self.lab {
+                cmd.arg("--config=release");
+            }
+            cmd.args([
+                "--user_kmi_symbol_lists=//chopin/gki:csbxd_kmi",
+                "--defconfig_fragment=//chopin/gki:gki_defconfig",
+            ]);
+        }
+        cmd
+    }
+
     fn repo(&self, explicit: Option<&str>) -> Result<(PathBuf, Option<Temporary>)> {
         let link = self.workspace.join("chopin");
         let repo = match explicit {
@@ -160,14 +176,11 @@ impl Drop for Temporary {
 pub fn drivers(args: &Args) -> Result {
     let build = Build::new(args)?;
     let target = args.get("--target").unwrap_or("//chopin/drivers:dist");
-    let _link = if target.starts_with("//chopin/") {
-        build.repo(None)?.1
-    } else {
-        None
-    };
-    run(build.bazel("build").arg(target), build.dry)?;
+    let chopin = target.starts_with("//chopin/");
+    let _link = if chopin { build.repo(None)?.1 } else { None };
+    run(build.kernel_command("build", chopin).arg(target), build.dry)?;
     // Ask Bazel for this target's outputs. A bazel-bin scan would include stale modules.
-    let mut query = build.bazel("cquery");
+    let mut query = build.kernel_command("cquery", chopin);
     query.arg(target).arg("--output=files");
     if build.dry {
         run(&mut query, true)?;
@@ -436,13 +449,9 @@ pub fn gki(args: &Args) -> Result {
         tree.apply(&patch)?;
     }
     let stage = stage_ksu(&common, &pin, source.as_deref(), build.dry)?;
-    let mut cmd = build.bazel("run");
-    cmd.args([
-        "--defconfig_fragment=//chopin/gki:gki_defconfig",
-        "//common:kernel_aarch64_dist",
-        "--",
-    ])
-    .arg(format!("--destdir={}", build.dist.display()));
+    let mut cmd = build.kernel_command("run", true);
+    cmd.args(["//common:kernel_aarch64_dist", "--"])
+        .arg(format!("--destdir={}", build.dist.display()));
     run(&mut cmd, build.dry)?;
     if build.dry {
         println!("remove temporary common/drivers/chopin_ksu");
@@ -598,6 +607,37 @@ mod tests {
         check_sensor(&strings).unwrap();
         strings.extend(b"CAM_CAL_DRV\0");
         assert!(check_sensor(&strings).unwrap_err().contains("CAM_CAL_DRV"));
+    }
+
+    #[test]
+    fn csbxd_release_flags_match_for_kernel_modules_and_queries() {
+        let build = Build {
+            workspace: PathBuf::from("/workspace"),
+            dist: PathBuf::from("/dist"),
+            jobs: None,
+            lab: false,
+            thermal_98c: false,
+            dry: true,
+        };
+        for action in ["run", "build", "cquery"] {
+            let cmd = build.kernel_command(action, true);
+            assert_eq!(
+                cmd.get_args().collect::<Vec<_>>(),
+                vec![
+                    action,
+                    "--config=release",
+                    "--user_kmi_symbol_lists=//chopin/gki:csbxd_kmi",
+                    "--defconfig_fragment=//chopin/gki:gki_defconfig",
+                ]
+            );
+            assert_eq!(
+                build
+                    .kernel_command(action, false)
+                    .get_args()
+                    .collect::<Vec<_>>(),
+                vec![action]
+            );
+        }
     }
 
     #[test]

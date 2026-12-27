@@ -32,7 +32,9 @@ const RELOAD_KEY: u32 = 0x1971;
 const SWRST_KEY: u32 = 0x1209;
 const NONRST2_BYPASS_PWR_KEY: u32 = 1 << 13;
 const RECOVERY: u32 = 1 << 1;
-const BOOTLOADER: u32 = 1 << 2;
+const LEGACY_BOOTLOADER: u32 = 1 << 2;
+const STAGE_MASK: u32 = 7 << 29;
+const STAGE_KERNEL: u32 = 3 << 29;
 const RPMBP: u32 = 1 << 3;
 
 /// Bound the watchdog interval before encoding it or reporting it to Linux.
@@ -125,6 +127,12 @@ impl<M: Mmio> Wdt<M> {
         self.ping()
     }
 
+    /// Like MTK WDT v2 probe, distinguish a subsequent kernel reset
+    /// from a crash in LK. Leave the previous-stage field untouched.
+    pub fn mark_kernel_stage(&mut self) -> HwResult {
+        self.io.update32(NONRST2, STAGE_MASK, STAGE_KERNEL)
+    }
+
     /// Tell the preloader to boot again without waiting for the power key.
     pub fn arm_bypass_pwr_key(&mut self) -> HwResult {
         self.io
@@ -142,7 +150,12 @@ impl<M: Mmio> Wdt<M> {
                 RPMBP | NONRST2_BYPASS_PWR_KEY
             }
             b"recovery" => RECOVERY | NONRST2_BYPASS_PWR_KEY,
-            b"bootloader" => BOOTLOADER | NONRST2_BYPASS_PWR_KEY,
+            // MT6359 RTC carries FAST_BOOT. Like 4.14 arch_reset(), do not
+            // set the normal reboot bypass bit on the bootloader path.
+            b"bootloader" => {
+                mode |= EXTERNAL_RESET;
+                0
+            }
             b"kpoc" | b"enter_kpoc" => 0,
             _ => {
                 mode |= AUTO_START;
@@ -151,7 +164,7 @@ impl<M: Mmio> Wdt<M> {
         };
         self.io.update32(
             NONRST2,
-            RECOVERY | BOOTLOADER | RPMBP | NONRST2_BYPASS_PWR_KEY,
+            RECOVERY | LEGACY_BOOTLOADER | RPMBP | NONRST2_BYPASS_PWR_KEY,
             flags,
         )?;
         self.io.write32(MODE, mode | MODE_KEY)
@@ -252,19 +265,30 @@ mod tests {
     }
 
     #[test]
+    fn bootloader_preserves_stage_and_clears_normal_reset_bypass() {
+        let mut w = controller();
+        w.io.regs.insert(NONRST2, 0x4c00_2004);
+        w.mark_kernel_stage().unwrap();
+        assert_eq!(w.io.regs[&NONRST2], 0x6c00_2004);
+        w.prepare_restart(b"bootloader").unwrap();
+        assert_eq!(w.io.regs[&NONRST2], 0x6c00_0000);
+        assert_eq!(w.io.regs[&MODE], MODE_KEY | EXTERNAL_RESET);
+    }
+
+    #[test]
     fn restart_routes_every_command_and_preserves_reset_cause() {
         for (cmd, flag, auto) in [
             (&b""[..], 0, 0x10),
             (b"unknown", 0, 0x10),
             (b"recovery", 2, 0),
-            (b"bootloader", 4, 0),
+            (b"bootloader", 0, 0),
             (b"rpmbp", 8, 0x10),
             (b"kpoc", 0, 0),
             (b"enter_kpoc", 0, 0),
             (b"kpoc-extra", 0, 0x10),
         ] {
             let mut w = controller();
-            let expected = if matches!(cmd, b"kpoc" | b"enter_kpoc") {
+            let expected = if matches!(cmd, b"bootloader" | b"kpoc" | b"enter_kpoc") {
                 0x80
             } else {
                 0x2080 | flag
