@@ -15,6 +15,7 @@ EXPORT_SYMBOL_GPL(chopin_bus_touch_unregister_ops);
 EXPORT_SYMBOL_GPL(chopin_bus_touch_gesture_enabled);
 EXPORT_SYMBOL_GPL(chopin_bus_touch_doubleclick_enabled);
 EXPORT_SYMBOL_GPL(chopin_bus_touch_display_notify);
+EXPORT_SYMBOL_GPL(chopin_bus_touch_retention);
 EXPORT_SYMBOL_GPL(chopin_bus_thermal_register_ops);
 EXPORT_SYMBOL_GPL(chopin_bus_thermal_unregister_ops);
 EXPORT_SYMBOL_GPL(chopin_bus_thermal_scene);

@@ -525,7 +525,9 @@ pub(crate) extern "C" fn chopin_tcpm_revoke_pps(seq: u32) {
 /// Refresh source PDOs and await a new fixed contract after verification.
 #[no_mangle]
 pub(crate) extern "C" fn chopin_tcpm_request_source_caps(seq: u32, mi_adapter: bool) -> i32 {
-    transact(Command::Refresh(mi_adapter), seq).map_or_else(|e| e, |_| 0)
+    let rc = transact(Command::Refresh(mi_adapter), seq).map_or_else(|e| e, |_| 0);
+    kmi::profile::lab_info!("67W source_caps seq={} mi={} rc={}\n", seq, mi_adapter, rc);
+    rc
 }
 
 // Coerce each declaration and its implementation to the same function

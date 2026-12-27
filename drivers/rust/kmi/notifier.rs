@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 use super::sync::Storage;
-use core::ffi::{CStr, c_void};
+use core::ffi::{c_void, CStr};
 use kernel::bindings as b;
 
 pub(crate) struct Blocking(

@@ -26,6 +26,8 @@ use kmi::{
     work::UnfreezableWork,
 };
 
+const TRACE_TOUCH_BOOT: bool = kmi::profile::LAB;
+
 struct ChopinTouch;
 
 module! {
@@ -58,12 +60,14 @@ const XMT_MAGIC: u32 = b'T' as u32;
 const STOCK_MAGIC: u32 = b't' as u32;
 
 // The workqueue touches resume_work concurrently. Only borrow the disjoint
-// panel field under LOCK. TRANSITION orders display notifications across
-// cancel_work_sync, which cannot run while holding the worker's I/O mutex.
+// panel field under LOCK. TRANSITION orders display events, PM and worker
+// transitions. Never drain IRQ or work while holding the handler's mutex.
 #[repr(C)]
 struct State {
     panel: Panel,
     resume_work: b::work_struct,
+    stale: b::delayed_work,
+    heartbeat: b::delayed_work,
     misc_registered: bool,
     bus_registered: bool,
 }
@@ -77,7 +81,9 @@ struct Panel {
     fw_size: usize,
     modes: [i32; 20],
     irq_disabled: bool,
-    blank_pending: bool,
+    wake_armed: bool,
+    stale_at: u64,
+    next_log: u64,
     ready: bool,
 }
 static LOCK: Mutex = Mutex::new();
@@ -89,6 +95,7 @@ static BUS_OPS: chopin_bus::Touch = chopin_bus::Touch {
     gesture_enabled: Some(bus_gesture),
     doubleclick_enabled: Some(bus_double),
     display_notify: Some(bus_display),
+    retention: Some(retention),
 };
 static MATCHES: kmi::platform::Matches<3> =
     kmi::platform::Matches::new([c"novatek,NVT-ts-spi", c"xiaomi,chopin-nt36672c", c""]);
@@ -147,133 +154,347 @@ impl Panel {
         }
         self.irq_disabled = disabled;
     }
-    unsafe fn sleep(&mut self) {
-        self.blank_pending = false;
+    fn may_wake(&self) -> bool {
+        // Equivalent to device_may_wakeup for this wake-capable SPI device.
         unsafe {
+            self.modes[14] != 0
+                && !ptr::read_volatile(&raw const (*self.bus.spi).dev.power.wakeup).is_null()
+        }
+    }
+
+    unsafe fn disarm(&mut self) -> bool {
+        if self.wake_armed {
+            if unsafe { irq::disable_irq_wake((*self.bus.spi).irq as u32) } != 0 {
+                return false;
+            }
+            self.wake_armed = false;
+        }
+        true
+    }
+
+    unsafe fn release(&mut self) {
+        unsafe {
+            frame::release(self);
+        }
+        self.display.slots = touch::Slots::default();
+        self.stale_at = 0;
+        if self.display.clear_palm() {
+            unsafe {
+                sysfs::DEVICE.notify(c"palm_sensor");
+            }
+        }
+    }
+
+    unsafe fn quarantine(&mut self) {
+        unsafe {
+            self.mask(true);
+            self.disarm();
+        }
+        self.ready = false;
+        self.display.mode = touch::PanelMode::DeepSleep;
+        // Only a subsequent ON may retry. In particular, read_frame()
+        // immediately asks the worker whether it should queue another load.
+        self.display.verify_pending = false;
+        self.display.recovery = touch::Recovery::Quarantine;
+        self.display.pending_irq = false;
+    }
+
+    // TRANSITION and LOCK held, threaded handler drained. No PM or power
+    // notification can overtake the command, readback or settle interval.
+    unsafe fn sleep(&mut self) {
+        unsafe {
+            self.display.mode = touch::PanelMode::DeepSleep;
+            let mut ok = self.disarm();
             if self.display.palm_enabled() {
-                if let Err(e) = self.chip.set_palm(&mut self.bus, false) {
-                    pr_warn!("touch palm disable failed ({})\n", e.to_errno());
+                ok &= self.chip.set_palm(&mut self.bus, false).is_ok();
+                b::msleep(35);
+            }
+            if ok && self.may_wake() {
+                let n = (*self.bus.spi).irq as u32;
+                let armed = &mut self.wake_armed;
+                if self
+                    .chip
+                    .gesture(&mut self.bus, || {
+                        let rc = irq::enable_irq_wake(n);
+                        if rc != 0 {
+                            return Err(hw_traits::HwError::Errno(rc));
+                        }
+                        *armed = true;
+                        Ok(())
+                    })
+                    .is_ok()
+                    && self.may_wake()
+                {
+                    self.display.guard.entered(now_ms());
+                    self.display.mode = touch::PanelMode::GestureWake;
+                    self.display.verified();
+                    self.ready = true;
+                    self.mask(false);
+                    return;
                 }
             }
-            if self.modes[14] != 0
-                && self.chip.sleep(&mut self.bus, true).is_ok()
-                && irq::enable_irq_wake((*self.bus.spi).irq as u32) == 0
-            {
-                self.display.mode = touch::PanelMode::GestureWake;
-                self.mask(false);
-            } else {
-                self.mask(true);
-                if let Err(e) = self.chip.sleep(&mut self.bus, false) {
-                    pr_warn!("touch sleep failed ({})\n", e.to_errno());
+            self.quarantine();
+            let _ = self.chip.sleep(&mut self.bus, false);
+        }
+    }
+
+    unsafe fn restore(&mut self) -> hw_traits::HwResult {
+        for (mode, &value) in self.modes.iter().enumerate() {
+            if value != 0 && mode != 14 {
+                self.chip.set_mode(&mut self.bus, mode, value)?;
+                unsafe {
+                    b::msleep(10);
                 }
             }
         }
+        if self.display.palm_enabled() {
+            self.chip.set_palm(&mut self.bus, true)?;
+            unsafe {
+                b::msleep(35);
+            }
+        }
+        self.chip.event(&mut self.bus)
+    }
+}
+
+fn now_ms() -> u64 {
+    unsafe { b::ktime_get_mono_fast_ns() / 1_000_000 }
+}
+
+// TRANSITION serializes PM, DRM and recovery. Never wait for an IRQ with
+// LOCK held. An already queued worker rechecks the latest generation.
+unsafe fn drain_irq(st: *mut State) {
+    unsafe {
+        let n = LOCK.with(|| {
+            let p = &mut (*st).panel;
+            p.ready = false;
+            p.mask(true);
+            p.disarm();
+            (*p.bus.spi).irq as u32
+        });
+        irq::synchronize(n);
     }
 }
 
 unsafe extern "C" fn resume_worker(work: *mut b::work_struct) {
     unsafe {
         let st = kernel::container_of!(work, State, resume_work);
-        LOCK.with(|| {
-            let p = &mut (*st).panel;
-            if !p.display.needs_reload() {
-                return;
-            }
-            p.mask(true);
-            if p.display.mode == touch::PanelMode::GestureWake {
-                let _ = irq::disable_irq_wake((*p.bus.spi).irq as u32);
-            }
-            p.display.mode = touch::PanelMode::DeepSleep;
-            p.blank_pending = false;
-            p.ready = false;
-            for attempt in 0..3 {
-                if attempt != 0 {
-                    b::msleep(20)
-                }
-                match fw::load(p) {
-                    Ok(()) => {
-                        p.ready = true;
-                        break;
-                    }
-                    Err(rc) => pr_warn!("NT36672C reload failed ({})\n", rc),
-                }
-            }
-            p.display.resumed(p.ready);
-            if p.ready {
-                for (mode, &value) in p.modes.iter().enumerate() {
-                    if value != 0 && mode != 14 {
-                        if let Err(e) = p.chip.set_mode(&mut p.bus, mode, value) {
-                            pr_warn!("touch mode restore failed ({})\n", e.to_errno());
-                        }
-                    }
-                }
-                if p.display.palm_enabled() {
-                    if let Err(e) = p.chip.set_palm(&mut p.bus, true) {
-                        pr_warn!("touch palm restore failed ({})\n", e.to_errno());
-                    }
-                }
-                p.mask(false);
-            }
-        });
-    }
-}
-
-// Caller holds LOCK. Panel wake may need to make progress before the
-// freezable queues thaw. The worker rechecks parent PM state before SPI.
-unsafe fn queue_resume(st: *mut State) {
-    unsafe {
-        let _ = UnfreezableWork::queue(&raw mut (*st).resume_work);
-    }
-}
-
-unsafe extern "C" fn bus_display(on: bool) {
-    // Bus unregister waits for all service readers.
-    unsafe {
         TRANSITION.with(|| {
-            let st = STATE.ptr().read();
-            if st.is_null() {
-                return;
-            }
-            if !on {
-                b::cancel_work_sync(&raw mut (*st).resume_work);
-            }
+            let generation = LOCK.with(|| {
+                let p = &mut (*st).panel;
+                if !p.display.needs_reload() {
+                    return None;
+                }
+                if p.display.can_verify(p.ready, p.irq_disabled)
+                    && p.chip.verify(&mut p.bus).is_ok()
+                {
+                    p.display.verified();
+                    return None;
+                }
+                if p.display.mode == touch::PanelMode::Active {
+                    p.release();
+                    if !p.display.guard.allow_active_reload(now_ms()) {
+                        p.quarantine();
+                        return None;
+                    }
+                }
+                p.ready = false;
+                Some(p.display.generation)
+            });
+            let Some(generation) = generation else { return };
+            drain_irq(st);
             LOCK.with(|| {
                 let p = &mut (*st).panel;
-                let changed = p.display.on != on;
-                match p.display.display(on) {
-                    touch::Transition::Reload => queue_resume(st),
-                    touch::Transition::Blank => {
-                        frame::release(p);
-                        if p.display.clear_palm() {
-                            sysfs::DEVICE.notify(c"palm_sensor");
-                        }
-                        if p.display.pm_suspended {
-                            p.blank_pending = true
-                        } else {
-                            p.sleep()
-                        }
-                    }
-                    touch::Transition::Idle => (),
+                if generation != p.display.generation || !p.display.needs_reload() {
+                    return;
                 }
-                if changed {
-                    sysfs::DEVICE.notify(c"suspend_state");
+                p.display.pending_irq = false;
+                let awake = p.display.on;
+                if p.wake_armed || (!awake && !p.may_wake()) {
+                    p.quarantine();
+                    return;
+                }
+                p.display.mode = touch::PanelMode::DeepSleep;
+                if let Err(rc) = fw::load(p) {
+                    pr_warn!("NT36672C recovery failed ({})\n", rc);
+                    p.quarantine();
+                    return;
+                }
+                if !awake {
+                    p.sleep();
+                } else if p.restore().is_ok() {
+                    p.display.resumed(true);
+                    p.ready = true;
+                    p.mask(false);
+                } else {
+                    p.quarantine();
                 }
             });
         });
     }
 }
 
+// Caller holds LOCK. The same predicate is checked when the worker starts.
+unsafe fn queue_resume(st: *mut State) {
+    unsafe {
+        if (*st).panel.display.needs_reload() {
+            UnfreezableWork::queue(&raw mut (*st).resume_work);
+        }
+    }
+}
+
+unsafe extern "C" fn bus_display(on: bool, generation: u64, replay: bool) {
+    unsafe {
+        TRANSITION.with(|| {
+            let st = STATE.ptr().read();
+            if st.is_null() {
+                return;
+            }
+            let blank = LOCK.with(|| {
+                let p = &mut (*st).panel;
+                if p.display.stopping {
+                    return false;
+                }
+                let changed = p.display.on != on;
+                p.display.generation = generation;
+                let action = p.display.display(on);
+                if changed {
+                    sysfs::DEVICE.notify(c"suspend_state");
+                }
+                match action {
+                    touch::Transition::Blank => {
+                        let powered =
+                            p.ready && !p.irq_disabled && !replay && !p.display.pm_suspended;
+                        p.ready = false;
+                        p.mask(true);
+                        if !powered {
+                            p.release();
+                            p.quarantine();
+                        }
+                        powered
+                    }
+                    touch::Transition::Reload => {
+                        queue_resume(st);
+                        false
+                    }
+                    touch::Transition::Idle => false,
+                }
+            });
+            if blank {
+                drain_irq(st);
+                LOCK.with(|| {
+                    let p = &mut (*st).panel;
+                    p.release();
+                    if p.display.can_blank(generation) {
+                        p.sleep();
+                    }
+                });
+            }
+        });
+    }
+}
+
+unsafe extern "C" fn retention(retained: bool) {
+    unsafe {
+        TRANSITION.with(|| {
+            let st = STATE.ptr().read();
+            if st.is_null() {
+                return;
+            }
+            LOCK.with(|| {
+                let p = &mut (*st).panel;
+                p.display.retained = retained && !p.display.on;
+                if !retained && !p.display.on {
+                    p.quarantine();
+                } else if retained {
+                    queue_resume(st);
+                }
+            });
+        });
+    }
+}
+
+unsafe extern "C" fn stale_worker(_: *mut b::work_struct) {
+    unsafe {
+        LOCK.with(|| {
+            let st = STATE.ptr().read();
+            if st.is_null() {
+                return;
+            }
+            let p = &mut (*st).panel;
+            if p.ready && p.stale_at != 0 && p.display.mode == touch::PanelMode::Active {
+                let left = p.stale_at.saturating_sub(now_ms());
+                if left == 0 {
+                    p.release();
+                } else {
+                    kmi::work::mod_freezable_delayed_work(
+                        &raw mut (*st).stale,
+                        b::__msecs_to_jiffies(left as u32),
+                    );
+                }
+            }
+        });
+    }
+}
+
+// Only the worker may perform SPI recovery. This delayed callback just
+// checks the current panel state under LOCK and queues the existing worker.
+unsafe extern "C" fn heartbeat_worker(_: *mut b::work_struct) {
+    unsafe {
+        LOCK.with(|| {
+            let st = STATE.ptr().read();
+            if st.is_null() {
+                return;
+            }
+            let p = &mut (*st).panel;
+            if !p.ready || p.irq_disabled {
+                return;
+            }
+            if let Some(left) = p.display.check_heartbeat(now_ms()) {
+                kmi::work::queue_freezable_delayed_work(
+                    &raw mut (*st).heartbeat,
+                    b::__msecs_to_jiffies(left),
+                );
+            } else if p.display.recovery == touch::Recovery::Silent {
+                p.mask(true);
+                queue_resume(st);
+            }
+        });
+    }
+}
+
+unsafe fn read_frame(st: *mut State) {
+    unsafe {
+        let p = &mut (*st).panel;
+        frame::report(p);
+        if p.display.guard.heartbeat_deadline != 0 && p.display.mode == touch::PanelMode::Active {
+            kmi::work::queue_freezable_delayed_work(
+                &raw mut (*st).heartbeat,
+                b::__msecs_to_jiffies(1501),
+            );
+        }
+        if p.stale_at != 0 {
+            kmi::work::queue_freezable_delayed_work(
+                &raw mut (*st).stale,
+                b::__msecs_to_jiffies(250),
+            );
+        }
+        queue_resume(st);
+    }
+}
+
 unsafe extern "C" fn irq_thread(_: i32, data: *mut c_void) -> b::irqreturn {
     unsafe {
         LOCK.with(|| {
-            let p = &mut (*data.cast::<State>()).panel;
-            if !p.ready {
+            let st = data.cast::<State>();
+            let p = &mut (*st).panel;
+            if !p.ready || p.irq_disabled {
                 return;
             }
             if p.display.accept_irq() {
-                frame::report(p)
+                read_frame(st);
             } else if p.display.pm_suspended {
-                p.mask(true)
+                p.mask(true);
             }
         });
     }
@@ -281,11 +502,18 @@ unsafe extern "C" fn irq_thread(_: i32, data: *mut c_void) -> b::irqreturn {
 }
 
 unsafe extern "C" fn suspend(dev: *mut b::device) -> i32 {
-    // Leave the wake source armed. An arriving edge is latched and masked
-    // by irq_thread without touching the sleeping parent controller.
     unsafe {
         let st = b::dev_get_drvdata(dev).cast::<State>();
-        LOCK.with(|| (*st).panel.display.pm_suspended = true);
+        TRANSITION.with(|| {
+            LOCK.with(|| {
+                let p = &mut (*st).panel;
+                if p.wake_armed && !p.may_wake() {
+                    p.quarantine();
+                }
+                p.display.guard.heartbeat_deadline = 0;
+                p.display.pm_suspended = true;
+            })
+        });
     }
     0
 }
@@ -297,16 +525,25 @@ unsafe extern "C" fn resume(dev: *mut b::device) -> i32 {
             LOCK.with(|| {
                 let p = &mut (*st).panel;
                 p.display.pm_suspended = false;
-                if core::mem::take(&mut p.display.pending_irq) && p.ready && p.display.accept_irq()
+                if core::mem::take(&mut p.display.pending_irq)
+                    && p.ready
+                    && !p.display.needs_reload()
+                    && p.display.accept_irq()
                 {
-                    frame::report(p);
-                    p.mask(false);
+                    read_frame(st);
+                    let p = &mut (*st).panel;
+                    if p.ready
+                        && !matches!(
+                            p.display.recovery,
+                            touch::Recovery::Watchdog
+                                | touch::Recovery::Storm
+                                | touch::Recovery::Quarantine
+                        )
+                    {
+                        p.mask(false);
+                    }
                 }
-                if p.display.needs_reload() {
-                    queue_resume(st)
-                } else if p.blank_pending {
-                    p.sleep()
-                }
+                queue_resume(st);
             })
         });
     }
@@ -464,6 +701,8 @@ unsafe extern "C" fn probe(spi_dev: *mut spi_device) -> i32 {
         p.input = input_dev;
         p.chip = touch::Controller::default();
         p.display.on = true;
+        kmi::work::init_delayed_work(&raw mut (*st).stale, stale_worker);
+        kmi::work::init_delayed_work(&raw mut (*st).heartbeat, heartbeat_worker);
         b::init_work_with_key(
             &raw mut (*st).resume_work,
             Some(resume_worker),
@@ -513,6 +752,14 @@ unsafe extern "C" fn probe(spi_dev: *mut spi_device) -> i32 {
             LOCK.with(|| STATE.ptr().write(ptr::null_mut()));
             return probe_error("touch class", rc);
         }
+        b::device_set_wakeup_capable(dev, true);
+        let rc = b::device_set_wakeup_enable(dev, true);
+        if rc != 0 {
+            b::device_set_wakeup_capable(dev, false);
+            LOCK.with(|| STATE.ptr().write(ptr::null_mut()));
+            sysfs::DEVICE.unregister();
+            return probe_error("wakeup", rc);
+        }
         LOCK.with(|| (*st).panel.ready = true);
         let rc = MISC.register(dev);
         (*st).misc_registered = rc == 0;
@@ -522,7 +769,8 @@ unsafe extern "C" fn probe(spi_dev: *mut spi_device) -> i32 {
         let rc = chopin_bus::chopin_bus_touch_register_ops(&BUS_OPS);
         (*st).bus_registered = rc == 0;
         if rc != 0 {
-            pr_warn!("touch bus registration failed ({})\n", rc);
+            remove(spi_dev);
+            return probe_error("touch bus", rc);
         }
         0
     }
@@ -538,22 +786,27 @@ unsafe extern "C" fn remove(spi_dev: *mut spi_device) {
         if (*st).bus_registered {
             chopin_bus::chopin_bus_touch_unregister_ops(&BUS_OPS);
         }
-        b::cancel_work_sync(&raw mut (*st).resume_work);
-        // Drain IRQ notifications under LOCK before unregistering the class.
-        LOCK.with(|| {
-            STATE.ptr().write(ptr::null_mut());
-            (*st).panel.ready = false;
+        TRANSITION.with(|| {
+            LOCK.with(|| {
+                STATE.ptr().write(ptr::null_mut());
+                (*st).panel.display.stopping = true;
+                (*st).panel.ready = false;
+            });
+            drain_irq(st);
         });
+        kmi::work::cancel_delayed_work_sync(&raw mut (*st).heartbeat);
+        b::cancel_work_sync(&raw mut (*st).resume_work);
+        kmi::work::cancel_delayed_work_sync(&raw mut (*st).stale);
         sysfs::DEVICE.unregister();
         if (*st).misc_registered {
             MISC.unregister();
         }
+        let dev = &raw mut (*spi_dev).dev;
+        b::device_set_wakeup_enable(dev, false);
+        b::device_set_wakeup_capable(dev, false);
         LOCK.with(|| {
-            let p = &mut (*st).panel;
-            if p.display.mode == touch::PanelMode::GestureWake {
-                let _ = irq::disable_irq_wake((*spi_dev).irq as u32);
-            }
-            p.mask(false);
+            (*st).panel.disarm();
+            (*st).panel.mask(false);
         });
     }
 }

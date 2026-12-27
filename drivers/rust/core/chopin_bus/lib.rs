@@ -83,6 +83,8 @@ impl<T: 'static> Service<T> {
 }
 
 static DISPLAY: Blocking = Blocking::new();
+static TOUCH_EVENTS: Mutex = Mutex::new();
+static LATEST: Storage<bus::PanelState> = Storage::zeroed();
 static TOUCH: Service<Touch> = Service::new();
 static THERMAL: Service<Thermal> = Service::new();
 static CPU: Service<Cpu> = Service::new();
@@ -95,6 +97,8 @@ impl kernel::Module for ChopinBus {
         // No dependent module can call these services before init returns.
         unsafe {
             DISPLAY.init(c"chopin_display");
+            TOUCH_EVENTS.init(c"touch_events");
+            LATEST.ptr().write(bus::PanelState::default());
             TOUCH.init(c"chopin_touch");
             THERMAL.init(c"chopin_thermal");
             CPU.init(c"chopin_cpu");
@@ -143,12 +147,29 @@ macro_rules! service {
         }
     };
 }
-service!(
-    TOUCH,
-    Touch,
-    chopin_bus_touch_register_ops,
-    chopin_bus_touch_unregister_ops
-);
+// Publication and replay share the same serialization as DRM notifications.
+// An OFF replay cannot safely issue a command to a panel already powered down.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn chopin_bus_touch_register_ops(ops: *const Touch) -> i32 {
+    unsafe {
+        TOUCH_EVENTS.with(|| {
+            let rc = TOUCH.update(ops, true);
+            if rc == 0 {
+                let state = &*LATEST.ptr();
+                if let (Some(on), Some(f)) = (state.on, (*ops).display_notify) {
+                    f(on, state.generation, true);
+                }
+            }
+            rc
+        })
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn chopin_bus_touch_unregister_ops(ops: *const Touch) -> i32 {
+    unsafe { TOUCH_EVENTS.with(|| TOUCH.update(ops, false)) }
+}
+
 service!(
     THERMAL,
     Thermal,
@@ -187,10 +208,27 @@ extern "C" fn chopin_bus_touch_doubleclick_enabled() -> bool {
 #[unsafe(no_mangle)]
 extern "C" fn chopin_bus_touch_display_notify(on: bool) {
     unsafe {
-        TOUCH.call((), |ops| {
-            if let Some(f) = ops.display_notify {
-                f(on)
-            }
+        TOUCH_EVENTS.with(|| {
+            let state = &mut *LATEST.ptr();
+            state.record(on);
+            TOUCH.call((), |ops| {
+                if let Some(f) = ops.display_notify {
+                    f(on, state.generation, false)
+                }
+            });
+        })
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn chopin_bus_touch_retention(retained: bool) {
+    unsafe {
+        TOUCH_EVENTS.with(|| {
+            TOUCH.call((), |ops| {
+                if let Some(f) = ops.retention {
+                    f(retained)
+                }
+            });
         })
     }
 }

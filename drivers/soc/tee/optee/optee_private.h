@@ -137,6 +137,8 @@ struct optee_pcpu {
  * @optee_pcpu:		per_cpu optee instance for per cpu work or NULL
  * @notif_pcpu_wq:	workqueue for per cpu asynchronous notification or NULL
  * @notif_pcpu_work:	work for per cpu asynchronous notification
+ * @mitee:              use the Chopin MiTEE scheduling convention
+ * @mitee_entry:        serialize MiTEE requests across interrupt returns
  * @notif_cpuhp_state:	CPU hotplug state assigned for pcpu interrupt management
  */
 struct optee_smc {
@@ -148,6 +150,8 @@ struct optee_smc {
 	struct workqueue_struct *notif_pcpu_wq;
 	struct work_struct notif_pcpu_work;
 	unsigned int notif_cpuhp_state;
+	bool mitee;
+	struct mutex mitee_entry;
 };
 
 /**

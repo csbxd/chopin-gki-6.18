@@ -27,29 +27,26 @@
 
 #define MAX_ENTER_IDLE_RSZ_RATIO 300
 
+#include "chopin_idle.h"
+
 static void mtk_drm_idlemgr_enable_crtc(struct drm_crtc *crtc);
 static void mtk_drm_idlemgr_disable_crtc(struct drm_crtc *crtc);
 
-static void mtk_drm_vdo_mode_enter_idle(struct drm_crtc *crtc)
+static noinline int mtk_drm_vdo_mode_enter_idle(struct drm_crtc *crtc)
 {
 	struct mtk_drm_private *priv = crtc->dev->dev_private;
 	struct mtk_crtc_state *state = to_mtk_crtc_state(crtc->state);
 	struct mtk_drm_crtc *mtk_crtc = to_mtk_crtc(crtc);
 	int i, j;
-	struct cmdq_pkt *handle;
+	struct cmdq_pkt *handle = NULL;
+	int rc;
 	struct cmdq_client *client = mtk_crtc->gce_obj.client[CLIENT_CFG];
 	struct mtk_ddp_comp *comp;
 
 	mtk_crtc_pkt_create(&handle, crtc, client);
 	if (IS_ERR_OR_NULL(handle))
-		return;
+		return handle ? PTR_ERR(handle) : -ENOMEM;
 
-	if (mtk_drm_helper_get_opt(priv->helper_opt,
-				   MTK_DRM_OPT_IDLEMGR_BY_REPAINT) &&
-	    atomic_read(&state->plane_enabled_num) > 1) {
-		atomic_set(&priv->idle_need_repaint, 1);
-		drm_trigger_repaint(DRM_REPAINT_FOR_IDLE, crtc->dev);
-	}
 
 	if (mtk_drm_helper_get_opt(priv->helper_opt,
 				   MTK_DRM_OPT_IDLEMGR_DISABLE_ROUTINE_IRQ)) {
@@ -68,9 +65,18 @@ static void mtk_drm_vdo_mode_enter_idle(struct drm_crtc *crtc)
 		}
 	}
 
-	cmdq_pkt_flush(handle);
+	rc = cmdq_pkt_flush(handle);
 	cmdq_pkt_destroy(handle);
+	if (!chopin_idle_commit(rc))
+		return rc;
+	if (mtk_drm_helper_get_opt(priv->helper_opt,
+				   MTK_DRM_OPT_IDLEMGR_BY_REPAINT) &&
+	    atomic_read(&state->plane_enabled_num) > 1) {
+		atomic_set(&priv->idle_need_repaint, 1);
+		drm_trigger_repaint(DRM_REPAINT_FOR_IDLE, crtc->dev);
+	}
 	drm_crtc_vblank_off(crtc);
+	return 0;
 }
 
 static void mtk_drm_cmd_mode_enter_idle(struct drm_crtc *crtc)
@@ -82,18 +88,19 @@ static void mtk_drm_cmd_mode_enter_idle(struct drm_crtc *crtc)
 		atomic_set(&mtk_crtc->esd_ctx->target_time, 1);
 }
 
-static void mtk_drm_vdo_mode_leave_idle(struct drm_crtc *crtc)
+static noinline int mtk_drm_vdo_mode_leave_idle(struct drm_crtc *crtc)
 {
 	struct mtk_drm_private *priv = crtc->dev->dev_private;
 	struct mtk_drm_crtc *mtk_crtc = to_mtk_crtc(crtc);
 	int i, j;
-	struct cmdq_pkt *handle;
+	struct cmdq_pkt *handle = NULL;
+	int rc;
 	struct cmdq_client *client = mtk_crtc->gce_obj.client[CLIENT_CFG];
 	struct mtk_ddp_comp *comp;
 
 	mtk_crtc_pkt_create(&handle, crtc, client);
 	if (IS_ERR_OR_NULL(handle))
-		return;
+		return handle ? PTR_ERR(handle) : -ENOMEM;
 
 	if (mtk_drm_helper_get_opt(priv->helper_opt,
 				   MTK_DRM_OPT_IDLEMGR_DISABLE_ROUTINE_IRQ)) {
@@ -112,9 +119,12 @@ static void mtk_drm_vdo_mode_leave_idle(struct drm_crtc *crtc)
 		}
 	}
 
-	cmdq_pkt_flush(handle);
+	rc = cmdq_pkt_flush(handle);
 	cmdq_pkt_destroy(handle);
+	if (!chopin_idle_commit(rc))
+		return rc;
 	drm_crtc_vblank_on(crtc);
+	return 0;
 }
 
 static void mtk_drm_cmd_mode_leave_idle(struct drm_crtc *crtc)
@@ -123,17 +133,18 @@ static void mtk_drm_cmd_mode_leave_idle(struct drm_crtc *crtc)
 	lcm_fps_ctx_reset(crtc);
 }
 
-static void mtk_drm_idlemgr_enter_idle_nolock(struct drm_crtc *crtc)
+static int mtk_drm_idlemgr_enter_idle_nolock(struct drm_crtc *crtc)
 {
 	struct mtk_drm_private *priv = crtc->dev->dev_private;
 	struct mtk_ddp_comp *output_comp;
 	int index = drm_crtc_index(crtc);
 	bool mode;
+	int rc = 0;
 
 	output_comp = priv->ddp_comp[DDP_COMPONENT_DSI0];
 
 	if (!output_comp)
-		return;
+		return -ENODEV;
 
 	mode = mtk_dsi_is_cmd_mode(output_comp);
 	CRTC_MMP_EVENT_START(index, enter_idle, mode, 0);
@@ -144,25 +155,27 @@ static void mtk_drm_idlemgr_enter_idle_nolock(struct drm_crtc *crtc)
 	if (mode)
 		mtk_drm_cmd_mode_enter_idle(crtc);
 	else
-		mtk_drm_vdo_mode_enter_idle(crtc);
+		rc = mtk_drm_vdo_mode_enter_idle(crtc);
 
 	mtk_drm_trace_c("%d|DISP:idle_enter|%d",
 			hwc_pid, 0);
 
 	CRTC_MMP_EVENT_END(index, enter_idle, mode, 0);
+	return rc;
 }
 
-static void mtk_drm_idlemgr_leave_idle_nolock(struct drm_crtc *crtc)
+static int mtk_drm_idlemgr_leave_idle_nolock(struct drm_crtc *crtc)
 {
 	struct mtk_drm_private *priv = crtc->dev->dev_private;
 	struct mtk_ddp_comp *output_comp;
 	int index = drm_crtc_index(crtc);
 	bool mode;
+	int rc = 0;
 
 	output_comp = priv->ddp_comp[DDP_COMPONENT_DSI0];
 
 	if (!output_comp)
-		return;
+		return -ENODEV;
 
 	mode = mtk_dsi_is_cmd_mode(output_comp);
 	CRTC_MMP_EVENT_START(index, leave_idle, mode, 0);
@@ -173,12 +186,13 @@ static void mtk_drm_idlemgr_leave_idle_nolock(struct drm_crtc *crtc)
 	if (mode)
 		mtk_drm_cmd_mode_leave_idle(crtc);
 	else
-		mtk_drm_vdo_mode_leave_idle(crtc);
+		rc = mtk_drm_vdo_mode_leave_idle(crtc);
 
 	mtk_drm_trace_c("%d|DISP:idle_leave|%d",
 			hwc_pid, 0);
 
 	CRTC_MMP_EVENT_END(index, leave_idle, mode, 0);
+	return rc;
 }
 
 bool mtk_drm_is_idle(struct drm_crtc *crtc)
@@ -212,11 +226,11 @@ void mtk_drm_idlemgr_kick(const char *source, struct drm_crtc *crtc,
 	idlemgr_ctx->idlemgr_last_kick_time = sched_clock();
 	idlemgr_ctx->idle_vblank_check_internal = 0;
 
-	if (idlemgr_ctx->is_idle) {
+	if (idlemgr_ctx->is_idle &&
+	    chopin_idle_commit(mtk_drm_idlemgr_leave_idle_nolock(crtc))) {
 		DDPINFO("[LP] kick idle from [%s]\n", source);
 		if (mtk_crtc->esd_ctx)
 			atomic_set(&mtk_crtc->esd_ctx->target_time, 0);
-		mtk_drm_idlemgr_leave_idle_nolock(crtc);
 		idlemgr_ctx->is_idle = 0;
 
 		/* wake up idlemgr process to monitor next idle state */
@@ -239,15 +253,12 @@ unsigned int mtk_drm_set_idlemgr(struct drm_crtc *crtc, unsigned int flag,
 
 	old_flag = atomic_read(&idlemgr->idlemgr_task_active);
 
-	if (flag) {
-		DDPINFO("[LP] enable idlemgr\n");
-		atomic_set(&idlemgr->idlemgr_task_active, 0); /* Keep DIS active for upstream mtk_iommu */
+	flag = chopin_idle_allowed(flag);
+	atomic_set(&idlemgr->idlemgr_task_active, flag);
+	if (flag)
 		wake_up_interruptible(&idlemgr->idlemgr_wq);
-	} else {
-		DDPINFO("[LP] disable idlemgr\n");
-		atomic_set(&idlemgr->idlemgr_task_active, 0);
+	else
 		mtk_drm_idlemgr_kick(__func__, crtc, need_lock);
-	}
 
 	return old_flag;
 }
@@ -357,12 +368,9 @@ static int mtk_drm_idlemgr_monitor_thread(void *data)
 			DDPMSG("wait %s fail, ret=%d\n", __func__, ret);
 
 		t_idle = local_clock() - idlemgr_ctx->idlemgr_last_kick_time;
-		if (idlemgr_ctx->idle_vblank_check_internal)
-			t_to_check = idlemgr_ctx->idle_vblank_check_internal *
-				1000 * 1000 - t_idle;
-		else
-			t_to_check = idlemgr_ctx->idle_check_interval *
-				1000 * 1000 - t_idle;
+		t_to_check = chopin_remaining_ns(
+			idlemgr_ctx->idle_vblank_check_internal ?:
+			idlemgr_ctx->idle_check_interval, t_idle);
 		do_div(t_to_check, 1000000);
 
 		t_to_check = min(t_to_check, 1000ULL);
@@ -412,9 +420,9 @@ static int mtk_drm_idlemgr_monitor_thread(void *data)
 
 		t_idle = local_clock() - idlemgr_ctx->idlemgr_last_kick_time;
 		if ((idlemgr_ctx->idle_vblank_check_internal &&
-		    t_idle < idlemgr_ctx->idle_vblank_check_internal * 1000 * 1000) ||
+		    t_idle < idlemgr_ctx->idle_vblank_check_internal * 1000000ULL) ||
 		    (!idlemgr_ctx->idle_vblank_check_internal &&
-		    t_idle < idlemgr_ctx->idle_check_interval * 1000 * 1000)) {
+		    t_idle < idlemgr_ctx->idle_check_interval * 1000000ULL)) {
 			/* kicked in idle_check_interval msec, it's not idle */
 			DDP_MUTEX_UNLOCK(&mtk_crtc->lock, __func__, __LINE__);
 			continue;
@@ -427,7 +435,12 @@ static int mtk_drm_idlemgr_monitor_thread(void *data)
 
 			/* enter idle state */
 			if (!vblank || atomic_read(&vblank->refcount) == 0) {
-				mtk_drm_idlemgr_enter_idle_nolock(crtc);
+				ret = mtk_drm_idlemgr_enter_idle_nolock(crtc);
+				if (!chopin_idle_commit(ret)) {
+					idlemgr_ctx->idlemgr_last_kick_time = sched_clock();
+					DDP_MUTEX_UNLOCK(&mtk_crtc->lock, __func__, __LINE__);
+					continue;
+				}
 				idlemgr_ctx->is_idle = 1;
 				idlemgr_ctx->idle_vblank_check_internal = 0;
 				if (mtk_crtc->esd_ctx) {
@@ -497,7 +510,7 @@ int mtk_drm_idlemgr_init(struct drm_crtc *crtc, int index)
 		return err;
 	}
 	init_waitqueue_head(&idlemgr->idlemgr_wq);
-	atomic_set(&idlemgr->idlemgr_task_active, 1);
+	atomic_set(&idlemgr->idlemgr_task_active, chopin_idle_allowed(true));
 
 	wake_up_process(idlemgr->idlemgr_task);
 

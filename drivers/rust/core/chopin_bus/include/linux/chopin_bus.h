@@ -15,7 +15,8 @@ struct chopin_mdp_gce_ops;
 struct chopin_bus_touch_ops {
 	bool (*gesture_enabled)(void);
 	bool (*doubleclick_enabled)(void);
-	void (*display_notify)(bool on);
+	void (*display_notify)(bool on, u64 generation, bool replay);
+	void (*retention)(bool retained);
 };
 struct chopin_bus_thermal_ops {
 	int (*scene)(void);
@@ -48,6 +49,7 @@ int chopin_bus_touch_unregister_ops(const struct chopin_bus_touch_ops *ops);
 bool chopin_bus_touch_gesture_enabled(void);
 bool chopin_bus_touch_doubleclick_enabled(void);
 void chopin_bus_touch_display_notify(bool on);
+void chopin_bus_touch_retention(bool retained);
 
 int chopin_bus_thermal_register_ops(const struct chopin_bus_thermal_ops *ops);
 int chopin_bus_thermal_unregister_ops(const struct chopin_bus_thermal_ops *ops);

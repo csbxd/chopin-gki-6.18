@@ -34,6 +34,7 @@ module! {
     ],
 }
 
+const EBUSY: i32 = -(b::EBUSY as i32);
 const ENODEV: i32 = -(b::ENODEV as i32);
 const EINVAL: i32 = -(b::EINVAL as i32);
 struct Client(*mut i2c_client);
@@ -82,7 +83,15 @@ impl I2cBus for Client {
 struct Pump {
     client: *mut i2c_client,
     master: bool,
+    suspended: bool,
     chip: cp::Pump<Client>,
+}
+
+impl Pump {
+    // LOCK excludes readers through both writes, even on a disable error.
+    fn suspend(&mut self) -> HwResult {
+        self.chip.suspend(&mut self.suspended)
+    }
 }
 
 fn status(result: HwResult) -> i32 {
@@ -129,7 +138,15 @@ unsafe extern "C" fn get_property(
         return ENODEV;
     }
     // The registered supply pins drvdata, including during registration.
-    let t = match unsafe { LOCK.with(|| (*p).chip.sample()) } {
+    let t = match unsafe {
+        LOCK.with(|| {
+            if (*p).suspended {
+                Err(HwError::Busy)
+            } else {
+                (*p).chip.sample()
+            }
+        })
+    } {
         Ok(v) => v,
         Err(e) => return e.to_errno(),
     };
@@ -205,6 +222,7 @@ unsafe extern "C" fn probe(client: *mut i2c_client) -> i32 {
         p.write(Pump {
             client,
             master,
+            suspended: true,
             chip,
         });
         let desc = if master {
@@ -234,6 +252,11 @@ unsafe extern "C" fn probe(client: *mut i2c_client) -> i32 {
             if let Err(e) = (*p).chip.disable() {
                 return e.to_errno();
             }
+            if let Err(e) = (*p).chip.enable_adc(true) {
+                let _ = (*p).chip.enable_adc(false);
+                return e.to_errno();
+            }
+            (*p).suspended = false;
             *slot = p;
             0
         })
@@ -251,17 +274,54 @@ unsafe extern "C" fn remove(client: *mut i2c_client) {
             if *slot == p {
                 *slot = ptr::null_mut();
             }
-            let _ = (*p).chip.disable();
+            let _ = (*p).suspend();
         });
     }
 }
 
-fn with_pump<R>(master: bool, default: R, f: impl FnOnce(*mut Pump) -> R) -> R {
+unsafe extern "C" fn suspend(dev: *mut b::device) -> i32 {
+    unsafe {
+        LOCK.with(|| {
+            let p = b::dev_get_drvdata(dev).cast::<Pump>();
+            if !p.is_null() {
+                return status((*p).suspend());
+            }
+            0
+        })
+    }
+}
+
+unsafe extern "C" fn resume(dev: *mut b::device) -> i32 {
+    unsafe {
+        LOCK.with(|| {
+            let p = b::dev_get_drvdata(dev).cast::<Pump>();
+            if !p.is_null() {
+                // Keep stale ADC values inaccessible on a failed restart.
+                return status((*p).chip.resume(&mut (*p).suspended));
+            }
+            0
+        })
+    }
+}
+
+static PM: b::dev_pm_ops = b::dev_pm_ops {
+    suspend: Some(suspend),
+    resume: Some(resume),
+    freeze: Some(suspend),
+    thaw: Some(resume),
+    poweroff: Some(suspend),
+    restore: Some(resume),
+    ..unsafe { mem::zeroed() }
+};
+
+fn with_pump<R>(master: bool, default: R, busy: R, f: impl FnOnce(*mut Pump) -> R) -> R {
     unsafe {
         LOCK.with(|| {
             let p = pump(master);
             if p.is_null() {
                 default
+            } else if (*p).suspended {
+                busy
             } else {
                 f(p)
             }
@@ -274,6 +334,9 @@ pub(crate) extern "C" fn chopin_cp_master(client: *mut i2c_client) -> i32 {
     unsafe {
         LOCK.with(|| {
             let old = pump(true);
+            if !old.is_null() && (*old).suspended {
+                return EBUSY;
+            }
             if !client.is_null() {
                 if !old.is_null() && (*old).client != client {
                     return -(b::EBUSY as i32);
@@ -295,8 +358,8 @@ pub(crate) extern "C" fn chopin_cp_adc(part: u8, reg: u8, word: u16) -> i32 {
 
 #[no_mangle]
 pub(crate) extern "C" fn chopin_cp_enable(master: bool, enable: bool) -> i32 {
-    with_pump(master, ENODEV, |p| unsafe {
-        status((*p).chip.enable(enable))
+    with_pump(master, ENODEV, EBUSY, |p| unsafe {
+        status((*p).chip.enable(enable, &mut Sleep))
     })
 }
 
@@ -308,7 +371,7 @@ pub(crate) unsafe extern "C" fn chopin_cp_get_snapshot(
     if out.is_null() {
         return EINVAL;
     }
-    with_pump(master, ENODEV, |p| unsafe {
+    with_pump(master, ENODEV, EBUSY, |p| unsafe {
         let t = match (*p).chip.sample() {
             Ok(v) => v,
             Err(e) => return e.to_errno(),
@@ -338,19 +401,26 @@ pub(crate) unsafe extern "C" fn chopin_cp_get_snapshot(
 
 #[no_mangle]
 pub(crate) extern "C" fn chopin_cp_faults(master: bool) -> u32 {
-    with_pump(master, 0, |p| unsafe { (*p).chip.faults() })
+    with_pump(master, 0, 0, |p| unsafe { (*p).chip.faults() })
 }
 
 #[no_mangle]
 pub(crate) extern "C" fn chopin_cp_reset(master: bool) -> i32 {
-    with_pump(master, ENODEV, |p| unsafe { status((*p).chip.reset()) })
+    with_pump(master, ENODEV, EBUSY, |p| unsafe {
+        status((*p).chip.reset())
+    })
 }
 
 #[no_mangle]
 pub(crate) extern "C" fn chopin_cp_shutdown() {
     unsafe {
         LOCK.with(|| {
-            let _ = stop();
+            for master in [true, false] {
+                let p = pump(master);
+                if !p.is_null() {
+                    let _ = (*p).suspend();
+                }
+            }
         })
     }
 }
@@ -361,7 +431,11 @@ unsafe fn stop() -> HwResult {
     for master in [true, false] {
         let p = pump(master);
         if !p.is_null() {
-            result = result.and(unsafe { (*p).chip.disable() });
+            result = result.and(if unsafe { (*p).suspended } {
+                Err(HwError::Busy)
+            } else {
+                unsafe { (*p).chip.disable() }
+            });
         }
     }
     result
@@ -385,6 +459,9 @@ pub(crate) unsafe extern "C" fn chopin_cp_control(
             let s = pump(false);
             if mv == 0 {
                 return status(stop());
+            }
+            if (!m.is_null() && (*m).suspended) || (!s.is_null() && (*s).suspended) {
+                return EBUSY;
             }
             if m.is_null()
                 || s.is_null()
@@ -443,6 +520,7 @@ impl kernel::Module for ChopinCp {
             (*d).probe = Some(probe);
             (*d).remove = Some(remove);
             (*d).shutdown = Some(remove);
+            (*d).driver.pm = &PM;
             (*d).driver.name = c"chopin_cp".as_ptr();
             (*d).driver.of_match_table = MATCHES.as_ptr();
             error::to_result(i2c::i2c_register_driver(owner.as_ptr(), d))?;

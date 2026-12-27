@@ -213,6 +213,37 @@ mod tests {
     }
 
     #[test]
+    fn panel_takes_over_lk_dvdd2_without_a_glitch_and_releases_on_first_blank() {
+        let (mut out, mut bus) = chip(true);
+        // Other camera rails are already on. Adoption must not pulse the
+        // enable bit, and each blank must only switch DVDD2.
+        bus.replies.extend([
+            Ok(vec![0x0f]),
+            Ok(vec![0x0f]),
+            Ok(vec![]),
+            Ok(vec![0x0d]),
+            Ok(vec![]),
+            Ok(vec![0x0f]),
+            Ok(vec![]),
+        ]);
+        for on in [true, false, true, false] {
+            out.helper_vote(&mut bus, 1, on).unwrap();
+        }
+        assert_eq!(
+            bus.log,
+            [
+                (0x28, vec![14], 1),
+                (0x28, vec![14], 1),
+                (0x28, vec![14, 0x0d], 0),
+                (0x28, vec![14], 1),
+                (0x28, vec![14, 0x0f], 0),
+                (0x28, vec![14], 1),
+                (0x28, vec![14, 0x0d], 0),
+            ]
+        );
+    }
+
+    #[test]
     fn handoff_overflow_and_io_failures_are_non_destructive() {
         let (mut out, mut bus) = chip(true);
         out.helper_vote(&mut bus, 1, false).unwrap();

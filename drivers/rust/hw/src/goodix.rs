@@ -188,7 +188,7 @@ pub fn pulse(power: bool, mut reset: impl FnMut(bool), delay: &mut impl Delay) {
 /// IRQ, clock and wake ownership under the ioctl mutex.
 pub struct Gates {
     enabled: bool,
-    clocked: bool,
+    clock_users: u32,
     wake: bool,
 }
 impl Gates {
@@ -199,10 +199,36 @@ impl Gates {
             self.enabled = on;
         }
     }
-    /// Balance prepare and disable even after failed prepares.
+    /// Match the vendor gf_spi_clk_enable nesting under the ioctl mutex.
+    /// A HAL release must not gate SPI1 while a second operation still owns it.
     pub fn clock(&mut self, on: bool, apply: impl FnOnce(bool) -> i32) -> i32 {
-        change(&mut self.clocked, on, apply)
+        let next = if on {
+            let Some(next) = self.clock_users.checked_add(1) else {
+                return HwError::Errno(-75).to_errno(); // EOVERFLOW
+            };
+            next
+        } else {
+            self.clock_users.saturating_sub(1)
+        };
+        if (self.clock_users == 0) != (next == 0) {
+            let rc = apply(on);
+            if rc != 0 {
+                return rc;
+            }
+        }
+        self.clock_users = next;
+        0
     }
+
+    /// Only one CCF prepare is held, irrespective of logical nesting.
+    /// Drain it on session exit, last close or device removal.
+    pub fn release_clock(&mut self, disable: impl FnOnce()) {
+        if self.clock_users != 0 {
+            disable();
+            self.clock_users = 0;
+        }
+    }
+
     /// Arm wake only while reports are enabled and unwind on resume.
     pub fn suspend(&mut self, sleep: bool, apply: impl FnOnce(bool) -> i32) -> i32 {
         change(&mut self.wake, sleep && self.enabled, apply)
@@ -285,6 +311,53 @@ mod tests {
         }
         assert_eq!(log, [true, false]);
     }
+    #[test]
+    fn two_users_keep_spi1_running_until_last_release() {
+        let mut g = Gates::default();
+        assert_eq!(
+            g.clock(true, |on| {
+                assert!(on);
+                0
+            }),
+            0
+        );
+        assert_eq!(g.clock(true, |_| panic!()), 0);
+        assert_eq!(g.clock(false, |_| panic!()), 0);
+        assert_eq!(g.clock_users, 1);
+        assert_eq!(g.clock(false, |_| -5), -5);
+        assert_eq!(g.clock_users, 1);
+        assert_eq!(
+            g.clock(false, |on| {
+                assert!(!on);
+                0
+            }),
+            0
+        );
+        assert_eq!(g.clock(false, |_| panic!()), 0);
+        g.release_clock(|| panic!());
+    }
+
+    #[test]
+    fn clock_exit_drains_one_prepare_and_all_logical_users() {
+        let mut g = Gates::default();
+        let mut prepared = 0;
+        for _ in 0..4 {
+            g.clock(true, |_| {
+                prepared += 1;
+                0
+            });
+        }
+        assert_eq!(prepared, 1);
+        g.release_clock(|| prepared -= 1);
+        g.release_clock(|| panic!());
+        assert_eq!((g.clock_users, prepared), (0, 0));
+        assert_eq!(g.clock(true, |_| -5), -5);
+        g.release_clock(|| panic!());
+        g.clock_users = u32::MAX;
+        assert_eq!(g.clock(true, |_| panic!()), -75);
+        assert_eq!(g.clock_users, u32::MAX);
+    }
+
     #[test]
     fn reset_timing() {
         let mut d = MockDelay::default();

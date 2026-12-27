@@ -7,6 +7,7 @@
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
 #include <linux/arm-smccc.h>
+#include <linux/cpu.h>
 #include <linux/cpuhotplug.h>
 #include <linux/errno.h>
 #include <linux/firmware.h>
@@ -862,7 +863,16 @@ static void optee_handle_rpc(struct tee_context *ctx,
 			}
 		}
 
-		handle_rpc_func_cmd(ctx, optee, arg, call_ctx);
+		/* Never hold MiTEE serialization over a notification wait.
+		 * A peer must be able to enter and signal the waiter.
+		 */
+		if (optee->smc.mitee && arg->cmd == OPTEE_RPC_CMD_NOTIFICATION) {
+			mutex_unlock(&optee->smc.mitee_entry);
+			handle_rpc_func_cmd(ctx, optee, arg, call_ctx);
+			mutex_lock(&optee->smc.mitee_entry);
+		} else {
+			handle_rpc_func_cmd(ctx, optee, arg, call_ctx);
+		}
 		break;
 	default:
 		pr_warn("Unknown RPC func 0x%x\n",
@@ -871,6 +881,51 @@ static void optee_handle_rpc(struct tee_context *ctx,
 	}
 
 	param->a0 = OPTEE_SMC_CALL_RETURN_FROM_RPC;
+}
+
+/*
+ * Chopin MiTEE runs on the calling thread, including RPC continuations.
+ * Do not hand the request to system_wq: an unresponsive secure call would
+ * otherwise pin the CPU-bound pool and strand its caller in flush_work().
+ */
+#define CHOPIN_MITEE_ENTRY_CPU 4
+
+struct mitee_caller {
+	cpumask_t allowed;
+	int nice;
+	bool pinned;
+};
+
+static void mitee_select_cpu(struct mitee_caller *caller, unsigned long cpu)
+{
+	if (current->flags & PF_NO_SETAFFINITY)
+		return;
+	/* Preserve opaque A3 verbatim. An unusable hint leaves us on the
+	 * previous CPU. Never expand the caller's original CPU mask.
+	 */
+	if (cpu >= nr_cpu_ids || !cpu_active(cpu) ||
+	    !cpumask_test_cpu(cpu, &caller->allowed))
+		return;
+	if (!set_cpus_allowed_ptr(current, cpumask_of(cpu)))
+		caller->pinned = true;
+}
+
+static void mitee_begin(struct mitee_caller *caller)
+{
+	cpumask_copy(&caller->allowed, current->cpus_ptr);
+	caller->pinned = false;
+	caller->nice = task_nice(current);
+	mitee_select_cpu(caller, CHOPIN_MITEE_ENTRY_CPU);
+	if (caller->nice != MIN_NICE)
+		set_user_nice(current, MIN_NICE);
+}
+
+static void mitee_end(struct mitee_caller *caller)
+{
+	if (caller->nice != MIN_NICE && task_nice(current) == MIN_NICE)
+		set_user_nice(current, caller->nice);
+	if (caller->pinned && set_cpus_allowed_ptr(current, &caller->allowed))
+		pr_warn_ratelimited("MiTEE: caller CPU mask restore failed\n");
 }
 
 /**
@@ -891,6 +946,8 @@ static int optee_smc_do_call_with_arg(struct tee_context *ctx,
 {
 	struct optee *optee = tee_get_drvdata(ctx->teedev);
 	struct optee_call_waiter w;
+	struct mitee_caller caller = { };
+	bool mitee = optee->smc.mitee;
 	struct optee_rpc_param param = { };
 	struct optee_call_ctx call_ctx = { };
 	struct optee_msg_arg *rpc_arg = NULL;
@@ -929,6 +986,14 @@ static int optee_smc_do_call_with_arg(struct tee_context *ctx,
 	}
 	/* Initialize waiter */
 	optee_cq_wait_init(&optee->call_queue, &w, system_thread);
+	/* Preserve the vendor serialization across foreign IRQs and RPC
+	 * continuations. Explicit waits which need a peer must drop the
+	 * mutex so that a different caller can release the resource.
+	 */
+	if (mitee) {
+		mutex_lock(&optee->smc.mitee_entry);
+		mitee_begin(&caller);
+	}
 	while (true) {
 		struct arm_smccc_res res;
 
@@ -944,13 +1009,19 @@ static int optee_smc_do_call_with_arg(struct tee_context *ctx,
 			 * Out of threads in secure world, wait for a thread
 			 * become available.
 			 */
+			if (mitee)
+				mutex_unlock(&optee->smc.mitee_entry);
 			optee_cq_wait_for_completion(&optee->call_queue, &w);
+			if (mitee)
+				mutex_lock(&optee->smc.mitee_entry);
 		} else if (OPTEE_SMC_RETURN_IS_RPC(res.a0)) {
 			cond_resched();
 			param.a0 = res.a0;
 			param.a1 = res.a1;
 			param.a2 = res.a2;
 			param.a3 = res.a3;
+			if (mitee)
+				mitee_select_cpu(&caller, res.a3);
 			optee_handle_rpc(ctx, rpc_arg, &param, &call_ctx);
 		} else {
 			rc = res.a0;
@@ -958,6 +1029,10 @@ static int optee_smc_do_call_with_arg(struct tee_context *ctx,
 		}
 	}
 
+	if (mitee) {
+		mitee_end(&caller);
+		mutex_unlock(&optee->smc.mitee_entry);
+	}
 	optee_rpc_finalize_call(&call_ctx);
 	/*
 	 * We're done with our thread in secure world, if there's any
@@ -1873,6 +1948,9 @@ setup_pool:
 	optee->ops = &optee_ops;
 	optee->smc.invoke_fn = invoke_fn;
 	optee->smc.sec_caps = sec_caps;
+	optee->smc.mitee = mitee;
+	if (mitee)
+		mutex_init(&optee->smc.mitee_entry);
 	optee->rpc_param_count = rpc_param_count;
 
 	if (IS_REACHABLE(CONFIG_RPMB) &&

@@ -15,6 +15,18 @@ config_setting(
 )
 
 bool_flag(
+    name = "thermal_98c",
+    build_setting_default = False,
+    visibility = ["//visibility:public"],
+)
+
+config_setting(
+    name = "is_thermal_98c",
+    flag_values = {":thermal_98c": "true"},
+    visibility = ["//visibility:public"],
+)
+
+bool_flag(
     name = "rust_pmic_keys",
     build_setting_default = True,
     visibility = ["//visibility:public"],

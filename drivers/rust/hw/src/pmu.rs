@@ -2,6 +2,18 @@
 //! K10A MT6360 power paths, Xiaomi adapter transactions and dual-channel FLED.
 #![forbid(unsafe_code)]
 use crate::hw_traits::{Delay, I2cBus};
+use crate::soc_thermal::{HYSTERESIS_MC, TRIP_MC};
+use crate::THERMAL_98C;
+
+const RELEASE_MC: i32 = TRIP_MC - HYSTERESIS_MC;
+
+fn thermal_level(level: usize) -> usize {
+    if THERMAL_98C {
+        0
+    } else {
+        level
+    }
+}
 
 pub type Io<T = ()> = Result<T, i32>;
 pub const PMU: u16 = 0x34;
@@ -44,6 +56,8 @@ pub fn resume(client: &impl ClientPower, addr: u16) {
 pub mod policy {
     //! K10A chopin-mt6891.dtsi, charger_ares/mtk_charger.c and ti_ares/pd_policy_manager.c.
     //! Keep fractional mA votes in microamps until the hardware conversion.
+
+    use super::{thermal_level, RELEASE_MC, THERMAL_98C, TRIP_MC};
 
     pub const PD: [i32; 16] = [
         12400, 11000, 10000, 8000, 7000, 6000, 5500, 5000, 4200, 3000, 2500, 1500, 1000, 800, 500,
@@ -96,6 +110,7 @@ pub mod policy {
     #[derive(Default)]
     pub struct Policy {
         zone: Zone,
+        pub(super) soc_hot: bool,
         subzero: i32,
         step: u8,
         vote: i32,
@@ -127,6 +142,7 @@ pub mod policy {
     pub struct Sample {
         pub mv: i32,
         pub temp: i32,
+        pub soc_temp_mc: Option<i32>,
         pub soc: i32,
         pub cycles: i32,
         pub level: usize,
@@ -219,12 +235,20 @@ pub mod policy {
             }
         }
         pub fn limits(&mut self, s: Sample, now: u64) -> Limits {
+            if THERMAL_98C {
+                match s.soc_temp_mc {
+                    Some(mc) if mc >= TRIP_MC => self.soc_hot = true,
+                    Some(mc) if mc < RELEASE_MC => self.soc_hot = false,
+                    _ => {}
+                }
+            }
+            let level = thermal_level(s.level);
             let t = s.temp / 10;
             // The switch charger votes every 10 s, independently of the 100-500 ms PPS loop.
             let tick = now >= self.next_step;
             let (mut ua, mut cv) = self.jeita(t, s.mv, tick);
-            if s.pd || s.level >= 16 {
-                ua = ua.min(PD.get(s.level).copied().unwrap_or(0).saturating_mul(1000));
+            if s.pd || level >= 16 {
+                ua = ua.min(PD.get(level).copied().unwrap_or(0).saturating_mul(1000));
             }
             if self.vote == 0 {
                 self.vote = 12_400_000;
@@ -233,13 +257,18 @@ pub mod policy {
                 self.next_step = now.saturating_add(10_000);
                 self.aging(s.mv, s.cycles, ua);
             }
-            let fcc = self.vote.min(ua) / 1000;
+            let fcc = if self.soc_hot {
+                0
+            } else {
+                self.vote.min(ua) / 1000
+            };
             if s.temp <= 150 || s.temp > 480 {
                 self.ffc_blocked = true;
             } else if t > 17 && t < 47 {
                 self.ffc_blocked = false;
             }
-            let ffc = s.verified
+            let ffc = !self.soc_hot
+                && s.verified
                 && s.authentic
                 && s.pd
                 && !s.night
@@ -257,17 +286,20 @@ pub mod policy {
             } else {
                 700
             };
-            let pump_cv = if ffc { 4480 } else { 4450 };
+            let pump_cv: i32 = if ffc { 4480 } else { 4450 };
             if s.temp <= 50 || s.temp >= 480 {
                 self.pps_blocked = true;
             } else if (70..=460).contains(&s.temp) {
                 self.pps_blocked = false;
             }
-            if s.mv < pump_cv - 80 {
+            // The unloaded gauge can drop below the taper threshold as soon
+            // as the pumps stop. Require a pack discharge before re-entry.
+            if s.mv < pump_cv.saturating_sub(200) && s.soc < 90 {
                 self.done = false;
                 self.pump_vote = 0;
+                self.taper = 0;
             }
-            let dual = s.level < 9 && s.soc < 80 && !self.single;
+            let dual = level < 9 && s.soc < 80 && !self.single;
             let mut pump_fcc = fcc.min(if !s.verified {
                 4800
             } else if dual {
@@ -282,7 +314,7 @@ pub mod policy {
                 && s.authentic
                 && !self.pps_blocked
                 && !self.done
-                && s.level < 14
+                && level < 14
                 && (if s.running {
                     s.mv >= 3100 && pump_fcc > 0
                 } else {
@@ -300,7 +332,11 @@ pub mod policy {
             }
         }
         pub fn feedback(&mut self, l: Limits, m: Meter, scene: i32) -> bool {
-            let threshold = if scene == 2 { 3350 } else { 2500 };
+            let threshold = if !THERMAL_98C && scene == 2 {
+                3350
+            } else {
+                2500
+            };
             if l.dual && m.bus <= threshold {
                 self.low = self.low.saturating_add(1);
             } else {
@@ -325,11 +361,63 @@ pub mod policy {
             }
             if m.mv > l.pump_cv.saturating_sub(80) && m.bat < 2100 {
                 self.taper = self.taper.saturating_add(1);
-                self.done = self.taper > 51;
+                if self.taper > 51 {
+                    self.done = true;
+                    self.taper = 0;
+                }
             } else {
                 self.taper = 0;
             }
             self.done
+        }
+    }
+
+    #[test]
+    fn taper_stays_done_until_pack_discharges() {
+        for (verified, cv) in [(true, 4480), (false, 4450)] {
+            let mut p = Policy::default();
+            let s = Sample {
+                mv: 4390,
+                soc: 91,
+                temp: 250,
+                pd: true,
+                authentic: true,
+                verified,
+                ..Default::default()
+            };
+            let l = p.limits(s, 0);
+            assert!(l.direct);
+            assert_eq!(l.pump_cv, cv);
+            let m = Meter {
+                mv: cv - 1,
+                bat: 2099,
+                ..Default::default()
+            };
+            for _ in 0..51 {
+                assert!(!p.feedback(l, m, 0));
+            }
+            assert!(p.feedback(l, m, 0));
+            assert!(p.done);
+            assert_eq!(p.taper, 0);
+            assert_ne!(p.pump_vote, 0);
+
+            for (mv, soc) in [(4390, 91), (4271, 91), (cv - 201, 90), (cv - 200, 89)] {
+                assert!(!p.limits(Sample { mv, soc, ..s }, 1300).direct);
+                assert!(p.done);
+                assert_ne!(p.pump_vote, 0);
+            }
+            let discharged = Sample {
+                mv: cv - 201,
+                soc: 89,
+                ..s
+            };
+            assert!(p.limits(discharged, 2000).direct);
+            assert!(!p.done);
+            assert_eq!(p.pump_vote, 0);
+            assert!(!p.feedback(l, m, 0));
+            assert_eq!(p.taper, 1);
+            p.limits(discharged, 2100);
+            assert_eq!(p.taper, 0);
         }
     }
 
@@ -343,18 +431,18 @@ pub mod policy {
         pub alarm: bool,
     }
 
-    // Apply chopin_cp_control's per-pump limits before summing currents. Keep
-    // the 10 mV headroom above the active CV for both normal and FFC modes.
+    // Check each pump before summing currents. The loop regulates to CV,
+    // with a separate 4600 mV stop below BAT_OVP_ALM. Allow for gauge lag.
     // VBUS may be lower than the request because of cable loss.
-    pub fn pump_safe(p: Meter, die: i32, vbus: i32, requested: i32, gauge: i32, cv: i32) -> bool {
-        (0..3750).contains(&p.bus)
-            && (0..7000).contains(&p.bat)
+    pub fn pump_safe(p: Meter, die: i32, vbus: i32, requested: i32, gauge: i32) -> bool {
+        (-100..3750).contains(&p.bus)
+            && (-200..7000).contains(&p.bat)
             && (1..=850).contains(&die)
             && vbus > 0
             && vbus <= requested.saturating_add(250)
-            && (3400..cv.saturating_add(10)).contains(&p.mv)
-            && gauge < cv.saturating_add(10)
-            && p.mv.abs_diff(gauge) <= 150
+            && (3400..4600).contains(&p.mv)
+            && gauge < 4600
+            && p.mv.abs_diff(gauge) <= 350
     }
 
     pub fn request_ma(max: i32, fcc: i32, start: bool) -> i32 {
@@ -380,16 +468,26 @@ pub mod policy {
         let db = l.pump_fcc.saturating_sub(m.bat);
         let di = ma.saturating_sub(m.bus);
         if m.alarm || m.mv > l.pump_cv || db < -50 || di < 0 {
-            -20
-        } else if m.mv >= l.pump_cv.saturating_sub(10) || db <= 50 || di <= 50 {
-            0
-        } else if m.bat > 0 && m.bus > 0 && db > 1000 && di > 500 {
+            return -20;
+        }
+        if m.mv >= l.pump_cv.saturating_sub(10) || db <= 50 || di <= 50 {
+            return 0;
+        }
+        let step = if m.bat > 0 && m.bus > 0 && db > 1000 && di > 500 {
             100
         } else if m.bat > 0 && m.bus > 0 && db > 500 && db <= 1000 && di > 250 && di <= 500 {
             40
         } else {
             20
+        };
+        if !m.sc {
+            return step;
         }
+        // In DIV2 mode each 20 mV PPS step budgets 10 mV at the cell.
+        // The meter already takes the higher of pump and gauge VBAT.
+        let room = l.pump_cv.saturating_sub(m.mv).clamp(0, 50);
+        let max_step = (room / 10).saturating_mul(20).max(20);
+        step.min(max_step)
     }
 
     pub fn duty_ma(d: u8) -> i32 {
@@ -409,7 +507,7 @@ pub mod policy {
     }
 
     pub fn vdm(input: &[u8]) -> Option<(u8, [u32; 4], i32)> {
-        let mut fields = input.trim_ascii().split(|&b| b == b',');
+        let mut fields = crate::hw_traits::sysfs_text(input).split(|&b| b == b',');
         let cmd = match fields.next()? {
             [n @ b'1'..=b'7'] => n - b'0',
             _ => return None,
@@ -481,6 +579,29 @@ pub struct Pump {
     pub status: u8,
     pub watchdog: u8,
 }
+impl Pump {
+    // Check each idle converter against the actual pack and settled
+    // contract before either charge-enable write. The slave's hardware
+    // in-range detector is not used on this dual-standalone board.
+    fn ready_to_start(&self, request_mv: i32, gauge_mv: i32) -> bool {
+        let meter = Meter {
+            bus: self.ibus_ma,
+            bat: self.ibat_ma,
+            mv: self.vbat_mv,
+            ..Default::default()
+        };
+        !self.enabled
+            && self.fault == 0
+            && self.alarm & 0xf0 == 0
+            && self.status == 0
+            && self.watchdog & 8 == 0
+            && self.vbus_mv.abs_diff(request_mv) <= 250
+            && (0..=950).contains(&(i64::from(self.vbus_mv) - 2 * i64::from(self.vbat_mv)))
+            && self.ibus_ma <= 100
+            && self.ibat_ma <= 200
+            && policy::pump_safe(meter, self.tdie_deci_c, self.vbus_mv, request_mv, gauge_mv)
+    }
+}
 #[derive(Default, Clone, Copy)]
 pub struct Info {
     pub attached: bool,
@@ -508,6 +629,7 @@ pub trait Telemetry {
 }
 /// Operations serialized by the PMU hardware lock. No blocking PD commands here.
 pub trait Backend: I2cBus + Delay + Telemetry + Default {
+    /// Return success for an enable only after the startup delay and readback.
     fn pump_enable(&self, master: bool, on: bool) -> i32;
     fn set_charging(&self, on: bool) -> i32;
     fn set_fast(&self, on: bool) -> i32;
@@ -534,7 +656,14 @@ pub trait Runtime: Telemetry {
     type Supply: Source;
     fn hw<T>(&self, f: impl FnOnce(&mut Hardware<Self::Bus>) -> T) -> T;
     fn source(&self) -> Io<Self::Supply>;
-    fn battery(&self) -> Io<Battery>;
+    fn battery(&self, pps: bool) -> Io<Battery>;
+    fn soc_temp_mc(&self) -> Option<i32> {
+        None
+    }
+    /// Virtual sensors with fallback values must confirm cooldown on the die.
+    fn confirm_soc_cool(&self) -> Option<i32> {
+        None
+    }
     fn scene(&self) -> i32;
     fn info(&self) -> Info;
     fn identity(&self) -> Io<(u16, u16)>;
@@ -551,6 +680,9 @@ pub struct Engine<R> {
     policy: policy::Policy,
     ramp: Ramp,
     retry: u64,
+    // A rejected pump configuration is not a reason to toggle VBUS
+    // continuously. Only a new connection may attempt direct charge again.
+    pps_fault: bool,
 }
 #[derive(Default, Copy, Clone, PartialEq)]
 pub struct Report {
@@ -915,7 +1047,7 @@ impl<B: Backend> Hardware<B> {
         if !self.live || self.source || !self.sink || self.bus.session() != seq {
             return Err(ESTALE);
         }
-        if self.pending || self.suspend || self.level >= 16 {
+        if self.pending || self.suspend || thermal_level(self.level) >= 16 {
             return Err(EBUSY);
         }
         Ok(())
@@ -924,13 +1056,11 @@ impl<B: Backend> Hardware<B> {
         if self.active != 0 {
             self.pumps_off()?;
         }
+        let level = thermal_level(self.level);
         let (input, mut charge) = match self.report.kind {
             6 => (c.ma.min(3000), 3000),
-            2 if self.report.mv >= 9000 => policy::qc_limits(self.qc_type, self.level),
-            2 => (
-                policy::DCP.get(self.level).copied().unwrap_or(0).min(1500),
-                2000,
-            ),
+            2 if self.report.mv >= 9000 => policy::qc_limits(self.qc_type, level),
+            2 => (policy::DCP.get(level).copied().unwrap_or(0).min(1500), 2000),
             5 if self.report.ma == 3000 => (3000, 3000),
             5 => (1500, 2000),
             _ => (self.report.ma, self.report.ma),
@@ -955,7 +1085,7 @@ impl<B: Backend> Hardware<B> {
         self.charging(true);
         Ok(())
     }
-    fn measure(&self, dual: bool, requested: i32, gauge: i32, cv: i32) -> Io<Meter> {
+    fn measure(&self, dual: bool, requested: i32, gauge: i32) -> Io<Meter> {
         let mut m = Meter {
             min_bus: i32::MAX,
             ..Default::default()
@@ -972,8 +1102,10 @@ impl<B: Backend> Hardware<B> {
                 ..Default::default()
             };
             if !p.enabled
+                || p.alarm & 0x80 != 0
+                || (p.part == 0x51 && (p.status & 4 == 0 || p.watchdog & 0x8f != 2))
                 || p.watchdog & 8 != 0
-                || !policy::pump_safe(sample, p.tdie_deci_c, p.vbus_mv, requested, gauge, cv)
+                || !policy::pump_safe(sample, p.tdie_deci_c, p.vbus_mv, requested, gauge)
             {
                 return Err(EIO);
             }
@@ -984,7 +1116,10 @@ impl<B: Backend> Hardware<B> {
             m.mv = m.mv.max(p.vbat_mv);
             // BUS_OVP / BUS_OCP and VBUS_ERRORHI. BAT_OCP_ALM at 6 A per
             // pump is not the 7 A hardware trip; the FCC loop controls IBAT.
-            m.alarm |= p.alarm & 0x30 != 0 || p.status & 0x10 != 0 || p.ibus_ma >= 3500;
+            m.alarm |= p.alarm & 0x30 != 0
+                || p.status & 0x10 != 0
+                || p.ibus_ma >= 3500
+                || (p.part == 0x51 && p.alarm & 0x40 != 0);
         }
         Ok(m)
     }
@@ -1010,7 +1145,7 @@ fn channel(kind: i32, ct: i32, part: i32) -> Io<usize> {
 }
 
 fn record<const N: usize>(input: &[u8]) -> Io<[i32; N]> {
-    crate::hw_traits::sysfs_numbers(input).map_err(|_| EINVAL)
+    crate::hw_traits::sysfs_numbers(crate::hw_traits::sysfs_text(input)).map_err(|_| EINVAL)
 }
 
 impl Flash {
@@ -1202,9 +1337,9 @@ impl<B: Backend> Hardware<B> {
         if !self.live {
             return Err(ENODEV);
         }
-        self.level = value;
+        self.level = thermal_level(value);
         self.bus.request_poll();
-        if value == 16 && self.sink {
+        if self.level == 16 && self.sink {
             self.stop()?;
         }
         Ok(())
@@ -1343,15 +1478,19 @@ pub struct Auth {
 }
 impl<R: Runtime> Engine<R> {
     /// Run under the caller's transaction lock. A new cable loses all
-    /// previous authentication, thermal hysteresis and PPS ramp state.
+    /// previous authentication, battery hysteresis and PPS ramp state.
+    /// Reconnecting a cable cannot establish that the SoC has cooled.
     pub fn transaction<T>(&mut self, f: impl FnOnce(&mut Self) -> Io<T>) -> Io<T> {
         let seq = self.runtime.session();
         if self.seq != seq {
             self.seq = seq;
             self.auth = Auth::default();
+            let soc_hot = self.policy.soc_hot;
             self.policy = policy::Policy::default();
+            self.policy.soc_hot = soc_hot;
             self.ramp = Ramp::default();
             self.retry = 0;
+            self.pps_fault = false;
         }
         let result = f(self);
         if self.runtime.session() != seq {
@@ -1519,6 +1658,9 @@ pub fn watts(i: Info) -> u32 {
 
 #[derive(Default, Clone, Copy)]
 pub struct Ramp {
+    // Set before asking the provider to switch. A controller may have
+    // accepted that request even if the first contract read then fails.
+    requested: bool,
     mv: i32,
     ma: i32,
     running: bool,
@@ -1558,6 +1700,11 @@ impl<R: Runtime> Engine<R> {
         self.runtime.hw(|h| h.stop())?;
         self.fixed(&self.runtime.source()?, self.seq)
     }
+    /// Distinguish idle, voltage tuning and active pump operation.
+    pub fn pps_state(&self) -> (bool, bool, bool) {
+        (self.ramp.mv != 0, self.ramp.running, self.ramp.dual)
+    }
+
     pub fn tick(&mut self) -> Io<u32> {
         if !self.runtime.hw(|h| h.sink) {
             self.ramp = Ramp::default();
@@ -1577,7 +1724,12 @@ impl<R: Runtime> Engine<R> {
             Err(e) => Err(*e),
         };
         if result.is_err() {
-            let had_pps = self.ramp.mv != 0;
+            let had_pps = self.ramp.requested;
+            // Include errors obtaining a fresh gauge or source snapshot,
+            // which occur before pps() and used to bypass the fault latch.
+            if had_pps && !matches!(result, Err(EBUSY | ESTALE)) {
+                self.pps_fault = true;
+            }
             self.ramp = Ramp::default();
             if had_pps || matches!(result, Err(ENODEV)) {
                 self.retry = self.runtime.now().saturating_add(1000);
@@ -1635,13 +1787,28 @@ impl<R: Runtime> Engine<R> {
             self.retry = 0;
             return Ok(0);
         }
-        let g = self.runtime.battery()?;
+        // Fresh voltage/current/temperature only for PPS. This path runs
+        // outside the hardware lock and never substitutes a stale sample.
+        let g = self.runtime.battery(c.kind == 8 && !self.pps_fault)?;
+        let soc_temp_mc = if THERMAL_98C {
+            match self.runtime.soc_temp_mc() {
+                Some(mc) if self.policy.soc_hot && mc < RELEASE_MC => {
+                    self.runtime.confirm_soc_cool()
+                }
+                sample => sample,
+            }
+        } else {
+            None
+        };
         let time = self.runtime.now();
-        let verified = self.auth.verified && !self.auth.refresh;
+        // Fall back to normal CV as well as a fixed PDO on a pump fault.
+        // Do not change the independent adapter authentication result.
+        let verified = self.auth.verified && !self.auth.refresh && !self.pps_fault;
         let l = self.policy.limits(
             Sample {
                 mv: g.voltage_mv,
                 temp: g.temperature_decic,
+                soc_temp_mc,
                 soc: g.capacity,
                 cycles: g.cycle_count,
                 level,
@@ -1658,6 +1825,7 @@ impl<R: Runtime> Engine<R> {
             h.fast(l.ffc)
         })?;
         if l.direct
+            && !self.pps_fault
             && !self.auth.verifying
             && !self.auth.refresh
             && c.kind == 8
@@ -1686,6 +1854,9 @@ impl<R: Runtime> Engine<R> {
         }
         self.runtime.hw(|h| {
             h.valid(self.seq)?;
+            if THERMAL_98C && l.fcc < 100 {
+                return h.stop();
+            }
             h.qc(c, g.temperature_decic)?;
             h.buck(c, l, &g)
         })?;
@@ -1711,6 +1882,7 @@ impl<R: Runtime> Engine<R> {
                 h.stop()?;
                 h.program(100, 100, l.cv, 4400, l.ieoc)
             })?;
+            self.ramp.requested = true;
             self.write(src, seq, Property::Online, 2)?;
             c = src.contract()?;
         }
@@ -1750,8 +1922,7 @@ impl<R: Runtime> Engine<R> {
                     return Err(EBUSY);
                 }
                 let p = self.runtime.snapshot(false)?;
-                // Disabled pumps can have their ADC off until configure().
-                // Use the VBUS comparator in that case.
+                // Continuous ADC tracks VBUS even before switching starts.
                 let step = policy::tune(p.status, p.vbus_mv, vbat);
                 if step != 0 {
                     let next = c.mv.saturating_add(step);
@@ -1763,6 +1934,11 @@ impl<R: Runtime> Engine<R> {
                     self.ramp.tunes = self.ramp.tunes.saturating_add(1);
                     return Ok(100);
                 }
+                if !p.ready_to_start(c.mv, vbat)
+                    || (l.dual && !self.runtime.snapshot(true)?.ready_to_start(c.mv, vbat))
+                {
+                    return Err(EIO);
+                }
                 self.runtime.hw(|h| {
                     h.valid(seq)?;
                     if h.level != level || h.flash.camera || h.buck {
@@ -1772,16 +1948,19 @@ impl<R: Runtime> Engine<R> {
                     // for dual charging with the initial one-pump contract.
                     if l.dual {
                         h.pump(true, true)?;
-                        h.bus.delay_us(30_000);
                         h.valid(seq)?;
-                        if !self.runtime.snapshot(true)?.enabled {
+                        let master = h.bus.snapshot(true)?;
+                        if !master.enabled
+                            || master.alarm & 0x80 != 0
+                            || (master.part == 0x51
+                                && (master.status & 4 == 0 || master.watchdog & 0x8f != 2))
+                        {
                             return Err(EIO);
                         }
                     }
                     h.pump(false, true)?;
-                    h.bus.delay_us(30_000);
                     h.valid(seq)?;
-                    h.measure(l.dual, c.mv, vbat, l.pump_cv)?;
+                    h.measure(l.dual, c.mv, vbat)?;
                     h.charging(true);
                     Ok(())
                 })?;
@@ -1794,7 +1973,7 @@ impl<R: Runtime> Engine<R> {
                 if h.flash.camera || h.level != level || h.active == 0 || h.read(CTRL2)? & 1 != 0 {
                     return Err(EBUSY);
                 }
-                h.measure(self.ramp.dual, c.mv, vbat, l.pump_cv)
+                h.measure(self.ramp.dual, c.mv, vbat)
             })?;
             // BQ27Z561 reports charging as negative. Between its refreshes
             // the pump ADC values still reflect the most recent PPS step.
@@ -1864,6 +2043,7 @@ mod tests {
         Policy::default().limits(s, 0)
     }
 
+    #[cfg(not(feature = "thermal_98c"))]
     #[test]
     fn thermal_votes() {
         for (level, expected) in PD.into_iter().enumerate() {
@@ -1889,6 +2069,289 @@ mod tests {
             QC2[6..],
             [1400, 1300, 1200, 1100, 1000, 900, 800, 700, 600, 500]
         );
+    }
+
+    #[cfg(feature = "thermal_98c")]
+    #[test]
+    fn max_gear_ignores_all_valid_levels_and_game_scene() {
+        let mut h = hardware();
+        h.role(false, true).unwrap();
+        h.buck = true;
+        h.charging = true;
+        for level in 0..=16 {
+            let l = limits(Sample {
+                level,
+                soc: 79,
+                ..pack()
+            });
+            assert_eq!((l.fcc, l.pump_fcc), (12_400, 12_400));
+            assert!(l.dual && l.direct && l.ffc);
+            h.level = level;
+            h.valid(1).unwrap();
+            h.limit(level).unwrap();
+            assert_eq!(h.level, 0);
+            assert!(h.buck && h.charging);
+        }
+        assert_eq!(h.bus.polls.get(), 17);
+        assert_eq!(h.limit(17), Err(EINVAL));
+        h.live = false;
+        assert_eq!(h.limit(16), Err(ENODEV));
+        assert_eq!(h.bus.polls.get(), 17);
+
+        let mut p = Policy::default();
+        let l = limits(pack());
+        for bus in [3200, 2501, 2500] {
+            for _ in 0..40 {
+                p.feedback(
+                    l,
+                    Meter {
+                        bus,
+                        mv: 4100,
+                        ..Default::default()
+                    },
+                    2,
+                );
+            }
+            assert_eq!(p.single, bus == 2500);
+        }
+    }
+
+    #[cfg(feature = "thermal_98c")]
+    #[test]
+    fn buck_uses_gear_zero_for_dcp_and_qc() {
+        let mut h = hardware();
+        h.role(false, true).unwrap();
+        h.level = 16;
+        h.report.kind = 2;
+        let g = Battery {
+            authenticated: true,
+            ..Default::default()
+        };
+        for (mv, kind, charge) in [(5000, 0, 2000), (9000, 6, 2500), (9000, 8, 3000)] {
+            h.report.mv = mv;
+            h.qc_type = kind;
+            h.buck(Contract::default(), limits(pack()), &g).unwrap();
+            assert_eq!(100 + 50 * i32::from(h.read(0x13).unwrap() >> 2), 1500);
+            assert_eq!(100 + 100 * i32::from(h.read(0x17).unwrap() >> 2), charge);
+        }
+    }
+
+    #[cfg(feature = "thermal_98c")]
+    #[test]
+    fn soc_cutoff_holds_until_cool_without_overriding_cell_or_pump_limits() {
+        let mut p = Policy::default();
+        for (soc_temp_mc, expected) in [
+            (Some(97_999), 12_400),
+            (Some(98_000), 0),
+            (Some(101_000), 0),
+            (None, 0),
+            (Some(95_000), 0),
+            (Some(94_999), 12_400),
+        ] {
+            let l = p.limits(
+                Sample {
+                    soc_temp_mc,
+                    level: 16,
+                    running: true,
+                    ..pack()
+                },
+                0,
+            );
+            assert_eq!((l.fcc, l.pump_fcc), (expected, expected));
+            assert_eq!((l.direct, l.ffc), (expected != 0, expected != 0));
+        }
+        for (temp, fcc, cv) in [
+            (-110, 0, 4200),
+            (-10, 1000, 4200),
+            (50, 3475, 4450),
+            (480, 12_400, 4500),
+            (490, 2500, 4100),
+            (590, 2500, 4100),
+            (600, 0, 4100),
+        ] {
+            let l = limits(Sample {
+                temp,
+                level: 16,
+                soc_temp_mc: Some(35_000),
+                ..pack()
+            });
+            assert_eq!((l.fcc, l.cv), (fcc, cv), "{temp}");
+            assert!(!l.direct);
+            assert_eq!(l.ffc, temp == 480);
+        }
+        let idle = engine().runtime.pump_sample(true).unwrap();
+        assert!(idle.ready_to_start(7900, 3800));
+        for bad in [
+            Pump { fault: 1, ..idle },
+            Pump {
+                alarm: 0x80,
+                ..idle
+            },
+            Pump {
+                watchdog: 8,
+                ..idle
+            },
+            Pump {
+                tdie_deci_c: 851,
+                ..idle
+            },
+            Pump {
+                vbus_mv: 8151,
+                ..idle
+            },
+            Pump {
+                vbat_mv: 4490,
+                ..idle
+            },
+            Pump {
+                ibus_ma: 3750,
+                ..idle
+            },
+            Pump {
+                ibat_ma: 7000,
+                ..idle
+            },
+        ] {
+            assert!(!bad.ready_to_start(7900, 3800));
+        }
+    }
+
+    #[cfg(feature = "thermal_98c")]
+    #[test]
+    fn hot_plug_blocks_first_tick_then_starts_dual_pps_after_cooldown() {
+        for initial in [98_000, 101_000] {
+            let mut e = engine();
+            e.auth.verified = true;
+            e.runtime.soc_temp.set(Some(initial));
+            assert_eq!(e.transaction(Engine::tick), Ok(500));
+            assert!(e.policy.soc_hot);
+            assert_eq!(e.runtime.supply.online(), Ok(1));
+            assert_eq!(e.pps_state(), (false, false, false));
+            e.runtime.hw(|h| {
+                assert!(!h.charging && !h.buck && !h.ffc && h.active == 0);
+                assert!(h.bus.pumps.borrow().iter().all(|&(_, on)| !on));
+            });
+
+            e.runtime.soc_temp.set(Some(94_999));
+            e.runtime.die_temp.set(Some(94_999));
+            for _ in 0..3 {
+                e.transaction(Engine::tick).unwrap();
+            }
+            assert!(!e.policy.soc_hot && !e.pps_fault);
+            assert_eq!(e.ramp.ma, 6200);
+            assert!(e.ramp.dual && e.ramp.running);
+            assert!(e.runtime.hw(|h| h.active == 3 && h.ffc && h.charging));
+        }
+    }
+
+    #[cfg(feature = "thermal_98c")]
+    #[test]
+    fn virtual_cpu_fallback_cannot_clear_hot_latch_without_lvts() {
+        let mut e = engine();
+        e.runtime.soc_temp.set(Some(98_000));
+        e.tick().unwrap();
+        assert!(e.policy.soc_hot);
+        e.runtime.soc_temp.set(Some(35_000));
+        for die in [None, Some(95_000), Some(94_999)] {
+            e.runtime.die_temp.set(die);
+            e.runtime.die_reads.set(0);
+            e.tick().unwrap();
+            assert_eq!(e.runtime.die_reads.get(), 8);
+            assert_eq!(e.policy.soc_hot, die != Some(94_999));
+            assert_eq!(
+                e.runtime.supply.online(),
+                Ok(if e.policy.soc_hot { 1 } else { 2 })
+            );
+        }
+    }
+
+    #[cfg(feature = "thermal_98c")]
+    #[test]
+    fn hot_soc_pauses_active_pps_and_resumes_without_fault() {
+        let mut e = engine();
+        e.auth.verified = true;
+        let fixed = e.runtime.supply.0.get();
+        e.runtime.soc_temp.set(Some(97_999));
+        for _ in 0..3 {
+            e.tick().unwrap();
+        }
+        assert_eq!(e.ramp.ma, 6200);
+        e.runtime.hw(|h| {
+            h.limit(16).unwrap();
+            assert_eq!(h.active, 3);
+            h.bus.pumps.borrow_mut().clear();
+        });
+        e.runtime.soc_temp.set(Some(98_000));
+        assert_eq!(e.tick(), Ok(0));
+        assert_eq!(e.runtime.supply.online(), Ok(1));
+        assert_eq!(e.pps_state(), (false, false, false));
+        e.runtime.hw(|h| {
+            assert_eq!(*h.bus.pumps.borrow(), [(true, false), (false, false)]);
+            assert_eq!(h.active, 0);
+            assert!(!h.charging && !h.ffc && !h.buck);
+        });
+        // The mock supply changes only the PDO index on exit. Publish its settled values.
+        e.runtime.supply.0.set(fixed);
+        for temp in [None, Some(95_000), Some(35_000)] {
+            e.runtime.soc_temp.set(temp);
+            assert_eq!(e.tick(), Ok(500));
+            assert_eq!(e.runtime.supply.online(), Ok(1));
+            assert!(e.runtime.hw(|h| !h.charging && h.active == 0));
+            assert!(!e.pps_fault);
+        }
+        e.runtime.soc_temp.set(Some(94_999));
+        e.runtime.die_temp.set(Some(94_999));
+        for _ in 0..3 {
+            e.tick().unwrap();
+        }
+        assert_eq!(e.ramp.ma, 6200);
+        assert!(e.ramp.dual && e.ramp.running && !e.pps_fault);
+        assert!(e.runtime.hw(|h| h.active == 3 && h.ffc && h.charging));
+    }
+
+    #[cfg(feature = "thermal_98c")]
+    #[test]
+    fn hot_soc_stops_buck_before_qc_and_survives_a_cable_change() {
+        let mut e = engine();
+        e.runtime.supply.0.set(Contract {
+            online: 1,
+            kind: 5,
+            mv: 5000,
+            ma: 500,
+            ..Default::default()
+        });
+        e.runtime.hw(|h| {
+            h.bus.regs.insert((PMU, 0x27), 4 << 4);
+            h.bind_xm().unwrap();
+            h.bus.regs.insert((XM, 0x11), 6);
+        });
+        assert_eq!(e.tick(), Ok(500));
+        e.runtime.hw(|h| {
+            assert!(h.buck && h.charging);
+            h.bus.time = 20_000;
+            h.bus.io.log.clear();
+        });
+        for temp in [Some(98_000), None, Some(95_000)] {
+            e.runtime.soc_temp.set(temp);
+            assert_eq!(e.tick(), Ok(500));
+            e.runtime.hw(|h| {
+                assert!(!h.buck && !h.charging && !h.hv);
+                assert!(h.bus.io.log.iter().all(|(addr, _, _)| *addr != XM));
+            });
+        }
+        e.runtime.soc_temp.set(Some(94_999));
+        e.runtime.die_temp.set(Some(94_999));
+        assert_eq!(e.tick(), Ok(500));
+        assert!(e.runtime.hw(|h| h.buck && h.charging && h.hv));
+        e.runtime.soc_temp.set(Some(98_000));
+        e.tick().unwrap();
+        assert!(e.runtime.hw(|h| !h.hv && !h.buck));
+        e.runtime.epoch.set(2);
+        e.transaction(|e| {
+            assert!(e.policy.soc_hot);
+            Ok(())
+        })
+        .unwrap();
     }
 
     #[test]
@@ -2067,6 +2530,7 @@ mod tests {
         assert_eq!(request_ma(2000, 12400, false), 1500);
         assert_eq!(request_ma(6200, 4800, true), 2400);
     }
+    #[cfg(not(feature = "thermal_98c"))]
     #[test]
     fn game_scene_and_pump_hysteresis() {
         let l = limits(pack());
@@ -2098,22 +2562,86 @@ mod tests {
             mv: 4480,
             ..Default::default()
         };
-        let ok = |m, die, bus, gauge, cv| pump_safe(m, die, bus, 9300, gauge, cv);
-        assert!(ok(p, 850, 9550, 4480, 4480));
-        assert!(!ok(p, 851, 9300, 4480, 4480));
-        assert!(!ok(p, 0, 9300, 4480, 4480));
-        assert!(!ok(p, 500, 9551, 4480, 4480));
-        assert!(!ok(p, 500, 9300, 4329, 4480));
-        assert!(!ok(p, 500, 9300, 4490, 4480));
-        assert!(!ok(Meter { mv: 4460, ..p }, 500, 9300, 4450, 4450));
+        let ok = |m, die, bus, gauge| pump_safe(m, die, bus, 9300, gauge);
+        assert!(ok(
+            Meter {
+                bus: -100,
+                bat: -200,
+                ..p
+            },
+            500,
+            9300,
+            4480
+        ));
+        assert!(ok(p, 850, 9550, 4480));
+        assert!(!ok(p, 851, 9300, 4480));
+        assert!(!ok(p, 0, 9300, 4480));
+        assert!(!ok(p, 500, 9551, 4480));
+        assert!(ok(p, 500, 9300, 4130));
+        assert!(!ok(p, 500, 9300, 4129));
+        assert!(ok(Meter { mv: 4599, ..p }, 500, 9300, 4599));
+        assert!(!ok(p, 500, 9300, 4600));
         for bad in [
+            Meter { bus: -101, ..p },
+            Meter { bat: -201, ..p },
             Meter { bus: 3750, ..p },
             Meter { bat: 7000, ..p },
-            Meter { mv: 4490, ..p },
+            Meter { mv: 4600, ..p },
         ] {
-            assert!(!ok(bad, 500, 9300, 4480, 4480));
+            assert!(!ok(bad, 500, 9300, 4480));
         }
     }
+    #[test]
+    fn sc_ramp_uses_cv_headroom_despite_gauge_lag() {
+        let mut l = limits(pack());
+        l.pump_fcc = 6200;
+        let mut m = Meter {
+            sc: true,
+            bus: 1356,
+            bat: 2182,
+            ..Meter::default()
+        };
+        assert_eq!(l.pump_cv, 4480);
+        for (mv, gauge, want) in [
+            (4493, 4426, -20),
+            (4480, 4426, 0),
+            (4470, 4271, 0),
+            (4469, 4426, 20),
+            (4460, 4426, 40),
+            (4450, 4426, 60),
+            (4440, 4330, 80),
+            (4430, 4330, 100),
+            (4276, 4154, 100),
+        ] {
+            m.mv = mv;
+            assert!(pump_safe(m, 485, 9026, 9160, gauge));
+            assert_eq!(voltage_step(m, l, 3100), want);
+            m.alarm = true;
+            assert_eq!(voltage_step(m, l, 3100), -20);
+            m.alarm = false;
+        }
+        m.mv = 4469;
+        m.sc = false;
+        assert_eq!(voltage_step(m, l, 3100), 100);
+        m.sc = true;
+        for cv in [4450, 4480] {
+            l.pump_cv = cv;
+            for mv in 3400..4600 {
+                m.mv = mv;
+                let step = voltage_step(m, l, 3100);
+                if mv > cv {
+                    assert_eq!(step, -20);
+                } else if mv >= cv - 10 {
+                    assert_eq!(step, 0);
+                } else {
+                    assert_eq!(step % 20, 0);
+                    assert!((20..=100).contains(&step));
+                    assert!(mv + step / 2 <= cv);
+                }
+            }
+        }
+    }
+
     #[test]
     fn pps_tune_and_feedback() {
         assert_eq!(tune(0, 8249, 4000), 20);
@@ -2142,6 +2670,8 @@ mod tests {
     }
     #[test]
     fn batterysecret_payloads() {
+        assert_eq!(vdm(b"1,null\0\0"), Some((1, [0; 4], 0)));
+        assert_eq!(vdm(b"6,01020304\0\0"), Some((6, [0x04030201, 0, 0, 0], 1)));
         assert_eq!(vdm(b"1,null\n"), Some((1, [0; 4], 0)));
         assert_eq!(
             vdm(b"5,01020304aAbBcCdD12345678ff000001"),
@@ -2182,11 +2712,13 @@ mod tests {
         delay: MockDelay,
         time: u64,
         scheduled: Cell<u32>,
+        polls: Cell<u32>,
         leds: Cell<[u32; 5]>,
         regs: BTreeMap<(u16, u8), u8>,
         pumps: RefCell<Vec<(bool, bool)>>,
         vbus: i32,
         fail_master: bool,
+        reject_enable: Option<bool>,
         xm_vin: u16,
     }
     impl I2cBus for Chip {
@@ -2240,7 +2772,7 @@ mod tests {
     impl Backend for Chip {
         fn pump_enable(&self, master: bool, on: bool) -> i32 {
             self.pumps.borrow_mut().push((master, on));
-            if self.fail_master && master {
+            if (self.fail_master && master) || (on && self.reject_enable == Some(master)) {
                 EIO
             } else {
                 0
@@ -2252,7 +2784,9 @@ mod tests {
         fn set_fast(&self, _: bool) -> i32 {
             0
         }
-        fn request_poll(&self) {}
+        fn request_poll(&self) {
+            self.polls.set(self.polls.get() + 1);
+        }
         fn sync_brightness(&self, values: [u32; 5]) {
             self.leds.set(values);
         }
@@ -2437,6 +2971,7 @@ mod tests {
 
     #[test]
     fn flash_records_validate_before_mutating_and_use_live_flags() {
+        assert_eq!(record(b"1 0 2\0\0"), Ok([1, 0, 2]));
         let mut h = hardware();
         for bad in [
             b"1 0 0 1 20".as_slice(),
@@ -2612,6 +3147,11 @@ mod tests {
         reply: usize,
         revoked: Cell<bool>,
         refreshed: Cell<bool>,
+        fail_feedback: Cell<bool>,
+        bad_idle_adc: Cell<Option<bool>>,
+        soc_temp: Cell<Option<i32>>,
+        die_temp: Cell<Option<i32>>,
+        die_reads: Cell<usize>,
     }
     impl Telemetry for System {
         fn now(&self) -> u64 {
@@ -2624,7 +3164,14 @@ mod tests {
             Ok(Pump {
                 master,
                 present: true,
-                enabled: true,
+                enabled: false,
+                part: 0x51,
+                tdie_deci_c: 350,
+                vbat_mv: if self.bad_idle_adc.get() == Some(master) {
+                    4200
+                } else {
+                    3800
+                },
                 vbus_mv: 7900,
                 ..Pump::default()
             })
@@ -2639,13 +3186,27 @@ mod tests {
         fn source(&self) -> Io<Supply> {
             Ok(self.supply.clone())
         }
-        fn battery(&self) -> Io<Battery> {
+        fn battery(&self, pps: bool) -> Io<Battery> {
+            if pps && self.fail_feedback.get() {
+                return Err(EIO);
+            }
             Ok(Battery {
                 authenticated: true,
                 voltage_mv: 3800,
                 capacity: 40,
                 temperature_decic: 250,
                 ..Battery::default()
+            })
+        }
+        fn soc_temp_mc(&self) -> Option<i32> {
+            assert!(THERMAL_98C && self.hw.try_borrow_mut().is_ok());
+            self.soc_temp.get()
+        }
+        fn confirm_soc_cool(&self) -> Option<i32> {
+            assert!(THERMAL_98C && self.hw.try_borrow_mut().is_ok());
+            crate::soc_thermal::peak(|_| {
+                self.die_reads.set(self.die_reads.get() + 1);
+                self.die_temp.get()
             })
         }
         fn scene(&self) -> i32 {
@@ -2759,7 +3320,9 @@ mod tests {
         let mut e = engine();
         e.command(CHALLENGE).unwrap();
         e.auth.response(true);
-        e.verdict(b"1").unwrap();
+        let mut verdict = [0; 70];
+        verdict[0] = b'1';
+        e.verdict(crate::hw_traits::sysfs_text(&verdict)).unwrap();
         assert!(e.auth.refresh && e.auth.verified);
         assert_eq!(e.tick(), Ok(0));
         assert!(e.runtime.refreshed.get() && !e.auth.refresh);
@@ -2775,6 +3338,88 @@ mod tests {
         assert_eq!(e.runtime.supply.online(), Ok(1));
         assert_eq!(e.runtime.hw(|h| h.read(CTRL1)), Ok(4));
     }
+    #[test]
+    fn broken_initial_apdo_falls_back_without_contract_churn() {
+        let mut e = engine();
+        e.auth.verified = true;
+        let fixed = e.runtime.supply.0.get();
+        e.runtime.supply.0.set(Contract { max: 1500, ..fixed });
+        assert_eq!(e.tick(), Err(EIO));
+        assert_eq!(e.runtime.supply.online(), Ok(1));
+        assert!(e.pps_fault);
+        assert_eq!(e.runtime.hw(|h| h.active), 0);
+        e.runtime.supply.0.set(fixed);
+        e.retry = 0;
+        for _ in 0..4 {
+            assert_eq!(e.tick(), Ok(500));
+            assert_eq!(e.runtime.supply.online(), Ok(1));
+        }
+        assert!(e.runtime.hw(|h| h.buck && !h.ffc));
+    }
+
+    #[test]
+    fn pps_feedback_error_quiesces_both_pumps_before_the_fixed_request() {
+        let mut e = engine();
+        e.auth.verified = true;
+        assert_eq!(e.tick(), Ok(100));
+        assert_eq!(e.tick(), Ok(100));
+        assert_eq!(e.runtime.hw(|h| h.active), 3);
+        e.runtime.fail_feedback.set(true);
+        assert_eq!(e.tick(), Err(EIO));
+        assert_eq!(e.runtime.hw(|h| h.active), 0);
+        assert_eq!(e.runtime.supply.online(), Ok(1));
+        assert_eq!(e.pps_state(), (false, false, false));
+        assert!(e.pps_fault);
+    }
+
+    #[test]
+    fn mismatched_idle_adc_never_starts_either_pump() {
+        for master in [true, false] {
+            let mut e = engine();
+            e.auth.verified = true;
+            assert_eq!(e.tick(), Ok(100));
+            e.runtime.bad_idle_adc.set(Some(master));
+            assert_eq!(e.tick(), Err(EIO));
+            assert!(e.pps_fault);
+            assert!(e
+                .runtime
+                .hw(|h| h.bus.pumps.borrow().iter().all(|&(_, on)| !on)));
+            assert_eq!(e.runtime.supply.online(), Ok(1));
+        }
+    }
+
+    #[test]
+    fn failed_pump_enable_stays_on_fixed_power_until_a_new_session() {
+        for master in [true, false] {
+            let mut e = engine();
+            e.auth.verified = true;
+            let fixed = e.runtime.supply.0.get();
+            assert_eq!(e.tick(), Ok(100));
+            e.runtime.hw(|h| h.bus.reject_enable = Some(master));
+            assert_eq!(e.tick(), Err(EIO));
+            assert!(e.pps_fault && e.auth.verified);
+            assert_eq!(e.runtime.hw(|h| h.active), 0);
+            assert_eq!(e.runtime.supply.online(), Ok(1));
+            // The actual PD stack restores the fixed PDO voltage on exit.
+            e.runtime.supply.0.set(fixed);
+            e.runtime.hw(|h| {
+                h.bus.pumps.borrow_mut().clear();
+                h.bus.reject_enable = None;
+            });
+            e.retry = 0;
+            for _ in 0..8 {
+                assert_eq!(e.transaction(Engine::tick), Ok(500));
+            }
+            assert!(e.runtime.hw(|h| h.buck && !h.ffc));
+            assert!(e
+                .runtime
+                .hw(|h| h.bus.pumps.borrow().iter().all(|&(_, on)| !on)));
+            e.runtime.epoch.set(2);
+            e.transaction(|_| Ok(())).unwrap();
+            assert!(!e.pps_fault);
+        }
+    }
+
     #[test]
     fn pump_failure_blocks_contract_change_and_retries_revoke() {
         let mut e = engine();

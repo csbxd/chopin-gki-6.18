@@ -1,3 +1,5 @@
+mod signatures;
+
 use chopin_bootimg::{
     BootImageV2, decode_os_version, dtbo::assemble_boot_image, encode_os_version,
 };
@@ -91,21 +93,6 @@ macro_rules! firmware_registry {
 }
 include!("../../../drivers/rust/kmi/firmware_registry.rs");
 
-// Linux appends a PKCS#7 payload, struct module_signature and the magic.
-// Check footer structure and bounds only. Trust verification belongs to GKI.
-fn signed_payload(bytes: &[u8]) -> Option<&[u8]> {
-    let data = bytes.strip_suffix(b"~Module signature appended~\n")?;
-    let (body, footer) = data.split_last_chunk::<12>()?;
-    if footer[..8] != [0, 0, 2, 0, 0, 0, 0, 0] {
-        return None;
-    }
-    let len = u32::from_be_bytes(footer[8..].try_into().ok()?) as usize;
-    if len == 0 {
-        return None;
-    }
-    body.get(..body.len().checked_sub(len)?)
-}
-
 fn validate_archive(
     entries: &BTreeMap<String, &Entry>,
     firmware: &[(String, Vec<u8>)],
@@ -117,7 +104,8 @@ fn validate_archive(
             continue;
         };
         let bytes = if args.get("--require-signed").is_some() {
-            signed_payload(&entry.data)
+            signatures::split_module(&entry.data)
+                .map(|(payload, _)| payload)
                 .ok_or_else(|| format!("{path}: missing or malformed module signature footer"))?
         } else {
             &entry.data
@@ -225,6 +213,20 @@ pub fn boot(args: &Args) -> Result {
     let cmdline = args
         .get("--cmdline")
         .map_or_else(|| template.cmdline_str(), str::to_owned);
+    // Android init opens /dev/kmsg for netbpfload. Disabling the device
+    // makes that open return EPERM and triggers reboot,bpfloader-failed.
+    // Check the effective line, including one inherited from --base-boot.
+    if cmdline
+        .split_ascii_whitespace()
+        .take_while(|arg| *arg != "--")
+        .any(|arg| {
+            arg.trim_matches('"')
+                .strip_prefix("printk.devkmsg=")
+                .is_some_and(|value| value.trim_matches('"') == "off")
+        })
+    {
+        return Err("printk.devkmsg=off blocks Android bpfloader access to /dev/kmsg. Use loglevel=3 for a quiet console.".into());
+    }
     let overlays = args.all("--dtbo").iter().map(Path::new).collect::<Vec<_>>();
     let image = assemble_boot_image(
         template,
@@ -235,6 +237,9 @@ pub fn boot(args: &Args) -> Result {
         &cmdline,
         &[],
     )?;
+    if args.get("--allow-unverified-modules").is_none() {
+        signatures::verify(&image.kernel, &image.ramdisk)?;
+    }
     write(output, &image.to_bytes()?)
 }
 

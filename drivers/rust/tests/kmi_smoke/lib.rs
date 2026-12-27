@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //! Link and kCFI fixture. Never probe hardware or publish fake devices.
+#![deny(unsafe_op_in_unsafe_fn)]
 mod callbacks;
 #[path = "../../kmi/mod.rs"]
 mod kmi;
@@ -28,7 +29,7 @@ const _: () = {
     use core::mem::{align_of, offset_of, size_of};
     use kmi::{
         input_ff::ff_effect,
-        typec::{typec_capability, typec_partner_desc},
+        typec::{typec_capability, typec_operations, typec_partner_desc},
     };
     assert!(size_of::<b::wait_queue_entry>() == 40);
     assert!(offset_of!(b::reserved_mem, base) == 24);
@@ -44,6 +45,8 @@ const _: () = {
     assert!(
         size_of::<typec_capability>() == 88 && offset_of!(typec_partner_desc, pd_revision) == 16
     );
+    assert!(size_of::<typec_operations>() == 88 && offset_of!(typec_operations, dr_set) == 8);
+    assert!(offset_of!(typec_capability, ops) == 64);
     assert!(offset_of!(ff_effect, u) == 16);
     assert!(size_of::<clk::OneCell<32>>() == 264);
 };

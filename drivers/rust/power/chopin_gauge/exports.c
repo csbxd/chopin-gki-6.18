@@ -3,6 +3,7 @@
 #include <linux/chopin_gauge.h>
 
 EXPORT_SYMBOL_GPL(chopin_gauge_get_snapshot);
+EXPORT_SYMBOL_GPL(chopin_gauge_get_pps_snapshot);
 EXPORT_SYMBOL_GPL(chopin_gauge_set_fastcharge_mode);
 EXPORT_SYMBOL_GPL(chopin_gauge_set_charging_state);
 EXPORT_SYMBOL_GPL(chopin_gauge_is_ready);

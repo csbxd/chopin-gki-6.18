@@ -203,6 +203,64 @@ fn depgraph_and_pack_ramdisk_use_modinfo_order() {
 }
 
 #[test]
+fn pack_boot_rejects_disabled_kmsg_in_template_or_override() {
+    let temp = Temp::new();
+    let base = temp.path("base.img");
+    let output = temp.path("out.img");
+    let blob = temp.path("blob");
+    fs::write(&blob, b"test").unwrap();
+    let mut template = chopin_bootimg::BootImageV2::default();
+    template
+        .set_cmdline("quiet printk.devkmsg=off loglevel=3")
+        .unwrap();
+    fs::write(&base, template.to_bytes().unwrap()).unwrap();
+    let pack = |override_line: Option<&str>| {
+        let blob = blob.to_str().unwrap();
+        let mut args = vec![
+            "pack-boot",
+            "--base-boot",
+            base.to_str().unwrap(),
+            "--kernel",
+            blob,
+            "--dtb",
+            blob,
+            "--ramdisk",
+            blob,
+            "--output",
+            output.to_str().unwrap(),
+            "--allow-unverified-modules",
+        ];
+        if let Some(line) = override_line {
+            args.extend(["--cmdline", line]);
+        }
+        cli(&args)
+    };
+    for line in [
+        None,
+        Some("printk.devkmsg=off"),
+        Some(r#"quiet printk.devkmsg="off""#),
+    ] {
+        let result = pack(line);
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("/dev/kmsg"));
+        assert!(!output.exists());
+    }
+    for line in [
+        "loglevel=3",
+        "printk.devkmsg=on loglevel=3",
+        "printk.devkmsg=ratelimit",
+        "quiet -- printk.devkmsg=off",
+    ] {
+        let result = pack(Some(line));
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+}
+
+#[test]
 fn pack_boot_and_build_dry_runs() {
     let temp = Temp::new();
     for (name, bytes) in [
@@ -222,6 +280,7 @@ fn pack_boot_and_build_dry_runs() {
         temp.path("dtb").to_str().unwrap(),
         "--output",
         temp.path("boot.img").to_str().unwrap(),
+        "--allow-unverified-modules", // Opaque synthetic ramdisk above.
         "--cmdline",
         "quiet",
         "--os-version",
@@ -456,3 +515,6 @@ fn require_signed_checks_footer_structure_and_inherited_modules() {
     )];
     rejection(&pack_fixture(&temp, &inherited, &args), "old.ko");
 }
+
+#[path = "cli/module_signing.rs"]
+mod module_signing;

@@ -47,6 +47,9 @@ unsafe extern "C" fn store(
             }
             let p = &mut (*st).panel;
             if name == b"palm_sensor" {
+                if !p.ready && p.display.mode == touch::PanelMode::Active {
+                    return Err(hw_traits::HwError::Again);
+                }
                 p.display
                     .configure_palm(input, |on| p.chip.set_palm(&mut p.bus, on))
             } else {

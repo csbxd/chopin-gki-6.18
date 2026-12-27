@@ -42,6 +42,14 @@ impl HwError {
 /// A hardware operation that can fail.
 pub type HwResult<T = ()> = core::result::Result<T, HwError>;
 
+/// Vendor daemons write fixed-size C buffers, including padding past NUL.
+pub fn sysfs_text(raw: &[u8]) -> &[u8] {
+    raw.split(|&b| b == 0)
+        .next()
+        .unwrap_or_default()
+        .trim_ascii()
+}
+
 /// Decimal sysfs input with Linux-style optional sign and whitespace.
 pub fn integer(input: &[u8]) -> HwResult<i32> {
     if input.len() > 32 {
@@ -84,6 +92,23 @@ pub fn sysfs_numbers<const N: usize>(input: &[u8]) -> HwResult<[i32; N]> {
         return Err(HwError::Invalid);
     }
     Ok(values)
+}
+
+#[test]
+fn batterysecret_fixed_buffers() {
+    assert_eq!(sysfs_text(b"1\0\0\0"), b"1");
+    assert_eq!(sysfs_text(b"0\0\0\0"), b"0");
+    assert_eq!(sysfs_text(b" 1\n\0ignored"), b"1");
+    assert_eq!(sysfs_numbers(sysfs_text(b"3 1\0\0")), Ok([3, 1]));
+    for value in *b"01" {
+        let mut raw = [0; 70];
+        raw[0] = value;
+        assert_eq!(sysfs_text(&raw), &[value]);
+        assert_eq!(
+            sysfs_numbers(sysfs_text(&raw)),
+            Ok([i32::from(value - b'0')])
+        );
+    }
 }
 
 /// Time supplied by the caller, in microseconds.

@@ -140,5 +140,12 @@ const _: fn(&mut b::led_classdev) = |dev| unsafe {
     led::set_blocking_callback(dev, kmi_led_classdev_brightness_set_blocking);
 };
 
-use super::kmi::typec::{typec_partner, typec_partner_desc};
+use super::kmi::typec::*;
+probe!(kmi_typec_operations_try_role, typec_operations, [try_role], (*mut typec_port, i32) -> i32);
+probe!(kmi_typec_operations_dr_set, typec_operations, [dr_set], (*mut typec_port, typec_data_role) -> i32);
+probe!(kmi_typec_operations_pr_set, typec_operations, [pr_set, vconn_set], (*mut typec_port, typec_role) -> i32);
+probe!(kmi_typec_operations_port_type_set, typec_operations, [port_type_set], (*mut typec_port, typec_port_type) -> i32);
+probe!(kmi_typec_operations_pd_get, typec_operations, [pd_get], (*mut typec_port) -> *mut *mut usb_power_delivery);
+probe!(kmi_typec_operations_pd_set, typec_operations, [pd_set], (*mut typec_port, *mut usb_power_delivery) -> i32);
+probe!(kmi_typec_operations_default_usb_mode_set, typec_operations, [default_usb_mode_set, enter_usb_mode], (*mut typec_port, usb_mode) -> i32);
 probe!(kmi_typec_partner_desc_attach, typec_partner_desc, [attach, deattach], (*mut typec_partner, *mut b::device) -> ());

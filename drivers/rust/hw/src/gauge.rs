@@ -16,6 +16,7 @@ const REG_AVG_CURR: u8 = 0x14;
 const REG_TTE: u8 = 0x16;
 const REG_TTF: u8 = 0x18;
 const REG_CYCLE: u8 = 0x2a;
+const REG_SOC: u8 = 0x2c;
 const REG_SOH: u8 = 0x2e;
 const REG_CHG_VOLT: u8 = 0x30;
 const REG_CHG_CURR: u8 = 0x32;
@@ -150,6 +151,8 @@ pub struct Reading {
     pub temperature_decic: i32,
     /// Smoothed display percentage.
     pub capacity: i32,
+    // BQ27Z561 RelativeStateOfCharge, sampled alongside RM and FCC.
+    relative_soc: u8,
     /// Remaining capacity in hundredths of a percent of full.
     pub raw_soc: i32,
     /// Learned full capacity in mAh.
@@ -207,6 +210,68 @@ impl Reading {
     pub fn capacity_raw(&self) -> i32 {
         self.raw_soc
     }
+    // A sysfs read may fall between two 10s polls. Keep the live values
+    // local so readers cannot advance display smoothing or the PMU limits.
+    fn live_relative_soc(&self, bus: &mut impl I2cBus) -> u8 {
+        let mut rsoc = [0];
+        if bus.write_read(ADDR, &[REG_SOC], &mut rsoc).is_ok() && rsoc[0] <= 100 {
+            rsoc[0]
+        } else {
+            self.relative_soc
+        }
+    }
+
+    /// The stock decimal is based on a fresh RM/FCC pair when visible.
+    /// Skip the two word reads if the UI curve already leads RSOC.
+    pub fn display_decimal(&self, bus: &mut impl I2cBus) -> i32 {
+        let mut sample = *self;
+        sample.relative_soc = self.live_relative_soc(bus);
+        if self.capacity > i32::from(sample.relative_soc) {
+            return 0;
+        }
+        if let Ok((rm, fcc)) = read_capacity(bus) {
+            sample.raw_soc = rm * 10000 / fcc;
+        }
+        sample.soc_decimal()
+    }
+
+    /// The decimal rate only needs RSOC, even when the fraction is visible.
+    pub fn display_decimal_rate(&self, bus: &mut impl I2cBus) -> i32 {
+        let mut sample = *self;
+        sample.relative_soc = self.live_relative_soc(bus);
+        sample.soc_decimal_rate()
+    }
+
+    /// The K10A vendor UI must not append a second fractional increment
+    /// when the board display curve already leads RelativeStateOfCharge.
+    pub fn soc_decimal(&self) -> i32 {
+        if self.capacity > i32::from(self.relative_soc) {
+            0
+        } else {
+            self.raw_soc % 100
+        }
+    }
+
+    /// K10A bq,soc_decimal_rate table, indexed by the chip's RSOC.
+    pub fn soc_decimal_rate(&self) -> i32 {
+        match self.relative_soc {
+            0..=9 => 38,
+            10..=19 => 35,
+            20..=69 => 33,
+            70..=79 => 30,
+            80..=89 => 25,
+            90..=94 => 20,
+            _ => 10,
+        }
+    }
+
+    /// A delayed UI step must not prolong fast charging past a board
+    /// threshold. Never grant more headroom than the displayed value.
+    pub fn charge_capacity(&self) -> i32 {
+        self.capacity
+            .max(board_target(self.raw_soc, self.relative_soc))
+    }
+
     /// Whether low-voltage shutdown is being held off.
     pub fn shutdown_delayed(&self) -> bool {
         self.shutdown_delay
@@ -232,16 +297,26 @@ impl Reading {
         matches!(self.current, BatteryCurrent::ChargingMa(ma) if ma > 2500)
     }
 
-    /// Translate capacity flags into the stock capacity level.
+    /// Android battery uses check_cap_level(uisoc) in mtk_battery.c.
     pub fn capacity_level(&self) -> i32 {
-        if self.charge_done() || self.capacity >= 100 {
+        match self.capacity {
+            100.. => 5,
+            80..=99 => 4,
+            20..=79 => 3,
+            1..=19 => 2,
+            0 => 1,
+            _ => 0,
+        }
+    }
+
+    /// The BMS supply reports the gauge flags separately from the UI.
+    pub fn bms_capacity_level(&self) -> i32 {
+        if self.charge_done() {
             5
         } else if self.flags & RCA != 0 {
             2
         } else if self.flags & FD != 0 {
             1
-        } else if self.capacity >= 80 {
-            4
         } else {
             3
         }
@@ -263,6 +338,16 @@ impl Reading {
 
 fn checksum(data: &[u8]) -> u8 {
     !data.iter().copied().fold(0u8, u8::wrapping_add)
+}
+
+// Return only a complete pair, never combine a new RM with a stale FCC.
+fn read_capacity(bus: &mut impl I2cBus) -> HwResult<(i32, i32)> {
+    let rm = i32::from(word(bus, REG_RM)?);
+    let fcc = i32::from(word(bus, REG_FCC)?);
+    if rm > 8000 || !(1..=8000).contains(&fcc) {
+        return Err(HwError::Range);
+    }
+    Ok((rm, fcc))
 }
 
 fn word(bus: &mut impl I2cBus, reg: u8) -> HwResult<u16> {
@@ -292,15 +377,24 @@ fn mac_read(bus: &mut impl I2cBus, delay: &mut impl Delay, cmd: u16, out: &mut [
 }
 
 fn status(flags: u16, current: BatteryCurrent, capacity: i32) -> i32 {
-    if flags & FC != 0 || capacity == 100 {
-        4
-    } else {
-        match current {
-            BatteryCurrent::ChargingMa(_) => 1,
-            BatteryCurrent::DischargingMa(_) => 2,
-            BatteryCurrent::Idle if flags & DSG != 0 => 2,
-            BatteryCurrent::Idle => 3,
-        }
+    // A 100% display can outlive the charger. Actual discharge wins over
+    // the smoothed percentage and a lingering full flag after unplug.
+    match current {
+        BatteryCurrent::DischargingMa(_) => 2,
+        BatteryCurrent::Idle if flags & DSG != 0 => 2,
+        _ if flags & FC != 0 || capacity == 100 => 4,
+        BatteryCurrent::ChargingMa(_) => 1,
+        BatteryCurrent::Idle => 3,
+    }
+}
+
+// battery_ares uses RM/FCC only for the end regions. The middle uses
+// register 0x2c. Scaling all values by 1/90 incorrectly pins 99% to 84.61%.
+fn board_target(raw: i32, rsoc: u8) -> i32 {
+    match raw {
+        ..=990 => (raw.saturating_add(89) / 90).max(0),
+        991..=9500 => (i32::from(rsoc) + 4).min(99),
+        _ => 100,
     }
 }
 
@@ -328,14 +422,15 @@ impl Gauge {
         self.ready
     }
 
-    fn smooth_soc(&mut self, raw: i32, current: BatteryCurrent, now: u64, hold: bool) -> i32 {
-        let mut soc = (raw.saturating_add(89) / 90).clamp(i32::from(hold), 99);
-        if raw > 990 && raw < 9500 {
-            soc = (soc + 4).min(99);
-        }
-        if raw > 9500 {
-            soc = 100;
-        }
+    fn smooth_soc(
+        &mut self,
+        raw: i32,
+        rsoc: u8,
+        current: BatteryCurrent,
+        now: u64,
+        hold: bool,
+    ) -> i32 {
+        let mut soc = board_target(raw, rsoc).max(i32::from(hold));
         if let Some(last) = self.last_soc {
             let delta = soc.saturating_sub(last);
             let reversed = match current {
@@ -372,12 +467,12 @@ impl Gauge {
         let flags = word(bus, REG_FLAGS)?;
         let current = BatteryCurrent::from_bq_raw(word(bus, REG_CURR)? as i16);
         let avg = BatteryCurrent::from_bq_raw(word(bus, REG_AVG_CURR)? as i16);
-        let rm = i32::from(word(bus, REG_RM)?);
-        let fcc = i32::from(word(bus, REG_FCC)?);
+        let (rm, fcc) = read_capacity(bus)?;
+        let mut rsoc = [0u8];
+        bus.write_read(ADDR, &[REG_SOC], &mut rsoc)?;
         if !(2000..=4000).contains(&temp)
             || !(1500..=5500).contains(&voltage)
-            || !(1..=8000).contains(&fcc)
-            || rm > 8000
+            || rsoc[0] > 100
             || flags == u16::MAX
         {
             return Err(HwError::Range);
@@ -388,6 +483,7 @@ impl Gauge {
             average_current: avg,
             temperature_decic: temp - 2730,
             flags,
+            relative_soc: rsoc[0],
             raw_soc: rm * 10000 / fcc,
             full_charge_capacity_mah: fcc,
             remaining_capacity_mah: rm,
@@ -407,11 +503,36 @@ impl Gauge {
         }
         // Commit the smoothing history only after all required reads succeed.
         let hold = self.shutdown_delay_enabled && voltage > 3300;
-        r.capacity = self.smooth_soc(r.raw_soc, current, now, hold);
-        r.shutdown_delay =
-            hold && r.raw_soc == 0 && r.capacity == 1 && (self.charging || voltage <= 3400);
+        r.capacity = self.smooth_soc(r.raw_soc, rsoc[0], current, now, hold);
+        r.shutdown_delay = hold
+            && r.raw_soc == 0
+            && r.capacity == 1
+            && !self.charging
+            && !matches!(current, BatteryCurrent::ChargingMa(_))
+            && voltage <= 3400;
         r.status = status(flags, current, r.capacity);
         Ok(r)
+    }
+
+    /// Sample the three feedback registers for a PPS transaction. Normal
+    /// status polling is ten seconds apart, too slow for the pump ADC
+    /// cross-check. Do not advance display smoothing or notify from here.
+    pub fn pps_reading(&self, bus: &mut impl I2cBus) -> HwResult<Reading> {
+        if !self.ready {
+            return Err(HwError::Again);
+        }
+        let temp = i32::from(word(bus, REG_TEMP)?);
+        let current = BatteryCurrent::from_bq_raw(word(bus, REG_CURR)? as i16);
+        let voltage_mv = i32::from(word(bus, REG_VOLT)?);
+        if !(2000..=4000).contains(&temp) || !(1500..=5500).contains(&voltage_mv) {
+            return Err(HwError::Range);
+        }
+        Ok(Reading {
+            voltage_mv,
+            current,
+            temperature_decic: temp - 2730,
+            ..self.reading
+        })
     }
 
     /// Refresh the cache and return whether both supplies need notification.
@@ -458,10 +579,7 @@ impl Gauge {
         input: &[u8],
     ) -> HwResult {
         self.set_authentic(false);
-        let input = input
-            .strip_suffix(b"\n")
-            .or_else(|| input.strip_suffix(&[0]))
-            .unwrap_or(input);
+        let input = crate::hw_traits::sysfs_text(input);
         if input.len() != 64 {
             return Err(HwError::Invalid);
         }
@@ -526,6 +644,7 @@ mod tests {
         ] {
             bus.replies.push_back(Ok(word.to_le_bytes().to_vec()));
         }
+        bus.replies.insert(7, Ok(vec![(rm / 50) as u8]));
         bus.replies.extend([Ok(vec![]), Ok(qmax().to_vec())]);
         bus
     }
@@ -562,13 +681,21 @@ mod tests {
             (Idle, 3, 49, 51),
         ] {
             assert_eq!(status(0, current, 50), expected);
-            assert_eq!(status(FC, current, 50), 4);
+            let full = if matches!(current, DischargingMa(_)) {
+                2
+            } else {
+                4
+            };
+            assert_eq!(status(FC, current, 50), full);
             for (raw, soc) in [(0, low), (9000, high)] {
                 let mut gauge = Gauge {
                     last_soc: Some(50),
                     ..Gauge::default()
                 };
-                assert_eq!(gauge.smooth_soc(raw, current, 10000, false), soc);
+                assert_eq!(
+                    gauge.smooth_soc(raw, (raw / 100) as u8, current, 10000, false),
+                    soc
+                );
             }
         }
     }
@@ -626,7 +753,7 @@ mod tests {
     fn full_idle_and_signed_extremes() {
         for raw in [2500, 0, -800] {
             let r = refresh(&mut Gauge::default(), raw, 5000, 0);
-            assert_eq!((r.capacity, r.status), (100, 4));
+            assert_eq!((r.capacity, r.status), (100, if raw < 0 { 2 } else { 4 }));
         }
         assert_eq!(status(FC, BatteryCurrent::ChargingMa(2500), 99), 4);
         assert_eq!(status(0, BatteryCurrent::Idle, 50), 3);
@@ -651,11 +778,49 @@ mod tests {
                         last_soc: Some(last),
                         ..Gauge::default()
                     };
-                    let soc = g.smooth_soc(raw, current, 40000, false);
+                    let soc = g.smooth_soc(raw, (raw / 100) as u8, current, 40000, false);
                     assert!((0..=100).contains(&soc) && soc.abs_diff(last) <= 1);
                     assert!((soc - last) * current.to_psy_ma() <= 0);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn gauge_rsoc_drives_midrange_without_rescaling_remaining_charge() {
+        for (rm, rsoc, expected) in [
+            (495, 9, 11),
+            (496, 10, 14),
+            (3650, 75, 79),
+            (3650, 76, 80),
+            (4450, 89, 93),
+            (4450, 90, 94),
+            (4450, 91, 95),
+            (4750, 96, 99),
+            (4751, 96, 100),
+        ] {
+            let mut bus = frame(-800, rm, 4050);
+            bus.replies[7] = Ok(vec![rsoc]);
+            let mut gauge = Gauge::default();
+            assert!(gauge.refresh(&mut bus, &mut MockDelay::default(), 0));
+            assert_eq!(bus.log[7], (ADDR, vec![0x2c], 1));
+            assert_eq!(gauge.reading.raw_soc, i32::from(rm) * 2);
+            assert_eq!(gauge.reading.capacity, expected);
+        }
+    }
+
+    #[test]
+    fn invalid_rsoc_never_publishes_a_partial_sample() {
+        for bad in [Err(HwError::Io), Ok(vec![101]), Ok(vec![255])] {
+            let mut gauge = Gauge::default();
+            let before = refresh(&mut gauge, -500, 4450, 0);
+            let mut bus = frame(-500, 3400, 3810);
+            bus.replies[7] = bad;
+            assert!(gauge.refresh(&mut bus, &mut MockDelay::default(), 10000));
+            assert!(!gauge.chip_ok());
+            assert_eq!(gauge.reading, before);
+            assert_eq!(gauge.last_soc, Some(before.capacity));
+            assert_eq!(gauge.last_smooth_ms, 0);
         }
     }
 
@@ -682,6 +847,231 @@ mod tests {
     }
 
     #[test]
+    fn k10a_display_matches_stock_curve_and_decimal_rate() {
+        // 4.14 reference cases, including this handset's 4031 mAh FCC.
+        for (rm, rsoc, raw, ui, rate) in [
+            (3523u16, 88, 8739, 92, 25),
+            (3500, 87, 8682, 91, 25),
+            (3217, 80, 7980, 84, 25),
+            (2717, 68, 6740, 72, 33),
+        ] {
+            let mut bus = frame(-520, rm, 4050);
+            bus.replies[6] = Ok(4031u16.to_le_bytes().to_vec());
+            bus.replies[7] = Ok(vec![rsoc]);
+            let mut g = Gauge::default();
+            assert!(g.refresh(&mut bus, &mut MockDelay::default(), 0));
+            let r = g.reading;
+            assert_eq!(
+                (
+                    r.capacity_raw(),
+                    r.capacity,
+                    r.soc_decimal(),
+                    r.soc_decimal_rate()
+                ),
+                (raw, ui, 0, rate)
+            );
+            assert_eq!(r.charge_capacity(), ui);
+        }
+        for (rsoc, rate) in [
+            (0, 38),
+            (9, 38),
+            (10, 35),
+            (19, 35),
+            (20, 33),
+            (69, 33),
+            (70, 30),
+            (79, 30),
+            (80, 25),
+            (89, 25),
+            (90, 20),
+            (94, 20),
+            (95, 10),
+            (100, 10),
+        ] {
+            let r = Reading {
+                relative_soc: rsoc,
+                capacity: i32::from(rsoc),
+                raw_soc: 8739,
+                ..Reading::default()
+            };
+            assert_eq!(r.soc_decimal_rate(), rate);
+            assert_eq!(r.soc_decimal(), 39);
+        }
+    }
+
+    #[test]
+    fn live_decimal_boundary_does_not_change_policy_or_display() {
+        // On the stock phone RSOC 80 -> 79 preceded the next full sample.
+        let reading = Reading {
+            capacity: 84,
+            raw_soc: 7903,
+            relative_soc: 80,
+            ..Reading::default()
+        };
+        let mut bus = MockI2c::default();
+        for (result, expected) in [
+            (Ok(vec![80]), 25),
+            (Ok(vec![79]), 30),
+            (Ok(vec![255]), 25),
+            (Err(HwError::Io), 25),
+        ] {
+            bus.replies.push_back(result.clone());
+            assert_eq!(reading.display_decimal(&mut bus), 0);
+            bus.replies.push_back(result);
+            assert_eq!(reading.display_decimal_rate(&mut bus), expected);
+            assert_eq!(reading.charge_capacity(), 84);
+            assert_eq!(reading.capacity, 84);
+        }
+        assert_eq!(bus.log, vec![(ADDR, vec![0x2c], 1); 8]);
+    }
+
+    #[test]
+    fn visible_decimal_uses_a_complete_fresh_pair_or_the_last_valid_ratio() {
+        let r = Reading {
+            capacity: 100,
+            raw_soc: 9925,
+            relative_soc: 100,
+            ..Reading::default()
+        };
+        for (rm, fcc, expected) in [
+            (4981u16, Ok(5000u16), 62),
+            (4981, Ok(0), 25),
+            (4981, Ok(8001), 25),
+            (u16::MAX, Ok(5000), 25),
+            (4981, Err(HwError::Io), 25),
+        ] {
+            let mut bus = MockI2c::default();
+            bus.replies.extend([
+                Ok(vec![100]),
+                Ok(rm.to_le_bytes().to_vec()),
+                fcc.map(|n| n.to_le_bytes().to_vec()),
+                Ok(vec![100]),
+            ]);
+            assert_eq!(r.display_decimal(&mut bus), expected);
+            assert_eq!(r.display_decimal_rate(&mut bus), 10);
+            assert_eq!(
+                bus.log,
+                vec![
+                    (ADDR, vec![0x2c], 1),
+                    (ADDR, vec![0x10], 2),
+                    (ADDR, vec![0x12], 2),
+                    (ADDR, vec![0x2c], 1),
+                ]
+            );
+            assert_eq!(
+                (r.capacity, r.raw_soc, r.charge_capacity()),
+                (100, 9925, 100)
+            );
+        }
+    }
+
+    #[test]
+    fn threshold_crossing_is_not_delayed_by_ui_smoothing() {
+        for (previous, rsoc, raw, limit) in
+            [(78, 76, 7550, 80), (93, 91, 9050, 95), (98, 96, 9501, 100)]
+        {
+            let mut g = Gauge {
+                last_soc: Some(previous),
+                ..Gauge::default()
+            };
+            let mut r = Reading {
+                relative_soc: rsoc,
+                raw_soc: raw,
+                ..Reading::default()
+            };
+            r.capacity = g.smooth_soc(raw, rsoc, BatteryCurrent::ChargingMa(1000), 1000, false);
+            assert_eq!(r.capacity, previous);
+            assert_eq!(r.charge_capacity(), limit);
+            r.relative_soc = rsoc - 4;
+            r.raw_soc -= 400;
+            assert_eq!(r.charge_capacity(), previous);
+        }
+    }
+
+    #[test]
+    fn display_levels_and_bms_flags_are_independent() {
+        for (capacity, level) in [
+            (0, 1),
+            (1, 2),
+            (19, 2),
+            (20, 3),
+            (79, 3),
+            (80, 4),
+            (99, 4),
+            (100, 5),
+        ] {
+            let r = Reading {
+                capacity,
+                ..Reading::default()
+            };
+            assert_eq!(r.capacity_level(), level);
+            assert_eq!(r.bms_capacity_level(), 3);
+        }
+        for (flags, level) in [(FC, 5), (RCA, 2), (FD, 1)] {
+            let r = Reading {
+                capacity: 65,
+                flags,
+                ..Reading::default()
+            };
+            assert_eq!(r.bms_capacity_level(), level);
+            assert_eq!(r.capacity_level(), 3);
+        }
+        assert_eq!(status(FC | DSG, BatteryCurrent::Idle, 100), 2);
+        assert_eq!(status(FC, BatteryCurrent::DischargingMa(200), 100), 2);
+    }
+
+    #[test]
+    fn charging_a_depleted_pack_holds_one_without_a_shutdown_warning() {
+        let mut g = Gauge {
+            charging: true,
+            shutdown_delay_enabled: true,
+            ..Gauge::default()
+        };
+        assert!(g.refresh(&mut frame(200, 0, 3350), &mut MockDelay::default(), 0));
+        assert_eq!((g.reading.capacity, g.reading.shutdown_delay), (1, false));
+    }
+
+    #[test]
+    fn pps_feedback_is_live_and_does_not_change_public_cache() {
+        let mut g = Gauge::default();
+        let mut bus = MockI2c::default();
+        assert_eq!(g.pps_reading(&mut bus), Err(HwError::Again));
+        assert!(bus.log.is_empty());
+        let previous = refresh(&mut g, -800, 3300, 10000);
+        for data in [3120u16, 1322, 4326] {
+            bus.replies.push_back(Ok(data.to_le_bytes().to_vec()));
+        }
+        let live = g.pps_reading(&mut bus).unwrap();
+        assert_eq!(
+            (
+                live.temperature_decic,
+                live.current.to_psy_ma(),
+                live.voltage_mv
+            ),
+            (390, -1322, 4326)
+        );
+        assert_eq!(live.capacity, previous.capacity);
+        assert_eq!(
+            bus.log,
+            [(ADDR, vec![6], 2), (ADDR, vec![12], 2), (ADDR, vec![8], 2)]
+        );
+        for i in 0..3 {
+            let mut bus = MockI2c::default();
+            for data in [3120u16, 1322, 4326] {
+                bus.replies.push_back(Ok(data.to_le_bytes().to_vec()));
+            }
+            bus.replies[i] = Err(HwError::Io);
+            assert_eq!(g.pps_reading(&mut bus), Err(HwError::Io));
+        }
+        for data in [3120u16, 1322, 0] {
+            bus.replies.push_back(Ok(data.to_le_bytes().to_vec()));
+        }
+        assert_eq!(g.pps_reading(&mut bus), Err(HwError::Range));
+        assert_eq!(g.reading, previous);
+        assert_eq!(g.last_smooth_ms, 10000);
+    }
+
+    #[test]
     fn qmax_uses_full_window_and_little_endian_payload() {
         let mut bus = frame(0, 1000, 4000);
         let mut delay = MockDelay::default();
@@ -690,7 +1080,7 @@ mod tests {
         assert_eq!(g.reading.qmax_mah, 5000);
         assert_eq!(delay.elapsed_us, 4000);
         assert_eq!(
-            &bus.log[14..],
+            &bus.log[15..],
             &[(ADDR, vec![0x3e, 0x75, 0], 0), (ADDR, vec![0x3e], 36)]
         );
     }
@@ -725,7 +1115,7 @@ mod tests {
         }
         let before = g.reading;
         let mut bus = frame(-800, 0, 3900);
-        bus.replies[13] = Err(HwError::Io);
+        bus.replies[14] = Err(HwError::Io);
         assert!(g.refresh(&mut bus, &mut d, 70000));
         assert!(!g.ready);
         assert_eq!(g.reading, before);
@@ -746,7 +1136,8 @@ mod tests {
             Ok(vec![]),
             Ok(vec![7; 32]),
         ]);
-        let mut input = [b'a'; 65];
+        let mut input = [0; 70];
+        input[..64].fill(b'a');
         input[64] = b'\n';
         g.challenge(&mut bus, &mut d, &input).unwrap();
         assert_eq!(d.elapsed_us, 302000);

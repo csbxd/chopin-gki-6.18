@@ -22,7 +22,7 @@ filegroup(name = "lpm", srcs = ["src/lpm.rs"])
 filegroup(name = "mfg", srcs = ["src/mfg.rs"])
 filegroup(name = "rtc", srcs = ["src/rtc.rs"])
 filegroup(name = "smi_bwc", srcs = ["src/smi_bwc.rs"])
-filegroup(name = "thermal", srcs = ["src/thermal.rs"])
+filegroup(name = "thermal", srcs = ["src/thermal.rs", "src/soc_thermal.rs"])
 filegroup(
     name = "wdt",
     srcs = ["src/wdt.rs"] + select({
@@ -36,7 +36,7 @@ filegroup(name = "wl2866d", srcs = ["src/wl2866d.rs"])
 filegroup(name = "cp", srcs = ["src/cp.rs"])
 filegroup(name = "gauge", srcs = ["src/gauge.rs"])
 filegroup(name = "pd", srcs = ["src/pd.rs"])
-filegroup(name = "pmu", srcs = ["src/pmu.rs"])
+filegroup(name = "pmu", srcs = ["src/pmu.rs", "src/soc_thermal.rs"])
 
 # Tier 3: Input, Peripherals & SCP Co-Processor
 filegroup(name = "aw8697", srcs = ["src/aw8697.rs"])

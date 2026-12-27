@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //! Downstream link and callback smoke test. Load only on an idle test bus.
+#![deny(unsafe_op_in_unsafe_fn)]
 #[path = "../../core/chopin_bus/api.rs"]
 mod api;
 

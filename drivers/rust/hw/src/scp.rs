@@ -387,10 +387,20 @@ pub fn release_loader(core: &mut impl Mmio) -> HwResult {
 /// Request the stock ATF 26 MHz resource for reset and balance every
 /// successful vote, including if the loader times out. Stock proceeds on
 /// firmware without this service. The board's scp_sel clock is critical.
-pub fn recovery_clock<T>(mut smc: impl FnMut(u32, u32) -> i32, boot: impl FnOnce() -> T) -> T {
+pub fn recovery_clock<T>(smc: impl FnMut(u32, u32) -> i32, boot: impl FnOnce() -> T) -> T {
+    with_resource_clock(1, smc, boot)
+}
+
+/// Run the operation even when ATF lacks the SCP resource service.
+/// Release only successful votes and preserve the operation's result.
+pub fn with_resource_clock<T>(
+    req: u32,
+    mut smc: impl FnMut(u32, u32) -> i32,
+    body: impl FnOnce() -> T,
+) -> T {
     const SCP_DVFS_CTRL: u32 = 0xc2000232;
-    let voted = smc(SCP_DVFS_CTRL, 1) == 0;
-    let result = boot();
+    let voted = smc(SCP_DVFS_CTRL, req) == 0;
+    let result = body();
     if voted {
         smc(SCP_DVFS_CTRL, 0);
     }
@@ -591,7 +601,7 @@ impl Hub {
     /// Resolve an available type to its stream slot.
     pub fn slot(&self, ty: u8) -> Result<usize, i32> {
         index(ty)
-            .filter(|&i| self.present & (1 << i) != 0)
+            .filter(|&i| self.present & (1 << (i & 31)) != 0)
             .ok_or(HwError::Invalid.to_errno())
     }
     /// Update the offset using a 13 MHz counter pair or the newest sample.
@@ -632,13 +642,14 @@ impl Hub {
         let Some(i) = index(ty) else {
             return;
         };
+        let i = i & 31;
         self.found |= 1 << i;
         if !physical(ty) || p[8] == 0 {
             return;
         }
         // The firmware selects the physical part. Never gate registration
         // on a model string or copy bytes past the first NUL into userspace.
-        let name = &mut self.streams[i & 31].name;
+        let name = &mut self.streams[i].name;
         name.fill(0);
         for (dst, &src) in name[..15].iter_mut().zip(&p[8..23]) {
             if src == 0 {
@@ -877,7 +888,7 @@ pub const LOGGER_INIT: u32 = 0x4c4f4701;
 pub const LOGGER_TX: u32 = 1 << 3;
 /// Pins owned by this driver during firmware recovery.
 pub const RX_OWNED: [u32; 4] = [
-    (1 << 20) | (1 << 22) | (1 << 23),
+    (1 << 20) | (1 << 22) | (1 << 23) | SLEEP_ACK,
     POOL_IN,
     (1 << 15) | (1 << 12),
     POOL_IN,
@@ -1002,7 +1013,183 @@ pub fn receive_boot(
     Ok((size, logger))
 }
 
+/// MT6893 ULPOSC2 OPP, CON0 and CON1. CON2 is always 0x43.
+pub const ULPOSC: [(u32, u32, u32); 3] = [
+    (196, 0x005a_eb40, 0x0300_2900),
+    (280, 0x003c_eb40, 0x0000_2900),
+    (360, 0x0052_eb40, 0x0000_2900),
+];
+
+/// Convert the low 16 ABIST bits using the 26 MHz reference and /4 prescaler.
+pub fn abist_khz(raw: u32) -> u32 {
+    (u64::from(raw & 0xffff).saturating_mul(26000) >> 10).saturating_mul(4) as u32
+}
+
+/// Search the monotone trim range, then verify the selected endpoint afresh.
+pub fn calibrate(mhz: u32, mut measure: impl FnMut(u8) -> HwResult<u32>) -> HwResult<u8> {
+    let target = mhz.saturating_mul(1000);
+    let (mut lo, mut hi) = (0u8, 127u8);
+    while hi.saturating_sub(lo) > 1 {
+        let mid = lo.saturating_add(hi) >> 1;
+        if measure(mid)? > target {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    let trim = if measure(lo)?.abs_diff(target) < measure(hi)?.abs_diff(target) {
+        lo
+    } else {
+        hi
+    };
+    let actual = u64::from(measure(trim)?);
+    let target = u64::from(target);
+    let valid = target.saturating_mul(95) / 100..=target.saturating_mul(105) / 100;
+    if trim == 0 || actual == 0 || !valid.contains(&actual) {
+        return Err(HwError::Range);
+    }
+    Ok(trim)
+}
+
+/// Mailbox one sleep command acknowledgement.
+pub const SLEEP_ACK: u32 = 1 << 26;
+
+/// SLP_DBG_CMD_ULPOSC_CALI_VAL and packed MHz/trim argument.
+pub fn sleep_frame(mhz: u32, trim: u8) -> [u8; 8] {
+    let mut frame = [0; 8];
+    frame[..4].copy_from_slice(&7u32.to_le_bytes());
+    frame[4..].copy_from_slice(&((u32::from(trim) << 16) | mhz).to_le_bytes());
+    frame
+}
+
+/// Only the two runtime oscillator OPPs may vote for an SPM voltage.
+pub fn voltage_level(mhz: u32) -> Option<u32> {
+    match mhz {
+        196 => Some(0x0010),
+        280 => Some(0x0204),
+        _ => None,
+    }
+}
+
+/// Firmware invalidates CURRENT_FREQ after loading the 196 MHz trim.
+pub const CLK_UNINIT: u32 = 0xffff;
+
+/// Next AP action for a single observation of the DVFS registers.
+#[derive(Debug, PartialEq, Eq)]
+pub enum DvfsStep {
+    /// Frequency, AP request and voltage agree, with no pending IPI.
+    Settled,
+    /// Wait for pin 1 to drain before touching the request or voltage.
+    Wait,
+    /// The boot clock already matches, but the AP has not published a request.
+    InitExpected,
+    /// Vote before DFS on a raise or an uninitialized clock.
+    Switch {
+        /// Voltage level to request before switching clocks, or `None` when lowering the frequency.
+        before: Option<u32>,
+    },
+    /// Finish DVS only after observing DFS completion and an idle pin.
+    SetVoltage(u32),
+}
+
+/// Re-evaluate after each write or wait, including retries after a timeout.
+/// Only zero denotes an unpublished boot request. An opposite request can
+/// still take effect, so Again requires reset without changing voltage.
+pub fn dvfs_step(
+    target: u32,
+    current: u32,
+    expected: u32,
+    voltage: u32,
+    tx_busy: bool,
+) -> HwResult<DvfsStep> {
+    let level = voltage_level(target).ok_or(HwError::Invalid)?;
+    if current == target && expected != 0 && expected != target {
+        return Err(HwError::Again);
+    }
+    Ok(if tx_busy {
+        DvfsStep::Wait
+    } else if current != target {
+        DvfsStep::Switch {
+            before: (current == CLK_UNINIT || target > current).then_some(level),
+        }
+    } else if expected == 0 {
+        DvfsStep::InitExpected
+    } else if voltage != level {
+        DvfsStep::SetVoltage(level)
+    } else {
+        DvfsStep::Settled
+    })
+}
+
+impl Hub {
+    /// Frequency required by acknowledged streams.
+    pub fn target_freq(&self) -> u32 {
+        self.freq_with(None)
+    }
+
+    /// Predict load without exposing an unacknowledged change to event dispatch.
+    pub fn freq_with(&self, change: Option<(usize, u32, u64)>) -> u32 {
+        if self.suspended || self.screen_off {
+            return 196;
+        }
+        let mut active = false;
+        for (i, (ty, st)) in types().zip(&self.streams).enumerate() {
+            let (rate, latency) = match change {
+                Some((slot, r, l)) if slot == i => (r, l),
+                _ => (st.rate, st.latency),
+            };
+            if rate == 0 || !continuous(ty) {
+                continue;
+            }
+            if active || matches!(ty, 3 | 9 | 10 | 11 | 15 | 20) || (rate >= 51200 && latency == 0)
+            {
+                return 280;
+            }
+            active = true;
+        }
+        196
+    }
+
+    /// Android drops disabled clients even if firmware misses the command.
+    /// Preserve flush counters that may have changed during synchronous dispatch.
+    pub fn failed_request(&mut self, i: usize, request: &mut Request, old: Request, enable: bool) {
+        self.dirty |= 1 << (i & 31);
+        if enable {
+            request.rate = old.rate;
+            request.latency = old.latency;
+        } else {
+            request.rate = 0;
+            request.latency = 0;
+            request.stamp = 0;
+        }
+    }
+}
+
+/// NanoHub reply disposition after matching the sequence.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Disposition {
+    /// Transport acknowledgement, payload follows.
+    Wait,
+    /// Firmware asks for backoff.
+    Busy,
+    /// Positive command response.
+    Done,
+    /// NACK or invalid payload.
+    Reject,
+}
+
 impl Reply {
+    /// Distinguish intermediate transport replies from command completion.
+    pub fn disposition(&self, reason: u32) -> Disposition {
+        match self.reason {
+            0 => Disposition::Wait,
+            2 => Disposition::Busy,
+            1 => Disposition::Reject,
+            _ if self.accepted(reason) => Disposition::Done,
+            _ => Disposition::Reject,
+        }
+    }
+
     /// Match the reason and command-specific acknowledgement convention.
     pub fn accepted(&self, reason: u32) -> bool {
         self.reason == reason
@@ -1568,6 +1755,36 @@ mod tests {
     }
 
     #[test]
+    fn dvfs_releases_successful_vote_on_error() {
+        let mut calls = std::vec::Vec::new();
+        let result = with_resource_clock(
+            7,
+            |fid, req| {
+                calls.push((fid, req));
+                0
+            },
+            || Err::<(), _>(HwError::Again),
+        );
+        assert_eq!(result, Err(HwError::Again));
+        assert_eq!(calls, [(0xc200_0232, 7), (0xc200_0232, 0)]);
+    }
+
+    #[test]
+    fn dvfs_proceeds_without_atf_resource_service() {
+        let mut calls = std::vec::Vec::new();
+        let result = with_resource_clock(
+            7,
+            |fid, req| {
+                calls.push((fid, req));
+                -1
+            },
+            || 280,
+        );
+        assert_eq!(result, 280);
+        assert_eq!(calls, [(0xc200_0232, 7)]);
+    }
+
+    #[test]
     fn recovery_balances_clock_on_boot_failure_and_clears_orphan_spm() {
         let mut calls = std::vec::Vec::new();
         let result = recovery_clock(
@@ -2004,6 +2221,159 @@ mod tests {
         assert_eq!(
             h.ioctl(7, &mut p, &mut requests, true, &mut als, || panic!()),
             Err(EINVAL)
+        );
+    }
+    #[test]
+    fn oscillator_search_and_meter_limits() {
+        assert_eq!(abist_khz(0), 0);
+        assert_eq!(abist_khz(0xffff), 6_655_896);
+        assert_eq!(abist_khz(0xabcd_0400), 104_000);
+        for ((freq, _, _), code) in ULPOSC.into_iter().zip([1u8, 65, 127]) {
+            let target = freq * 1000;
+            assert_eq!(
+                calibrate(freq, |c| Ok(target + u32::from(c) * 1000
+                    - u32::from(code) * 1000
+                    + 100)),
+                Ok(code)
+            );
+            for pct in [95, 105] {
+                assert!(calibrate(freq, |_| Ok(target * pct / 100)).is_ok());
+            }
+            for bad in [0, target * 95 / 100 - 1, target * 105 / 100 + 1] {
+                assert_eq!(calibrate(freq, |_| Ok(bad)), Err(HwError::Range));
+            }
+            assert_eq!(
+                calibrate(freq, |c| Ok(target + u32::from(c) * 1000)),
+                Err(HwError::Range)
+            );
+            assert_eq!(
+                calibrate(freq, |_| Err(HwError::Timeout)),
+                Err(HwError::Timeout)
+            );
+        }
+    }
+
+    #[test]
+    fn sleep_calibration_and_spm_levels() {
+        assert_eq!(sleep_frame(280, 0x47), [7, 0, 0, 0, 0x18, 1, 0x47, 0]);
+        assert_eq!(RX_OWNED[0] & (1 << 26), 1 << 26);
+        assert_eq!(voltage_level(196), Some(0x10));
+        assert_eq!(voltage_level(280), Some(0x204));
+        assert_eq!(voltage_level(360), None);
+        assert_eq!(voltage_level(416), None);
+    }
+
+    #[test]
+    fn dvfs_boot_and_voltage_order() {
+        use DvfsStep::*;
+        for (target, level) in [(196, 0x10), (280, 0x204)] {
+            assert_eq!(
+                dvfs_step(target, CLK_UNINIT, 0, 0, false),
+                Ok(Switch {
+                    before: Some(level)
+                })
+            );
+            assert_eq!(dvfs_step(target, target, 0, level, false), Ok(InitExpected));
+            assert_eq!(dvfs_step(target, target, target, level, false), Ok(Settled));
+            assert_eq!(dvfs_step(target, target, target, level, true), Ok(Wait));
+        }
+        assert_eq!(
+            dvfs_step(280, 196, 196, 0x10, false),
+            Ok(Switch {
+                before: Some(0x204)
+            })
+        );
+        assert_eq!(
+            dvfs_step(196, 280, 280, 0x204, false),
+            Ok(Switch { before: None })
+        );
+        assert_eq!(dvfs_step(360, 196, 196, 0x10, false), Err(HwError::Invalid));
+    }
+
+    #[test]
+    fn dvfs_late_completion_requires_idle_and_matching_request() {
+        use DvfsStep::*;
+        assert_eq!(dvfs_step(196, 280, 196, 0x204, true), Ok(Wait));
+        assert_eq!(dvfs_step(196, 196, 196, 0x204, true), Ok(Wait));
+        assert_eq!(dvfs_step(196, 196, 196, 0x204, false), Ok(SetVoltage(0x10)));
+        assert_eq!(dvfs_step(196, 196, 196, 0x10, false), Ok(Settled));
+        for busy in [true, false] {
+            assert_eq!(dvfs_step(196, 196, 280, 0x204, busy), Err(HwError::Again));
+            assert_eq!(dvfs_step(280, 280, 196, 0x204, busy), Err(HwError::Again));
+        }
+    }
+
+    #[test]
+    fn load_policy_and_pending_stream() {
+        let mut h = Hub::default();
+        assert_eq!(h.target_freq(), 196);
+        for ty in [3, 9, 10, 11, 15, 20] {
+            let i = index(ty).unwrap();
+            h.streams[i].rate = 1;
+            assert_eq!(h.target_freq(), 280);
+            h.streams[i].rate = 0;
+        }
+        h.streams[index(8).unwrap()].rate = ON_CHANGE;
+        h.streams[0].rate = 51199;
+        assert_eq!(h.target_freq(), 196);
+        assert_eq!(h.freq_with(Some((1, 1, 1000))), 280);
+        assert_eq!(h.target_freq(), 196);
+        h.streams[0].rate = 51200;
+        assert_eq!(h.target_freq(), 280);
+        h.streams[0].latency = 1;
+        assert_eq!(h.target_freq(), 196);
+        h.streams[1].rate = 1;
+        assert_eq!(h.target_freq(), 280);
+        h.screen_off = true;
+        assert_eq!(h.target_freq(), 196);
+        h.screen_off = false;
+        h.suspended = true;
+        assert_eq!(h.target_freq(), 196);
+    }
+
+    #[test]
+    fn transport_ack_is_not_payload() {
+        for (reason, expected) in [
+            (0, Disposition::Wait),
+            (2, Disposition::Busy),
+            (1, Disposition::Reject),
+            (WRITE_EVENT, Disposition::Done),
+        ] {
+            let r = Reply {
+                seq: 42,
+                reason,
+                bytes: 1,
+                status: 1,
+            };
+            assert_eq!(r.disposition(WRITE_EVENT), expected);
+        }
+    }
+
+    #[test]
+    fn failed_disable_stays_off_for_reconciliation() {
+        let mut h = Hub::default();
+        let i = index(2).unwrap();
+        let old = Request {
+            rate: 51200,
+            latency: 123,
+            stamp: 99,
+            flush: 2,
+            ..Request::default()
+        };
+        let mut request = Request { flush: 1, ..old };
+        h.streams[i].rate = old.rate;
+        h.failed_request(i, &mut request, old, false);
+        assert_eq!(
+            (request.rate, request.latency, request.stamp, request.flush),
+            (0, 0, 0, 1)
+        );
+        assert_eq!(h.dirty, 1 << i);
+        assert_eq!(h.demand(2, [request].into_iter()), (0, 0));
+        assert_eq!(h.streams[i].rate, 51200);
+        h.failed_request(i, &mut request, old, true);
+        assert_eq!(
+            (request.rate, request.latency, request.flush),
+            (51200, 123, 1)
         );
     }
 }

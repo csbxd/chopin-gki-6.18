@@ -2077,7 +2077,7 @@ static void mtk_output_dsi_enable(struct mtk_dsi *dsi,
 
 #ifdef CONFIG_MI_ESD_CHECK
 #if defined(CONFIG_DRM_PANEL_K10A_36_02_0A_DSC_VDO) || defined(CONFIG_DRM_PANEL_K10A_42_02_0B_DSC_VDO)
-		if (ext && ext->funcs && ext->funcs->reset)
+		if (ext && ext->funcs && ext->funcs->init)
 			ext->funcs->init(dsi->panel);
 #endif
 
@@ -2237,7 +2237,6 @@ static void mtk_output_dsi_enable(struct mtk_dsi *dsi,
 
 	DDPMSG("%s -\n", __func__);
 	return;
-err_dsi_power_off:
 	mtk_dsi_stop(dsi);
 	mtk_dsi_poweroff(dsi);
 }
@@ -2681,7 +2680,6 @@ static int mtk_dsi_create_connector(struct drm_device *drm, struct mtk_dsi *dsi)
 
 	return 0;
 
-err_connector_cleanup:
 	drm_connector_cleanup(&dsi->conn);
 	return ret;
 }
@@ -7014,6 +7012,7 @@ static int mtk_dsi_probe(struct platform_device *pdev)
 		endpoint = of_graph_get_next_endpoint(dev->of_node, NULL);
 		if (endpoint) {
 			remote_node = of_graph_get_remote_port_parent(endpoint);
+			of_node_put(endpoint);
 			if (!remote_node) {
 				dev_err(dev, "No panel connected\n");
 				ret = -ENODEV;
@@ -7022,6 +7021,8 @@ static int mtk_dsi_probe(struct platform_device *pdev)
 
 			dsi->bridge = of_drm_find_bridge(remote_node);
 			dsi->panel = of_drm_find_panel(remote_node);
+			if (IS_ERR(dsi->panel))
+				dsi->panel = NULL;
 			of_node_put(remote_node);
 			if (!dsi->bridge && !dsi->panel) {
 				dev_info(dev, "Waiting for bridge or panel driver\n");

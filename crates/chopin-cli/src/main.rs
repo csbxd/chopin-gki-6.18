@@ -22,9 +22,10 @@ const USAGE: &str = "Usage: chopin <command> [options]
   pack-boot --kernel FILE --ramdisk FILE --dtb FILE --output FILE [--dtbo FILE]...
             [--cmdline STRING] [--base-boot FILE] [--page-size N]
             [--os-version A.B.C] [--os-patch-level YYYY-MM]
+            [--allow-unverified-modules] (synthetic tests only, skips module signer checks)
   ccodec assemble POOL.S OUT_DIR | apply POOL.S INPUT_SO OUTPUT_SO | verify POOL.S PATCHED_SO
   gki-build --workspace DIR --dist DIR [--repo DIR] [--ksu-src DIR] [--jobs N] [--dry-run]
-  drivers-build --workspace DIR --dist DIR [--target LABEL] [--jobs N] [--lab] [--dry-run]";
+  drivers-build --workspace DIR --dist DIR [--target LABEL] [--jobs N] [--lab] [--thermal-98c] [--dry-run]";
 
 fn main() -> ExitCode {
     match run() {
@@ -80,6 +81,7 @@ fn run() -> Result {
             "--page-size",
             "--os-version",
             "--os-patch-level",
+            "--allow-unverified-modules",
         ],
         "gki-build" => &[
             "--workspace",
@@ -120,7 +122,13 @@ impl<'a> Args<'a> {
             }
             let value = if matches!(
                 key,
-                "--json" | "--dry-run" | "--lab" | "--require-signed" | "--allow-missing-firmware"
+                "--json"
+                    | "--dry-run"
+                    | "--lab"
+                    | "--thermal-98c"
+                    | "--require-signed"
+                    | "--allow-missing-firmware"
+                    | "--allow-unverified-modules"
             ) {
                 ""
             } else {

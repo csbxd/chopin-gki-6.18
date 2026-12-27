@@ -36,6 +36,24 @@ unsafe extern "C" {
     fn sysfs_emit(buf: *mut c_char, fmt: *const c_char, ...) -> i32;
 }
 
+unsafe extern "C" fn dr_set(_: *mut typec_port, role: typec_data_role) -> i32 {
+    let host = match role as u32 {
+        0 => false,
+        1 => true,
+        _ => return INVALID,
+    };
+    let seq = view().info.session_seq;
+    kmi::profile::lab_info!("67W dr_set seq={} host={}\n", seq, host);
+    let rc = transact(Command::DrSwap(host), seq).map_or_else(|e| e, |_| 0);
+    kmi::profile::lab_info!("67W dr_result seq={} rc={}\n", seq, rc);
+    rc
+}
+
+static OPS: typec_operations = typec_operations {
+    dr_set: Some(dr_set),
+    // Unimplemented callbacks are NULL and KABI slots are reserved.
+    ..unsafe { mem::zeroed() }
+};
 static CAP: Storage<typec_capability> = Storage::zeroed();
 static NAME: Storage<[c_char; 64]> = Storage::zeroed();
 static PD: Storage<power_supply_desc> = Storage::zeroed();
@@ -278,6 +296,7 @@ impl Classes {
                 accessory: [1, 2, 0],
                 orientation_aware: 1,
                 usb_capability: 3,
+                ops: &OPS,
                 fwnode,
                 ..mem::zeroed()
             });

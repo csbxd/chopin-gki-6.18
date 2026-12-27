@@ -5,6 +5,53 @@ use kernel::bindings as b;
 
 opaque!(typec_port, 1160);
 opaque!(typec_partner, 1032);
+opaque!(usb_power_delivery, 936);
+
+// The enum tags, including typec_data_role, participate in Clang kCFI.
+// A bindgen integer alias would have the right width but the wrong tag.
+#[repr(C)]
+pub(crate) enum typec_data_role {
+    TYPEC_DEVICE = 0,
+    TYPEC_HOST = 1,
+}
+#[repr(C)]
+pub(crate) enum typec_role {
+    TYPEC_SINK = 0,
+    TYPEC_SOURCE = 1,
+}
+#[repr(C)]
+pub(crate) enum typec_port_type {
+    TYPEC_PORT_SRC = 0,
+    TYPEC_PORT_SNK = 1,
+    TYPEC_PORT_DRP = 2,
+}
+#[repr(C)]
+pub(crate) enum usb_mode {
+    USB_MODE_NONE = 0,
+    USB_MODE_USB2 = 1,
+    USB_MODE_USB3 = 2,
+    USB_MODE_USB4 = 3,
+}
+
+#[repr(C)]
+pub(crate) struct typec_operations {
+    pub(crate) try_role: Option<unsafe extern "C" fn(*mut typec_port, i32) -> i32>,
+    pub(crate) dr_set: Option<unsafe extern "C" fn(*mut typec_port, typec_data_role) -> i32>,
+    pub(crate) pr_set: Option<unsafe extern "C" fn(*mut typec_port, typec_role) -> i32>,
+    pub(crate) vconn_set: Option<unsafe extern "C" fn(*mut typec_port, typec_role) -> i32>,
+    pub(crate) port_type_set: Option<unsafe extern "C" fn(*mut typec_port, typec_port_type) -> i32>,
+    pub(crate) pd_get:
+        Option<unsafe extern "C" fn(*mut typec_port) -> *mut *mut usb_power_delivery>,
+    pub(crate) pd_set:
+        Option<unsafe extern "C" fn(*mut typec_port, *mut usb_power_delivery) -> i32>,
+    pub(crate) default_usb_mode_set: Option<unsafe extern "C" fn(*mut typec_port, usb_mode) -> i32>,
+    pub(crate) enter_usb_mode: Option<unsafe extern "C" fn(*mut typec_port, usb_mode) -> i32>,
+    pub(crate) __kabi_reserved1: u64,
+    pub(crate) __kabi_reserved2: u64,
+}
+layout!(typec_operations, 88, try_role: 0, dr_set: 8, pr_set: 16, vconn_set: 24,
+    port_type_set: 32, pd_get: 40, pd_set: 48, default_usb_mode_set: 56,
+    enter_usb_mode: 64, __kabi_reserved1: 72, __kabi_reserved2: 80);
 
 // Android 17 arm64 typec.h. First bit of the two C bitfields below is
 // orientation_aware / usb_pd respectively. Offsets checked with pahole -F btf.
@@ -23,7 +70,7 @@ pub(crate) struct typec_capability {
     pub(crate) fwnode: *mut b::fwnode_handle,
     pub(crate) driver_data: *mut c_void,
     pub(crate) pd: *mut c_void,
-    pub(crate) ops: *const c_void,
+    pub(crate) ops: *const typec_operations,
     pub(crate) __kabi_reserved1: u64,
     pub(crate) __kabi_reserved2: u64,
 }

@@ -155,6 +155,7 @@ int mtk_dump_analysis(struct mtk_ddp_comp *comp)
 	case DDP_COMPONENT_MERGE0:
 	case DDP_COMPONENT_MERGE1:
 		mtk_merge_analysis(comp);
+		break;
 	default:
 		return 0;
 	}

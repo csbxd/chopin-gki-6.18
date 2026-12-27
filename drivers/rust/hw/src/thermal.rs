@@ -3,6 +3,8 @@
 #![forbid(unsafe_code)]
 
 use crate::hw_traits::{HwError, HwResult};
+use crate::soc_thermal::{HYSTERESIS_MC, TRIP_MC};
+use crate::THERMAL_98C;
 use core::{
     ffi::CStr,
     sync::atomic::{AtomicBool, Ordering},
@@ -124,29 +126,19 @@ impl CoolingState {
     }
 }
 
-const LVTS: [&CStr; 8] = [
-    c"lvts-big0",
-    c"lvts-big1",
-    c"lvts-big2",
-    c"lvts-big3",
-    c"lvts-little0",
-    c"lvts-little1",
-    c"lvts-little2",
-    c"lvts-little3",
-];
-
 /// CPU die feedback only. Never use a skin/default sample to lift a die cap.
-pub fn peak(mut read: impl FnMut(&'static CStr) -> Option<i32>) -> Option<i32> {
-    LVTS.into_iter()
-        .filter_map(&mut read)
-        .filter(|&mc| mc >= 0)
-        .max()
+pub fn peak(read: impl FnMut(&'static CStr) -> Option<i32>) -> Option<i32> {
+    crate::soc_thermal::peak(read)
 }
 
 /// Virtual CPU zone in millidegrees Celsius.
 pub fn mtktscpu(mut read: impl FnMut(&'static CStr) -> Option<i32>) -> i32 {
-    peak(&mut read)
-        .or_else(|| read(c"mtktsAP").filter(|&t| t >= 0))
+    virtual_cpu(peak(&mut read), read)
+}
+
+/// Apply fallbacks without sampling LVTS twice.
+pub fn virtual_cpu(die: Option<i32>, mut read: impl FnMut(&'static CStr) -> Option<i32>) -> i32 {
+    die.or_else(|| read(c"mtktsAP").filter(|&t| t >= 0))
         .unwrap_or(35000)
 }
 
@@ -160,13 +152,17 @@ pub fn mtktsbattery(mut read: impl FnMut(&'static CStr) -> Option<i32>) -> i32 {
 
 // BIG and PRIME share an upper bound. cpufreq rounds down to each cluster's
 // OPP. Step down immediately; release one step per sample with 3 C hysteresis.
-const STEPS: [(i32, i32); 5] = [
-    (98000, 2354000),
-    (101000, 2200000),
-    (104000, 1985000),
-    (107000, 1740000),
-    (110000, 1451000),
-];
+const STEPS: &[(i32, i32)] = if THERMAL_98C {
+    &[(TRIP_MC, 1_451_000)]
+} else {
+    &[
+        (98000, 2354000),
+        (101000, 2200000),
+        (104000, 1985000),
+        (107000, 1740000),
+        (110000, 1451000),
+    ]
+};
 
 /// The same chassis fallback as the board_sensor_temp sysfs attribute.
 pub const CHASSIS_ZONE: &CStr = c"lcd_therm";
@@ -211,6 +207,9 @@ struct Limit {
 
 impl Limit {
     fn effective(&self, thermal: i32, cool_a78: bool) -> i32 {
+        if THERMAL_98C {
+            return thermal;
+        }
         // Normal profile SS-CPU4/7 starts at 15 C. Its high-frequency
         // baseline is not a skin limit. Preserve the raw vote for hot entry.
         if cool_a78 && self.requested >= 1_985_000 {
@@ -280,7 +279,11 @@ impl Policy {
             return Err(HwError::Invalid);
         }
         // Both HAL release spellings represent the same absent vote.
-        let requested = if requested == 0 { -1 } else { requested };
+        let requested = if THERMAL_98C || requested == 0 {
+            -1
+        } else {
+            requested
+        };
         let thermal = if cluster == 0 { -1 } else { self.thermal() };
         let slot = &mut self.limits[cluster as usize];
         slot.applied = None;
@@ -308,7 +311,7 @@ impl Policy {
             } else if want < self.step
                 && STEPS
                     .get(self.step.saturating_sub(1))
-                    .is_some_and(|s| mc < s.0.saturating_sub(3000))
+                    .is_some_and(|s| mc < s.0.saturating_sub(HYSTERESIS_MC))
             {
                 self.step -= 1;
             }
@@ -398,8 +401,181 @@ impl<const N: usize> Text<N> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{hw_traits::Mmio, mock::MockMmio};
+    use crate::{hw_traits::Mmio, mock::MockMmio, soc_thermal::LVTS};
     use std::{collections::BTreeSet, format, vec::Vec};
+
+    #[test]
+    fn cpu_indices_use_the_sysfs_integer_parser() {
+        let mut p = Policy::default();
+        for (input, cluster) in [(b"cpu+4 0".as_slice(), 1), (b"cpu00 0", 0), (b"cpu-0 0", 0)] {
+            p.request(input, |i, cap| {
+                assert_eq!((i, cap), (cluster, -1));
+                Ok(())
+            })
+            .unwrap();
+        }
+    }
+
+    #[cfg(feature = "thermal_98c")]
+    #[test]
+    fn die_only_votes_ignore_skin_scene_and_hal() {
+        let mut p = Policy::default();
+        for (mc, delay) in [
+            (None, 500),
+            (Some(64_999), 2000),
+            (Some(65_000), 500),
+            (Some(79_999), 500),
+            (Some(80_000), 100),
+            (Some(97_999), 100),
+        ] {
+            assert_eq!(p.sample(mc, |_, _| panic!()), delay);
+        }
+        for cpu in 0..=7 {
+            let cluster = match cpu {
+                0..=3 => 0,
+                4..=6 => 1,
+                _ => 2,
+            };
+            p.request(format!("cpu{cpu} 800000").as_bytes(), |i, cap| {
+                assert_eq!((i, cap), (cluster, -1));
+                Ok(())
+            })
+            .unwrap();
+        }
+        assert!(p.limits.iter().all(|limit| limit.requested == -1));
+        for input in [b"cpu8 1".as_slice(), b"cpu7 -2", b"cpu4 7 8"] {
+            assert_eq!(p.request(input, |_, _| panic!()), Err(HwError::Invalid));
+        }
+        p.skin.sensors(|_| Some(65_000));
+        p.skin.board(Some(60_000));
+        p.skin.scene(2);
+        p.refresh(|_, _| panic!()).unwrap();
+        let mut log = Vec::new();
+        let mut send = |i, v| {
+            log.push((i, v));
+            Ok(())
+        };
+        assert_eq!(p.sample(Some(98_000), &mut send), 100);
+        assert_eq!(p.step, 1);
+        p.skin.scene(0);
+        p.skin.board(Some(30_000));
+        p.refresh(|_, _| panic!()).unwrap();
+        for cmd in [b"cpu4 -1".as_slice(), b"cpu7 1000", b"cpu0 1"] {
+            p.request(cmd, &mut send).unwrap();
+        }
+        for mc in [Some(115_000), None, Some(95_000)] {
+            assert_eq!(p.sample(mc, |_, _| panic!()), 100);
+            assert_eq!(p.thermal(), 1_451_000);
+        }
+        p.sample(Some(94_999), &mut send);
+        assert_eq!(p.step, 0);
+        assert_eq!(
+            log,
+            [
+                (1, 1_451_000),
+                (2, 1_451_000),
+                (1, 1_451_000),
+                (2, 1_451_000),
+                (0, -1),
+                (1, -1),
+                (2, -1)
+            ]
+        );
+        p.release(|_, _| panic!()).unwrap();
+    }
+
+    #[cfg(feature = "thermal_98c")]
+    #[test]
+    fn die_only_failed_votes_retry_and_teardown_withdraws_caps() {
+        let mut p = Policy::default();
+        let mut log = Vec::new();
+        p.sample(Some(98_000), |i, cap| {
+            log.push((i, cap));
+            if i == 2 {
+                Err(HwError::Again)
+            } else {
+                Ok(())
+            }
+        });
+        p.sample(None, |i, cap| {
+            log.push((i, cap));
+            Ok(())
+        });
+        assert_eq!(log, [(1, 1_451_000), (2, 1_451_000), (2, 1_451_000)]);
+        assert_eq!(p.sample(Some(60_000), |_, _| Err(HwError::Again)), 100);
+        log.clear();
+        assert_eq!(
+            p.sample(None, |i, cap| {
+                log.push((i, cap));
+                Ok(())
+            }),
+            500
+        );
+        assert_eq!(log, [(1, -1), (2, -1)]);
+        p.sample(Some(98_000), |_, _| Ok(()));
+        log.clear();
+        p.release(|i, cap| {
+            log.push((i, cap));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(log, [(1, -1), (2, -1)]);
+        p.release(|_, _| panic!()).unwrap();
+    }
+
+    #[test]
+    fn virtual_temps_are_snapshots() {
+        use core::sync::atomic::AtomicI32;
+        let cpu = AtomicI32::new(35000);
+        let batt = AtomicI32::new(30000);
+        let mut policy = Policy::default();
+        for (live, ap, charger, expected) in [
+            (None, None, None, (35000, 30000)),
+            (Some(110000), None, Some(38000), (110000, 38000)),
+            (None, Some(42000), None, (42000, 30000)),
+        ] {
+            let peak = peak(|_| live);
+            let old = cpu.load(Ordering::Acquire);
+            let next = virtual_cpu(peak, |_| ap);
+            assert_eq!(cpu.load(Ordering::Acquire), old);
+            cpu.store(next, Ordering::Release);
+            batt.store(
+                mtktsbattery(|zone| {
+                    if zone == c"charger_therm" {
+                        charger
+                    } else {
+                        None
+                    }
+                }),
+                Ordering::Release,
+            );
+            assert_eq!(
+                (cpu.load(Ordering::Acquire), batt.load(Ordering::Acquire)),
+                expected
+            );
+            policy.sample(peak, |_, _| Ok(()));
+        }
+        assert_eq!(policy.thermal(), 1451000);
+    }
+
+    #[test]
+    fn virtual_callbacks_never_take_zone_or_list_lock() {
+        // Adjacency masks for list, completion and zone. Compute transitive closure.
+        for mut graph in [[4u8, 0, 0], [2, 4, 0]] {
+            for lookup in [false, true] {
+                graph[2] = u8::from(lookup);
+                for k in 0..3 {
+                    for i in 0..3 {
+                        if graph[i] & (1 << k) != 0 {
+                            graph[i] |= graph[k];
+                        }
+                    }
+                }
+                assert_eq!(graph[0] & 1 != 0, lookup);
+                assert_eq!(graph[2] == 0, !lookup);
+            }
+        }
+    }
 
     #[test]
     fn all_hal_names_are_distinct_and_cpu_indices_match() {
@@ -457,6 +633,7 @@ mod tests {
         assert_eq!(mtktsbattery(|_| None), 30000);
     }
 
+    #[cfg(not(feature = "thermal_98c"))]
     #[test]
     fn thresholds_hold_on_missing_feedback_and_relax_one_step_at_a_time() {
         let mut p = Policy::default();
@@ -492,6 +669,7 @@ mod tests {
         assert_eq!(p.sample(Some(60000), |_, _| panic!()), 2000);
     }
 
+    #[cfg(not(feature = "thermal_98c"))]
     #[test]
     fn release_spellings_respect_active_step_and_hysteresis() {
         for release in [b"cpu4 0".as_slice(), b"cpu6 -1"] {
@@ -524,6 +702,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(feature = "thermal_98c"))]
     #[test]
     fn manual_caps_survive_sampling_and_failed_cluster_votes_retry() {
         let mut p = Policy::default();
@@ -586,6 +765,7 @@ mod tests {
         assert!(!skin.cool_normal());
     }
 
+    #[cfg(not(feature = "thermal_98c"))]
     #[test]
     fn cool_normal_only_suppresses_a78_baseline_and_reapplies_on_crossing() {
         let mut p = Policy::default();

@@ -328,6 +328,7 @@ impl Message {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
+    DrSwap(bool),
     Refresh(bool),
     Extended,
     Vendor(Objects),
@@ -352,6 +353,7 @@ enum Phase {
     SoftAccept,
     SoftReply,
     Swap,
+    SwapSend,
     Advertise,
     Supply,
     Supplied,
@@ -487,7 +489,7 @@ impl Pd {
     }
 
     pub fn start(&mut self, cmd: Command, now: u64) -> Result<Action, i32> {
-        if self.source || self.active.position == 0 {
+        if self.active.position == 0 || (self.source && !matches!(cmd, Command::DrSwap(_))) {
             return Err(AGAIN);
         }
         if !self.ready() || self.command.is_some() {
@@ -499,6 +501,14 @@ impl Pd {
         self.reply = Objects::default();
         self.result = None;
         let action = match cmd {
+            Command::DrSwap(host) => {
+                if self.host == host {
+                    self.result = Some(0);
+                    return Ok(Action::None);
+                }
+                self.state(Phase::SwapSend, now, 30);
+                self.ctrl(9, now)
+            }
             Command::Vendor(data) => {
                 self.state(Phase::Vendor(data.words[0]), now, 500);
                 self.send(15, data, now)
@@ -606,6 +616,7 @@ impl Pd {
                 | Phase::Svids
                 | Phase::Extended
                 | Phase::Vendor(_)
+                | Phase::SwapSend
                 | Phase::Refresh => self.finish(AGAIN, now),
                 Phase::SoftReply | Phase::SoftAccept | Phase::Supply | Phase::Supplied => {
                     Action::HardReset
@@ -624,7 +635,11 @@ impl Pd {
                 self.active = self.pending;
                 self.finish(0, now)
             }
-            Phase::ProbeCaps | Phase::Accept | Phase::Refresh | Phase::SoftAccept => {
+            Phase::ProbeCaps
+            | Phase::Accept
+            | Phase::Refresh
+            | Phase::SwapSend
+            | Phase::SoftAccept => {
                 self.deadline = now.saturating_add(30);
                 Action::None
             }
@@ -651,6 +666,15 @@ impl Pd {
             self.rx_id = None;
             self.state(Phase::SoftReply, now, 30);
             return self.ctrl(3, now);
+        }
+        // A peer can start its swap before our TX completion interrupt.
+        if !ext
+            && data.count == 0
+            && kind == 9
+            && self.phase == Phase::SwapSend
+            && self.rx_id != Some(id)
+        {
+            return self.soft_reset(now);
         }
         if self.busy || self.rx_id == Some(id) {
             return Action::None;
@@ -735,6 +759,10 @@ impl Pd {
             }
         } else {
             match kind {
+                3 if self.phase == Phase::SwapSend => {
+                    self.host = !self.host;
+                    return self.finish(0, now);
+                }
                 3 if self.phase == Phase::SoftAccept => return self.after_soft_reset(now),
                 3 if self.phase == Phase::Accept => {
                     self.state(Phase::PowerReady, now, 500);
@@ -766,7 +794,7 @@ impl Pd {
                     if self.phase == Phase::SoftAccept {
                         return Action::HardReset;
                     }
-                    if self.active.pps {
+                    if self.active.pps && self.phase != Phase::SwapSend {
                         self.keepalive = now.saturating_add(100);
                     }
                     return self.finish(if kind == 12 { AGAIN } else { UNSUPPORTED }, now);
@@ -1234,7 +1262,11 @@ impl<B: I2cBus + Delay, P: Platform> Port<B, P> {
         self.platform.publish(self.cc, self.vbus, &self.pd)
     }
     pub fn begin(&mut self, command: Command) -> Io {
-        if self.cc.role != Role::Sink || !self.vbus {
+        let allowed = match command {
+            Command::DrSwap(_) => matches!(self.cc.role, Role::Sink | Role::Source),
+            _ => self.cc.role == Role::Sink,
+        };
+        if !allowed || !self.vbus {
             return Err(NODEV);
         }
         // Give pending CC/reset/packet notifications priority over a new AMS.
@@ -1782,6 +1814,21 @@ mod tests {
         p.transmitted(true, 58);
         assert!(p.ready());
         assert_eq!(p.active.ma, 1500);
+        assert_eq!(p.start(Command::Refresh(false), 59), Err(AGAIN));
+        assert!(matches!(
+            p.start(Command::DrSwap(false), 59),
+            Ok(Action::Send(_))
+        ));
+        p.transmitted(true, 60);
+        p.receive(
+            Message {
+                header: 0x283,
+                data: Objects::default(),
+            },
+            61,
+        );
+        assert!(!p.host && p.source && p.ready());
+        assert_eq!(p.result, Some(0));
     }
 
     #[test]
@@ -1909,6 +1956,7 @@ mod tests {
         irq: Cell<bool>,
         power: Cell<(bool, bool)>,
         next: Cell<u32>,
+        host: bool,
     }
     impl Platform for Host {
         fn now(&self) -> u64 {
@@ -1928,7 +1976,8 @@ mod tests {
         fn schedule(&self, ms: u32) {
             self.next.set(ms)
         }
-        fn publish(&mut self, _: Cc, _: bool, _: &Pd) -> Io {
+        fn publish(&mut self, _: Cc, _: bool, pd: &Pd) -> Io {
+            self.host = pd.host;
             Ok(())
         }
     }
@@ -1948,6 +1997,130 @@ mod tests {
         p.poll().unwrap();
         p.schedule()
     }
+    #[test]
+    fn initiator_swap_updates_goodcrc_header_and_published_role() {
+        let mut p = port();
+        p.pd = ready();
+        p.cc = decode_cc(0x13, 0x5a);
+        assert_eq!(p.begin(Command::DrSwap(true)), Err(NODEV));
+        p.vbus = true;
+        for (host, id) in [(true, 3), (false, 4)] {
+            let cmd = Command::DrSwap(host);
+            p.begin(cmd).unwrap();
+            assert_eq!(p.tcpc.0.regs[&0x52] & 0x3f, 9 | (u8::from(!host) << 5));
+            p.tcpc.0.regs.extend([
+                (ALERT, (SUCCESS | RX) as u8),
+                (0x30, 3),
+                (0x31, 0),
+                (0x32, 0x83),
+                (0x33, (id << 1) | 1),
+            ]);
+            sample(&mut p, 110 + u64::from(id), 0x13, true);
+            assert_eq!(p.tcpc.0.regs[&0x2e], 4 | (u8::from(host) << 3));
+            assert_eq!(p.platform.host, host);
+            assert!(p.completion(cmd, 500).unwrap().is_some());
+        }
+    }
+
+    #[test]
+    fn swap_failures_preserve_contract_and_role() {
+        let cmd = Command::DrSwap(true);
+        let mut p = ready();
+        assert_eq!(p.start(Command::DrSwap(false), 101), Ok(Action::None));
+        assert_eq!(p.result.take(), Some(0));
+        p.update_rp(1500);
+        assert_eq!(p.start(cmd, 102), Err(BUSY));
+        p.update_rp(3000);
+        let contract = p.active;
+        for (kind, status) in [
+            (4, UNSUPPORTED),
+            (12, AGAIN),
+            (16, UNSUPPORTED),
+            (0, TIMEOUT),
+            (1, AGAIN),
+        ] {
+            p.start(cmd, 103).unwrap();
+            assert_eq!(p.start(cmd, 104), Err(BUSY));
+            assert_eq!(p.transmitted(kind != 1, 110), Action::None);
+            if kind == 0 {
+                assert_eq!(p.next(), 140);
+                assert_eq!(p.tick(139), Action::None);
+                assert_eq!(p.result, None);
+                assert_eq!(p.tick(140), Action::None);
+            } else if kind != 1 {
+                let id = (p.rx_id.unwrap_or(0) + 1) & 7;
+                assert_eq!(
+                    rx_at(&mut p, kind, id, Objects::default(), 111),
+                    Action::None
+                );
+            }
+            assert_eq!(p.result.take(), Some(status));
+            assert!(p.ready() && !p.host);
+            assert_eq!(p.active, contract);
+        }
+    }
+
+    #[test]
+    fn simultaneous_swap_restarts_protocol() {
+        for sent in [false, true] {
+            let mut p = ready();
+            p.start(Command::DrSwap(true), 101).unwrap();
+            if sent {
+                p.transmitted(true, 102);
+            }
+            let Action::Send(m) = rx_at(&mut p, 9, 3, Objects::default(), 103) else {
+                panic!()
+            };
+            assert_eq!(m.header & 31, 13);
+            assert_eq!(p.result, Some(RESET));
+            assert_eq!(p.phase, Phase::SoftAccept);
+            assert!(!p.host);
+        }
+    }
+
+    #[test]
+    fn mi_auth_swap_refresh_and_high_current_pps() {
+        let mut p = ready();
+        let mut now = 100;
+        let mut id = 2;
+        let mut step = |p: &mut Pd, command: Option<Command>, kind, data| {
+            if let Some(cmd) = command {
+                p.start(cmd, now + 1).unwrap();
+            }
+            if p.busy {
+                p.transmitted(true, now + 2);
+            }
+            now += 3;
+            id = (id + 1) & 7;
+            rx_at(p, kind, id, data, now);
+        };
+        let empty = Objects::default();
+        step(&mut p, Some(Command::DrSwap(true)), 3, empty);
+        assert!(p.host);
+        let auth = Objects::uvdm(0x27170105, &[1, 2, 3, 4]).unwrap();
+        let reply = Objects::from(&[0x27170205, 5, 6, 7, 8]);
+        step(&mut p, Some(Command::Vendor(auth)), 15, reply);
+        assert_eq!(p.reply, reply);
+        assert_eq!(p.result.take(), Some(0));
+        step(&mut p, Some(Command::DrSwap(false)), 3, empty);
+        assert!(!p.host && !p.verified);
+        step(&mut p, Some(Command::Refresh(true)), 1, caps());
+        step(&mut p, None, 3, empty);
+        step(&mut p, None, 6, empty);
+        assert!(p.verified);
+        for cmd in [
+            Command::Online(2),
+            Command::Voltage(10800),
+            Command::Current(6200),
+        ] {
+            step(&mut p, Some(cmd), 3, empty);
+            step(&mut p, None, 6, empty);
+            assert_eq!(p.result.take(), Some(0));
+        }
+        assert!(p.active.pps && !p.host);
+        assert_eq!((p.active.mv, p.active.ma), (10800, 6200));
+    }
+
     #[test]
     fn tcpc_probe_mask_and_shutdown() {
         let mut c = Tcpc(Chip::default());
@@ -2180,6 +2353,36 @@ mod tests {
         p.platform.time.set(10);
         assert!(matches!(p.completion(Command::Extended, 10), Err(TIMEOUT)));
         assert!(p.dirty);
+    }
+
+    #[test]
+    fn pd_exchange_deadlines() {
+        struct Fault(bool);
+        impl Transaction for Fault {
+            fn now(&self) -> u64 {
+                0
+            }
+            fn sleep(&mut self, _: usize, _: usize) {
+                panic!("transport error must stop exchange")
+            }
+            fn begin(&mut self, _: Command) -> Io {
+                if self.0 {
+                    Err(-5)
+                } else {
+                    Ok(())
+                }
+            }
+            fn completion(&mut self, _: Command, end: u64) -> Io<Option<Reply>> {
+                assert_eq!(end, 600);
+                Err(-121)
+            }
+        }
+        for early in [true, false] {
+            assert_eq!(
+                exchange(Command::DrSwap(true), &mut Fault(early)).err(),
+                Some(if early { -5 } else { -121 })
+            );
+        }
     }
 
     #[test]

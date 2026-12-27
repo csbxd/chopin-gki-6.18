@@ -17,12 +17,40 @@ pub(super) unsafe fn release(p: &Panel) {
     }
 }
 pub(super) unsafe fn report(p: &mut Panel) {
-    let Ok(packet) = p.chip.packet(&mut p.bus) else {
-        return;
-    };
+    use touch::{Recovery, Report};
+    let packet = p.chip.packet(&mut p.bus).ok();
+    let report = touch::classify(packet.as_ref());
+    let gesture = p.display.mode == touch::PanelMode::GestureWake;
+    let now = now_ms();
+    let reason = p.display.guard.observe(now, gesture, report);
     unsafe {
-        if p.display.mode == touch::PanelMode::GestureWake {
-            if touch::double_click(&packet) {
+        if reason != Recovery::None {
+            if reason != Recovery::Check {
+                p.mask(true);
+                p.disarm();
+            }
+            p.display.recovery = reason;
+            if reason == Recovery::Quarantine {
+                if !gesture {
+                    p.release();
+                }
+                p.quarantine();
+            }
+            if kmi::profile::LAB && now >= p.next_log {
+                p.next_log = now.saturating_add(5000);
+                kmi::profile::lab_info!(
+                    "NT36672C guard mode={} reason={} invalid={} attempts={}\n",
+                    p.display.mode as u32,
+                    reason as u32,
+                    p.display.guard.invalid_total as usize,
+                    u32::from(p.display.guard.attempts)
+                );
+            }
+            return;
+        }
+        if gesture {
+            if report == Report::Tap && p.wake_armed && p.may_wake() {
+                b::pm_wakeup_dev_event(&raw mut (*p.bus.spi).dev, 5000, false);
                 for down in [1, 0] {
                     input::input_report_key(p.input, KEY_WAKEUP, down);
                     input::input_sync(p.input);
@@ -30,13 +58,13 @@ pub(super) unsafe fn report(p: &mut Panel) {
             }
             return;
         }
-        if let Some(changed) = p.display.palm_event(&packet) {
-            if changed {
+        if let (Report::Palm, Some(packet)) = (report, packet) {
+            if p.display.palm_event(&packet) == Some(true) {
                 sysfs::DEVICE.notify(c"palm_sensor");
             }
             return;
         }
-        let Some(slots) = touch::decode(&packet) else {
+        let Report::Contacts(slots) = report else {
             return;
         };
         p.display.slots = slots;
@@ -54,6 +82,7 @@ pub(super) unsafe fn report(p: &mut Panel) {
             }
         }
         input::input_mt_sync_frame(p.input);
+        p.stale_at = if any { now.saturating_add(250) } else { 0 };
         input::input_report_key(p.input, BTN_TOUCH, i32::from(any));
         input::input_sync(p.input);
     }

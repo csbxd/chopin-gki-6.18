@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //! Host-only bus doubles. Script exhaustion on serial buses is an error.
+#![forbid(unsafe_code)]
 use crate::hw_traits::*;
 use std::{
     collections::{BTreeMap, VecDeque},

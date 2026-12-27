@@ -13,6 +13,7 @@
 
 #include <drm/drmP.h>
 #include <drm/drm_mipi_dsi.h>
+#include "chopin_panel.h"
 #include <drm/drm_panel.h>
 #include <linux/backlight.h>
 #include <linux/chopin_wl2866d.h>
@@ -513,6 +514,7 @@ static int lcm_unprepare(struct drm_panel *panel)
 	push_table(ctx, lcm_suspend_setting, sizeof(lcm_suspend_setting) / sizeof(struct LCM_setting_table));
 
 	if (!chopin_bus_touch_gesture_enabled() || get_panel_dead_flag()) {
+		chopin_bus_touch_retention(false);
 		ctx->reset_gpio = devm_gpiod_get(ctx->dev, "reset", GPIOD_OUT_HIGH);
 		gpiod_set_value(ctx->reset_gpio, 0);
 		devm_gpiod_put(ctx->dev, ctx->reset_gpio);
@@ -532,6 +534,7 @@ static int lcm_unprepare(struct drm_panel *panel)
 		pr_info("%s retaining touch bias for wake\n", __func__);
 		p->retained = true;
 		lcm_panel_dvdd_disable(p);
+		chopin_bus_touch_retention(true);
 	}
 
 	ctx->error = 0;
@@ -563,6 +566,7 @@ static int lcm_prepare(struct drm_panel *panel)
 
 	ctx->error = 0;
 
+	chopin_bus_touch_retention(false);
 	if (!p->retained || get_panel_dead_flag()) {
 		/* VDDI Power on */
 		ret = lcm_panel_vm18_enable(p);
@@ -1596,6 +1600,9 @@ static int lcm_probe(struct mipi_dsi_device *dsi)
 	struct device_node *backlight;
 	int ret;
 
+	if (!chopin_panel_connected(dsi))
+		return -ENODEV;
+
 	pr_info("%s+\n", __func__);
 	p = devm_kzalloc(dev, sizeof(*p), GFP_KERNEL);
 	if (!p)
@@ -1645,14 +1652,14 @@ static int lcm_probe(struct mipi_dsi_device *dsi)
 			ret = lcm_panel_vm18_enable(p);
 			if (ret)
 				return ret;
-			/* The bootloader already asserted the direct DVDD fallback. */
-			if (p->dvdd) {
-				ret = lcm_panel_dvdd_enable(p);
-				if (ret)
-					return ret;
-			} else {
-				p->dvdd_on = true;
-			}
+			/*
+			 * Take a real vote even when LK left DVDD2 enabled. The
+			 * fallback counts users and ignores an unmatched release,
+			 * so marking dvdd_on alone strands DVDD2 at first blank.
+			 */
+			ret = lcm_panel_dvdd_enable(p);
+			if (ret)
+				return ret;
 		}
 		ctx->prepared = lk_on;
 		ctx->enabled = lk_on;

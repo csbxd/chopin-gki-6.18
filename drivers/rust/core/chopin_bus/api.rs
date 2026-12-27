@@ -8,7 +8,8 @@ use kernel::bindings as b;
 pub(crate) struct Touch {
     pub(crate) gesture_enabled: Option<unsafe extern "C" fn() -> bool>,
     pub(crate) doubleclick_enabled: Option<unsafe extern "C" fn() -> bool>,
-    pub(crate) display_notify: Option<unsafe extern "C" fn(bool)>,
+    pub(crate) display_notify: Option<unsafe extern "C" fn(bool, u64, bool)>,
+    pub(crate) retention: Option<unsafe extern "C" fn(bool)>,
 }
 
 #[repr(C)]
@@ -61,6 +62,7 @@ imports! {
     pub(crate) fn chopin_bus_touch_gesture_enabled() -> bool;
     pub(crate) fn chopin_bus_touch_doubleclick_enabled() -> bool;
     pub(crate) fn chopin_bus_touch_display_notify(on: bool);
+    pub(crate) fn chopin_bus_touch_retention(retained:bool);
     pub(crate) fn chopin_bus_thermal_register_ops(ops: *const Thermal) -> i32;
     pub(crate) fn chopin_bus_thermal_unregister_ops(ops: *const Thermal) -> i32;
     pub(crate) fn chopin_bus_thermal_scene() -> i32;

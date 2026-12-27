@@ -21,6 +21,8 @@ mod gauge;
 mod kmi;
 #[path = "../chopin_pd/api.rs"]
 mod pd;
+#[path = "../../hw/src/soc_thermal.rs"]
+mod soc_thermal;
 
 mod supply;
 
@@ -40,6 +42,8 @@ use kmi::{
     work,
 };
 use pd::chopin_tcpm_pd_info as Info;
+
+const THERMAL_98C: bool = kmi::thermal_mode::THERMAL_98C;
 
 module! {
     type: ChopinPmu,
@@ -61,6 +65,7 @@ const EBUSY: i32 = -(b::EBUSY as i32);
 unsafe extern "C" {
     // The gauge api.rs shares the snapshot layout; prototypes are in chopin_gauge.h.
     fn chopin_gauge_get_snapshot(out: *mut Battery) -> i32;
+    fn chopin_gauge_get_pps_snapshot(out: *mut Battery) -> i32;
     fn chopin_gauge_set_charging_state(on: bool) -> i32;
     fn chopin_gauge_set_fastcharge_mode(enable: bool) -> i32;
     fn ktime_get_boot_fast_ns() -> u64;
@@ -113,8 +118,18 @@ fn info() -> pmu::Info {
     }
 }
 fn battery() -> Io<pmu::Battery> {
+    read_battery(false)
+}
+
+fn read_battery(pps: bool) -> Io<pmu::Battery> {
     let mut g = Battery::default();
-    check(unsafe { chopin_gauge_get_snapshot(&mut g) })?;
+    check(unsafe {
+        if pps {
+            chopin_gauge_get_pps_snapshot(&mut g)
+        } else {
+            chopin_gauge_get_snapshot(&mut g)
+        }
+    })?;
     if g.ready && g.voltage_mv > 0 {
         Ok(pmu::Battery {
             authenticated: g.authenticated,
@@ -179,10 +194,34 @@ unsafe extern "C" fn set_vbus(source: bool, sink: bool) -> i32 {
         errno(result)
     })
 }
+// DDK selects the lab source at analysis time. No trace state in release.
+kmi::profile::select_profile! {
+    lab {
+        fn tick(e: &mut Engine) -> Io<u32> {
+            // The transaction mutex serializes all policy ticks.
+            static LAST: Storage<(bool, bool, bool, i32)> = Storage::zeroed();
+            let result = e.tick();
+            let (active, running, dual) = e.pps_state();
+            let rc = result.err().unwrap_or(0);
+            let state = (active, running, dual, rc);
+            if unsafe { LAST.ptr().replace(state) } != state {
+                pr_info!("67W pps seq={} active={} running={} dual={} rc={}\n",
+                    e.seq, active, running, dual, rc);
+            }
+            result
+        }
+    }
+    release {
+        fn tick(e: &mut Engine) -> Io<u32> {
+            e.tick()
+        }
+    }
+}
+
 unsafe extern "C" fn poll(_: *mut b::work_struct) {
     let delay = transaction(|e| {
         supply::attach_battery();
-        let result = e.tick();
+        let result = tick(e);
         supply::notify();
         result
     })

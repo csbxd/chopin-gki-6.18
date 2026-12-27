@@ -19,6 +19,7 @@ struct chopin_gauge_snapshot {
 	s32 soh;
 };
 int chopin_gauge_get_snapshot(struct chopin_gauge_snapshot *snapshot);
+int chopin_gauge_get_pps_snapshot(struct chopin_gauge_snapshot *snapshot);
 int chopin_gauge_set_fastcharge_mode(bool enable);
 int chopin_gauge_set_charging_state(bool charging);
 bool chopin_gauge_is_ready(void);

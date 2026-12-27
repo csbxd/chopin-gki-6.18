@@ -38,6 +38,7 @@ pub(super) unsafe fn load(p: &mut Panel) -> Result<(), i32> {
     if p.fw_size == 0 {
         let dev = unsafe { Borrowed::new(&raw mut (*p.bus.spi).dev) };
         let panel = panel_firmware();
+        p.chip.firmware = panel;
         let spec = match panel {
             Firmware::Second => firmware::TOUCH,
             Firmware::First | Firmware::DefaultFirst => firmware::FirmwareSpec {
@@ -81,7 +82,17 @@ pub(super) unsafe fn load(p: &mut Panel) -> Result<(), i32> {
     } else {
         0
     };
-    let result = p.bus.start(&mut p.chip, image).map_err(|e| e.to_errno());
+    let mut result = p.bus.start(&mut p.chip, image);
+    if result.is_err() && !p.bus.retried {
+        super::spi_ops::diagnose(&p.chip);
+        p.bus.failed = true;
+        result = p
+            .chip
+            .engineering_reset(&mut p.bus)
+            .and_then(|_| p.chip.start(&mut p.bus, image));
+    }
+    super::spi_ops::diagnose(&p.chip);
+    let result = result.map_err(|e| e.to_errno());
     profile::lab_info!(
         "NT36672C firmware start took {} ms\n",
         unsafe { b::ktime_get() }.saturating_sub(_start) / 1_000_000

@@ -4,6 +4,22 @@
 
 use crate::hw_traits::{HwError, HwResult};
 
+/// Last panel notification. None means DRM has not published a state.
+#[derive(Default)]
+pub struct PanelState {
+    /// Monotonic serial, including repeated ON events.
+    pub generation: u64,
+    /// Last requested power state.
+    pub on: Option<bool>,
+}
+impl PanelState {
+    /// Called under the registration mutex.
+    pub fn record(&mut self, on: bool) {
+        self.generation = self.generation.wrapping_add(1);
+        self.on = Some(on);
+    }
+}
+
 /// The shell holds the write lock for updates and a shared lock through
 /// dispatch or acquisition. Identity is the provider's immutable table.
 pub struct Slot<T>(Option<T>);

@@ -37,7 +37,9 @@ pub(crate) static BMS_NAME: &[u8] = b"bms\0";
 fn put(v: *mut power_supply_propval, x: i32) {
     unsafe { (*v).intval = x }
 }
-unsafe extern "C" fn get(
+// Select the class at registration. A property callback may run before
+// devm_power_supply_register returns its handle.
+unsafe extern "C" fn get<const IS_BMS: bool>(
     psy: *mut power_supply,
     p: power_supply_property,
     v: *mut power_supply_propval,
@@ -61,7 +63,14 @@ unsafe extern "C" fn get(
                     put(v, r.average_current.to_psy_ma().saturating_mul(1000))
                 }
                 POWER_SUPPLY_PROP_CAPACITY => put(v, r.capacity),
-                POWER_SUPPLY_PROP_CAPACITY_LEVEL => put(v, r.capacity_level()),
+                POWER_SUPPLY_PROP_CAPACITY_LEVEL => put(
+                    v,
+                    if IS_BMS {
+                        r.bms_capacity_level()
+                    } else {
+                        r.capacity_level()
+                    },
+                ),
                 POWER_SUPPLY_PROP_TEMP => put(v, r.temperature_decic),
                 POWER_SUPPLY_PROP_CHARGE_FULL => {
                     put(v, r.full_charge_capacity_mah.saturating_mul(1000))
@@ -195,8 +204,8 @@ unsafe extern "C" fn show(
                 b"recharge_vbat" => data.pack.recharge_vbat(),
                 b"termination_current" => data.pack.termination_current(),
                 b"soh" => r.bms_soh(data.design_uah),
-                b"soc_decimal" => r.raw_soc % 100,
-                b"soc_decimal_rate" => 60,
+                b"soc_decimal" => r.display_decimal(&mut data.bus),
+                b"soc_decimal_rate" => r.display_decimal_rate(&mut data.bus),
                 b"fastcharge_mode" => i32::from(r.fast_charging()),
                 _ => return -(b::EINVAL as isize),
             };
@@ -224,7 +233,11 @@ pub(crate) unsafe fn init_desc() {
             (*d).type_ = POWER_SUPPLY_TYPE_BATTERY;
             (*d).properties = PROPS.as_ptr();
             (*d).num_properties = PROPS.len();
-            (*d).get_property = Some(get);
+            (*d).get_property = if d == BMS_DESC.ptr() {
+                Some(get::<true>)
+            } else {
+                Some(get::<false>)
+            };
             (*d).set_property = Some(set);
             (*d).property_is_writeable = Some(writable);
         }

@@ -46,9 +46,9 @@ pub(super) unsafe extern "C" fn verdict(
     unsafe {
         let state = b::dev_get_drvdata(dev).cast::<State>();
         let input = core::slice::from_raw_parts(buf.cast::<u8>(), n);
-        let value = match input {
-            b"1" | b"1\n" => true,
-            b"0" | b"0\n" => false,
+        let value = match crate::hw_traits::sysfs_text(input) {
+            b"1" => true,
+            b"0" => false,
             _ => return -(b::EINVAL as isize),
         };
         with_data(state, |data| {

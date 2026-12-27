@@ -202,3 +202,19 @@ fn creates_missing_directories_and_rejects_install_path_collisions() {
     assert!(pack_modules_ramdisk(&base, &[], &[], "", &firmware).is_err());
     assert!(pack_modules_ramdisk(&base, &[], &[], "", &[("../escape".into(), vec![])]).is_err());
 }
+
+#[test]
+fn only_kernel_gzip_accepts_appended_data_and_still_rejects_corruption() {
+    let mut bytes = gzip_compress(b"Image").unwrap();
+    bytes.extend(gzip_compress(b" part two").unwrap());
+    let end = bytes.len();
+    bytes.extend(b"appended DTB");
+    assert_eq!(
+        crate::gzip_decompress_kernel(&bytes).unwrap(),
+        b"Image part two"
+    );
+    assert!(gzip_decompress(&bytes).is_err());
+    assert!(crate::gzip_decompress_kernel(&bytes[..end - 1]).is_err());
+    bytes[end - 8] ^= 1; // CRC of second member
+    assert!(crate::gzip_decompress_kernel(&bytes).is_err());
+}

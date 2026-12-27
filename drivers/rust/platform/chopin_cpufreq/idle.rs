@@ -110,3 +110,54 @@ pub(super) unsafe fn stop(s: *mut State) {
         FreezableWork::drain(&raw mut (*s).idle);
     }
 }
+
+// Temporary boot-only protection against deep PSCI entry during concurrent
+// online CPU, DVFS and display initialization. This is not a frequency vote.
+// Removing it leaves runtime cpuidle, thermal governors and s2idle unchanged.
+unsafe fn remove_latency(s: *mut State) {
+    // SAFETY: probe publishes the request before queueing its only worker;
+    // unbind synchronously drains that worker before inspecting the request.
+    unsafe {
+        let request = &raw mut (*s).boot_latency;
+        if b::cpu_latency_qos_request_active(request) {
+            b::cpu_latency_qos_remove_request(request);
+            crate::kmi::profile::lab_info!("boot latency request released\n");
+        }
+    }
+}
+
+unsafe extern "C" fn expire(work: *mut b::work_struct) {
+    // SAFETY: work is the pinned embedded item, drained before devres teardown.
+    unsafe {
+        remove_latency(kernel::container_of!(work, State, boot_expiry.delayed.work));
+    }
+}
+
+pub(super) unsafe fn boot_begin(s: *mut State) {
+    // SAFETY: called once on a successful probe, after the last error path.
+    unsafe {
+        let work = &raw mut (*s).boot_expiry;
+        FreezableWork::init(work, expire);
+        let now = b::ktime_get_with_offset(b::tk_offsets_TK_OFFS_BOOT) as u64;
+        let ms = crate::cpufreq::boot_latency_ms(now);
+        if ms != 0 {
+            b::cpu_latency_qos_add_request(&raw mut (*s).boot_latency, 0);
+            crate::kmi::profile::lab_info!("boot latency request {} ms\n", ms);
+            if !crate::kmi::work::queue_freezable_delayed_work(
+                &raw mut (*work).delayed,
+                b::__msecs_to_jiffies(ms),
+            ) {
+                // Never leave the restriction in place without an expiry.
+                remove_latency(s);
+            }
+        }
+    }
+}
+
+pub(super) unsafe fn boot_end(s: *mut State) {
+    // SAFETY: no path requeues this item. Drain is outside driver locks.
+    unsafe {
+        FreezableWork::drain(&raw mut (*s).boot_expiry);
+        remove_latency(s);
+    }
+}

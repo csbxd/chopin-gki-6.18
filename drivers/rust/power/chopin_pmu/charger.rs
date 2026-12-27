@@ -106,6 +106,21 @@ impl Backend for Bus {
         queue(&flash::TIMEOUT, ms)
     }
 }
+fn read_zone(name: &'static CStr) -> Option<i32> {
+    use kmi::thermal::{thermal_zone_get_temp, thermal_zone_get_zone_by_name};
+
+    // Resolve providers on each sample, outside the PMU hardware lock.
+    unsafe {
+        let zone = thermal_zone_get_zone_by_name(name.as_ptr());
+        if zone.is_null() || b::IS_ERR(zone.cast()) {
+            return None;
+        }
+        let mut mc = 0;
+        let rc = thermal_zone_get_temp(zone, &mut mc);
+        (rc == 0 && mc >= 0).then_some(mc)
+    }
+}
+
 impl Runtime for Linux {
     type Bus = Bus;
     type Supply = Source;
@@ -115,8 +130,19 @@ impl Runtime for Linux {
     fn source(&self) -> Io<Source> {
         Source::get()
     }
-    fn battery(&self) -> Io<pmu::Battery> {
-        battery()
+    fn battery(&self, pps: bool) -> Io<pmu::Battery> {
+        read_battery(pps)
+    }
+    fn soc_temp_mc(&self) -> Option<i32> {
+        if !THERMAL_98C {
+            return None;
+        }
+        read_zone(c"mtktscpu").or_else(|| soc_thermal::peak(read_zone))
+    }
+    fn confirm_soc_cool(&self) -> Option<i32> {
+        // mtktscpu also publishes AP/35 C fallbacks when all LVTS reads fail.
+        // Only recheck the eight die sensors when about to lift a hot cutoff.
+        soc_thermal::peak(read_zone)
     }
     fn scene(&self) -> i32 {
         unsafe { bus::chopin_bus_thermal_scene() }

@@ -7,3 +7,4 @@ license = "GPL-2.0-only"
 [features]
 default = []
 lab = []
+thermal_98c = []

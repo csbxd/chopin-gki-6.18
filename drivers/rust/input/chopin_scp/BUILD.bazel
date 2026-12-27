@@ -15,6 +15,7 @@ ddk_module(
         "//chopin/drivers/rust/hw:scp",
         "//chopin/drivers/rust/core/chopin_bus:api.rs",
         "ipi.rs",
+        "dvfs.rs",
         "hf.rs",
         "api.rs",
         "exports.c",

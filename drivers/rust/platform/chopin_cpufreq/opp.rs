@@ -80,7 +80,27 @@ pub(super) unsafe extern "C" fn verify(policy: *mut b::cpufreq_policy_data) -> i
 }
 
 fn report(ctl: &Controller, cluster: Cluster, result: HwResult) -> HwResult {
-    if let Some(err) = result.err().or(ctl.cleanup_error) {
+    // Both callers hold the transition mutex, after all IRQ-off operations.
+    static ERROR: kmi::sync::Storage<[u64; 3]> = kmi::sync::Storage::zeroed();
+    let error = result.err().or(ctl.cleanup_error);
+    let deadlines = if error.is_some() {
+        ERROR.ptr()
+    } else if kmi::profile::LAB {
+        static SUCCESS: kmi::sync::Storage<[u64; 3]> = kmi::sync::Storage::zeroed();
+        SUCCESS.ptr()
+    } else {
+        return result;
+    };
+    let due = unsafe {
+        crate::cpufreq::log_due(
+            &mut (*deadlines)[cluster as usize],
+            b::ktime_get_mono_fast_ns(),
+        )
+    };
+    if !due {
+        return result;
+    }
+    if let Some(err) = error {
         if !transient(err) {
             pr_err!(
                 "cluster={} stage={} rc={}\n",
@@ -96,7 +116,7 @@ fn report(ctl: &Controller, cluster: Cluster, result: HwResult) -> HwResult {
         ctl.current()[cluster as usize],
         ctl.cap(cluster),
         ctl.stage,
-        status(result)
+        status(error.map_or(Ok(()), Err))
     );
     result
 }

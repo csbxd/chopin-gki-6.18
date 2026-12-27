@@ -1409,6 +1409,16 @@
    },
    "pub struct platform_driver {\n    pub probe:\n        ::core::option::Option<unsafe extern \"C\" fn(arg1: *mut platform_device) -> ffi::c_int>,\n    pub remove: ::core::option::Option<unsafe extern \"C\" fn(arg1: *mut platform_device)>,\n    pub shutdown: ::core::option::Option<unsafe extern \"C\" fn(arg1: *mut platform_device)>,\n    pub suspend: ::core::option::Option<\n        unsafe extern \"C\" fn(arg1: *mut platform_device, state: pm_message_t) -> ffi::c_int,\n    >,\n    pub resume:\n        ::core::option::Option<unsafe extern \"C\" fn(arg1: *mut platform_device) -> ffi::c_int>,\n    pub driver: device_driver,\n    pub id_table: *const platform_device_id,\n    pub prevent_deferred_probe: bool_,\n    pub driver_managed_dma: bool_,\n    pub __kabi_reserved1: u64_,\n}"
   ],
+  "pm_qos_request": [
+   "fields",
+   {
+    "": 48,
+    "@": 8,
+    "node": 0,
+    "qos": 40
+   },
+   "pub struct pm_qos_request {\n    pub node: plist_node,\n    pub qos: *mut pm_qos_constraints,\n}"
+  ],
   "poll_table_struct": [
    "fields",
    {
@@ -1868,6 +1878,16 @@
    null,
    null
   ],
+  "typec_data_role": [
+   "absent",
+   null,
+   null
+  ],
+  "typec_operations": [
+   "absent",
+   null,
+   null
+  ],
   "typec_partner": [
    "absent",
    null,
@@ -1883,7 +1903,27 @@
    null,
    null
   ],
+  "typec_port_type": [
+   "absent",
+   null,
+   null
+  ],
+  "typec_role": [
+   "absent",
+   null,
+   null
+  ],
   "ufs_hba": [
+   "absent",
+   null,
+   null
+  ],
+  "usb_mode": [
+   "absent",
+   null,
+   null
+  ],
+  "usb_power_delivery": [
    "absent",
    null,
    null
@@ -11655,6 +11695,28 @@
     ]
    ]
   ],
+  "pm_qos_request": [
+   "STRUCT",
+   48,
+   [
+    [
+     "node",
+     0,
+     0,
+     40,
+     "struct plist_node",
+     "struct plist_node"
+    ],
+    [
+     "qos",
+     320,
+     0,
+     8,
+     "struct pm_qos_constraints *",
+     "struct pm_qos_constraints *"
+    ]
+   ]
+  ],
   "poll_table_struct": [
    "STRUCT",
    16,
@@ -19885,6 +19947,108 @@
     ]
    ]
   ],
+  "typec_data_role": [
+   "ENUM",
+   4,
+   [
+    "'TYPEC_DEVICE' val=0",
+    "'TYPEC_HOST' val=1"
+   ]
+  ],
+  "typec_operations": [
+   "STRUCT",
+   88,
+   [
+    [
+     "try_role",
+     0,
+     0,
+     8,
+     "int (*)(struct typec_port *, int)",
+     "int (*)(struct typec_port *, int)"
+    ],
+    [
+     "dr_set",
+     64,
+     0,
+     8,
+     "int (*)(struct typec_port *, enum typec_data_role)",
+     "int (*)(struct typec_port *, enum typec_data_role)"
+    ],
+    [
+     "pr_set",
+     128,
+     0,
+     8,
+     "int (*)(struct typec_port *, enum typec_role)",
+     "int (*)(struct typec_port *, enum typec_role)"
+    ],
+    [
+     "vconn_set",
+     192,
+     0,
+     8,
+     "int (*)(struct typec_port *, enum typec_role)",
+     "int (*)(struct typec_port *, enum typec_role)"
+    ],
+    [
+     "port_type_set",
+     256,
+     0,
+     8,
+     "int (*)(struct typec_port *, enum typec_port_type)",
+     "int (*)(struct typec_port *, enum typec_port_type)"
+    ],
+    [
+     "pd_get",
+     320,
+     0,
+     8,
+     "struct usb_power_delivery **(*)(struct typec_port *)",
+     "struct usb_power_delivery **(*)(struct typec_port *)"
+    ],
+    [
+     "pd_set",
+     384,
+     0,
+     8,
+     "int (*)(struct typec_port *, struct usb_power_delivery *)",
+     "int (*)(struct typec_port *, struct usb_power_delivery *)"
+    ],
+    [
+     "default_usb_mode_set",
+     448,
+     0,
+     8,
+     "int (*)(struct typec_port *, enum usb_mode)",
+     "int (*)(struct typec_port *, enum usb_mode)"
+    ],
+    [
+     "enter_usb_mode",
+     512,
+     0,
+     8,
+     "int (*)(struct typec_port *, enum usb_mode)",
+     "int (*)(struct typec_port *, enum usb_mode)"
+    ],
+    [
+     "__kabi_reserved1",
+     576,
+     0,
+     8,
+     "u64",
+     "unsigned long long"
+    ],
+    [
+     "__kabi_reserved2",
+     640,
+     0,
+     8,
+     "u64",
+     "unsigned long long"
+    ]
+   ]
+  ],
   "typec_partner": [
    "STRUCT",
    1032,
@@ -20269,6 +20433,23 @@
      "u64",
      "unsigned long long"
     ]
+   ]
+  ],
+  "typec_port_type": [
+   "ENUM",
+   4,
+   [
+    "'TYPEC_PORT_SRC' val=0",
+    "'TYPEC_PORT_SNK' val=1",
+    "'TYPEC_PORT_DRP' val=2"
+   ]
+  ],
+  "typec_role": [
+   "ENUM",
+   4,
+   [
+    "'TYPEC_SINK' val=0",
+    "'TYPEC_SOURCE' val=1"
    ]
   ],
   "ufs_hba": [
@@ -21274,6 +21455,54 @@
      8,
      "u64",
      "unsigned long long"
+    ]
+   ]
+  ],
+  "usb_mode": [
+   "ENUM",
+   4,
+   [
+    "'USB_MODE_NONE' val=0",
+    "'USB_MODE_USB2' val=1",
+    "'USB_MODE_USB3' val=2",
+    "'USB_MODE_USB4' val=3"
+   ]
+  ],
+  "usb_power_delivery": [
+   "STRUCT",
+   936,
+   [
+    [
+     "dev",
+     0,
+     0,
+     928,
+     "struct device",
+     "struct device"
+    ],
+    [
+     "id",
+     7424,
+     0,
+     4,
+     "int",
+     "int"
+    ],
+    [
+     "revision",
+     7456,
+     0,
+     2,
+     "u16",
+     "unsigned short"
+    ],
+    [
+     "version",
+     7472,
+     0,
+     2,
+     "u16",
+     "unsigned short"
     ]
    ]
   ],
@@ -25247,6 +25476,10 @@
     64
    ],
    [
+    "ops",
+    64
+   ],
+   [
     "orientation_aware",
     32
    ],
@@ -25277,6 +25510,64 @@
    [
     "usb_capability",
     33
+   ]
+  ],
+  "typec_operations": [
+   [
+    "",
+    88
+   ],
+   [
+    "",
+    88
+   ],
+   [
+    "__kabi_reserved1",
+    72
+   ],
+   [
+    "__kabi_reserved2",
+    80
+   ],
+   [
+    "default_usb_mode_set",
+    56
+   ],
+   [
+    "dr_set",
+    8
+   ],
+   [
+    "dr_set",
+    8
+   ],
+   [
+    "enter_usb_mode",
+    64
+   ],
+   [
+    "pd_get",
+    40
+   ],
+   [
+    "pd_set",
+    48
+   ],
+   [
+    "port_type_set",
+    32
+   ],
+   [
+    "pr_set",
+    16
+   ],
+   [
+    "try_role",
+    0
+   ],
+   [
+    "vconn_set",
+    24
    ]
   ],
   "typec_partner": [
@@ -25341,6 +25632,12 @@
    [
     "host",
     56
+   ]
+  ],
+  "usb_power_delivery": [
+   [
+    "",
+    936
    ]
   ],
   "vm_area_struct": [
@@ -27263,7 +27560,43 @@
     "type_": 0,
     "usb_capability": 33
    },
-   "#[repr(C)]\npub(crate) struct typec_capability {\n    pub(crate) type_: u32,\n    pub(crate) data: u32,\n    pub(crate) revision: u16,\n    pub(crate) pd_revision: u16,\n    pub(crate) svdm_version: u32,\n    pub(crate) prefer_role: i32,\n    pub(crate) accessory: [u32; 3],\n    pub(crate) orientation_aware: u8,\n    pub(crate) usb_capability: u8,\n    pub(crate) no_mode_control: bool,\n    pub(crate) fwnode: *mut b::fwnode_handle,\n    pub(crate) driver_data: *mut c_void,\n    pub(crate) pd: *mut c_void,\n    pub(crate) ops: *const c_void,\n    pub(crate) __kabi_reserved1: u64,\n    pub(crate) __kabi_reserved2: u64,\n}"
+   "#[repr(C)]\npub(crate) struct typec_capability {\n    pub(crate) type_: u32,\n    pub(crate) data: u32,\n    pub(crate) revision: u16,\n    pub(crate) pd_revision: u16,\n    pub(crate) svdm_version: u32,\n    pub(crate) prefer_role: i32,\n    pub(crate) accessory: [u32; 3],\n    pub(crate) orientation_aware: u8,\n    pub(crate) usb_capability: u8,\n    pub(crate) no_mode_control: bool,\n    pub(crate) fwnode: *mut b::fwnode_handle,\n    pub(crate) driver_data: *mut c_void,\n    pub(crate) pd: *mut c_void,\n    pub(crate) ops: *const typec_operations,\n    pub(crate) __kabi_reserved1: u64,\n    pub(crate) __kabi_reserved2: u64,\n}"
+  ],
+  "typec_data_role": [
+   {
+    "": 4,
+    "@": 4
+   },
+   "#[repr(C)]\npub(crate) enum typec_data_role {\n    TYPEC_DEVICE = 0,\n    TYPEC_HOST = 1,\n}"
+  ],
+  "typec_operations": [
+   {
+    "": 88,
+    ":__kabi_reserved1": 8,
+    ":__kabi_reserved2": 8,
+    ":default_usb_mode_set": 8,
+    ":dr_set": 8,
+    ":enter_usb_mode": 8,
+    ":pd_get": 8,
+    ":pd_set": 8,
+    ":port_type_set": 8,
+    ":pr_set": 8,
+    ":try_role": 8,
+    ":vconn_set": 8,
+    "@": 8,
+    "__kabi_reserved1": 72,
+    "__kabi_reserved2": 80,
+    "default_usb_mode_set": 56,
+    "dr_set": 8,
+    "enter_usb_mode": 64,
+    "pd_get": 40,
+    "pd_set": 48,
+    "port_type_set": 32,
+    "pr_set": 16,
+    "try_role": 0,
+    "vconn_set": 24
+   },
+   "#[repr(C)]\npub(crate) struct typec_operations {\n    pub(crate) try_role: Option<unsafe extern \"C\" fn(*mut typec_port, i32) -> i32>,\n    pub(crate) dr_set: Option<unsafe extern \"C\" fn(*mut typec_port, typec_data_role) -> i32>,\n    pub(crate) pr_set: Option<unsafe extern \"C\" fn(*mut typec_port, typec_role) -> i32>,\n    pub(crate) vconn_set: Option<unsafe extern \"C\" fn(*mut typec_port, typec_role) -> i32>,\n    pub(crate) port_type_set: Option<unsafe extern \"C\" fn(*mut typec_port, typec_port_type) -> i32>,\n    pub(crate) pd_get:\n        Option<unsafe extern \"C\" fn(*mut typec_port) -> *mut *mut usb_power_delivery>,\n    pub(crate) pd_set:\n        Option<unsafe extern \"C\" fn(*mut typec_port, *mut usb_power_delivery) -> i32>,\n    pub(crate) default_usb_mode_set: Option<unsafe extern \"C\" fn(*mut typec_port, usb_mode) -> i32>,\n    pub(crate) enter_usb_mode: Option<unsafe extern \"C\" fn(*mut typec_port, usb_mode) -> i32>,\n    pub(crate) __kabi_reserved1: u64,\n    pub(crate) __kabi_reserved2: u64,\n}"
   ],
   "typec_partner": [
    {
@@ -27300,6 +27633,20 @@
    },
    ""
   ],
+  "typec_port_type": [
+   {
+    "": 4,
+    "@": 4
+   },
+   "#[repr(C)]\npub(crate) enum typec_port_type {\n    TYPEC_PORT_SRC = 0,\n    TYPEC_PORT_SNK = 1,\n    TYPEC_PORT_DRP = 2,\n}"
+  ],
+  "typec_role": [
+   {
+    "": 4,
+    "@": 4
+   },
+   "#[repr(C)]\npub(crate) enum typec_role {\n    TYPEC_SINK = 0,\n    TYPEC_SOURCE = 1,\n}"
+  ],
   "ufs_hba": [
    {
     "": 5552,
@@ -27314,6 +27661,20 @@
     "tail": 72
    },
    "#[repr(C)]\n    pub(crate) struct ufs_hba {\n        prefix: [u64; 7],\n        pub(crate) host: *mut c_void,\n        pub(crate) dev: *mut b::device,\n        tail: [u8; 5480],\n    }"
+  ],
+  "usb_mode": [
+   {
+    "": 4,
+    "@": 4
+   },
+   "#[repr(C)]\npub(crate) enum usb_mode {\n    USB_MODE_NONE = 0,\n    USB_MODE_USB2 = 1,\n    USB_MODE_USB3 = 2,\n    USB_MODE_USB4 = 3,\n}"
+  ],
+  "usb_power_delivery": [
+   {
+    "": 936,
+    "@": 8
+   },
+   ""
   ],
   "watchdog_core_data": [
    {

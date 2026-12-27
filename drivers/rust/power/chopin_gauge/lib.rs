@@ -124,8 +124,8 @@ unsafe extern "C" fn show(
             let r = &data.gauge.reading;
             let value = match key {
                 b"raw_soc" => r.raw_soc,
-                b"soc_decimal" => r.raw_soc % 100,
-                b"soc_decimal_rate" => 60,
+                b"soc_decimal" => r.display_decimal(&mut data.bus),
+                b"soc_decimal_rate" => r.display_decimal_rate(&mut data.bus),
                 b"shutdown_delay" => i32::from(r.shutdown_delay),
                 b"Qmax" => r.qmax_mah,
                 b"fcc" => r.full_charge_capacity_mah,
@@ -338,11 +338,31 @@ const ENODEV: i32 = -(b::ENODEV as i32);
 pub(crate) unsafe extern "C" fn chopin_gauge_get_snapshot(
     out: *mut api::chopin_gauge_snapshot,
 ) -> i32 {
+    unsafe { snapshot(out, false) }
+}
+
+#[no_mangle]
+pub(crate) unsafe extern "C" fn chopin_gauge_get_pps_snapshot(
+    out: *mut api::chopin_gauge_snapshot,
+) -> i32 {
+    unsafe { snapshot(out, true) }
+}
+
+// SAFETY: both entry points require one writable snapshot. The same LIFE
+// and DATA locks serialize the short feedback read with gauge refreshes.
+unsafe fn snapshot(out: *mut api::chopin_gauge_snapshot, fresh: bool) -> i32 {
     if out.is_null() {
         return -(b::EINVAL as i32);
     }
     with_live(ENODEV, |data| {
-        let r = &data.gauge.reading;
+        let r = if fresh {
+            match data.gauge.pps_reading(&mut data.bus) {
+                Ok(sample) => sample,
+                Err(e) => return e.to_errno(),
+            }
+        } else {
+            data.gauge.reading
+        };
         unsafe {
             out.write(api::chopin_gauge_snapshot {
                 ready: data.gauge.ready,
@@ -352,7 +372,7 @@ pub(crate) unsafe extern "C" fn chopin_gauge_get_snapshot(
                 voltage_mv: r.voltage_mv,
                 current_ma: r.current.to_psy_ma(),
                 temperature_decic: r.temperature_decic,
-                capacity: r.capacity,
+                capacity: r.charge_capacity(),
                 raw_soc: r.raw_soc,
                 full_charge_capacity_mah: r.full_charge_capacity_mah,
                 remaining_capacity_mah: r.remaining_capacity_mah,

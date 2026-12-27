@@ -20,7 +20,7 @@ from collections import defaultdict
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-FOCUS = "cpufreq_driver em_data_callback cpumask thermal_zone_device_ops dev_pm_ops cpufreq_policy cpufreq_policy_data cpufreq_frequency_table em_perf_state em_perf_table em_perf_domain".split()
+FOCUS = "typec_operations cpufreq_driver em_data_callback cpumask thermal_zone_device_ops dev_pm_ops cpufreq_policy cpufreq_policy_data cpufreq_frequency_table em_perf_state em_perf_table em_perf_domain".split()
 ALIASES = dict(
     ScsiExecArgs="scsi_exec_args",
     SupplyLayout="power_supply",
@@ -255,6 +255,9 @@ type __kernel_ptrdiff_t=isize;
     code.append("""const _:unsafe extern "C" fn(*mut b::device,u32,*const b::em_data_callback,*const b::cpumask,bool)->i32=b::em_dev_register_perf_domain;
 const _:unsafe extern "C" fn(u32)->*mut b::device=b::get_cpu_device;
 const _:unsafe extern "C" fn(*mut b::device,*mut b::cpumask)->i32=b::dev_pm_opp_of_register_em;
+fn verify_dr_set(ops:&typec_operations) {
+    let _:Option<unsafe extern "C" fn(*mut typec_port,typec_data_role)->i32>=ops.dr_set;
+}
 fn verify_types(d:&b::cpufreq_driver,e:&b::em_data_callback) {
     let _:u16=d.flags;
     let _:Option<unsafe extern "C" fn(*mut b::cpufreq_policy)>=d.register_em;
@@ -545,7 +548,8 @@ def main():
     # C can pass every intermediate LED level between OFF and FULL.
     levels = [v.strip() for v in defs["led_brightness"][2][1:-1].split(",") if v.strip()]
     fail(levels == [f"b{i:02x}" for i in range(256)], "led_brightness discriminants")
-    for n in ["power_supply_property", "i2c_alert_protocol"]:
+    for n in ["power_supply_property", "i2c_alert_protocol", "typec_data_role",
+              "typec_role", "typec_port_type", "usb_mode"]:
         constants = dict(re.findall(r"(\w+)\s*=\s*(\d+)", defs[n][2]))
         btf_constants = dict(re.findall(r"'(\w+)' val=(\d+)", " ".join(data[types[n]][4])))
         fail(bool(constants) and constants == btf_constants, n + " enum discriminants")

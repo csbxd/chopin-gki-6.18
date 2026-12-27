@@ -80,10 +80,11 @@
 atomic_t resume_pending;
 DECLARE_WAIT_QUEUE_HEAD(resume_wait_q);
 
+#include "chopin_idle.h"
 static atomic_t top_isr_ref; /* irq power status protection */
 extern int chopin_drm_bind_stage;
 extern int chopin_drm_max_drv;
-static atomic_t top_clk_ref = ATOMIC_INIT(1); /* LK keeps DIS top clk on at boot */
+static atomic_t top_clk_ref;
 static DEFINE_SPINLOCK(top_clk_lock); /* power status protection */
 
 unsigned long long mutex_time_start;
@@ -994,6 +995,61 @@ static void mtk_top_clocks_disable(struct mtk_drm_private *priv)
 		clk_disable_unprepare(priv->top_clk[i]);
 }
 
+/* One physical vote for the union of activation, CRTC and draining IRQ
+ * users. Only process context changes the hardware. Admission and IRQ puts
+ * use top_clk_lock alone and never need the hardware mutex.
+ */
+static DEFINE_MUTEX(top_vote_lock);
+static DECLARE_WAIT_QUEUE_HEAD(top_drained);
+static struct chopin_votes top_votes;
+static struct mtk_drm_private *top_owner;
+
+static int top_acquire(struct mtk_drm_private *priv, bool temporary)
+{
+	unsigned long flags;
+	int rc = 0;
+
+	mutex_lock(&top_vote_lock);
+	if (!top_votes.held) {
+		rc = mtk_top_clocks_enable(priv);
+		if (rc)
+			goto out;
+		top_votes.held = true;
+	}
+	if (temporary) {
+		top_votes.temporary++;
+	} else {
+		spin_lock_irqsave(&top_clk_lock, flags);
+		atomic_inc(&top_clk_ref);
+		priv->power_state = true;
+		spin_unlock_irqrestore(&top_clk_lock, flags);
+	}
+out:
+	mutex_unlock(&top_vote_lock);
+	return rc;
+}
+
+/* With admission closed no new user can enter until top_vote_lock drops.
+ * A racing re-enable reuses the retained vote and cancels the pending put.
+ */
+static void top_try_drop(void)
+{
+	if (!chopin_can_drop(top_votes, atomic_read(&top_clk_ref),
+			     atomic_read(&top_isr_ref)))
+		return;
+	top_owner->power_state = false;
+	mtk_top_clocks_disable(top_owner);
+	top_votes.held = false;
+}
+
+static void top_finish_put(struct work_struct *work)
+{
+	mutex_lock(&top_vote_lock);
+	top_try_drop();
+	mutex_unlock(&top_vote_lock);
+}
+static DECLARE_WORK(top_put_work, top_finish_put);
+
 /* Temporary votes bridge the fallible part of an activation and the
  * CRTC's void prepare callbacks, including asynchronous commits.
  */
@@ -1015,7 +1071,10 @@ static void mtk_activation_put(struct mtk_drm_private *priv,
 	for_each_set_bit(id, s->held, DDP_COMPONENT_ID_MAX)
 		mtk_ddp_comp_clk_unprepare(priv->ddp_comp[id]);
 	bitmap_zero(s->held, DDP_COMPONENT_ID_MAX);
-	mtk_top_clocks_disable(priv);
+	mutex_lock(&top_vote_lock);
+	top_votes.temporary--;
+	top_try_drop();
+	mutex_unlock(&top_vote_lock);
 	s->top_held = false;
 }
 
@@ -1035,7 +1094,7 @@ static int mtk_activation_get(struct mtk_drm_private *priv,
 		if (!cs->active || !cs->active_changed)
 			continue;
 		if (!s->top_held) {
-			ret = mtk_top_clocks_enable(priv);
+			ret = top_acquire(priv, true);
 			if (ret)
 				return ret;
 			s->top_held = true;
@@ -2498,10 +2557,23 @@ int mtk_drm_wait_repaint_ioctl(struct drm_device *dev, void *data,
 static void mtk_drm_put_top_clk(void *data)
 {
 	struct mtk_drm_private *priv = data;
+	unsigned long flags;
 	int i;
 
-	while (atomic_dec_if_positive(&top_clk_ref) >= 0)
-		mtk_top_clocks_disable(priv);
+	/* devres teardown after the commit and CRTC users have stopped. */
+	mutex_lock(&top_vote_lock);
+	spin_lock_irqsave(&top_clk_lock, flags);
+	atomic_set(&top_clk_ref, 0);
+	spin_unlock_irqrestore(&top_clk_lock, flags);
+	wait_event(top_drained, !atomic_read(&top_isr_ref));
+	/* The last put queues work after publishing zero under this lock.
+	 * Pair with its unlock before cancel_work_sync can finish teardown.
+	 */
+	spin_lock_irqsave(&top_clk_lock, flags);
+	spin_unlock_irqrestore(&top_clk_lock, flags);
+	top_try_drop();
+	mutex_unlock(&top_vote_lock);
+	cancel_work_sync(&top_put_work);
 	for (i = 0; i < priv->top_clk_num; i++)
 		clk_put(priv->top_clk[i]);
 }
@@ -2533,12 +2605,8 @@ static int mtk_drm_get_top_clk(struct mtk_drm_private *priv)
 	}
 
 	/* Take an initial vote for the bootloader display handoff. */
-	ret = mtk_top_clocks_enable(priv);
-	if (ret)
-		return ret;
-	atomic_set(&top_clk_ref, 1);
-	priv->power_state = true;
-	return 0;
+	top_owner = priv;
+	return top_acquire(priv, false);
 }
 
 void mtk_drm_top_clk_prepare_enable(struct drm_device *drm)
@@ -2546,23 +2614,15 @@ void mtk_drm_top_clk_prepare_enable(struct drm_device *drm)
 	struct mtk_drm_private *priv = drm->dev_private;
 	bool en = 1;
 	int ret;
-	unsigned long flags = 0;
 
 	if (priv->top_clk_num <= 0)
 		return;
-
-	ret = mtk_top_clocks_enable(priv);
+	ret = top_acquire(priv, false);
 	if (ret) {
 		DDPPR_ERR("top clk prepare enable failed: %d\n", ret);
 		return;
 	}
 	set_swpm_disp_active(true);
-
-	spin_lock_irqsave(&top_clk_lock, flags);
-	atomic_inc(&top_clk_ref);
-	if (atomic_read(&top_clk_ref) == 1)
-		priv->power_state = true;
-	spin_unlock_irqrestore(&top_clk_lock, flags);
 
 	if (priv->data->sodi_config)
 		priv->data->sodi_config(drm, DDP_COMPONENT_ID_MAX, NULL, &en);
@@ -2571,33 +2631,23 @@ void mtk_drm_top_clk_prepare_enable(struct drm_device *drm)
 void mtk_drm_top_clk_disable_unprepare(struct drm_device *drm)
 {
 	struct mtk_drm_private *priv = drm->dev_private;
-	int cnt = 0;
-	unsigned long flags = 0;
+	unsigned long flags;
+	bool last = false;
 
 	if (priv->top_clk_num <= 0)
 		return;
-
-	set_swpm_disp_active(false);
+	mutex_lock(&top_vote_lock);
 	spin_lock_irqsave(&top_clk_lock, flags);
-	if (!atomic_read(&top_clk_ref)) {
-		spin_unlock_irqrestore(&top_clk_lock, flags);
-		return;
-	}
-	atomic_dec(&top_clk_ref);
-	if (atomic_read(&top_clk_ref) == 0) {
-		while (atomic_read(&top_isr_ref) > 0 &&
-		       cnt++ < 10) {
-			spin_unlock_irqrestore(&top_clk_lock, flags);
-			pr_notice("%s waiting for isr job, %d\n",
-				  __func__, cnt);
-			usleep_range(20, 40);
-			spin_lock_irqsave(&top_clk_lock, flags);
-		}
-		priv->power_state = false;
-	}
+	if (atomic_read(&top_clk_ref))
+		last = atomic_dec_and_test(&top_clk_ref);
 	spin_unlock_irqrestore(&top_clk_lock, flags);
-
-	mtk_top_clocks_disable(priv);
+	if (last) {
+		set_swpm_disp_active(false);
+		wait_event_timeout(top_drained, !atomic_read(&top_isr_ref),
+				   msecs_to_jiffies(1));
+		top_try_drop();
+	}
+	mutex_unlock(&top_vote_lock);
 }
 
 bool mtk_drm_top_clk_isr_get(char *master)
@@ -2625,12 +2675,11 @@ void mtk_drm_top_clk_isr_put(char *master)
 
 	spin_lock_irqsave(&top_clk_lock, flags);
 
-	/* when timeout of polling isr ref in unpreare top clk*/
-	if (atomic_read(&top_clk_ref) <= 0)
-		DDPPR_ERR("%s, top clk off at %s\n",
-			  __func__, master ? master : "NULL");
-
-	atomic_dec(&top_isr_ref);
+	if (!WARN_ON_ONCE(!atomic_read(&top_isr_ref)) &&
+	    atomic_dec_and_test(&top_isr_ref) && !atomic_read(&top_clk_ref)) {
+		schedule_work(&top_put_work);
+		wake_up_all(&top_drained);
+	}
 	spin_unlock_irqrestore(&top_clk_lock, flags);
 #endif
 }

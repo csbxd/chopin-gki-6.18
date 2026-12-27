@@ -7,8 +7,8 @@ use kmi::regmap::{regmap_read, regmap_update_bits_base, regmap_write};
 
 use wire::{le32, put, Packet, LOGGER_TX};
 
-struct Infra(*mut b::regmap);
-impl Regmap for Infra {
+pub(super) struct Syscon(pub(super) *mut b::regmap);
+impl Regmap for Syscon {
     fn read(&mut self, reg: u32) -> HwResult<u32> {
         let mut v = 0;
         check(unsafe { regmap_read(self.0, reg, &mut v) }).map_err(HwError::Errno)?;
@@ -67,7 +67,7 @@ impl Mailbox {
         }
         Ok(())
     }
-    fn send(mut self, pin: u32, data: &[u8]) -> Res {
+    pub(super) fn send(mut self, pin: u32, data: &[u8]) -> Res {
         let (_, mask) = wire::tx_slot(pin, data.len()).map_err(|e| e.to_errno())?;
         self.idle(mask, 20).map_err(|_| EBUSY)?;
         wire::transmit(&mut self.base, &mut self.tx, pin, data, || unsafe {
@@ -80,7 +80,7 @@ impl Mailbox {
 impl State {
     pub(super) fn wake(&mut self, enable: bool) -> Res {
         let end = deadline(50);
-        let result = wire::request_awake(&mut Infra(self.infra), &mut self.awake, enable, || {
+        let result = wire::request_awake(&mut Syscon(self.infra), &mut self.awake, enable, || {
             if expired(end) {
                 return false;
             }
@@ -204,7 +204,16 @@ impl State {
                 }
             }
             Packet::Chre(reply) => {
-                if self.pool_send(mb, 2, &(len as u32).to_le_bytes()).is_ok() {
+                // CHREX re-arms gRxBuf. Keep the wake vote until the ISR
+                // consumes it, including late replies outside a transaction.
+                let acquire = !self.awake;
+                let result = if acquire { self.wake(true) } else { Ok(()) }
+                    .and_then(|()| self.pool_send(mb, 2, &(len as u32).to_le_bytes()))
+                    .and_then(|()| mb.idle(1, 20));
+                if acquire {
+                    let _ = self.release_awake(result);
+                }
+                if result.is_ok() {
                     self.stats.ack = self.stats.ack.wrapping_add(1);
                 }
                 if let Some(reply) = reply {
@@ -230,6 +239,9 @@ impl State {
             *seen |= mask;
         }
         let [a, b, c, d] = pins;
+        if a & wire::SLEEP_ACK != 0 {
+            self.m1.rx.write(0, wire::SLEEP_ACK);
+        }
         for (i, (mut mb, status)) in [(self.m1, a), (self.m3, c)].into_iter().enumerate() {
             if let Ok((size, logger)) = wire::receive_boot(&mut mb.base, &mut mb.rx, i == 1, status)
             {
@@ -310,16 +322,18 @@ impl State {
             s.receive();
             let mut prior = s.stats.messages;
             let mut err = ETIMEDOUT;
-            let late = deadline(1000);
-            // Retransmit the identical sequence. A flush is never retried.
+            let late = deadline(200);
+            // Firmware deduplicates identical sequences, including flush.
             for attempt in 0..attempts {
                 if attempt != 0 {
-                    if s.service(50, |s| {
+                    if s.service(10, |s| {
                         prior != s.stats.messages
                             && s.reply.seq == s.seq
                             && s.reply.accepted(reason)
                     }) {
-                        s.stats.late = s.stats.late.saturating_add(1);
+                        if expired(late) {
+                            s.stats.late = s.stats.late.saturating_add(1);
+                        }
                         s.stats.recovered = s.stats.recovered.saturating_add(1);
                         return Ok(());
                     }
@@ -332,22 +346,33 @@ impl State {
                     err = e;
                     continue;
                 }
-                let end = deadline(1500);
+                let end = deadline(100);
                 loop {
                     s.receive();
                     if prior != s.stats.messages && s.reply.seq == s.seq {
-                        if s.reply.accepted(reason) {
-                            if expired(late) {
-                                s.stats.late = s.stats.late.saturating_add(1);
+                        prior = s.stats.messages;
+                        match s.reply.disposition(reason) {
+                            wire::Disposition::Wait => {}
+                            wire::Disposition::Busy => {
+                                sleep(10_000, 15_000);
+                                err = EBUSY;
+                                break;
                             }
-                            if attempt != 0 {
-                                s.stats.recovered = s.stats.recovered.saturating_add(1);
+                            wire::Disposition::Done => {
+                                if expired(late) {
+                                    s.stats.late = s.stats.late.saturating_add(1);
+                                }
+                                if attempt != 0 {
+                                    s.stats.recovered = s.stats.recovered.saturating_add(1);
+                                }
+                                return Ok(());
                             }
-                            return Ok(());
+                            wire::Disposition::Reject => {
+                                s.stats.rejected = s.stats.rejected.saturating_add(1);
+                                err = EREMOTEIO;
+                                break;
+                            }
                         }
-                        s.stats.rejected = s.stats.rejected.saturating_add(1);
-                        err = EREMOTEIO;
-                        break;
                     }
                     if expired(end) {
                         s.stats.timeouts = s.stats.timeouts.saturating_add(1);
@@ -377,16 +402,12 @@ impl State {
         let mut msg = [0; 82];
         self.seq = self.seq.wrapping_add(1);
         let len = wire::config(&mut msg, self.seq, ty, mode, rate, latency, extra).ok_or(EINVAL)?;
-        self.exchange(
-            msg.get(..len).ok_or(EINVAL)?,
-            wire::WRITE_EVENT,
-            if mode == 2 { 1 } else { 3 },
-        )
+        self.exchange(msg.get(..len).ok_or(EINVAL)?, wire::WRITE_EVENT, 5)
     }
     pub(super) fn mask(&mut self, mask: bool) -> Res {
         let reason = if mask { wire::MASK } else { wire::UNMASK };
         self.seq = self.seq.wrapping_add(1);
-        let ret = self.exchange(&wire::interrupt(self.seq, reason), reason, 2);
+        let ret = self.exchange(&wire::interrupt(self.seq, reason), reason, 3);
         self.hf.mask_result(mask, ret.is_ok());
         ret
     }
@@ -511,6 +532,14 @@ unsafe fn diagnostics(s: &State, buf: *mut c_char, which: u32) -> i32 {
         }
     } else if which == 0 {
         emit!(c"attempted=%u owned=%u result=%d ready=%u ready_size=%x init=%u config=%u info=%u resets=%u\n",(s.owned||s.last!=0) as u32,s.owned as u32,s.last,s.ready() as u32,s.ready[0],s.initialized as u32,s.configured as u32,h.present&1,s.resets);
+        emit!(
+            c"clk_mux=%x freq=%u/%u vol=%x dvfs=%u\n",
+            s.clk.read(0),
+            s.core0.read(0x50),
+            s.core0.read(0x4c),
+            s.cfg.read(0x20),
+            s.dvfs_ready as u32
+        );
         // seen[] is a lifetime OR and busy counts failed sends.
         emit!(
             c"mbox2_rx_now=%x mbox2_tx_now=%x reset_pending=%u wdt_irq=%x,%x status=%x,%x reboot=%x,%x\n",

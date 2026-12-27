@@ -66,6 +66,8 @@ struct State {
     controller: Controller,
     ddr: Dvfsrc<Window>,
     idle: FreezableWork,
+    boot_latency: b::pm_qos_request,
+    boot_expiry: FreezableWork,
     samples: [IdleSample; 4],
     running: bool,
     controls: [Tree; 3],
@@ -257,8 +259,16 @@ unsafe extern "C" fn probe(pd: *mut b::platform_device) -> i32 {
                 return rc;
             }
         };
+        let rc = pll::breadcrumbs(dev, true);
+        if rc != 0 {
+            drop(controls);
+            ffi::cpufreq_unregister_driver(&raw mut (*s).driver);
+            unpublish(s);
+            return rc;
+        }
         let rc = chopin_bus::chopin_bus_cpu_register_ops(&opp::OPS);
         if rc != 0 {
+            pll::breadcrumbs(dev, false);
             drop(controls);
             ffi::cpufreq_unregister_driver(&raw mut (*s).driver);
             unpublish(s);
@@ -272,6 +282,9 @@ unsafe extern "C" fn probe(pd: *mut b::platform_device) -> i32 {
             }
             idle::queue(s);
         });
+        // Final, non-failing step. QoS notifiers can synchronously wake
+        // other CPUs. Never call them under LOCK or mux_lock.
+        idle::boot_begin(s);
         p::platform_set_drvdata(pd, s.cast::<c_void>());
         pr_info!(
             "MT6893 boot kHz: little={} big={} prime={}; PP/SP and modem defaults verified\n",
@@ -288,7 +301,9 @@ unsafe extern "C" fn remove(pd: *mut b::platform_device) {
     // is held while unregistering CPUFreq or the CPU PM notifier.
     unsafe {
         let state = p::platform_get_drvdata(pd).cast::<State>();
+        pll::breadcrumbs(&raw mut (*pd).dev, false);
         ptr::drop_in_place(&raw mut (*state).controls);
+        idle::boot_end(state);
         idle::stop(state);
         let rc = chopin_bus::chopin_bus_cpu_unregister_ops(&opp::OPS);
         if rc != 0 {

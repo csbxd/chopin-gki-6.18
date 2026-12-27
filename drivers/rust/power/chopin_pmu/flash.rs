@@ -102,7 +102,8 @@ unsafe extern "C" fn store(
     // SAFETY: both buffers are live for the duration of this sysfs call.
     let key = unsafe { kmi::ffi::c_bytes((*attr).attr.name) };
     let input = unsafe { core::slice::from_raw_parts(buf.cast(), count) };
-    hw(|h| h.flash_store(key, input)).map_or_else(|e| e as isize, |()| count as isize)
+    hw(|h| h.flash_store(key, crate::hw_traits::sysfs_text(input)))
+        .map_or_else(|e| e as isize, |()| count as isize)
 }
 
 unsafe extern "C" fn timeout(_: *mut b::work_struct) {

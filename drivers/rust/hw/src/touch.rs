@@ -126,6 +126,158 @@ pub fn decode(p: &[u8; BYTES]) -> Option<Slots> {
     Some(slots)
 }
 
+/// Marker packets have priority over checksum and slot interpretation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Report {
+    /// Consecutive FD or FE markers.
+    Watchdog,
+    /// ESD heartbeat.
+    Handshake,
+    /// Valid double tap.
+    Tap,
+    /// Proximity event.
+    Palm,
+    /// Validated slot set.
+    Contacts(Slots),
+    /// Unrecognized or malformed frame.
+    Corrupt,
+    /// SPI failure.
+    Transport,
+}
+
+/// Inspect markers before applying checksums or decoding payloads.
+pub fn classify(packet: Option<&[u8; BYTES]>) -> Report {
+    let Some(p) = packet else {
+        return Report::Transport;
+    };
+    if p[..6].iter().all(|x| matches!(*x, 0xfd | 0xfe)) {
+        return Report::Watchdog;
+    }
+    if p[..6] == [0x77; 6] {
+        return Report::Handshake;
+    }
+    if double_click(p) {
+        return Report::Tap;
+    }
+    if p[0] >> 3 == 30 && p[1] == 4 && matches!(p[2], 3 | 4) && checksum(p) {
+        return Report::Palm;
+    }
+    decode(p).map_or(Report::Corrupt, Report::Contacts)
+}
+
+/// Work requested by the IRQ handler.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Recovery {
+    #[default]
+    /// No recovery required.
+    None,
+    /// Verify health without unconditional reset.
+    Check,
+    /// Consecutive FD or FE markers.
+    Watchdog,
+    /// Invalid IRQ budget exceeded.
+    Storm,
+    /// Stay masked until powered ON.
+    Quarantine,
+    /// The normal report stream stopped after the initial ESD marker.
+    Silent,
+}
+
+/// Non-sliding invalid-IRQ window, independent of the ESD heartbeat.
+#[derive(Default)]
+pub struct Guard {
+    settle: u64,
+    window: u64,
+    invalid: u16,
+    wdt: u8,
+    /// Next active ESD deadline. Never armed by a gesture IRQ.
+    pub heartbeat_deadline: u64,
+    /// Recovery requests in this blank.
+    pub attempts: u8,
+    /// Malformed or marker IRQs since wake.
+    pub invalid_total: u64,
+    next_check: u64,
+    // Keep the active retry budget across an IRQ-initiated upload. A real
+    // display resume and the blank gesture budget are independent.
+    active_until: u64,
+    active_reloads: u8,
+}
+impl Guard {
+    /// Start the grace period without resetting the blank budget.
+    pub fn entered(&mut self, now: u64) {
+        self.heartbeat_deadline = 0;
+        self.settle = now.saturating_add(600);
+        self.window = now;
+        self.invalid = 0;
+        self.wdt = 0;
+    }
+
+    /// Consume a classified IRQ with a monotonic millisecond timestamp.
+    pub fn observe(&mut self, now: u64, gesture: bool, report: Report) -> Recovery {
+        // Match 4.14: a 77 marker arms the check, normal reports renew it.
+        if !gesture
+            && (report == Report::Handshake
+                || (self.heartbeat_deadline != 0
+                    && matches!(report, Report::Contacts(_) | Report::Palm)))
+        {
+            self.heartbeat_deadline = now.saturating_add(1501);
+        }
+        let grace = gesture && now < self.settle;
+        self.wdt = if report == Report::Watchdog && !grace {
+            self.wdt.saturating_add(1)
+        } else {
+            0
+        };
+        if matches!(report, Report::Tap | Report::Contacts(_))
+            || (!gesture && report == Report::Palm)
+        {
+            return Recovery::None;
+        }
+        self.invalid_total = self.invalid_total.saturating_add(1);
+        if now.saturating_sub(self.window) >= 250 || (!grace && self.window < self.settle) {
+            self.invalid = 0;
+            self.window = now;
+        }
+        self.invalid = self.invalid.saturating_add(1);
+        let reason = if self.wdt >= 11 {
+            Recovery::Watchdog
+        } else if self.invalid >= if grace { 96 } else { 32 } {
+            Recovery::Storm
+        } else if !gesture
+            && !matches!(report, Report::Handshake | Report::Watchdog)
+            && self.invalid >= 4
+            && now >= self.next_check
+        {
+            self.next_check = now.saturating_add(1500);
+            return Recovery::Check;
+        } else {
+            return Recovery::None;
+        };
+        if gesture {
+            if self.attempts >= 2 {
+                return Recovery::Quarantine;
+            }
+            self.attempts += 1;
+        }
+        reason
+    }
+
+    /// Count actual active-mode reuploads, including failed health checks.
+    /// Successful checks never consume this budget.
+    pub fn allow_active_reload(&mut self, now: u64) -> bool {
+        if now >= self.active_until {
+            self.active_until = now.saturating_add(10_000);
+            self.active_reloads = 0;
+        }
+        if self.active_reloads >= 2 {
+            return false;
+        }
+        self.active_reloads += 1;
+        true
+    }
+}
+
 /// Work required by a serialized panel notification.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Transition {
@@ -164,11 +316,30 @@ pub struct Display {
     pub pending_irq: bool,
     /// Latest desired panel state.
     pub on: bool,
+    /// Serial supplied by the display service.
+    pub generation: u64,
+    /// An ON has not yet passed validation.
+    pub verify_pending: bool,
+    /// Pending action independent of display state.
+    pub recovery: Recovery,
+    /// Panel explicitly confirmed retained touch bias.
+    pub retained: bool,
+    /// No further interrupt or worker submissions.
+    pub stopping: bool,
+    /// Rate and watchdog counters.
+    pub guard: Guard,
 }
 impl Display {
     /// Apply the latest display request while holding the I/O lock.
     pub fn display(&mut self, on: bool) -> Transition {
         self.on = on;
+        self.verify_pending = on;
+        if on {
+            self.retained = false;
+        } else if self.mode == PanelMode::Active {
+            self.recovery = Recovery::None;
+            self.pending_irq = false;
+        }
         if !on && self.mode == PanelMode::Active {
             self.slots = Slots::default();
             self.mode = PanelMode::DeepSleep;
@@ -182,11 +353,71 @@ impl Display {
 
     /// Recheck at execution time in case system sleep overtook the worker.
     pub fn needs_reload(&self) -> bool {
-        self.on && self.mode != PanelMode::Active && !self.pm_suspended
+        !self.stopping
+            && !self.pm_suspended
+            && if self.on {
+                self.verify_pending
+                    || (self.recovery != Recovery::Quarantine
+                        && (self.mode != PanelMode::Active || self.recovery != Recovery::None))
+            } else {
+                self.retained
+                    && self.mode == PanelMode::GestureWake
+                    && matches!(self.recovery, Recovery::Storm | Recovery::Watchdog)
+            }
+    }
+
+    /// A delayed callback can outlive a blank or a reload. Ignore stale
+    /// deadlines and never replace a stronger recovery already in flight.
+    pub fn check_heartbeat(&mut self, now: u64) -> Option<u32> {
+        let deadline = self.guard.heartbeat_deadline;
+        if !self.on
+            || self.pm_suspended
+            || self.stopping
+            || self.mode != PanelMode::Active
+            || self.recovery != Recovery::None
+            || deadline == 0
+        {
+            return None;
+        }
+        if now < deadline {
+            return Some(deadline.saturating_sub(now).min(1501) as u32);
+        }
+        self.guard.heartbeat_deadline = 0;
+        self.recovery = Recovery::Silent;
+        None
+    }
+
+    /// Only healthy unmasked Active panels may skip upload.
+    pub fn can_verify(&self, ready: bool, masked: bool) -> bool {
+        self.on
+            && self.mode == PanelMode::Active
+            && ready
+            && !masked
+            && matches!(self.recovery, Recovery::None | Recovery::Check)
+    }
+
+    /// Acknowledge a successful check or recovery.
+    pub fn verified(&mut self) {
+        self.verify_pending = false;
+        self.recovery = Recovery::None;
+    }
+
+    /// Reject a stale or suspended sleep request.
+    pub fn can_blank(&self, generation: u64) -> bool {
+        !self.stopping && !self.pm_suspended && !self.on && self.generation == generation
     }
 
     /// Exit gesture mode even when firmware reload fails.
     pub fn resumed(&mut self, success: bool) {
+        if success {
+            let mut next = Guard::default();
+            if self.on && self.recovery != Recovery::None && self.recovery != Recovery::Quarantine {
+                next.active_until = self.guard.active_until;
+                next.active_reloads = self.guard.active_reloads;
+            }
+            self.verified();
+            self.guard = next;
+        }
         self.mode = if success {
             PanelMode::Active
         } else {
@@ -195,6 +426,9 @@ impl Display {
     }
     /// Preserve an edge while SPI is unavailable.
     pub fn accept_irq(&mut self) -> bool {
+        if self.stopping || self.recovery == Recovery::Quarantine {
+            return false;
+        }
         if self.pm_suspended {
             self.pending_irq = true;
             return false;
@@ -334,15 +568,40 @@ pub trait BatchBus: SpiBus + Delay {
     fn batch_enabled(&self) -> bool;
     /// Permanently use full-duplex transfers for this binding.
     fn disable_batch(&mut self);
+    /// Record the first failure before reset overwrites the boot registers.
+    fn failed_start(&self, _chip: &Controller) {}
 }
 
 /// XDATA page cache for a single serialized SPI endpoint.
 pub struct Controller {
     page: u32,
+    /// Cached image selected by panel identity.
+    pub firmware: Firmware,
+    /// Last product ID, diagnostic only.
+    pub pid: [u8; 2],
+    /// Boot CRC latch, freshness unknown.
+    pub crc_flags: u8,
+    /// Expected ILM and DLM CRC registers.
+    pub golden: [u8; 8],
+    /// Observed CRC registers.
+    pub results: [u8; 8],
+    /// Last boot stage, zero after success.
+    pub stage: u8,
+    /// Last reset status.
+    pub reset_state: u8,
 }
 impl Default for Controller {
     fn default() -> Self {
-        Self { page: u32::MAX }
+        Self {
+            page: u32::MAX,
+            firmware: Firmware::Second,
+            pid: [0; 2],
+            crc_flags: 0,
+            golden: [0; 8],
+            results: [0; 8],
+            stage: 0,
+            reset_state: 0,
+        }
     }
 }
 
@@ -382,7 +641,10 @@ impl Controller {
         let mut rx = [0; BYTES + 2];
         let n = out.len() + 2;
         tx[0] = addr as u8 & 127;
-        bus.transfer(&tx[..n], &mut rx[..n])?;
+        if let Err(e) = bus.transfer(&tx[..n], &mut rx[..n]) {
+            self.page = u32::MAX;
+            return Err(e);
+        }
         out.copy_from_slice(&rx[2..n]);
         Ok(())
     }
@@ -393,10 +655,17 @@ impl Controller {
         self.write(bus, 0x3f310, &[0])
     }
 
-    /// Check trim before exposing input to userspace.
-    pub fn identify(&mut self, bus: &mut (impl SpiBus + Delay)) -> HwResult {
+    /// Reset the engineering interface before a bounded firmware retry.
+    pub fn engineering_reset(&mut self, bus: &mut (impl SpiBus + Delay)) -> HwResult {
+        self.page = u32::MAX;
         self.write(bus, 0x7fff80, &[0x5a])?;
         bus.delay_us(12000);
+        Ok(())
+    }
+
+    /// Check trim before exposing input to userspace.
+    pub fn identify(&mut self, bus: &mut (impl SpiBus + Delay)) -> HwResult {
+        self.engineering_reset(bus)?;
         let mut id = [0; 6];
         for attempt in 0..3 {
             if attempt != 0 {
@@ -416,6 +685,60 @@ impl Controller {
         let mut p = [0; BYTES];
         self.read(bus, EVENT, &mut p)?;
         Ok(p)
+    }
+
+    /// Select EVENT even after an out-of-band reset.
+    pub fn event(&mut self, bus: &mut impl SpiBus) -> HwResult {
+        self.page = u32::MAX;
+        self.select(bus, EVENT)
+    }
+
+    fn reset_ok(&mut self, bus: &mut impl SpiBus) -> HwResult {
+        self.event(bus)?;
+        let mut state = [0];
+        self.read(bus, EVENT + 0x60, &mut state)?;
+        self.reset_state = state[0];
+        if (0xa1..=0xaf).contains(&state[0]) {
+            Ok(())
+        } else {
+            Err(BAD_IMAGE)
+        }
+    }
+
+    fn info(&mut self, bus: &mut impl SpiBus) -> HwResult {
+        let mut info = [0; 4];
+        self.read(bus, EVENT + 0x78, &mut info)?;
+        if info[0] ^ info[1] != 255
+            || info[2..] != [16, 36]
+            || (self.firmware == Firmware::Second && info[0] != 11)
+        {
+            return Err(BAD_IMAGE);
+        }
+        Ok(())
+    }
+
+    /// A cached page does not survive an external panel reset.
+    pub fn verify(&mut self, bus: &mut impl SpiBus) -> HwResult {
+        self.reset_ok(bus)?;
+        self.info(bus)
+    }
+
+    /// Called only after the threaded IRQ is drained. Caller owns rollback.
+    pub fn gesture(
+        &mut self,
+        bus: &mut (impl SpiBus + Delay),
+        arm: impl FnOnce() -> HwResult,
+    ) -> HwResult {
+        bus.delay_us(10000);
+        self.reset_ok(bus)?;
+        self.write(bus, CMD, &[0x13])?;
+        arm()?;
+        bus.delay_us(10000);
+        self.read(bus, CMD, &mut [0; 2])?;
+        bus.delay_us(10000);
+        self.event(bus)?;
+        bus.delay_us(50000);
+        Ok(())
     }
 
     /// Arm LPWG or enter deep sleep.
@@ -494,7 +817,9 @@ impl Controller {
         if attempted && result.is_err() {
             // The committed prefix is unknown. Restart once from reset, even
             // if the first sign of failure was the ready poll or ILM CRC.
+            bus.failed_start(self);
             bus.disable_batch();
+            self.engineering_reset(bus)?;
             return self.start(bus, fw);
         }
         result
@@ -508,8 +833,10 @@ impl Controller {
     ) -> HwResult {
         // Reject any malformed region before resetting a working panel.
         partitions(fw, |_, _| Ok(()))?;
+        self.stage = 1;
         self.page = u32::MAX;
         self.reset(bus)?;
+        self.stage = 2;
         partitions(fw, |addr, bytes| upload(self, bus, addr, bytes))?;
         for (i, len_reg) in [0x3f118, 0x3f130].into_iter().enumerate() {
             let off = i as u32 * 4;
@@ -523,14 +850,39 @@ impl Controller {
         self.write(bus, EVENT + 0x60, &[0])?;
         self.write(bus, CMD, &[0xae])?;
         self.write(bus, 0x3f10d, &[1])?;
+        self.stage = 3;
         for _ in 0..60 {
             bus.delay_us(10000);
             self.read(bus, EVENT + 0x60, &mut state)?;
+            self.reset_state = state[0];
             if (0xa1..=0xaf).contains(&state[0]) {
-                let mut actual = [0; 4];
-                self.read(bus, 0x3f120, &mut actual)?;
-                verify_ilm(fw, actual)?;
-                return self.select(bus, EVENT);
+                self.stage = 4;
+                // DLM is mutable after boot. Capture the latch for diagnosis
+                // without using a potentially late DLM value for acceptance.
+                let mut results = [0; 8];
+                if crate::TRACE_TOUCH_BOOT {
+                    let mut flags = [0];
+                    let mut golden = [0; 8];
+                    self.read(bus, 0x3f133, &mut flags)?;
+                    self.read(bus, 0x3f100, &mut golden)?;
+                    self.read(bus, 0x3f120, &mut results)?;
+                    self.crc_flags = flags[0];
+                    self.golden = golden;
+                    self.results = results;
+                } else {
+                    self.read(bus, 0x3f120, &mut results[..4])?;
+                }
+                verify_ilm(fw, [results[0], results[1], results[2], results[3]])?;
+                self.stage = 5;
+                self.info(bus)?;
+                let mut pid = [0; 2];
+                self.read(bus, EVENT + 0x9a, &mut pid)?;
+                self.pid = pid;
+                self.stage = 6;
+                self.event(bus)?;
+                self.packet(bus)?;
+                self.stage = 0;
+                return Ok(());
             }
         }
         Err(HwError::Timeout)
@@ -932,7 +1284,17 @@ mod tests {
                     0x22d60 if self.batch_fault == Some(HwError::Timeout) => reply[2] = 0x80,
                     0x22d60 => reply[2] = if self.ready { 0xa1 } else { 0x80 },
                     0x3f120 if self.batch_fault == Some(BAD_IMAGE) => reply[2..].fill(0xff),
-                    0x3f120 => reply[2..].copy_from_slice(&[1, 2, 3, 4]),
+                    0x3f120 => reply[2..6].copy_from_slice(&[1, 2, 3, 4]),
+                    0x3f100 | 0x22d00 | 0x22d50 => (),
+                    0x3f133 => reply[2] = 4,
+                    0x22d9a => reply[2..].copy_from_slice(&[0x52, 0x59]),
+                    0x22d78 => {
+                        reply[2..].copy_from_slice(if self.batch_fault == Some(HwError::Invalid) {
+                            &[10, 245, 16, 36]
+                        } else {
+                            &[11, 244, 16, 36]
+                        })
+                    }
                     _ => panic!("unexpected read {addr:x}"),
                 }
             }
@@ -963,6 +1325,7 @@ mod tests {
 
     fn test_image() -> std::vec::Vec<u8> {
         let mut fw = vec![0; FW_SIZE];
+        fw[24..32].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
         fw[0x28] = 0x12;
         for (i, (src, addr, len)) in REGIONS.into_iter().enumerate() {
             let pos = [0, 12, 0xf0, 0x180d0, 0x180e0][i];
@@ -1080,10 +1443,10 @@ mod tests {
         result.unwrap();
         assert_eq!(sent, 39);
         assert_eq!(bus.disabled_at, Some(4 + 39));
-        assert_eq!(bus.delay.elapsed_us, 6000 + 16000);
+        assert_eq!(bus.delay.elapsed_us, 6000 + 12000 + 16000);
         let mut clean = ready_bus();
         Controller::default().start(&mut clean, &fw).unwrap();
-        assert_eq!(&bus.spi.log[4 + 39..], clean.spi.log);
+        assert_eq!(&bus.spi.log[4 + 39 + 2..], clean.spi.log);
     }
 
     #[test]
@@ -1094,7 +1457,7 @@ mod tests {
             .start_batched(&mut bus, &fw, &mut staging(), |_, _| Err(HwError::Io));
         assert_eq!(result, Err(HwError::Timeout));
         assert_eq!(bus.disabled_at, Some(4));
-        assert_eq!(bus.delay.elapsed_us, 6000 + 606000);
+        assert_eq!(bus.delay.elapsed_us, 6000 + 12000 + 606000);
     }
 
     fn check_verification_fallback(fault: HwError, first_us: u64) {
@@ -1115,9 +1478,10 @@ mod tests {
         })
         .unwrap();
         assert_eq!(submits, 3);
-        assert_eq!(bus.delay.elapsed_us, first_us + 16000);
+        assert_eq!(bus.delay.elapsed_us, first_us + 12000 + 16000);
         assert_eq!(chip.page, EVENT >> 7);
-        let retry = bus.disabled_at.unwrap();
+        let retry = bus.disabled_at.unwrap() + 2;
+        assert_eq!(bus.spi.log[retry - 1], [0x80, 0x5a]);
         let next = bus.spi.log.len();
         assert_eq!(bus.spi.log[retry], page_select(0x3f0fe));
         assert_eq!(bus.spi.log[retry + 1], [0xfe, 0x69]);
@@ -1152,7 +1516,7 @@ mod tests {
     }
 
     #[test]
-    fn boot_programs_both_crc_engines_but_reads_only_ilm() {
+    fn boot_programs_both_crc_engines_and_gates_only_ilm() {
         let mut bus = BootBus {
             ready: true,
             ..BootBus::default()
@@ -1268,5 +1632,366 @@ mod tests {
         bus.replies.push_back(Err(HwError::Errno(-121)));
         assert_eq!(c.set_mode(&mut bus, 7, 2), Err(HwError::Errno(-121)));
         assert_eq!(c.set_mode(&mut bus, 19, 1), Err(HwError::Errno(-95)));
+    }
+    #[test]
+    fn active_on_revalidates_even_without_blank() {
+        for (state, info, ok) in [
+            (0xa1, 11, true),
+            (0xaf, 11, true),
+            (0xa0, 11, false),
+            (0xb0, 11, false),
+            (255, 11, false),
+            (0xa1, 10, false),
+        ] {
+            let mut d = Display {
+                on: true,
+                ..Display::default()
+            };
+            assert_eq!(d.display(true), Transition::Reload);
+            assert!(d.needs_reload() && d.can_verify(true, false));
+            let mut chip = Controller {
+                page: EVENT >> 7,
+                ..Controller::default()
+            };
+            let mut bus = MockSpi::default();
+            bus.replies.extend([
+                Ok(vec![0; 3]),
+                Ok(vec![0, 0, state]),
+                Ok(vec![0, 0, info, !info, 16, 36]),
+            ]);
+            assert_eq!(chip.verify(&mut bus).is_ok(), ok);
+            assert_eq!(bus.log[0], [255, 4, 0x5a]);
+            assert_eq!(bus.log[1], [0x60, 0, 0]);
+            assert!(!d.can_verify(true, true));
+            d.recovery = Recovery::Watchdog;
+            assert!(!d.can_verify(true, false));
+            d.resumed(true);
+            assert!(!d.needs_reload());
+        }
+        let mut bus = MockSpi::default();
+        bus.replies.extend([Ok(vec![0; 3]), Err(HwError::Timeout)]);
+        let mut chip = Controller::default();
+        assert_eq!(chip.verify(&mut bus), Err(HwError::Timeout));
+        assert_eq!(chip.page, u32::MAX);
+    }
+
+    #[test]
+    fn register_and_pm_interleavings() {
+        use crate::bus::{PanelState, Slot};
+        let mut latest = PanelState::default();
+        assert_eq!(latest.on, None);
+        latest.record(false);
+        latest.record(true);
+        let mut slot = Slot::EMPTY;
+        slot.update(1, true).unwrap();
+        assert!(slot.update(2, true).is_err());
+        let mut d = Display {
+            on: true,
+            generation: latest.generation,
+            ..Display::default()
+        };
+        assert_eq!(d.generation, 2);
+        assert_eq!(d.display(latest.on.unwrap()), Transition::Reload);
+        d.pm_suspended = true;
+        assert!(!d.accept_irq() && d.pending_irq && !d.needs_reload());
+        assert_eq!(d.display(false), Transition::Blank);
+        assert!(!d.can_blank(2) && !d.pending_irq);
+        d.generation = 3;
+        d.pm_suspended = false;
+        assert!(!d.needs_reload() && !d.can_blank(2));
+        d.pm_suspended = true;
+        assert_eq!(d.display(true), Transition::Idle);
+        assert!(d.verify_pending && !d.needs_reload());
+        d.pm_suspended = false;
+        assert!(d.needs_reload());
+        d.mode = PanelMode::GestureWake;
+        d.recovery = Recovery::Storm;
+        d.display(false);
+        assert!(!d.needs_reload());
+        d.retained = true;
+        assert!(d.needs_reload());
+        d.recovery = Recovery::Quarantine;
+        assert!(!d.accept_irq() && !d.needs_reload());
+        d.stopping = true;
+        assert_eq!(d.display(true), Transition::Idle);
+        assert!(!d.needs_reload() && !d.accept_irq());
+    }
+
+    #[test]
+    fn gesture_entry_trace() {
+        use std::cell::RefCell;
+        struct Trace<'a>(&'a RefCell<std::vec::Vec<u32>>, u8);
+        impl SpiBus for Trace<'_> {
+            fn transfer(&mut self, tx: &[u8], rx: &mut [u8]) -> HwResult {
+                let event = match tx {
+                    [255, 4, 90] => 1,
+                    [96, 0, 0] => {
+                        rx[2] = 0xa1;
+                        2
+                    }
+                    [0xd0, 0x13] => 3,
+                    [0x50, 0, 0, 0] => 5,
+                    [0xd0, 0x11] => 6,
+                    _ => panic!(),
+                };
+                self.0.borrow_mut().push(event);
+                if self.1 == event as u8 {
+                    Err(HwError::Io)
+                } else {
+                    Ok(())
+                }
+            }
+        }
+        impl Delay for Trace<'_> {
+            fn delay_us(&mut self, us: u32) {
+                self.0.borrow_mut().push(us);
+            }
+        }
+        for fail in [0, 2, 3, 4, 5] {
+            let log = RefCell::new(vec![]);
+            let mut bus = Trace(&log, fail);
+            let mut chip = Controller::default();
+            let mut votes = 0;
+            let result = chip.gesture(&mut bus, || {
+                log.borrow_mut().push(4);
+                if fail == 4 {
+                    return Err(HwError::Io);
+                }
+                votes += 1;
+                Ok(())
+            });
+            if fail == 0 {
+                assert_eq!(result, Ok(()));
+                assert_eq!(votes, 1);
+                assert_eq!(
+                    *log.borrow(),
+                    [10000, 1, 2, 3, 4, 10000, 5, 10000, 1, 50000]
+                );
+            } else {
+                assert!(result.is_err());
+                assert_eq!(votes, u8::from(fail == 5));
+                chip.sleep(&mut bus, false).unwrap();
+                assert_eq!(log.borrow().last(), Some(&6));
+            }
+        }
+    }
+
+    #[test]
+    fn classify_and_throttle() {
+        let mut raw = [255; 67];
+        raw[2..8].fill(0x77);
+        assert_eq!(
+            classify(Some(raw[2..].try_into().unwrap())),
+            Report::Handshake
+        );
+        assert_eq!(classify(None), Report::Transport);
+        for marker in [[253; 6], [254; 6], [253, 254, 254, 253, 254, 253]] {
+            raw[2..8].copy_from_slice(&marker);
+            assert_eq!(
+                classify(Some(raw[2..].try_into().unwrap())),
+                Report::Watchdog
+            );
+        }
+        for id in [15, 30] {
+            let mut tap = [0; BYTES];
+            tap[..3].copy_from_slice(&[id << 3, 1, 15]);
+            let mut tap = seal(tap);
+            assert_eq!(classify(Some(&tap)), Report::Tap);
+            tap[64] ^= 1;
+            assert_eq!(classify(Some(&tap)), Report::Corrupt);
+        }
+        let mut active = Guard::default();
+        let mut gesture = Guard::default();
+        gesture.entered(0);
+        for n in 0..1320 {
+            let now = n * 1000 / 22;
+            assert!(matches!(
+                active.observe(now, false, Report::Handshake),
+                Recovery::None | Recovery::Check
+            ));
+            assert_eq!(
+                gesture.observe(now, true, Report::Handshake),
+                Recovery::None
+            );
+        }
+        let mut w = Guard::default();
+        w.entered(0);
+        for n in 0..11 {
+            assert_eq!(w.observe(500 + n, true, Report::Watchdog), Recovery::None);
+        }
+        for n in 0..11 {
+            assert_eq!(
+                w.observe(600 + n, true, Report::Watchdog),
+                if n == 10 {
+                    Recovery::Watchdog
+                } else {
+                    Recovery::None
+                }
+            );
+        }
+        for reason in [Report::Handshake, Report::Transport, Report::Corrupt] {
+            let mut g = Guard::default();
+            for cycle in 0..3 {
+                g.entered(cycle * 1000);
+                for n in 0..32 {
+                    let r = g.observe(cycle * 1000 + 600 + n * 1000 / 212, true, reason);
+                    assert_eq!(
+                        r,
+                        if n < 31 {
+                            Recovery::None
+                        } else if cycle < 2 {
+                            Recovery::Storm
+                        } else {
+                            Recovery::Quarantine
+                        }
+                    );
+                }
+            }
+            assert_eq!(g.attempts, 2);
+        }
+        let mut frame = [0; BYTES];
+        frame[0] = 9;
+        frame[6] = 17;
+        let contacts = classify(Some(&seal(frame)));
+        assert!(matches!(contacts, Report::Contacts(_)));
+        for n in 0..1000 {
+            assert_eq!(gesture.observe(61000 + n, true, contacts), Recovery::None);
+        }
+    }
+
+    #[test]
+    fn invalid_active_storm_is_bounded_across_worker_reloads() {
+        for report in [
+            Report::Watchdog,
+            Report::Handshake,
+            Report::Corrupt,
+            Report::Transport,
+        ] {
+            let mut d = Display {
+                on: true,
+                ..Display::default()
+            };
+            let count = if report == Report::Watchdog { 11 } else { 32 };
+            for cycle in 0..3 {
+                let mut reason = Recovery::None;
+                for i in 0..count {
+                    reason = d.guard.observe(500 * cycle + i * 1000 / 212, false, report);
+                }
+                d.recovery = reason;
+                assert!(matches!(reason, Recovery::Storm | Recovery::Watchdog));
+                assert_eq!(d.guard.allow_active_reload(cycle * 500 + 200), cycle < 2);
+                if cycle < 2 {
+                    assert!(d.needs_reload());
+                    d.resumed(true);
+                } else {
+                    d.recovery = Recovery::Quarantine;
+                    d.mode = PanelMode::DeepSleep;
+                    assert!(!d.needs_reload() && !d.accept_irq());
+                    assert_eq!(d.display(false), Transition::Idle);
+                    assert_eq!(d.display(true), Transition::Reload);
+                    d.resumed(true);
+                    assert!(d.accept_irq());
+                    assert_eq!(d.guard.active_reloads, 0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn heartbeat_deadlines_ignore_blank_suspend_and_stronger_recovery() {
+        let mut d = Display {
+            on: true,
+            ..Display::default()
+        };
+        let frame = Report::Contacts(Slots::default());
+        d.guard.observe(1, false, frame);
+        assert_eq!(d.check_heartbeat(2000), None);
+        d.guard.observe(2100, false, Report::Handshake);
+        assert_eq!(d.check_heartbeat(3600), Some(1));
+        d.guard.observe(3600, false, frame);
+        assert_eq!(d.check_heartbeat(3601), Some(1500));
+        d.pm_suspended = true;
+        assert_eq!(d.check_heartbeat(5101), None);
+        assert_eq!(d.recovery, Recovery::None);
+        d.pm_suspended = false;
+        d.recovery = Recovery::Watchdog;
+        assert_eq!(d.check_heartbeat(5200), None);
+        assert_eq!(d.recovery, Recovery::Watchdog);
+        d.recovery = Recovery::None;
+        assert_eq!(d.check_heartbeat(5201), None);
+        assert_eq!(d.recovery, Recovery::Silent);
+        assert!(d.needs_reload() && !d.can_verify(true, false));
+        d.resumed(true);
+        assert_eq!(d.check_heartbeat(7400), None);
+        assert!(!d.needs_reload());
+        d.guard.observe(8000, false, Report::Handshake);
+        d.display(false);
+        d.guard.entered(8020);
+        d.guard.observe(8100, true, Report::Handshake);
+        assert_eq!(d.check_heartbeat(10000), None);
+        assert_eq!(d.recovery, Recovery::None);
+        assert_eq!(d.guard.heartbeat_deadline, 0);
+    }
+
+    #[test]
+    fn failed_verification_and_silence_share_the_active_budget() {
+        let mut d = Display {
+            on: true,
+            ..Display::default()
+        };
+        for (i, r) in [Recovery::Check, Recovery::Silent, Recovery::Storm]
+            .into_iter()
+            .enumerate()
+        {
+            d.recovery = r;
+            assert_eq!(d.guard.allow_active_reload(500 + i as u64), i < 2);
+            if i < 2 {
+                d.resumed(true);
+            }
+        }
+        assert!(!d.guard.allow_active_reload(10499));
+        assert!(d.guard.allow_active_reload(10500));
+    }
+
+    #[test]
+    fn normal_heartbeats_and_dense_valid_contacts_do_not_reset_the_panel() {
+        let mut g = Guard::default();
+        for i in 0..1000 {
+            let t = i * 1000 / 22;
+            assert_eq!(g.observe(t, false, Report::Handshake), Recovery::None);
+            for j in 1..=12 {
+                assert_eq!(
+                    g.observe(t + j * 3, false, Report::Contacts(Slots::default())),
+                    Recovery::None
+                );
+            }
+        }
+        assert_eq!(g.active_reloads, 0);
+    }
+
+    #[test]
+    fn fw02_info_failure_restarts_once() {
+        check_verification_fallback(HwError::Invalid, 16000);
+        let mut bus = ready_bus();
+        bus.batch_fault = Some(HwError::Invalid);
+        let mut chip = Controller {
+            firmware: Firmware::First,
+            ..Controller::default()
+        };
+        chip.start(&mut bus, &test_image()).unwrap();
+        assert_eq!(chip.pid, [0x52, 0x59]);
+        assert_eq!(chip.crc_flags, if crate::TRACE_TOUCH_BOOT { 4 } else { 0 });
+        assert_ne!(chip.results[4..], test_image()[28..32]);
+        assert_eq!(chip.page, EVENT >> 7);
+        assert_eq!(bus.spi.log.last().unwrap().len(), 67);
+        assert_eq!(bus.spi.log[bus.spi.log.len() - 2], [255, 4, 90]);
+    }
+
+    #[test]
+    fn spi_transfer_descriptor_oracle() {
+        let counts = compare_upload(&test_image());
+        assert_eq!(counts.len(), 51);
+        assert_eq!(counts.iter().sum::<usize>(), 2 * 769);
+        assert_eq!(REGIONS.iter().map(|r| r.2).sum::<u32>(), 97960);
     }
 }

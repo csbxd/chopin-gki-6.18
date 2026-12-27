@@ -12,6 +12,7 @@ use scp as wire;
 use scp::{ALS, BYTES, DEBUG, FIFO_ADDR, IMAGE, LOGGER_ADDR, LOGGER_SIZE, SCP_TCM, SHARED, ULTRA};
 
 mod api;
+mod dvfs;
 mod hf;
 mod ipi;
 #[path = "../../kmi/mod.rs"]
@@ -149,6 +150,8 @@ struct State {
     owned: bool,
     started: bool,
     awake: bool,
+    calibration: [(u32, u8); 3],
+    dvfs_ready: bool,
     initialized: bool,
     configured: bool,
     ready: [u32; 2],
@@ -187,8 +190,8 @@ impl State {
             && self.core0.read(0x48) == 0
             && wire::LK_INFO
                 .iter()
-                .enumerate()
-                .all(|(i, &v)| self.tcm.read(4 + 4 * i) == v)
+                .zip((4..SCP_TCM as usize).step_by(4))
+                .all(|(&v, offset)| self.tcm.read(offset) == v)
     }
 
     fn ack_watchdog(&mut self) -> Res<bool> {
@@ -227,6 +230,12 @@ impl State {
             reset_barrier,
         )
         .map_err(|e| e.to_errno())?;
+        // Both cores are parked. A previous AP request can no longer run,
+        // and must not be mistaken for an in-flight switch at the next boot.
+        if self.dvfs_ready {
+            self.core0.write(0x4c, 0);
+            self.dvfs_ready = false;
+        }
         wire::restore_memory(&mut self.clk, &mut self.tcm, &mut self.image, &self.region)
             .map_err(|e| e.to_errno())?;
         wire::reset_mailboxes(
@@ -239,7 +248,7 @@ impl State {
         Ok(())
     }
 
-    fn boot(&mut self) -> Res {
+    fn boot_loader(&mut self) -> Res {
         // Drop the old handshake even if restoration fails with reset held.
         self.awake = false;
         self.ready = [0; 2];
@@ -254,8 +263,11 @@ impl State {
             if !self.handoff() {
                 return Err(ENODEV);
             }
-            for (i, v) in self.region.iter_mut().enumerate() {
-                *v = self.tcm.read(4 + 4 * i);
+            if let Err(e) = self.calibrate_ulposc() {
+                pr_warn!("SCP ULPOSC calibration unavailable ({})\n", e.to_errno());
+            }
+            for (v, offset) in self.region.iter_mut().zip((4..SCP_TCM as usize).step_by(4)) {
+                *v = self.tcm.read(offset);
             }
         }
         for (i, v) in [0x504c5402, 24, 0, 24, 32, 0x100000, 0, 0]
@@ -290,6 +302,25 @@ impl State {
             }
             sleep(800, 1400);
         }
+        Ok(())
+    }
+
+    fn boot(&mut self) -> Res {
+        // Finish the reset vote before issuing a separate DVFS vote.
+        if self.owned {
+            wire::recovery_clock(platform::scp_resource, || self.boot_loader())?;
+        } else {
+            self.boot_loader()?;
+        }
+        if let Err(e) = self.sync_ulposc() {
+            pr_warn!("SCP ULPOSC sync failed ({})\n", e);
+            // A timed-out boot DFS could collide with replay at 280 MHz.
+            // Keep it within the bounded boot retries instead of reporting
+            // a successful start and rearming reset on every replay.
+            if self.reset || (self.dvfs_ready && e == ETIMEDOUT) {
+                return Err(e);
+            }
+        }
         for (i, v) in [0, 0, wire::FIFO, 0].into_iter().enumerate() {
             self.fifo.write(i * 4, v);
         }
@@ -318,11 +349,7 @@ impl State {
         }
         self.started = false;
         self.reset = false;
-        let ret = if self.owned {
-            wire::recovery_clock(platform::scp_resource, || self.boot())
-        } else {
-            self.boot()
-        };
+        let ret = self.boot();
         if self.logger_sent {
             self.stats.logger_bytes = self.logger.read(28);
             self.logger.write(8, 0);
@@ -482,13 +509,15 @@ unsafe fn bind(pdev: *mut b::platform_device) -> Res {
         p::platform_set_drvdata(pdev, io.cast());
         let sensors = s.sensors;
         if sensors {
-            for (i, name) in [c"mbox2", c"mbox4", c"ipc0", c"ipc1"]
-                .into_iter()
-                .enumerate()
-            {
-                let n = scp_irq(pdev, name.as_ptr(), i >= 2);
+            for (line, (name, lk)) in s.irqs.iter_mut().zip([
+                (c"mbox2", false),
+                (c"mbox4", false),
+                (c"ipc0", true),
+                (c"ipc1", true),
+            ]) {
+                let n = scp_irq(pdev, name.as_ptr(), lk);
                 check(n)?;
-                s.irqs[i] = n as u32;
+                *line = n as u32;
                 check(irq::devm_request_threaded_irq(
                     dev,
                     n as u32,

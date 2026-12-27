@@ -138,6 +138,10 @@ impl State {
         }
         let old = st.rate;
         self.hf.dirty |= 1 << i;
+        let target = self.hf.freq_with(Some((i, rate, latency)));
+        if target == 280 && rate != 0 {
+            self.update_freq(target)?;
+        }
         self.command(
             ty,
             (rate != 0) as u8,
@@ -148,6 +152,10 @@ impl State {
         self.hf.streams[i].rate = rate;
         self.hf.streams[i].latency = latency;
         self.hf.dirty &= !(1 << i);
+        // Suspend checks the clock once after batching all active streams.
+        if target == 196 && !self.hf.suspended && self.update_freq(target).is_err() {
+            self.retry();
+        }
         if old == 0 && rate != 0 {
             scp_schedule(0);
         }
@@ -235,8 +243,13 @@ impl State {
         if self.reset {
             return;
         }
+        let freq_ok = self.update_freq(self.hf.target_freq()).is_ok();
+        if self.reset {
+            // request_reset already scheduled recovery with its own budget.
+            return;
+        }
         let h = &mut self.hf;
-        if h.dirty | h.raw_dirty | h.cal_dirty == 0 && !h.mask_dirty {
+        if freq_ok && h.dirty | h.raw_dirty | h.cal_dirty == 0 && !h.mask_dirty {
             h.retries = 0;
             if h.streams.iter().any(|st| st.rate != 0 || st.raw) {
                 scp_schedule(if continuous_active { 1000 } else { 10000 });
@@ -272,8 +285,8 @@ impl State {
                     (*p).requests[i].latency = latency;
                     let ret = self.apply(i, ty);
                     if ret.is_err() {
-                        (*p).requests[i].rate = old.rate;
-                        (*p).requests[i].latency = old.latency;
+                        self.hf
+                            .failed_request(i, &mut (*p).requests[i], old, cmd[1] == 1);
                         self.retry();
                     } else if rate == 0 {
                         (*p).requests[i].stamp = 0;
@@ -346,14 +359,29 @@ pub(super) extern "C" fn scp_pm(_: *mut b::notifier_block, event: usize, _: *mut
         }
         let suspend = event == 3;
         s.hf.power(suspend, scp_panel_state());
-        if s.started && !s.reset {
-            if suspend {
-                for (i, ty) in types().enumerate() {
-                    if continuous(ty) && s.hf.streams[i & 31].rate != 0 {
-                        let _ = s.apply(i, ty);
-                    }
+        let resetting = s.reset;
+        if suspend && s.started && !s.reset {
+            for (i, ty) in types().enumerate() {
+                if continuous(ty) && s.hf.streams[i & 31].rate != 0 {
+                    let _ = s.apply(i, ty);
                 }
             }
+        }
+        // A pending reset is not proof of a safe OPP. Until the cores are
+        // parked, require a confirmed 196 MHz even on a second PREPARE.
+        if suspend || (s.started && !s.reset) {
+            let result = s.update_freq(s.hf.target_freq());
+            if suspend && result.is_err() {
+                s.hf.power(false, scp_panel_state());
+                // A reset requested while suspended could not queue work.
+                // Preserve the backoff of any recovery already in progress.
+                if !resetting {
+                    scp_schedule(0);
+                }
+                return Ok(0x8002); // NOTIFY_BAD
+            }
+        }
+        if s.started && !s.reset {
             let _ = s.mask(suspend);
             if !suspend {
                 s.hf.synced = false;

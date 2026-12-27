@@ -57,6 +57,9 @@ pub(crate) mod spi;
 pub(crate) mod sync;
 pub(crate) mod sysfs;
 pub(crate) mod thermal;
+#[rustfmt::skip]
+#[allow(unreachable_pub)]
+pub(crate) mod thermal_mode;
 pub(crate) mod typec;
 pub(crate) mod vendor_hook;
 pub(crate) mod wait;

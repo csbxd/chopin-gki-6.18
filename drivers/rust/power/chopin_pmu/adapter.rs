@@ -134,7 +134,8 @@ pub(super) unsafe extern "C" fn store(
     n: usize,
 ) -> isize {
     let key = unsafe { kmi::ffi::c_bytes((*attr).attr.name) };
-    let data = unsafe { core::slice::from_raw_parts(buf.cast::<u8>(), n) }.trim_ascii();
+    let raw = unsafe { core::slice::from_raw_parts(buf.cast::<u8>(), n) };
+    let data = crate::hw_traits::sysfs_text(raw);
     let result = transaction(|e| match key {
         b"request_vdm_cmd" => e.command(data),
         b"usbpd_verifed" | b"pd_authentication" => e.verdict(data),
@@ -161,6 +162,23 @@ pub(super) unsafe extern "C" fn store(
             Ok(())
         }
     });
+    match key {
+        b"verify_process" => {
+            kmi::profile::lab_info!(
+                "67W verify_process on={} rc={}\n",
+                data == b"1",
+                result.err().unwrap_or(0)
+            );
+        }
+        b"usbpd_verifed" | b"pd_authentication" => {
+            kmi::profile::lab_info!(
+                "67W verdict on={} rc={}\n",
+                data == b"1",
+                result.err().unwrap_or(0)
+            );
+        }
+        _ => {}
+    }
     kick();
     result.map_or_else(|e| e as isize, |()| n as isize)
 }

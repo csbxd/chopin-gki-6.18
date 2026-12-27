@@ -263,7 +263,7 @@ fn read_records(bytes: &[u8]) -> Result<Vec<Record>, String> {
 /// # Errors
 /// Returns an error if `gzip` cannot start, fails, or encounters a pipe error.
 pub fn gzip_compress(data: &[u8]) -> Result<Vec<u8>, String> {
-    gzip(data, "-nc")
+    gzip(data, "-nc", false)
 }
 
 /// Decompress input with the system `gzip`.
@@ -271,12 +271,21 @@ pub fn gzip_compress(data: &[u8]) -> Result<Vec<u8>, String> {
 /// # Errors
 /// Returns an error if `gzip` cannot start, fails, or encounters a pipe error.
 pub fn gzip_decompress(data: &[u8]) -> Result<Vec<u8>, String> {
-    gzip(data, "-dc")
+    gzip(data, "-dc", false)
 }
 
-fn gzip(data: &[u8], option: &str) -> Result<Vec<u8>, String> {
+/// Decode gzip members of a kernel image, ignoring any appended non-gzip data.
+///
+/// # Errors
+/// Returns an error on gzip failures including corrupt or truncated members.
+pub fn gzip_decompress_kernel(data: &[u8]) -> Result<Vec<u8>, String> {
+    gzip(data, "-dc", true)
+}
+
+fn gzip(data: &[u8], option: &str, allow_trailing: bool) -> Result<Vec<u8>, String> {
     let mut child = Command::new("gzip")
         .arg(option)
+        .env("LC_ALL", "C")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -298,6 +307,19 @@ fn gzip(data: &[u8], option: &str) -> Result<Vec<u8>, String> {
         let output = result.map_err(|error| format!("could not read gzip output: {error}"))?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
+            // GNU gzip may close stdin before consuming the entire suffix.
+            if allow_trailing
+                && output.status.code() == Some(2)
+                && stderr
+                    .trim()
+                    .ends_with("decompression OK, trailing garbage ignored")
+                && (written.is_ok()
+                    || written
+                        .as_ref()
+                        .is_err_and(|e| e.kind() == std::io::ErrorKind::BrokenPipe))
+            {
+                return Ok(output.stdout);
+            }
             return Err(format!(
                 "gzip failed ({}): {}",
                 output.status,

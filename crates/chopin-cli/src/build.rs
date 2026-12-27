@@ -16,6 +16,7 @@ pub const DRIVER_OPTIONS: &[&str] = &[
     "--target",
     "--jobs",
     "--lab",
+    "--thermal-98c",
     "--dry-run",
 ];
 
@@ -64,6 +65,7 @@ struct Build {
     dist: PathBuf,
     jobs: Option<usize>,
     lab: bool,
+    thermal_98c: bool,
     dry: bool,
 }
 
@@ -86,6 +88,7 @@ impl Build {
             dist,
             jobs,
             lab: args.get("--lab").is_some(),
+            thermal_98c: args.get("--thermal-98c").is_some(),
             dry: args.get("--dry-run").is_some(),
         })
     }
@@ -98,6 +101,9 @@ impl Build {
         }
         if self.lab {
             cmd.arg("--//chopin/drivers/rust:lab=true");
+        }
+        if self.thermal_98c {
+            cmd.arg("--//chopin/drivers/rust:thermal_98c=true");
         }
         cmd
     }
@@ -602,6 +608,7 @@ mod tests {
                 dist: PathBuf::from("/dist"),
                 jobs: Some(4),
                 lab,
+                thermal_98c: false,
                 dry: true,
             };
             for action in ["build", "cquery"] {
@@ -613,6 +620,40 @@ mod tests {
                 }
                 assert_eq!(args, expected);
             }
+        }
+    }
+
+    #[test]
+    fn thermal_98c_build_and_query_are_independent_of_lab() {
+        for lab in [false, true] {
+            let build = Build {
+                workspace: PathBuf::from("/workspace"),
+                dist: PathBuf::from("/dist"),
+                jobs: None,
+                lab,
+                thermal_98c: true,
+                dry: true,
+            };
+            for action in ["build", "cquery"] {
+                let mut expected = vec![action];
+                if lab {
+                    expected.push("--//chopin/drivers/rust:lab=true");
+                }
+                expected.push("--//chopin/drivers/rust:thermal_98c=true");
+                assert_eq!(build.bazel(action).get_args().collect::<Vec<_>>(), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn thermal_98c_is_a_single_valueless_driver_flag() {
+        let argv = ["--thermal-98c", "--lab", "--dry-run"].map(String::from);
+        let parsed = Args::parse(&argv, DRIVER_OPTIONS).unwrap();
+        assert_eq!(parsed.get("--thermal-98c"), Some(""));
+        assert_eq!(parsed.get("--lab"), Some(""));
+        for value in ["--thermal-98c", "true", "false"] {
+            let invalid = ["--thermal-98c", value].map(String::from);
+            assert!(Args::parse(&invalid, DRIVER_OPTIONS).is_err());
         }
     }
 

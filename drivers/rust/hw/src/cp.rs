@@ -15,9 +15,8 @@ const FAULT_STATUS: u8 = 0x10;
 const FAULT: u8 = 0x11;
 const ENABLE: u8 = 0x80;
 
-// DIV2, protection and alarm thresholds, die monitoring, ADC and 5s watchdog.
-const SETTINGS: [(u8, u8, u8); 19] = [
-    (0x31, 0x01, 0),
+// Protection and alarm thresholds, die monitoring, ADC and 5s watchdog.
+const SETTINGS: [(u8, u8, u8); 16] = [
     (0x00, 0xbf, ((4650 - 3500) / 25) as u8),
     (0x01, 0xbf, ((4625 - 3500) / 25) as u8),
     (0x02, 0xff, ((7000 - 2000) / 100) as u8),
@@ -30,12 +29,26 @@ const SETTINGS: [(u8, u8, u8); 19] = [
     (0x2a, 0xff, ((75 - 30) * 2) as u8),
     (0x2b, 0xfc, 0x80),
     (0x0c, 0x87, 0x06),
-    (0x15, 0xff, 0),
-    (0x14, 0xff, 0x80),
     (0x0b, 0x87, 2),
     (0x0f, 0xc9, 0xc9),
     (0x12, 0x47, 0x47),
     (0x2e, 0x08, 0x08),
+];
+
+// K10A SC8551A, ID 0x51. Both stock devices read zero at the BQ-only
+// alert thresholds 01/03/07/09/2a. Never use them as writable registers.
+// Use the SC8551 protection map for the actual trips. The SC bus OVP
+// base is 6000 mV. 0x78 keeps the specified 12 V limit (stock wrote 0x79).
+// Keep the interrupt and regulation defaults, and the 5 s watchdog.
+const SC8551A: u8 = 0x51;
+const SC_SETTINGS: [(u8, u8, u8); 7] = [
+    (0x00, 0xbf, ((4650 - 3500) / 25) as u8),
+    (0x02, 0xff, ((7000 - 2000) / 100) as u8),
+    (0x05, 0x07, 2),
+    (0x06, 0xff, ((12000 - 6000) / 50) as u8),
+    (0x08, 0x8f, ((3750 - 1000) / 250) as u8),
+    (0x2e, 0x08, 0x08),
+    (WDT, 0x87, 2),
 ];
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -73,6 +86,23 @@ pub struct Telemetry {
     pub tdie: i32,
 }
 
+impl Telemetry {
+    // Preserve the raw status bits and implement K10A advance warnings
+    // from the SC8551A ADC. Never clear a reported hardware fault.
+    fn apply_sc_alerts(&mut self) {
+        if self.part != SC8551A {
+            return;
+        }
+        self.alarm |= u8::from(self.vbat >= 4625) << 7
+            | u8::from(self.ibat >= 6000) << 6
+            | u8::from(self.vbus >= 11000) << 5
+            | u8::from(self.ibus >= 3500) << 4;
+        if self.tdie >= 750 {
+            self.fault |= 1;
+        }
+    }
+}
+
 /// Convert a signed-magnitude ADC word to the channel's engineering units.
 pub fn adc_value(part: u8, reg: u8, word: u16) -> i32 {
     let mut raw = i32::from(word & 0x7fff);
@@ -102,6 +132,8 @@ pub struct Pump<B> {
     bus: B,
     addr: u16,
     part: u8,
+    // Until SC8551A has acknowledged an enable, a zero read may be stale.
+    pending_enable: bool,
 }
 
 impl<B: I2cBus> Pump<B> {
@@ -110,7 +142,12 @@ impl<B: I2cBus> Pump<B> {
         let mut id = [0];
         bus.write_read(addr, &[0x13], &mut id)?;
         match id[0] {
-            part @ (0 | 0x10 | 0x16 | 0x51) => Ok(Self { bus, addr, part }),
+            part @ (0 | 0x10 | 0x16 | 0x51) => Ok(Self {
+                bus,
+                addr,
+                part,
+                pending_enable: false,
+            }),
             _ => Err(HwError::NoDev),
         }
     }
@@ -138,7 +175,7 @@ impl<B: I2cBus> Pump<B> {
 
     /// Sample status and all nine big-endian ADC channels.
     pub fn sample(&mut self) -> HwResult<Telemetry> {
-        Ok(Telemetry {
+        let mut sample = Telemetry {
             part: self.part,
             enabled: self.byte(CHG)? & ENABLE != 0,
             status: self.byte(0x0a)?,
@@ -154,7 +191,9 @@ impl<B: I2cBus> Pump<B> {
             tbus: self.channel(0x22)?,
             tbat: self.channel(0x24)?,
             tdie: self.channel(0x26)?,
-        })
+        };
+        sample.apply_sc_alerts();
+        Ok(sample)
     }
 
     /// Pack the alarm above the fault byte for the legacy API.
@@ -169,11 +208,56 @@ impl<B: I2cBus> Pump<B> {
         self.bus.write(self.addr, &[WDT, value])
     }
 
+    fn is_southchip(&self) -> bool {
+        self.part == 0 || self.part == 0x51
+    }
+
+    /// Keep all channels converting while idle for QC and PPS negotiation.
+    pub fn enable_adc(&mut self, on: bool) -> HwResult {
+        if on {
+            self.update(0x15, 0xff, 0)?;
+            self.update(0x14, 0xff, 0x80)
+        } else {
+            self.update(0x14, 0x80, 0)
+        }
+    }
+
+    /// Both shutdown operations must run, including after aborted PM.
+    pub fn suspend(&mut self, blocked: &mut bool) -> HwResult {
+        *blocked = true;
+        self.disable().and(self.enable_adc(false))
+    }
+
+    /// Never publish stale ADC values or trust an uncertain switch state.
+    pub fn resume(&mut self, blocked: &mut bool) -> HwResult {
+        *blocked = true;
+        self.disable()?;
+        self.enable_adc(true)?;
+        *blocked = false;
+        Ok(())
+    }
+
+    fn settings(&self) -> &'static [(u8, u8, u8)] {
+        if self.part == SC8551A {
+            &SC_SETTINGS
+        } else {
+            &SETTINGS
+        }
+    }
+
     fn configure(&mut self) -> HwResult {
         if self.byte(CHG)? & 0xe0 != 0 {
             return Err(HwError::Busy);
         }
-        for (reg, mask, bits) in SETTINGS {
+        if self.is_southchip() {
+            self.update(0x31, 0x01, 0)?; // DIV2
+            if self.addr == SLAVE {
+                // Dual standalone slave uses the master's VBUS range check.
+                self.update(0x35, 0x40, 0x40)?;
+            }
+        }
+        self.enable_adc(true)?;
+        for &(reg, mask, bits) in self.settings() {
             self.update(reg, mask, bits)?;
         }
         Ok(())
@@ -184,7 +268,7 @@ impl<B: I2cBus> Pump<B> {
         let mut result = Err(HwError::Io);
         for _ in 0..3 {
             result = match self.byte(CHG) {
-                Ok(v) if v & ENABLE == 0 => Ok(()),
+                Ok(v) if v & ENABLE == 0 && !self.pending_enable => Ok(()),
                 Ok(_) => self.update(CHG, ENABLE, 0),
                 Err(e) => Err(e),
             };
@@ -193,6 +277,13 @@ impl<B: I2cBus> Pump<B> {
             }
         }
         result?;
+        if self.part == SC8551A {
+            // Do not disarm the watchdog while conversion may still be live.
+            if self.byte(0x0a)? & 4 != 0 {
+                return Err(HwError::Busy);
+            }
+            self.pending_enable = false;
+        }
         // Stop an idle watchdog from resetting continuous ADC mode.
         if self.byte(WDT)? & 4 == 0 {
             self.update(WDT, 0x84, 4)?;
@@ -200,13 +291,56 @@ impl<B: I2cBus> Pump<B> {
         Ok(())
     }
 
-    /// Configure and start one pump, or put it in standby.
-    pub fn enable(&mut self, on: bool) -> HwResult {
+    // The K10A policy waits 30 ms after each CHG_EN write. The SC8551A
+    // on this board still returned 0x07 at +205 us and later switched to
+    // 0x87. An immediate readback must not send it into idle WDT mode.
+    fn start(&mut self, delay: &mut impl Delay) -> HwResult {
+        if self.part != SC8551A {
+            self.update(CHG, ENABLE, ENABLE)?;
+            delay.delay_us(30_000);
+            return Ok(());
+        }
+        let ctrl = self.byte(CHG)?;
+        if ctrl & 0xe0 != 0 || self.pending_enable {
+            return Err(HwError::Busy);
+        }
+        // Even a failed bus transfer can leave a request pending. On an
+        // error the caller must explicitly cancel it before releasing WDT.
+        self.pending_enable = true;
+        self.bus.write(self.addr, &[CHG, ctrl | ENABLE])?;
+        // This board still read 0x07 after 35.6 ms, yet a different
+        // trace showed switching by 131 ms. Re-sample after the stock
+        // delay without reissuing CHG_EN or increasing the PPS contract.
+        // Only standby/starting can be transient. A fault, lost watchdog,
+        // changed configuration or I/O error aborts on the first sample.
+        for _ in 0..5 {
+            delay.delay_us(30_000);
+            let charge = self.byte(CHG)?;
+            let state = self.byte(0x0a)?;
+            if charge & !ENABLE != ctrl
+                || state & !4 != 0
+                || self.byte(WDT)? & 0x8f != 2
+                || self.byte(ALARM)? & 0x80 != 0
+                || self.byte(FAULT_STATUS)? != 0
+                || self.byte(FAULT)? != 0
+            {
+                return Err(HwError::Io);
+            }
+            if charge & ENABLE != 0 && state == 4 {
+                self.pending_enable = false;
+                return Ok(());
+            }
+        }
+        Err(HwError::Io)
+    }
+
+    /// Configure and verify a settled pump, or put it in standby.
+    pub fn enable(&mut self, on: bool, delay: &mut impl Delay) -> HwResult {
         if !on {
             return self.disable();
         }
         self.configure()?;
-        if let Err(err) = self.update(CHG, ENABLE, ENABLE) {
+        if let Err(err) = self.start(delay) {
             let _ = self.disable();
             return Err(err);
         }
@@ -267,8 +401,8 @@ impl Totals {
             || t.watchdog & 0x8f != 2
             || t.enabled != running
             || (running && t.status & 4 == 0)
-            || !(0..3750).contains(&t.ibus)
-            || !(0..7000).contains(&t.ibat)
+            || !(-100..3750).contains(&t.ibus)
+            || !(-200..7000).contains(&t.ibat)
             || !(3400..4460).contains(&t.vbat)
             || !(1..=850).contains(&t.tdie)
             || t.vbus.abs_diff(req.mv) > 250
@@ -277,8 +411,10 @@ impl Totals {
             || self.ibat.saturating_add(t.ibat)
                 > req.max_ibat.min(if req.dual { 12400 } else { 6000 })
             || (!running
-                && (self.ibus.saturating_add(t.ibus) > 100
-                    || self.ibat.saturating_add(t.ibat) > 200))
+                && (t.ibus > 100
+                    || t.ibat > 200
+                    || !(-100..=100).contains(&self.ibus.saturating_add(t.ibus))
+                    || !(-200..=200).contains(&self.ibat.saturating_add(t.ibat))))
         {
             PumpHealth::Fault
         } else if t.alarm & 0x70 != 0 || t.ibus >= 3500 || t.ibat >= 6000 {
@@ -338,8 +474,7 @@ pub fn control<B: I2cBus>(
             // Only apply the idle-current limits before enabling switching.
             measure(master, slave, req, false)?;
             if req.dual {
-                master.update(CHG, ENABLE, ENABLE)?;
-                delay.delay_us(30_000);
+                master.start(delay)?;
                 if master.byte(0x0a)? != 4
                     || master.byte(FAULT_STATUS)? != 0
                     || master.byte(FAULT)? != 0
@@ -347,8 +482,7 @@ pub fn control<B: I2cBus>(
                     return Err(HwError::Range);
                 }
             }
-            slave.update(CHG, ENABLE, ENABLE)?;
-            delay.delay_us(30_000);
+            slave.start(delay)?;
         }
         measure(master, slave, req, true)
     })();
@@ -623,14 +757,212 @@ mod tests {
         assert_off(s);
     }
 
+    fn configure_replies(p: &mut Pump<MockI2c>) {
+        p.bus.replies.push_back(Ok(vec![0]));
+        if matches!(p.part, 0 | 0x51) {
+            update(p, 1, 0);
+            if p.addr == SLAVE {
+                update(p, 1, 0x41);
+            }
+        }
+        update(p, 0xff, 0);
+        update(p, 0, 0x80);
+        for &(_, _, value) in p.settings() {
+            update(p, 0, value);
+        }
+    }
+
+    #[test]
+    fn cp_suspend_error_matrix() {
+        for switch in [false, true] {
+            for adc in [false, true] {
+                let mut p = pump(MASTER);
+                if switch {
+                    p.bus.replies.extend([const { Err(HwError::Busy) }; 3]);
+                } else {
+                    shutdown(&mut p);
+                }
+                if adc {
+                    p.bus.replies.push_back(Err(HwError::Io));
+                } else {
+                    update(&mut p, 0x80, 0);
+                }
+                let mut blocked = false;
+                assert_eq!(
+                    p.suspend(&mut blocked),
+                    if switch {
+                        Err(HwError::Busy)
+                    } else if adc {
+                        Err(HwError::Io)
+                    } else {
+                        Ok(())
+                    }
+                );
+                assert!(blocked && p.bus.replies.is_empty());
+                for fail in 0..=6 {
+                    let mut q = pump(MASTER);
+                    q.bus.replies.extend([Ok(vec![0]), Ok(vec![4])]);
+                    update(&mut q, 1, 0);
+                    update(&mut q, 0, 0x80);
+                    if fail < 6 {
+                        q.bus.replies[2 + fail] = Err(HwError::Io);
+                    }
+                    assert_eq!(q.resume(&mut blocked).is_ok(), fail == 6);
+                    assert_eq!(blocked, fail < 6);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn continuous_adc_and_suspend_preserve_other_bits() {
+        let mut p = pump(MASTER);
+        update(&mut p, 0xff, 0);
+        update(&mut p, 0xff, 0x80);
+        update(&mut p, 0x83, 3);
+        p.enable_adc(true).unwrap();
+        p.enable_adc(false).unwrap();
+        let writes: std::vec::Vec<_> = p
+            .bus
+            .log
+            .into_iter()
+            .filter(|e| e.2 == 0)
+            .map(|e| e.1)
+            .collect();
+        assert_eq!(writes, [[0x15, 0], [0x14, 0x80], [0x14, 3]]);
+    }
+
+    #[test]
+    fn only_southchip_uses_div2_and_slave_range_registers() {
+        for part in [0, 0x51, 0x10, 0x16] {
+            for addr in [MASTER, SLAVE] {
+                let mut p = pump(addr);
+                p.part = part;
+                configure_replies(&mut p);
+                p.configure().unwrap();
+                let south = matches!(part, 0 | 0x51);
+                for (reg, value, expected) in
+                    [(0x31, 0, south), (0x35, 0x41, south && addr == SLAVE)]
+                {
+                    assert_eq!(p.bus.log.iter().any(|e| e.1[0] == reg), expected);
+                    assert_eq!(p.bus.log.contains(&(addr, vec![reg, value], 0)), expected);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sc8551a_checks_real_trip_registers_on_both_buses() {
+        for addr in [MASTER, SLAVE] {
+            let mut p = pump(addr);
+            p.part = SC8551A;
+            configure_replies(&mut p);
+            p.configure().unwrap();
+            let writes: std::vec::Vec<_> = p
+                .bus
+                .log
+                .iter()
+                .filter(|e| e.2 == 0)
+                .map(|e| e.1.clone())
+                .collect();
+            assert!(writes.ends_with(&[
+                vec![0, 0x2e],
+                vec![2, 0x32],
+                vec![5, 2],
+                vec![6, 0x78],
+                vec![8, 0x0b],
+                vec![0x2e, 8],
+                vec![WDT, 2],
+            ]));
+            assert!(!writes
+                .iter()
+                .any(|w| matches!(w[0], 1 | 3 | 7 | 9 | 0x2a | 0x2b)));
+            for i in 0..SC_SETTINGS.len() {
+                let mut p = pump(addr);
+                p.part = SC8551A;
+                configure_replies(&mut p);
+                let idx = p.bus.replies.len() - 3 * (SC_SETTINGS.len() - i) + 2;
+                p.bus.replies[idx] = Ok(vec![0]);
+                assert_eq!(p.enable(true, &mut MockDelay::default()), Err(HwError::Io));
+                assert!(!p.bus.log.iter().any(|e| e.2 == 0 && e.1[0] == CHG));
+            }
+        }
+        let mut ti = pump(MASTER);
+        configure_replies(&mut ti);
+        // A zero readback for BQ's programmable BAT_OVP_ALM is still fatal.
+        ti.bus.replies[12] = Ok(vec![0]);
+        assert_eq!(ti.enable(true, &mut MockDelay::default()), Err(HwError::Io));
+        assert!(ti.bus.log.contains(&(MASTER, vec![1, 0x2d], 0)));
+    }
+
+    #[test]
+    fn sc8551a_software_alerts_preserve_hardware_faults() {
+        let mut t = Telemetry {
+            part: SC8551A,
+            alarm: 6,
+            fault: 0x10,
+            vbat: 4624,
+            ibat: 5999,
+            vbus: 10999,
+            ibus: 3499,
+            tdie: 749,
+            ..NORMAL
+        };
+        t.apply_sc_alerts();
+        assert_eq!((t.alarm, t.fault), (6, 0x10));
+        t.vbat += 1;
+        t.ibat += 1;
+        t.vbus += 1;
+        t.ibus += 1;
+        t.tdie += 1;
+        t.apply_sc_alerts();
+        assert_eq!((t.alarm, t.fault), (0xf6, 0x11));
+        let mut ti = Telemetry {
+            part: 0x16,
+            alarm: 0,
+            fault: 0,
+            ..t
+        };
+        ti.apply_sc_alerts();
+        assert_eq!((ti.alarm, ti.fault), (0, 0));
+    }
+
+    #[test]
+    fn adc_offsets_are_bounded_at_idle_and_while_switching() {
+        let totals = Totals {
+            ibus: 0,
+            ibat: 0,
+            min_ibus: 0,
+            reduce: false,
+        };
+        for running in [false, true] {
+            let check = |ibus, ibat| {
+                totals.evaluate(
+                    Telemetry {
+                        ibus,
+                        ibat,
+                        enabled: running,
+                        status: if running { 4 } else { 0 },
+                        ..NORMAL
+                    },
+                    REQ,
+                    running,
+                )
+            };
+            assert_eq!(check(-100, -200), PumpHealth::Nominal);
+            assert_eq!(check(100, 200), PumpHealth::Nominal);
+            assert_eq!(check(-101, 0), PumpHealth::Fault);
+            assert_eq!(check(0, -201), PumpHealth::Fault);
+            assert_eq!(check(101, 0) == PumpHealth::Nominal, running);
+            assert_eq!(check(0, 201) == PumpHealth::Nominal, running);
+        }
+    }
+
     #[test]
     fn startup_checks_idle_before_running_current() {
         let (mut m, mut s) = (pump(MASTER), pump(SLAVE));
         for p in [&mut m, &mut s] {
-            p.bus.replies.push_back(Ok(vec![0]));
-            for (_, _, value) in SETTINGS {
-                update(p, 0, value);
-            }
+            configure_replies(p);
             sample(
                 p,
                 Telemetry {

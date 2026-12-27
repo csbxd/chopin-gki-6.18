@@ -5,6 +5,12 @@
 use crate::hw_traits::{Delay, HwError, HwResult, Mmio, Regmap};
 use core::ops::RangeInclusive;
 
+/// Keep the CPU idle exit latency at zero during the first boot service
+/// bursts. A late bind or rebind must not start another full window.
+pub fn boot_latency_ms(boottime_ns: u64) -> u32 {
+    75_000u64.saturating_sub(boottime_ns / 1_000_000) as u32
+}
+
 /// One calibrated operating point. Selectors are absolute units of 6.25 mV.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Opp {
@@ -1158,16 +1164,54 @@ impl<M: Mmio, D: Delay, L: MuxLock, P: Mmio, R: Regmap> Dvfs<M, D, L, P, R> {
     }
 }
 
+/// Per-policy monotonic log deadline. Caller serializes transitions.
+pub fn log_due(next: &mut u64, now: u64) -> bool {
+    if now < *next {
+        return false;
+    }
+    *next = now.saturating_add(1_000_000_000);
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::mock::{Access, MockDelay, MockMmio, MockRegmap};
     use std::{collections::BTreeMap, vec::Vec};
 
+    std::thread_local! {static LOCKED:core::cell::Cell<bool>=const {core::cell::Cell::new(false)};}
+    #[test]
+    fn boot_window_expires_even_for_late_probe() {
+        assert_eq!(boot_latency_ms(0), 75_000);
+        assert_eq!(boot_latency_ms(48_000_000_000), 27_000);
+        assert_eq!(boot_latency_ms(74_999_999_999), 1);
+        assert_eq!(boot_latency_ms(75_000_000_000), 0);
+        assert_eq!(boot_latency_ms(u64::MAX), 0);
+    }
+
+    #[test]
+    fn cpufreq_irq_bounds() {
+        let mut ctl = policy();
+        let mut next = [0; 3];
+        let mut lines = [0; 3];
+        for tick in 0..1000 {
+            for cluster in [Cluster::Little, Cluster::Big, Cluster::Prime] {
+                ctl.target(cluster, tick % 2).unwrap();
+                assert!(!LOCKED.get());
+                if log_due(&mut next[cluster as usize], tick as u64 * 2_000_000) {
+                    lines[cluster as usize] += 1;
+                }
+            }
+        }
+        assert_eq!(lines, [2; 3]);
+    }
     struct TestLock;
     impl MuxLock for TestLock {
         fn with<T>(&self, op: impl FnOnce() -> T) -> T {
-            op()
+            assert!(!LOCKED.replace(true));
+            let result = op();
+            assert!(LOCKED.replace(false));
+            result
         }
     }
 
@@ -1419,6 +1463,7 @@ mod tests {
 
     impl Mmio for Bucks {
         fn read32(&mut self, off: usize) -> HwResult<u32> {
+            assert!(!LOCKED.get());
             match off {
                 STA if self.busy > 0 => {
                     self.busy -= 1;
@@ -1431,6 +1476,7 @@ mod tests {
         }
 
         fn write32(&mut self, off: usize, val: u32) -> HwResult {
+            assert!(!LOCKED.get());
             match off {
                 WDATA => self.data = val as u8,
                 VLD_CLR if self.valid && val == 1 => self.valid = false,

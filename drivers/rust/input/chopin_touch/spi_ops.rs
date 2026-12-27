@@ -27,7 +27,8 @@ pub(super) struct Bus {
     rx: [u8; 256],
     pub(super) spi: *mut spi_device,
     scratch: *mut Scratch,
-    failed: bool,
+    pub(super) failed: bool,
+    pub(super) retried: bool,
 }
 
 impl Bus {
@@ -45,6 +46,7 @@ impl Bus {
     }
 
     pub(super) fn start(&mut self, chip: &mut Controller, image: &[u8]) -> HwResult {
+        self.retried = false;
         // SAFETY: devres owns this separate allocation through remove. Probe
         // or the panel I/O lock serializes all uses of the bus and scratch.
         if let Some(scratch) = unsafe { self.scratch.as_mut() } {
@@ -64,12 +66,29 @@ impl Bus {
     }
 }
 
+pub(super) fn diagnose(_chip: &Controller) {
+    crate::kmi::profile::lab_info!(
+        "NT36672C panel={} pid_ok={} stage={} reset={} flags={} golden={} results={}\n",
+        _chip.firmware as u32,
+        u32::from(_chip.pid == [0x52, 0x59]),
+        u32::from(_chip.stage),
+        u32::from(_chip.reset_state),
+        u32::from(_chip.crc_flags),
+        u64::from_le_bytes(_chip.golden) as usize,
+        u64::from_le_bytes(_chip.results) as usize
+    );
+}
+
 impl BatchBus for Bus {
+    fn failed_start(&self, chip: &Controller) {
+        diagnose(chip);
+    }
     fn batch_enabled(&self) -> bool {
         !self.failed
     }
 
     fn disable_batch(&mut self) {
+        self.retried = true;
         self.failed = true;
     }
 }
@@ -92,6 +111,9 @@ impl SpiBus for Bus {
             (*x).len = len as u32;
             spi::spi_message_add_tail(x, msg.as_mut_ptr());
             let rc = spi::spi_sync(self.spi, msg.as_mut_ptr());
+            if rc == 0 && (*msg.as_ptr()).actual_length != len as u32 {
+                return Err(HwError::Io);
+            }
             if rc != 0 {
                 return Err(HwError::Errno(rc));
             }

@@ -26,6 +26,8 @@ pub mod lpm;
 pub mod mfg;
 pub mod rtc;
 pub mod smi_bwc;
+mod soc_thermal;
+const THERMAL_98C: bool = cfg!(feature = "thermal_98c");
 pub mod thermal;
 pub mod wdt;
 #[cfg(feature = "lab")]
@@ -48,6 +50,7 @@ pub mod pmic_keys;
 pub mod scp;
 pub mod st21nfc;
 pub mod st54spi;
+const TRACE_TOUCH_BOOT: bool = cfg!(feature = "lab");
 pub mod touch;
 
 // Tier 4: Camera Subsystem

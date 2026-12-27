@@ -10,7 +10,15 @@ filegroup(
 )
 
 filegroup(
+    name = "thermal_mode",
+    srcs = select({
+        "//chopin/drivers/rust:is_thermal_98c": ["thermal_mode/mod.rs", "thermal_mode_98c.rs"],
+        "//conditions:default": ["thermal_mode.rs", "thermal_mode_default.rs"],
+    }),
+)
+
+filegroup(
     name = "kmi",
-    srcs = glob(["*.rs"], exclude = ["profile*.rs"]) + [":profile"],
+    srcs = glob(["*.rs"], exclude = ["profile*.rs", "thermal_mode*.rs"]) + [":profile", ":thermal_mode"],
     visibility = ["//visibility:public"],
 )

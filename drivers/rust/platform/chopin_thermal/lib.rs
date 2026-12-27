@@ -8,6 +8,8 @@ mod chopin_bus;
 pub mod hw_traits;
 #[path = "../../kmi/mod.rs"]
 mod kmi;
+#[path = "../../hw/src/soc_thermal.rs"]
+mod soc_thermal;
 #[path = "../../hw/src/thermal.rs"]
 pub mod thermal;
 
@@ -25,6 +27,8 @@ use kmi::{
     work::FreezableWork,
 };
 use thermal::{CoolingState, Policy, Text, COOLING_DEVICES};
+
+const THERMAL_98C: bool = kmi::thermal_mode::THERMAL_98C;
 
 module! {
     type: ChopinThermal,
@@ -66,9 +70,39 @@ fn set_cap(cluster: i32, khz: i32) -> HwResult {
     }
 }
 
-unsafe extern "C" fn sample(_: *mut b::work_struct) {
+static CPU_TEMP_MC: AtomicI32 = AtomicI32::new(35000);
+static BATT_TEMP_MC: AtomicI32 = AtomicI32::new(30000);
+static PM: Storage<b::notifier_block> = Storage::zeroed();
+unsafe extern "C" {
+    fn register_pm_notifier(nb: *mut b::notifier_block) -> i32;
+    fn unregister_pm_notifier(nb: *mut b::notifier_block) -> i32;
+}
+unsafe extern "C" fn thaw(
+    _: *mut b::notifier_block,
+    event: usize,
+    _: *mut core::ffi::c_void,
+) -> i32 {
+    // POST_HIBERNATION, POST_SUSPEND, POST_RESTORE. Unregister before drain.
+    if matches!(event, 2 | 4 | 6) {
+        unsafe { FreezableWork::schedule(SAMPLER.ptr(), 0) };
+    }
+    0
+}
+
+fn publish() -> Option<i32> {
     let peak = thermal::peak(read_zone);
-    let lcd = read_zone(thermal::CHASSIS_ZONE);
+    CPU_TEMP_MC.store(thermal::virtual_cpu(peak, read_zone), Ordering::Release);
+    BATT_TEMP_MC.store(thermal::mtktsbattery(read_zone), Ordering::Release);
+    peak
+}
+
+unsafe extern "C" fn sample(_: *mut b::work_struct) {
+    let peak = publish();
+    let lcd = if THERMAL_98C {
+        None
+    } else {
+        read_zone(thermal::CHASSIS_ZONE)
+    };
     // SAFETY: no zone lock is held while taking the bridge mutex. Stop sets
     // RUNNING under the same mutex before synchronously draining this work.
     unsafe {
@@ -83,11 +117,11 @@ unsafe extern "C" fn sample(_: *mut b::work_struct) {
 }
 
 unsafe extern "C" fn cpu_temp(_: *mut th::thermal_zone_device, out: *mut i32) -> i32 {
-    unsafe { *out = thermal::mtktscpu(read_zone) };
+    unsafe { *out = CPU_TEMP_MC.load(Ordering::Acquire) };
     0
 }
 unsafe extern "C" fn battery_temp(_: *mut th::thermal_zone_device, out: *mut i32) -> i32 {
-    unsafe { *out = thermal::mtktsbattery(read_zone) };
+    unsafe { *out = BATT_TEMP_MC.load(Ordering::Acquire) };
     0
 }
 static CPU_OPS: th::thermal_zone_device_ops = th::thermal_zone_device_ops {
@@ -157,6 +191,7 @@ fn usb_online() -> i32 {
 
 enum Kind {
     Integer(AtomicI32, bool),
+    Degradation(AtomicI32, bool),
     Scene,
     Screen,
     Boost,
@@ -170,8 +205,8 @@ static ATTRIBUTES: [(&CStr, Kind); 18] = [
     (c"sconfig", Scene),
     (c"balance_mode", Integer(AtomicI32::new(0), true)),
     (c"boost", Boost),
-    (c"charge_control", Integer(AtomicI32::new(0), false)),
-    (c"temp_state", Integer(AtomicI32::new(0), true)),
+    (c"charge_control", Degradation(AtomicI32::new(0), false)),
+    (c"temp_state", Degradation(AtomicI32::new(0), true)),
     (c"voice_receiver_state", Integer(AtomicI32::new(0), false)),
     (c"cpu_limits", Limits),
     (c"screen_state", Screen),
@@ -179,11 +214,17 @@ static ATTRIBUTES: [(&CStr, Kind); 18] = [
     (c"board_sensor_temp", BoardTemp),
     (c"charger_temp", Integer(AtomicI32::new(-1), true)),
     (c"usb_online", Usb),
-    (c"market_download_limit", Integer(AtomicI32::new(0), false)),
+    (
+        c"market_download_limit",
+        Degradation(AtomicI32::new(0), false),
+    ),
     (c"flash_state", Integer(AtomicI32::new(0), false)),
-    (c"modem_limit", Integer(AtomicI32::new(0), false)),
-    (c"wifi_limit", Integer(AtomicI32::new(0), false)),
-    (c"thermal_max_brightness", Integer(AtomicI32::new(0), false)),
+    (c"modem_limit", Degradation(AtomicI32::new(0), false)),
+    (c"wifi_limit", Degradation(AtomicI32::new(0), false)),
+    (
+        c"thermal_max_brightness",
+        Degradation(AtomicI32::new(0), false),
+    ),
     (c"cpu_nolimit_temp", Integer(AtomicI32::new(0), false)),
 ];
 static ENTRIES: Storage<[b::device_attribute; ATTRIBUTES.len()]> = Storage::zeroed();
@@ -228,7 +269,7 @@ unsafe extern "C" fn show(
     };
     unsafe {
         let value = match kind {
-            Integer(slot, _) => slot.load(Ordering::Acquire),
+            Integer(slot, _) | Degradation(slot, _) => slot.load(Ordering::Acquire),
             Scene => SCENE.load(Ordering::Acquire),
             Screen => i32::from(SCREEN.load(Ordering::Acquire)),
             Usb => usb_online(),
@@ -252,7 +293,11 @@ unsafe extern "C" fn show(
 
 fn update(kind: &Kind, bytes: &[u8]) -> HwResult<bool> {
     match kind {
-        Integer(slot, notify) => {
+        Degradation(_, _) if THERMAL_98C => {
+            thermal::integer(bytes)?;
+            Ok(false)
+        }
+        Integer(slot, notify) | Degradation(slot, notify) => {
             slot.store(thermal::integer(bytes)?, Ordering::Release);
             Ok(*notify)
         }
@@ -421,9 +466,20 @@ impl kernel::Module for ChopinThermal {
             LOCK.init(c"chopin_thermal");
             POLICY.ptr().write(Policy::default());
             FreezableWork::init(SAMPLER.ptr(), sample);
+            publish();
             if let Err(e) = register() {
                 cleanup();
                 return Err(e);
+            }
+            (*PM.ptr()).notifier_call = Some(thaw);
+            if let Err(e) = kernel::error::to_result(register_pm_notifier(PM.ptr())) {
+                let _ = chopin_bus::chopin_bus_thermal_unregister_ops(&OPS);
+                cleanup();
+                return Err(e);
+            }
+            // Hold one reference for this module lifetime, after all fallible setup.
+            if THERMAL_98C {
+                b::cpu_hotplug_disable();
             }
             RUNNING.store(true, Ordering::Release);
             FreezableWork::queue(SAMPLER.ptr(), 0);
@@ -435,6 +491,10 @@ impl kernel::Module for ChopinThermal {
 impl Drop for ChopinThermal {
     fn drop(&mut self) {
         unsafe {
+            if THERMAL_98C {
+                b::cpu_hotplug_enable();
+            }
+            unregister_pm_notifier(PM.ptr());
             LOCK.with(|| RUNNING.store(false, Ordering::Release));
             FreezableWork::drain(SAMPLER.ptr());
             let _ = chopin_bus::chopin_bus_thermal_unregister_ops(&OPS);

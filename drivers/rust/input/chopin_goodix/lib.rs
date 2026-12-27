@@ -169,7 +169,11 @@ impl State {
     fn exit(&mut self) {
         self.keys.release(reporter(self.input));
         self.irq(false);
-        self.clock(false);
+        let clock = self.clock;
+        // All logical users share one physical prepare. No new ioctl can
+        // race this teardown while LOCK is held.
+        self.gates
+            .release_clock(|| unsafe { clk::clk_disable_unprepare(clock) });
         if self.notifier_registered {
             unsafe { chopin_bus::mi_disp_unregister_client(NOTIFIER.ptr()) };
             self.notifier_registered = false;
