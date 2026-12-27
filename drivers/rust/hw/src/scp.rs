@@ -483,6 +483,8 @@ pub struct Request {
     pub want: u8,
     /// Outstanding flush completions.
     pub flush: u16,
+    /// AP boottime at the first enable, unchanged on batch updates.
+    pub start_time: i64,
     /// Last delivered sample timestamp.
     pub stamp: i64,
 }
@@ -548,7 +550,11 @@ pub struct Hub {
     pub dropped: u32,
     /// Rejected timestamps.
     pub bad_event: u32,
-    /// Non-increasing samples suppressed.
+    /// Auxiliary records that have no measurement time (e.g. calibration).
+    pub untimed_aux: u32,
+    /// DATA records carrying the zero sentinel.
+    pub zero_data: u32,
+    /// Duplicate timestamps suppressed.
     pub backwards: u32,
     /// Invalid shared cursor snapshots.
     pub bad_fifo: u32,
@@ -558,6 +564,11 @@ pub struct Hub {
     pub anchors: u32,
     /// Counter-calibrated time anchors taken.
     pub syncs: u32,
+    // MTK NanoHub moving_average_filter, per device, serialized by the HF lock.
+    history: [i64; 16],
+    tail: usize,
+    count: usize,
+    last_time: i64,
     /// Next sync deadline in monotonic nanoseconds.
     pub next_sync: i64,
     /// Nanoseconds added to firmware timestamps.
@@ -583,6 +594,9 @@ impl Hub {
         self.found = 0;
         self.header_live = false;
         self.synced = false;
+        self.count = 0;
+        self.last_time = 0;
+        self.tail = 0;
         self.masked = false;
         self.mask_dirty = false;
         for (i, st) in self.streams.iter_mut().enumerate() {
@@ -604,36 +618,50 @@ impl Hub {
             .filter(|&i| self.present & (1 << (i & 31)) != 0)
             .ok_or(HwError::Invalid.to_errno())
     }
-    /// Update the offset using a 13 MHz counter pair or the newest sample.
+    /// Use the notification counter pair, independent of the last FIFO record.
+    /// A flush can have a zero stamp. Never move a calibrated clock to the
+    /// arrival time of a delayed batch just because a packet lacks the pair.
     pub fn clock(&mut self, p: &[u8; 112], len: usize, newest: u64, now: i64, counter: u64) {
-        if newest == 0 || newest >= i64::MAX as u64 / 2 {
+        if self.suspended {
             return;
         }
-        let mut delta = now.saturating_sub(newest as i64);
-        let mut calibrated = false;
-        if len >= 32 && matches!(p[2], 1 | 4) {
-            let ts = le64(&p[16..]);
-            let ticks = counter.wrapping_sub(le64(&p[24..]));
-            if ticks <= 13_000_000 && ts >= newest && ts - newest < 1_000_000_000 {
-                delta = now
-                    .saturating_sub(ts as i64)
-                    .saturating_sub((1000 * ticks / 13) as i64);
-                self.syncs = self.syncs.wrapping_add(1);
-                calibrated = true;
+        let ts = le64(&p[16..]);
+        let ticks = counter.wrapping_sub(le64(&p[24..]));
+        if len < 32
+            || !matches!(p[2], 1 | 4)
+            || ts == 0
+            || ts > i64::MAX as u64 / 2
+            || ticks > 13_000_000
+        {
+            // Firmware without the extended notification can bootstrap once.
+            if !self.synced && newest != 0 && newest < i64::MAX as u64 / 2 {
+                self.offset = now.saturating_sub(newest as i64);
+                self.synced = true;
+                self.anchors = self.anchors.wrapping_add(1);
             }
+            return;
         }
-        let diff = delta.saturating_sub(self.offset);
-        if !calibrated {
-            if self.synced && (0..200_000_000).contains(&diff) {
-                return;
-            }
-            self.anchors = self.anchors.wrapping_add(1);
+        let elapsed = now.saturating_sub(self.last_time);
+        if self.last_time == 0 || elapsed > 10_000_000_000 || elapsed < 0 {
+            self.tail = 0;
+            self.count = 0;
+        } else if elapsed < 10_000_000 {
+            return;
         }
-        self.offset = if self.synced && diff.unsigned_abs() < 100_000_000 {
-            self.offset.saturating_add(diff / 8)
-        } else {
-            delta
-        };
+        self.last_time = now;
+        let transfer = ((ticks * 161_319_385) >> 21) as i64;
+        self.history[self.tail & 15] = now.saturating_sub(ts as i64).saturating_sub(transfer);
+        self.tail = self.tail.wrapping_add(1) & 15;
+        self.count = self.count.min(15) + 1;
+        // 4.14 truncates relative to slot zero. Clamp intermediate arithmetic
+        // rather than wrapping if a corrupt counter reaches the firmware FIFO.
+        let base = self.history[0];
+        let mut sum = 0i64;
+        for &v in self.history.iter().take(self.count).skip(1) {
+            sum = sum.saturating_add(v.saturating_sub(base));
+        }
+        self.offset = base.saturating_add(sum / self.count as i64);
+        self.syncs = self.syncs.wrapping_add(1);
         self.synced = true;
     }
     /// Record the firmware-selected physical sensor name.
@@ -735,12 +763,17 @@ impl Hub {
         if action != 1 {
             let stamp = u64::from(read(4)) | (u64::from(read(8)) << 32);
             timestamp = (stamp as i64).saturating_add(self.offset);
-            if !self.synced
-                || stamp == 0
-                || stamp >= i64::MAX as u64 / 2
-                || timestamp <= 0
-                || timestamp > now.saturating_add(10_000_000)
-                || timestamp < now.saturating_sub(5_000_000_000)
+            // hf_manager_distinguish_event only uses the subscription time
+            // for DATA. Calibration, bias and test results have their own
+            // action flags and may arrive before the first timed sample.
+            if action != 0 && stamp == 0 {
+                self.untimed_aux = self.untimed_aux.saturating_add(1);
+            }
+            if action == 0 && stamp == 0 {
+                self.zero_data = self.zero_data.saturating_add(1);
+            }
+            if stamp >= i64::MAX as u64 / 2
+                || (action == 0 && (!self.synced || stamp == 0 || timestamp <= 0))
             {
                 self.bad_event = self.bad_event.saturating_add(1);
                 return None;
@@ -801,10 +834,10 @@ impl Hub {
             }
             r.flush -= 1;
         } else if action == 0 {
-            if r.rate == 0 {
+            if r.rate == 0 || timestamp <= r.start_time {
                 return false;
             }
-            if timestamp <= r.stamp {
+            if timestamp == r.stamp {
                 self.backwards = self.backwards.saturating_add(1);
                 return false;
             }
@@ -1155,11 +1188,13 @@ impl Hub {
     pub fn failed_request(&mut self, i: usize, request: &mut Request, old: Request, enable: bool) {
         self.dirty |= 1 << (i & 31);
         if enable {
+            request.start_time = old.start_time;
             request.rate = old.rate;
             request.latency = old.latency;
         } else {
             request.rate = 0;
             request.latency = 0;
+            request.start_time = 0;
             request.stamp = 0;
         }
     }
@@ -2119,6 +2154,67 @@ mod tests {
         assert_eq!(h.producer(&p, 12, 0, 0, FIFO), Some(0));
         assert_eq!(h.producer(&p, 12, 0, 1, FIFO), None);
         assert_eq!(h.bad_fifo, 1);
+    }
+
+    #[test]
+    fn nanohub_filter_spacing_rollover_and_gap() {
+        let mut h = Hub::default();
+        let mut p = [0; 112];
+        p[2] = 4;
+        for i in 0..32i64 {
+            let now = 1_000_000_000 + i * 10_000_000;
+            let stamp = now - i * 1000 - 1000;
+            put(&mut p[16..], &stamp.to_le_bytes());
+            h.clock(&p, 32, 0, now, 13);
+            h.clock(&p, 32, 0, now + 9_999_999, 13);
+            assert_eq!(h.syncs, i as u32 + 1);
+            assert_eq!(h.offset, (i + (i - 15).max(0)) * 500);
+        }
+        h.clock(&p, 12, 123, 4_000_000_000, 13);
+        assert_eq!(h.offset, 23_500);
+        h.clock(&p, 32, 0, 14_000_000_000, 13);
+        assert_eq!(h.count, 1);
+        assert_eq!(h.offset, 14_000_000_000 - le64(&p[16..]) as i64 - 1000);
+        h.restart();
+        assert!(!h.synced);
+        assert_eq!(h.count, 0);
+    }
+
+    #[test]
+    fn buffered_data_uses_client_enable_time_and_duplicate_filter() {
+        let mut h = Hub {
+            present: 1,
+            synced: true,
+            ..Default::default()
+        };
+        let mut r = Request {
+            rate: 1,
+            start_time: 100,
+            ..Default::default()
+        };
+        let mut ring = empty_ring();
+        for (stamp, deliver) in [(100, false), (200, true), (200, false), (199, true)] {
+            let rec = [0, stamp, 0, 11, 22, 33, 44, 55, 66, 0, 3];
+            let (_, e) = h.event(|o| rec[o / 4], 6_000_000_000).unwrap();
+            assert_eq!(h.enqueue(&mut r, &mut ring, &e), deliver);
+        }
+        assert_eq!((h.backwards, h.bad_event), (1, 0));
+    }
+
+    #[test]
+    fn untimed_calibration_survives_before_clock_sync() {
+        let mut h = Hub {
+            present: 1,
+            ..Default::default()
+        };
+        let mut rec = [3u32 << 8, 0, 0, 0, 0, 0, 11, 22, 33, 0, 0];
+        let (_, event) = h.event(|o| rec[o / 4], 900).unwrap();
+        assert_eq!(event[10], 3);
+        assert_eq!(le32(&event[12..]), 11);
+        assert_eq!((h.bad_event, h.untimed_aux), (0, 1));
+        rec[0] = 0;
+        assert!(h.event(|o| rec[o / 4], 900).is_none());
+        assert_eq!((h.zero_data, h.bad_event), (1, 1));
     }
 
     #[test]

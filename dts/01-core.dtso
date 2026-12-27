@@ -135,6 +135,9 @@
 	mitee {
 		compatible = "xiaomi,chopin-mitee";
 		method = "smc";
+		/* Secure SPI1 shares this mux with touch and ST54. */
+		clocks = <&topckgen 111>;
+		clock-names = "spi-sel";
 	};
 };
 

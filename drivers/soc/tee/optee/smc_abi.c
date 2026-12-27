@@ -7,6 +7,7 @@
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
 #include <linux/arm-smccc.h>
+#include <linux/clk.h>
 #include <linux/cpu.h>
 #include <linux/cpuhotplug.h>
 #include <linux/errno.h>
@@ -803,6 +804,34 @@ static void handle_rpc_func_cmd(struct tee_context *ctx, struct optee *optee,
 	}
 }
 
+/*
+ * Firmware owns SPI1 on Chopin and can use it before the first Linux
+ * fingerprint ioctl. Keep the shared mux enabled across foreign interrupts
+ * and RPC continuations, but drop the vote before waiting for a peer.
+ * Both helpers run with mitee_entry held. SPI0/1/5 retain their own leaf
+ * votes, so releasing this one cannot interrupt a Linux transfer.
+ */
+static int mitee_spi_get(struct optee_smc *smc)
+{
+	int rc;
+
+	if (smc->mitee_spi_active)
+		return 0;
+
+	rc = clk_enable(smc->mitee_spi);
+	if (!rc)
+		smc->mitee_spi_active = true;
+	return rc;
+}
+
+static void mitee_spi_put(struct optee_smc *smc)
+{
+	if (smc->mitee_spi_active) {
+		clk_disable(smc->mitee_spi);
+		smc->mitee_spi_active = false;
+	}
+}
+
 /**
  * optee_handle_rpc() - handle RPC from secure world
  * @ctx:	context doing the RPC
@@ -867,6 +896,7 @@ static void optee_handle_rpc(struct tee_context *ctx,
 		 * A peer must be able to enter and signal the waiter.
 		 */
 		if (optee->smc.mitee && arg->cmd == OPTEE_RPC_CMD_NOTIFICATION) {
+			mitee_spi_put(&optee->smc);
 			mutex_unlock(&optee->smc.mitee_entry);
 			handle_rpc_func_cmd(ctx, optee, arg, call_ctx);
 			mutex_lock(&optee->smc.mitee_entry);
@@ -997,6 +1027,11 @@ static int optee_smc_do_call_with_arg(struct tee_context *ctx,
 	while (true) {
 		struct arm_smccc_res res;
 
+		if (mitee) {
+			rc = mitee_spi_get(&optee->smc);
+			if (rc)
+				break;
+		}
 		trace_optee_invoke_fn_begin(&param);
 		optee->smc.invoke_fn(param.a0, param.a1, param.a2, param.a3,
 				     param.a4, param.a5, param.a6, param.a7,
@@ -1009,8 +1044,10 @@ static int optee_smc_do_call_with_arg(struct tee_context *ctx,
 			 * Out of threads in secure world, wait for a thread
 			 * become available.
 			 */
-			if (mitee)
+			if (mitee) {
+				mitee_spi_put(&optee->smc);
 				mutex_unlock(&optee->smc.mitee_entry);
+			}
 			optee_cq_wait_for_completion(&optee->call_queue, &w);
 			if (mitee)
 				mutex_lock(&optee->smc.mitee_entry);
@@ -1030,6 +1067,7 @@ static int optee_smc_do_call_with_arg(struct tee_context *ctx,
 	}
 
 	if (mitee) {
+		mitee_spi_put(&optee->smc);
 		mitee_end(&caller);
 		mutex_unlock(&optee->smc.mitee_entry);
 	}
@@ -1828,8 +1866,14 @@ static int optee_protmem_pool_init(struct optee *optee)
 	return rc;
 }
 
+static void mitee_unprepare_spi(void *data)
+{
+	clk_unprepare(data);
+}
+
 static int optee_probe(struct platform_device *pdev)
 {
+	struct clk *mitee_spi = NULL;
 	bool mitee = of_device_is_compatible(pdev->dev.of_node, "xiaomi,chopin-mitee");
 	optee_invoke_fn *invoke_fn;
 	struct tee_shm_pool *pool = ERR_PTR(-EINVAL);
@@ -1857,6 +1901,16 @@ static int optee_probe(struct platform_device *pdev)
 		if (invoke_fn != optee_smccc_smc ||
 		    IS_ENABLED(CONFIG_OPTEE_INSECURE_LOAD_IMAGE))
 			return -ENODEV;
+		mitee_spi = devm_clk_get(&pdev->dev, "spi-sel");
+		if (IS_ERR(mitee_spi))
+			return dev_err_probe(&pdev->dev, PTR_ERR(mitee_spi),
+					     "cannot get secure SPI source\n");
+		rc = clk_prepare(mitee_spi);
+		if (rc)
+			return rc;
+		rc = devm_add_action_or_reset(&pdev->dev, mitee_unprepare_spi, mitee_spi);
+		if (rc)
+			return rc;
 		sec_caps = OPTEE_SMC_SEC_CAP_HAVE_RESERVED_SHM;
 		thread_count = 0;
 		rpc_param_count = 0;
@@ -1949,6 +2003,7 @@ setup_pool:
 	optee->smc.invoke_fn = invoke_fn;
 	optee->smc.sec_caps = sec_caps;
 	optee->smc.mitee = mitee;
+	optee->smc.mitee_spi = mitee_spi;
 	if (mitee)
 		mutex_init(&optee->smc.mitee_entry);
 	optee->rpc_param_count = rpc_param_count;

@@ -54,40 +54,42 @@ const fn wrap(name: &'static CStr, parent: &'static CStr, bit: u8) -> GateSpec {
     gate(name, Some(parent), 0xe08, 0xe04, 0xe00, bit)
 }
 
-// Index equals DT clock specifier cell (0..=30).
+// Keep the MT6885 parent selected by register bank and bit, independent of
+// the compact DT index. f26m_sel is the stock 1:1 alias of clk26m. The DMA
+// pseudo-gate must sit between the real gate and the AXI mux.
 /// Infrastructure gates in device-tree cell order.
 pub const INFRA_GATES: [GateSpec; 31] = [
-    b2(c"chopin_ufs", None, 28),                          // 0
-    b2(c"chopin_unipro", None, 11),                       // 1
-    b2(c"chopin_ufs_mp", None, 13),                       // 2
-    b2(c"chopin_ssusb", None, 1),                         // 3
-    b2(c"chopin_ssusb_xhci", None, 31),                   // 4
-    b0(c"chopin_therm", None, 10),                        // 5
-    b0(c"chopin_i2c0", None, 11),                         // 6
-    b1(c"chopin_spi0", None, 1),                          // 7
-    b0(c"chopin_btif", None, 31),                         // 8
-    b1(c"chopin_apdma_ps", None, 18),                     // 9
-    apdma(c"chopin_apdma", Some(c"chopin_apdma_ps"), 31), // 10
-    b1(c"infra_ao_audio", None, 25),                      // 11
-    b2(c"infra_ao_audio26m", Some(c"clk26m"), 4),         // 12
-    b2(c"chopin_spi1", None, 6),                          // 13
-    b0(c"chopin_pwm_hclk", None, 15),                     // 14
-    b0(c"chopin_pwm1", None, 16),                         // 15
-    b0(c"chopin_pwm", None, 21),                          // 16
-    b2(c"chopin_spi5", None, 26),                         // 17
-    b3(c"chopin_dpmaif_main", None, 26),                  // 18
-    b2(c"chopin_dpmaif_blk", None, 3),                    // 19
-    b1(c"chopin_ccif_ap", None, 23),                      // 20
-    b1(c"chopin_ccif_md", None, 26),                      // 21
-    b1(c"chopin_ccif1_ap", None, 12),                     // 22
-    b1(c"chopin_ccif1_md", None, 13),                     // 23
-    b3(c"chopin_ccif2_ap", None, 16),                     // 24
-    b3(c"chopin_ccif2_md", None, 17),                     // 25
-    b3(c"chopin_ccif4_md", None, 29),                     // 26
-    b3(c"chopin_ccif5_md", None, 10),                     // 27
-    b0(c"chopin_gce", None, 8),                           // 28
-    b0(c"chopin_gce_26m", None, 27),                      // 29
-    b0(c"chopin_gce2", None, 9),                          // 30
+    b2(c"chopin_ufs", Some(c"ufs_sel"), 28),                 // 0
+    b2(c"chopin_unipro", Some(c"ufs_sel"), 11),              // 1
+    b2(c"chopin_ufs_mp", Some(c"clk26m"), 13),               // 2
+    b2(c"chopin_ssusb", Some(c"axi_sel"), 1),                // 3
+    b2(c"chopin_ssusb_xhci", Some(c"ssusb_xhci_sel"), 31),   // 4
+    b0(c"chopin_therm", Some(c"axi_sel"), 10),               // 5
+    b0(c"chopin_i2c0", Some(c"i2c_sel"), 11),                // 6
+    b1(c"chopin_spi0", Some(c"spi_sel"), 1),                 // 7
+    b0(c"chopin_btif", Some(c"axi_sel"), 31),                // 8
+    b1(c"chopin_apdma_ps", Some(c"axi_sel"), 18),            // 9
+    apdma(c"chopin_apdma", Some(c"chopin_apdma_ps"), 31),    // 10
+    b1(c"infra_ao_audio", Some(c"axi_sel"), 25),             // 11
+    b2(c"infra_ao_audio26m", Some(c"clk26m"), 4),            // 12
+    b2(c"chopin_spi1", Some(c"spi_sel"), 6),                 // 13
+    b0(c"chopin_pwm_hclk", Some(c"axi_sel"), 15),            // 14
+    b0(c"chopin_pwm1", Some(c"pwm_sel"), 16),                // 15
+    b0(c"chopin_pwm", Some(c"pwm_sel"), 21),                 // 16
+    b2(c"chopin_spi5", Some(c"spi_sel"), 26),                // 17
+    b3(c"chopin_dpmaif_main", Some(c"dpmaif_main_sel"), 26), // 18
+    b2(c"chopin_dpmaif_blk", Some(c"axi_sel"), 3),           // 19
+    b1(c"chopin_ccif_ap", Some(c"axi_sel"), 23),             // 20
+    b1(c"chopin_ccif_md", Some(c"axi_sel"), 26),             // 21
+    b1(c"chopin_ccif1_ap", Some(c"axi_sel"), 12),            // 22
+    b1(c"chopin_ccif1_md", Some(c"axi_sel"), 13),            // 23
+    b3(c"chopin_ccif2_ap", Some(c"axi_sel"), 16),            // 24
+    b3(c"chopin_ccif2_md", Some(c"axi_sel"), 17),            // 25
+    b3(c"chopin_ccif4_md", Some(c"axi_sel"), 29),            // 26
+    b3(c"chopin_ccif5_md", Some(c"axi_sel"), 10),            // 27
+    b0(c"chopin_gce", Some(c"axi_sel"), 8),                  // 28
+    b0(c"chopin_gce_26m", Some(c"axi_sel"), 27),             // 29
+    b0(c"chopin_gce2", Some(c"axi_sel"), 9),                 // 30
 ];
 
 /// Central I²C wrapper.
@@ -192,7 +194,45 @@ mod tests {
             (17, c"chopin_spi5"),
         ] {
             assert_eq!(INFRA_GATES[i].name, name);
-            assert_eq!(INFRA_GATES[i].parent, None);
+            assert_eq!(INFRA_GATES[i].parent, Some(c"spi_sel"));
+        }
+    }
+    #[test]
+    fn stock_parent_votes() {
+        for (gate, parent) in INFRA_GATES.iter().zip([
+            c"ufs_sel",
+            c"ufs_sel",
+            c"clk26m",
+            c"axi_sel",
+            c"ssusb_xhci_sel",
+            c"axi_sel",
+            c"i2c_sel",
+            c"spi_sel",
+            c"axi_sel",
+            c"axi_sel",
+            c"chopin_apdma_ps",
+            c"axi_sel",
+            c"clk26m",
+            c"spi_sel",
+            c"axi_sel",
+            c"pwm_sel",
+            c"pwm_sel",
+            c"spi_sel",
+            c"dpmaif_main_sel",
+            c"axi_sel",
+            c"axi_sel",
+            c"axi_sel",
+            c"axi_sel",
+            c"axi_sel",
+            c"axi_sel",
+            c"axi_sel",
+            c"axi_sel",
+            c"axi_sel",
+            c"axi_sel",
+            c"axi_sel",
+            c"axi_sel",
+        ]) {
+            assert_eq!(gate.parent, Some(parent), "{:?}", gate.name);
         }
     }
     #[test]

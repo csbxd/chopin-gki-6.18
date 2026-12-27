@@ -93,30 +93,19 @@ void kalSetTaskUtilMinPct(IN int pid, IN unsigned int min);
 void kalSetTaskUtilMinPct(IN int pid, IN unsigned int min)
 {
 #if KERNEL_VERSION(5, 4, 0) <= CFG80211_VERSION_CODE
-	int ret = 0;
-	unsigned int blc_1024;
 	struct task_struct *p;
 	struct sched_attr attr = {};
+	int ret;
 
-	if (pid < 0)
+	if (pid <= 0 || min > 100)
 		return;
 
-	/* Fill in sched_attr */
+	/* Match set_task_util_min_pct(): only the floor belongs to Wi-Fi.
+	 * Both normal and boosted requests must preserve the task's ceiling.
+	 */
 	attr.sched_policy = -1;
-	attr.sched_flags =
-		SCHED_FLAG_KEEP_ALL |
-		SCHED_FLAG_UTIL_CLAMP |
-		SCHED_FLAG_RESET_ON_FORK;
-
-	if (min == 0) {
-		attr.sched_util_min = -1;
-		attr.sched_util_max = -1;
-	} else {
-		blc_1024 = (min << 10) / 100U;
-		blc_1024 = clamp(blc_1024, 1U, 1024U);
-		attr.sched_util_min = (blc_1024 << 10) / 1280;
-		attr.sched_util_max = (blc_1024 << 10) / 1280;
-	}
+	attr.sched_flags = SCHED_FLAG_KEEP_ALL | SCHED_FLAG_UTIL_CLAMP_MIN;
+	attr.sched_util_min = (min * SCHED_CAPACITY_SCALE) / 100U;
 
 	/* get task_struct */
 	rcu_read_lock();
@@ -129,6 +118,9 @@ void kalSetTaskUtilMinPct(IN int pid, IN unsigned int min)
 	if (likely(p)) {
 		ret = sched_setattr(p, &attr);
 		put_task_struct(p);
+		if (ret)
+			pr_debug_ratelimited("Wi-Fi task utilization floor failed: %d\n",
+					     ret);
 	}
 #elif KERNEL_VERSION(4, 19, 0) <= CFG80211_VERSION_CODE
 	/* TODO */
@@ -137,50 +129,78 @@ void kalSetTaskUtilMinPct(IN int pid, IN unsigned int min)
 #endif
 }
 
+/* The 4.14 PPM vote is per cluster, not per logical CPU. Serialize
+ * the vote and monitor state across stop, reset and normal samples.
+ */
+static DEFINE_MUTEX(wlan_boost_lock);
+
 #if KERNEL_VERSION(5, 4, 0) <= CFG80211_VERSION_CODE
-static LIST_HEAD(wlan_policy_list);
 struct wlan_policy {
-	struct freq_qos_request	qos_req;
-	struct list_head	list;
+	struct cpufreq_policy *policy;
+	struct freq_qos_request req;
 };
+
+static struct wlan_policy wlan_votes[MAX_CLUSTER_NUM];
+static unsigned int wlan_vote_count;
+
+static void wlan_drop_votes(void)
+{
+	while (wlan_vote_count) {
+		struct wlan_policy *vote = &wlan_votes[--wlan_vote_count];
+
+		freq_qos_remove_request(&vote->req);
+		cpufreq_cpu_put(vote->policy);
+		vote->policy = NULL;
+	}
+}
 #endif
 
-void kalSetCpuFreq(IN int32_t freq);
-
-void kalSetCpuFreq(IN int32_t freq)
+static int kalSetCpuFreq(int32_t freq)
 {
 #if KERNEL_VERSION(5, 4, 0) <= CFG80211_VERSION_CODE
-	int cpu, ret;
-	struct cpufreq_policy *policy;
-	struct wlan_policy *wReq;
+	unsigned int cpu, i;
+	int ret;
 
-	if (list_empty(&wlan_policy_list)) {
-		for_each_possible_cpu(cpu) {
-			policy = cpufreq_cpu_get(cpu);
-			if (!policy)
-				continue;
+	if (freq < 0) {
+		wlan_drop_votes();
+		return 0;
+	}
+	if (wlan_vote_count)
+		return 0;
 
-			wReq = kzalloc(sizeof(struct wlan_policy), GFP_KERNEL);
-			if (!wReq)
+	for_each_possible_cpu(cpu) {
+		struct cpufreq_policy *policy = cpufreq_cpu_get(cpu);
+		struct wlan_policy *vote;
+
+		if (!policy)
+			continue;
+		for (i = 0; i < wlan_vote_count; i++)
+			if (wlan_votes[i].policy == policy)
 				break;
-
-			ret = freq_qos_add_request(&policy->constraints,
-				&wReq->qos_req, FREQ_QOS_MIN, 0);
-			if (ret < 0) {
-				pr_info("%s: freq_qos_add_request fail cpu%d\n",
-					__func__, cpu);
-				kfree(wReq);
-				break;
-			}
-
-			list_add_tail(&wReq->list, &wlan_policy_list);
+		if (i < wlan_vote_count) {
 			cpufreq_cpu_put(policy);
+			continue;
 		}
+		if (i == ARRAY_SIZE(wlan_votes)) {
+			cpufreq_cpu_put(policy);
+			ret = -E2BIG;
+			goto rollback;
+		}
+		vote = &wlan_votes[i];
+		ret = freq_qos_add_request(&policy->constraints, &vote->req,
+					   FREQ_QOS_MIN, freq);
+		if (ret < 0) {
+			cpufreq_cpu_put(policy);
+			goto rollback;
+		}
+		vote->policy = policy;
+		wlan_vote_count++;
 	}
+	return wlan_vote_count ? 0 : -ENODEV;
 
-	list_for_each_entry(wReq, &wlan_policy_list, list) {
-		freq_qos_update_request(&wReq->qos_req, freq);
-	}
+rollback:
+	wlan_drop_votes();
+	return ret;
 #else
 	int32_t i = 0;
 	struct ppm_limit_data *freq_to_set;
@@ -189,7 +209,7 @@ void kalSetCpuFreq(IN int32_t freq)
 	freq_to_set = kmalloc_array(u4ClusterNum, sizeof(struct ppm_limit_data),
 			GFP_KERNEL);
 	if (!freq_to_set)
-		return;
+		return -ENOMEM;
 
 	for (i = 0; i < u4ClusterNum; i++) {
 		freq_to_set[i].min = freq;
@@ -200,6 +220,7 @@ void kalSetCpuFreq(IN int32_t freq)
 		u4ClusterNum, freq_to_set);
 
 	kfree(freq_to_set);
+	return 0;
 #endif
 }
 
@@ -233,11 +254,11 @@ int32_t kalBoostCpu(IN struct ADAPTER *prAdapter,
 		    IN uint32_t u4BoostCpuTh)
 {
 	struct GLUE_INFO *prGlueInfo = NULL;
-	int32_t i4Freq = -1;
+	int ret = 0;
 	static u_int8_t fgRequested = ENUM_CPU_BOOST_STATUS_INIT;
 
-	WIPHY_PRIV(wlanGetWiphy(), prGlueInfo);
-	i4Freq = (u4TarPerfLevel >= u4BoostCpuTh) ? MAX_CPU_FREQ : -1;
+	prGlueInfo = prAdapter->prGlueInfo;
+	mutex_lock(&wlan_boost_lock);
 
 	if (fgRequested == ENUM_CPU_BOOST_STATUS_INIT) {
 		/* initially enable rps working at small cores */
@@ -251,6 +272,9 @@ int32_t kalBoostCpu(IN struct ADAPTER *prAdapter,
 		if (fgRequested == ENUM_CPU_BOOST_STATUS_STOP) {
 			pr_info("kalBoostCpu start (%d>=%d)\n",
 				u4TarPerfLevel, u4BoostCpuTh);
+			ret = kalSetCpuFreq(MAX_CPU_FREQ);
+			if (ret)
+				goto out;
 			fgRequested = ENUM_CPU_BOOST_STATUS_START;
 
 			kalSetTaskUtilMinPct(prGlueInfo->u4TxThreadPid, 100);
@@ -259,7 +283,6 @@ int32_t kalBoostCpu(IN struct ADAPTER *prAdapter,
 #ifdef CONFIG_MTK_NET_RPS
 			kalSetRpsMap(prGlueInfo, CPU_BIG_CORE);
 #endif
-			kalSetCpuFreq(i4Freq);
 			kalSetDramBoost(prAdapter, TRUE);
 		}
 	} else {
@@ -271,16 +294,17 @@ int32_t kalBoostCpu(IN struct ADAPTER *prAdapter,
 			kalSetTaskUtilMinPct(prGlueInfo->u4TxThreadPid, 0);
 			kalSetTaskUtilMinPct(prGlueInfo->u4RxThreadPid, 0);
 			kalSetTaskUtilMinPct(prGlueInfo->u4HifThreadPid, 0);
-			#ifdef CONFIG_MTK_NET_RPS
-		kalSetRpsMap(prGlueInfo, CPU_LITTLE_CORE);
+#ifdef CONFIG_MTK_NET_RPS
+			kalSetRpsMap(prGlueInfo, CPU_LITTLE_CORE);
 #endif
-			kalSetCpuFreq(i4Freq);
+			kalSetCpuFreq(-1);
 			kalSetDramBoost(prAdapter, FALSE);
 		}
 	}
 	kalTraceInt(fgRequested == ENUM_CPU_BOOST_STATUS_START, "kalBoostCpu");
-
-	return 0;
+out:
+	mutex_unlock(&wlan_boost_lock);
+	return ret;
 }
 
 uint32_t kalGetEmiMetOffset(void)

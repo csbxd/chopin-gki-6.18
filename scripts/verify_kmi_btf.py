@@ -208,6 +208,10 @@ def scan(files):
             re.S,
         ):
             kind, n, body = m.groups()
+            # Driver-private per-CPU container. Only its first work_struct
+            # crosses the KMI, and that type is checked by kmi/work.rs.
+            if n == "Check" and path.endswith("chopin_wdt/release.rs"):
+                continue
             if n in LOCAL:
                 continue
             if n in definitions and definitions[n][0] != m[0]:

@@ -1133,6 +1133,28 @@ void glBusRelease(void *pvData)
 {
 }
 
+/* Serialized by the WLAN probe/reset/remove lifecycle. IRQF_SHARED
+ * requires each subscriber to drop only its own successful wake votes.
+ * free_irq() drains both the primary and threaded handlers.
+ */
+static void axiReleaseIrqs(struct GLUE_INFO *glue)
+{
+	struct GL_HIF_INFO *hif = &glue->rHifInfo;
+
+#if (CFG_SUPPORT_CONNINFRA == 1)
+	if (hif->ucAxiWake & BIT(1))
+		disable_irq_wake(hif->u4IrqId_1);
+	if (hif->ucAxiIrqs & BIT(1))
+		free_irq(hif->u4IrqId_1, glue->prAdapter);
+#endif
+	if (hif->ucAxiWake & BIT(0))
+		disable_irq_wake(hif->u4IrqId);
+	if (hif->ucAxiIrqs & BIT(0))
+		free_irq(hif->u4IrqId, glue);
+	hif->ucAxiWake = 0;
+	hif->ucAxiIrqs = 0;
+}
+
 /*----------------------------------------------------------------------------*/
 /*!
  * \brief Setup bus interrupt operation and interrupt handler for os.
@@ -1151,7 +1173,6 @@ int32_t glBusSetIrq(void *pvData, void *pfnIsr, void *pvCookie)
 	struct net_device *prNetDevice = NULL;
 	struct GLUE_INFO *prGlueInfo = NULL;
 	struct GL_HIF_INFO *prHifInfo = NULL;
-	struct platform_device *pdev = NULL;
 #ifdef CONFIG_OF
 	struct device_node *node = NULL;
 #endif
@@ -1168,7 +1189,8 @@ int32_t glBusSetIrq(void *pvData, void *pfnIsr, void *pvCookie)
 		return -1;
 
 	prHifInfo = &prGlueInfo->rHifInfo;
-	pdev = prHifInfo->pdev;
+	if (prHifInfo->ucAxiIrqs)
+		return -EBUSY;
 
 	prHifInfo->u4IrqId = AXI_WLAN_IRQ_NUMBER;
 #ifdef CONFIG_OF
@@ -1178,6 +1200,7 @@ int32_t glBusSetIrq(void *pvData, void *pfnIsr, void *pvCookie)
 #if (CFG_SUPPORT_CONNINFRA == 1)
 		prHifInfo->u4IrqId_1 = irq_of_parse_and_map(node, 1);
 #endif
+		of_node_put(node);
 	}
 	else
 		DBGLOG(INIT, ERROR,
@@ -1197,8 +1220,11 @@ int32_t glBusSetIrq(void *pvData, void *pfnIsr, void *pvCookie)
 				prHifInfo->u4IrqId, ret);
 		goto exit;
 	}
+	prHifInfo->ucAxiIrqs |= BIT(0);
 	en_wake_ret = enable_irq_wake(prHifInfo->u4IrqId);
-	if (en_wake_ret)
+	if (!en_wake_ret)
+		prHifInfo->ucAxiWake |= BIT(0);
+	else
 		DBGLOG(INIT, INFO, "enable_irq_wake(%u) ERROR(%d)\n",
 				prHifInfo->u4IrqId, en_wake_ret);
 #if (CFG_SUPPORT_CONNINFRA == 1)
@@ -1214,13 +1240,18 @@ int32_t glBusSetIrq(void *pvData, void *pfnIsr, void *pvCookie)
 		goto exit;
 	}
 
+	prHifInfo->ucAxiIrqs |= BIT(1);
 	en_wake_ret = enable_irq_wake(prHifInfo->u4IrqId_1);
-	if (en_wake_ret)
+	if (!en_wake_ret)
+		prHifInfo->ucAxiWake |= BIT(1);
+	else
 		DBGLOG(INIT, INFO, "enable_irq_wake(%u) ERROR(%d)\n",
 				prHifInfo->u4IrqId_1, en_wake_ret);
 #endif
 
 exit:
+	if (ret)
+		axiReleaseIrqs(prGlueInfo);
 	return ret;
 }
 
@@ -1236,33 +1267,8 @@ exit:
 /*----------------------------------------------------------------------------*/
 void glBusFreeIrq(void *pvData, void *pvCookie)
 {
-	struct net_device *prNetDevice = NULL;
-	struct GLUE_INFO *prGlueInfo = NULL;
-	struct GL_HIF_INFO *prHifInfo = NULL;
-	struct platform_device *pdev = NULL;
-
-	ASSERT(pvData);
-	if (!pvData) {
-		DBGLOG(INIT, INFO, "%s null pvData\n", __func__);
-		return;
-	}
-	prNetDevice = (struct net_device *)pvData;
-	prGlueInfo = (struct GLUE_INFO *) pvCookie;
-	ASSERT(prGlueInfo);
-	if (!prGlueInfo) {
-		DBGLOG(INIT, INFO, "%s no glue info\n", __func__);
-		return;
-	}
-
-	prHifInfo = &prGlueInfo->rHifInfo;
-	pdev = prHifInfo->pdev;
-
-	synchronize_irq(prHifInfo->u4IrqId);
-	free_irq(prHifInfo->u4IrqId, prGlueInfo);
-#if (CFG_SUPPORT_CONNINFRA == 1)
-	synchronize_irq(prHifInfo->u4IrqId_1);
-	free_irq(prHifInfo->u4IrqId_1, prGlueInfo->prAdapter);
-#endif
+	if (pvData && pvCookie)
+		axiReleaseIrqs(pvCookie);
 }
 
 u_int8_t glIsReadClearReg(uint32_t u4Address);

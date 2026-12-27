@@ -51,6 +51,7 @@ impl Buffer {
 }
 struct State {
     spi: *mut spi_device,
+    clock: *mut b::clk,
     reset: *mut b::gpio_desc,
     pinctrl: *mut c_void,
     pins_idle: *mut c_void,
@@ -157,7 +158,7 @@ impl hw_traits::Delay for Sleep {
         unsafe { b::usleep_range_state(us as usize, us as usize + 1000, b::TASK_UNINTERRUPTIBLE) }
     }
 }
-// IO_LOCK pins all four devres handles until the transition is complete.
+// IO_LOCK pins all devres handles until the transition is complete.
 unsafe fn power(state: *mut State, request: Request) -> i32 {
     unsafe {
         let State {
@@ -165,6 +166,7 @@ unsafe fn power(state: *mut State, request: Request) -> i32 {
             pinctrl,
             pins_spi,
             pins_idle,
+            clock,
             reset,
             ..
         } = &mut *state;
@@ -172,6 +174,14 @@ unsafe fn power(state: *mut State, request: Request) -> i32 {
             request,
             |on| pinctrl_select_state(*pinctrl, if on { *pins_spi } else { *pins_idle }),
             |on| gpio::gpiod_direction_output(*reset, i32::from(on)),
+            |on| {
+                if on {
+                    b::clk_prepare_enable(*clock)
+                } else {
+                    b::clk_disable_unprepare(*clock);
+                    0
+                }
+            },
             &mut Sleep,
         )
     }
@@ -181,7 +191,7 @@ unsafe fn message(state: *mut State, count: usize) -> isize {
         return 0;
     }
     unsafe {
-        if !(*state).power.powered() {
+        if !(*state).power.communicating() {
             return -(b::ESHUTDOWN as isize);
         }
         // IO_LOCK pins the live allocation, message list and buffers until spi_sync returns.
@@ -337,6 +347,9 @@ unsafe extern "C" fn open(_: *mut b::inode, file: *mut b::file) -> i32 {
 unsafe extern "C" fn release(_: *mut b::inode, file: *mut b::file) -> i32 {
     access(file, |s| unsafe { power(s, Request::Close) as isize }) as i32
 }
+unsafe extern "C" fn put_clock(data: *mut c_void) {
+    unsafe { b::clk_put(data.cast()) };
+}
 unsafe extern "C" fn probe(spi_device: *mut spi_device) -> i32 {
     unsafe {
         let dev = &raw mut (*spi_device).dev;
@@ -376,6 +389,23 @@ unsafe extern "C" fn probe(spi_device: *mut spi_device) -> i32 {
         if rc < 0 {
             return rc;
         }
+        // SPI core parents the peripheral to the controller class device.
+        // Its platform parent owns the existing spi-clk DT specifier.
+        // Bind the extra vote to this child so unbind releases it first.
+        let controller = (*dev).parent;
+        if controller.is_null() || (*controller).parent.is_null() {
+            return ENODEV as i32;
+        }
+        let clock = b::clk_get((*controller).parent, c"spi-clk".as_ptr());
+        if b::IS_ERR(clock.cast()) {
+            return b::PTR_ERR(clock.cast()) as i32;
+        }
+        let rc = b::__devm_add_action(dev, Some(put_clock), clock.cast(), c"st54_spi_clk".as_ptr());
+        if rc != 0 {
+            b::clk_put(clock);
+            return rc;
+        }
+        (*state).clock = clock;
         (*state).power = Power::default();
         (*state).spi = spi_device;
         (*state).reset = reset;

@@ -86,8 +86,9 @@ static struct clk *codec_dis_get(void)
 }
 
 /* mtk_iommu links only the primary LARB named by the DMA fwspec.
- * LAT and VEN_C1 also use the opposite SMI common/M4U. Keep the link
- * for the driver lifetime, with no runtime vote during enumeration.
+ * LAT and VEN_C1 also use the opposite SMI common/M4U. A managed
+ * DL_FLAG_PM_RUNTIME link can immediately resume its supplier during
+ * probe. SMI enables runtime PM only after that M4U binds the LARB.
  */
 int chopin_codec_link_larb(struct device *dev, u32 id)
 {
@@ -103,7 +104,7 @@ int chopin_codec_link_larb(struct device *dev, u32 id)
 		of_node_put(np);
 		if (!larb)
 			return -EPROBE_DEFER;
-		if (!device_is_bound(&larb->dev)) {
+		if (!device_is_bound(&larb->dev) || !pm_runtime_enabled(&larb->dev)) {
 			put_device(&larb->dev);
 			return -EPROBE_DEFER;
 		}

@@ -602,6 +602,7 @@ unsafe fn diagnostics(s: &State, buf: *mut c_char, which: u32) -> i32 {
             s.reply.bytes as u32,
             s.reply.status as u32
         );
+        emit!(c"zero_data=%u untimed_aux=%u\n", h.zero_data, h.untimed_aux);
         emit!(c"events=%x bytes=%u header_wp=%u packet_wp=%u records=%u anchors=%u counter_syncs=%u\n",h.notices,h.length,h.header_wp,h.packet_wp,h.records,h.anchors,h.syncs);
         emit!(
             c"timeouts=%u late=%u rejected=%u retries=%u recovered=%u wake_errors=%u\n",

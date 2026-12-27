@@ -1,0 +1,74 @@
+8021q net/8021q/
+bluetooth net/bluetooth/
+bt_drv_6893 @connectivity/bt/
+btif_drv @btif/
+cfg80211 net/wireless/
+chopin_ccf clk/mediatek/
+chopin_apusys @apusys/
+chopin_audio sound/soc/mediatek/ @audio_ipi/ @adsp/ sound/soc/codecs/cs35l41/
+chopin_aw8697 input/misc/aw8697_haptic/
+chopin_bus -
+chopin_cam_ccu @ccu/
+chopin_cam_isp @cameraisp/ @mdp/
+chopin_cam_sensor @imgsensor/
+chopin_clk clk/mediatek/clk-mt6885.o
+chopin_cp power/supply/ti_ares/bq2597x_charger
+chopin_cpufreq @base/power/cpufreq_v1/
+chopin_drm gpu/drm/mediatek/ gpu/drm/panel/panel-k10a
+chopin_et7480 misc/et7480
+chopin_gauge power/supply/mediatek/battery_ares/bq27z561
+chopin_goodix input/fingerprint/goodix_cap/
+chopin_i2c_ap i2c/busses/i2c-mtk
+chopin_irq irqchip/irq-gic-v3 @ext_gic/
+chopin_irtx @irtx/
+chopin_keypad input/keyboard/mediatek/
+chopin_lpm @lpm/
+chopin_mali @gpu/gpu_mali/
+chopin_mfg @base/power/gpufreq_v1/
+chopin_modem @eccci/
+chopin_pd @typec/tcpc_ares/
+chopin_pmu @pmic/mt6360/pmu/ power/supply/mediatek/charger_ares/ power/supply/ti_ares/pd_policy_manager power/supply/ti_ares/cp_qc30
+chopin_rpmb char/rpmb/rpmb-mtk
+chopin_rtc rtc/rtc-mt6358
+chopin_scp @scp/ @sensor/2.0/
+chopin_st21nfc @nfc/st21nfc/
+chopin_st54spi @nfc/st54spi
+chopin_thermal @thermal/ @base/power/ppm_v3/
+chopin_touch input/touchscreen/NVT36672c/ input/touchscreen/focaltech_spi/ input/touchscreen/xiaomi/
+chopin_vcodec media/platform/mtk-vcodec/
+chopin_wdt watchdog/mediatek/
+chopin_wl2866d regulator/wl2866d
+clk_mt6893_afe clk/mediatek/clk-mt6885.o sound/soc/mediatek/mt6885/
+clk_mt6893_apmixedsys clk/mediatek/clk-mt6885.o
+clk_mt6893_topckgen clk/mediatek/clk-mt6885.o
+connadp @connectivity/connadp @connectivity/common/
+connfem @connectivity/connfem/
+conninfra @connectivity/conninfra/
+fmradio_drv_connac2x @connectivity/fmradio/
+gps_drv_dl_v010 @connectivity/gps/
+i2c_mt65xx i2c/busses/i2c-mtk
+lvts_thermal @thermal/mt6893/src/mtk_lvts
+mt6358_irq @pmic/mt6359p/v1/pmic_irq mfd/mt6358-core
+mt6359_regulator regulator/mt6359p-regulator @pmic/mt6359p/v1/regulator
+mt6397_core mfd/mt6358-core @pmic/mt6359p/v1/pmic.o
+mtk_eint pinctrl/mediatek/mtk-eint
+mtk_pm_domains clk/mediatek/clk-mt6885-pg
+mtk_pmic_keys @pmic/mt6359p/v1/pmic_irq input/keyboard/mediatek/
+mtk_pmic_wrap soc/mediatek/mtk-pmic-wrap
+mtk_smi @smi/
+mtk_cmdq soc/mediatek/mtk-cmdq-helper mailbox/mtk-cmdq-mailbox @cmdq/
+mtk_iommu iommu/mtk_iommu
+mtu3 usb/mtu3/
+optee tee/mitee/
+phy_mtk_tphy phy/mediatek/phy-mtk
+phy_mtk_ufs scsi/ufs/mediatek/mt6893/
+pinctrl_mt6893 pinctrl/mediatek/pinctrl-mt6885
+rfkill -
+rpmb_core char/rpmb/
+spi_mt65xx spi/spi-mt65xx
+tee tee/tee
+ufs_mediatek scsi/ufs/ufs-mtk scsi/ufs/mediatek/
+wlan_drv_gen4m_6893 @connectivity/wlan/core/gen4m/
+wmt_chrdev_wifi @connectivity/wlan/adaptor/
+zram block/zram/
+zsmalloc mm/zsmalloc

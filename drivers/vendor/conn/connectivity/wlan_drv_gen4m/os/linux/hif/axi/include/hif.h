@@ -197,6 +197,9 @@ struct GL_HIF_INFO {
 
 	u_int8_t fgIntReadClear;
 	u_int8_t fgMbxReadClear;
+	/* Independent masks for successful request_irq and wake votes. */
+	u_int8_t ucAxiIrqs;
+	u_int8_t ucAxiWake;
 
 	uint32_t u4IntStatus;
 	uint32_t u4IntStatus1;

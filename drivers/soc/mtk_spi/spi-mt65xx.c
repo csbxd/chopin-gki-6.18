@@ -472,7 +472,18 @@ static int mtk_spi_hw_init(struct spi_controller *host,
 static int mtk_spi_prepare_message(struct spi_controller *host,
 				   struct spi_message *msg)
 {
-	return mtk_spi_hw_init(host, msg->spi);
+	struct mtk_spi *mdata = spi_controller_get_devdata(host);
+	int ret;
+
+	if (mdata->dev_comp == &mt6893_compat) {
+		ret = clk_enable(mdata->spi_clk);
+		if (ret)
+			return ret;
+	}
+	ret = mtk_spi_hw_init(host, msg->spi);
+	if (ret && mdata->dev_comp == &mt6893_compat)
+		clk_disable(mdata->spi_clk);
+	return ret;
 }
 
 static int mtk_spi_unprepare_message(struct spi_controller *host,
@@ -480,6 +491,8 @@ static int mtk_spi_unprepare_message(struct spi_controller *host,
 {
 	struct mtk_spi *mdata = spi_controller_get_devdata(host);
 
+	if (mdata->dev_comp == &mt6893_compat)
+		clk_disable(mdata->spi_clk);
 	cpu_latency_qos_update_request(&mdata->qos_request, PM_QOS_DEFAULT_VALUE);
 	return 0;
 }
@@ -488,6 +501,10 @@ static void mtk_spi_set_cs(struct spi_device *spi, bool enable)
 {
 	u32 reg_val;
 	struct mtk_spi *mdata = spi_controller_get_devdata(spi->controller);
+
+	/* spi_setup may deassert CS outside the normal message lifetime. */
+	if (mdata->dev_comp == &mt6893_compat && clk_enable(mdata->spi_clk))
+		return;
 
 	if (spi->mode & SPI_CS_HIGH)
 		enable = !enable;
@@ -502,6 +519,8 @@ static void mtk_spi_set_cs(struct spi_device *spi, bool enable)
 		mdata->state = MTK_SPI_IDLE;
 		mtk_spi_reset(mdata);
 	}
+	if (mdata->dev_comp == &mt6893_compat)
+		clk_disable(mdata->spi_clk);
 }
 
 static void mtk_spi_prepare_transfer(struct spi_controller *host,
@@ -1226,6 +1245,12 @@ static int mtk_spi_probe(struct platform_device *pdev)
 
 	mdata = spi_controller_get_devdata(host);
 	mdata->dev_comp = device_get_match_data(dev);
+	/* Chopin inherits the mt6765 SPI compatible from LK. MT6893
+	 * keeps the clock prepared for atomic chip-select accesses.
+	 */
+	if (mdata->dev_comp == &mt6765_compat &&
+	    of_device_is_compatible(of_root, "mediatek,MT6893"))
+		mdata->dev_comp = &mt6893_compat;
 
 	if (mdata->dev_comp->enhance_timing)
 		host->mode_bits |= SPI_CS_HIGH;
@@ -1300,9 +1325,11 @@ static int mtk_spi_probe(struct platform_device *pdev)
 	if (IS_ERR(mdata->spi_hclk))
 		return dev_err_probe(dev, PTR_ERR(mdata->spi_hclk), "failed to get hclk\n");
 
-	ret = clk_set_parent(mdata->sel_clk, mdata->parent_clk);
-	if (ret < 0)
-		return dev_err_probe(dev, ret, "failed to clk_set_parent\n");
+	if (mdata->dev_comp != &mt6893_compat) {
+		ret = clk_set_parent(mdata->sel_clk, mdata->parent_clk);
+		if (ret < 0)
+			return dev_err_probe(dev, ret, "failed to clk_set_parent\n");
+	}
 
 	ret = clk_prepare_enable(mdata->spi_hclk);
 	if (ret < 0)
@@ -1312,6 +1339,19 @@ static int mtk_spi_probe(struct platform_device *pdev)
 	if (ret < 0) {
 		clk_disable_unprepare(mdata->spi_hclk);
 		return dev_err_probe(dev, ret, "failed to enable spi_clk\n");
+	}
+
+	/* MT6893 shares spi_sel with the secure SPI1 consumer. Match the
+	 * vendor probe order: vote for the gate before switching its mux,
+	 * and hold the vote through the effective rate readback.
+	 */
+	if (mdata->dev_comp == &mt6893_compat) {
+		ret = clk_set_parent(mdata->sel_clk, mdata->parent_clk);
+		if (ret < 0) {
+			clk_disable_unprepare(mdata->spi_clk);
+			clk_disable_unprepare(mdata->spi_hclk);
+			return dev_err_probe(dev, ret, "failed to clk_set_parent\n");
+		}
 	}
 
 	mdata->spi_clk_hz = clk_get_rate(mdata->spi_clk);

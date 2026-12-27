@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Host-only unit test of the scheduling glue with synthetic arguments.
+#include <assert.h>
+#include <limits.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <sched.h>
+#include <stdio.h>
+#include <string.h>
+
+#define mutex_lock pthread_mutex_lock
+#define mutex_unlock pthread_mutex_unlock
+static unsigned int nr_cpu_ids = 8;
+
+#define PF_NO_SETAFFINITY 1
+#define MIN_NICE -20
+typedef unsigned int cpumask_t;
+struct task {int flags,nice; unsigned int *cpus_ptr;};
+static _Thread_local struct task t;
+static _Thread_local cpumask_t mask;
+static _Thread_local unsigned int masks[8]={1,2,4,8,16,32,64,128};
+#define current (&t)
+#define cpu_active(cpu) ((cpu)!=5)
+#define cpumask_test_cpu(cpu,m) (*(m)&(1u<<(cpu)))
+#define cpumask_of(cpu) (&masks[cpu])
+#define cpumask_copy(p,q) (*(p)=*(q))
+#define pr_warn_ratelimited(...) assert(0)
+#define task_nice(p) ((p)->nice)
+#define set_user_nice(p,n) ((p)->nice=(n))
+static int set_cpus_allowed_ptr(struct task *a,cpumask_t *m){*a->cpus_ptr=*m;return 0;}
+static atomic_int in_smc;
+static atomic_uint calls;
+struct optee_rpc_param { unsigned int a0,a1,a2,a3,a4,a5,a6,a7; };
+struct arm_smccc_res { unsigned long a0,a1,a2,a3; };
+typedef void invoke(unsigned long,unsigned long,unsigned long,unsigned long,unsigned long,unsigned long,unsigned long,unsigned long,struct arm_smccc_res *);
+struct optee_smc { bool mitee_spi_active; void *mitee_spi; invoke *invoke_fn; pthread_mutex_t mitee_entry; };
+static int votes;
+static int fail_at=-1;
+static _Thread_local int phase;
+static int clk_enable(void *p) {
+    assert(!votes);
+    if (phase++==fail_at) return -5;
+    votes++;
+    return 0;
+}
+static void clk_disable(void *p) {assert(votes==1); votes--;}
+/* DISPATCH */
+#define OPTEE_SMC_RETURN_ETHREAD_LIMIT 99
+#define OPTEE_SMC_RETURN_IS_RPC(x) ((x)>=100)
+#define OPTEE_SMC_RETURN_GET_RPC_FUNC(x) (x)
+#define OPTEE_SMC_RPC_FUNC_CMD 105
+#define trace_optee_invoke_fn_begin(x) ((void)0)
+#define trace_optee_invoke_fn_end(x,y) ((void)0)
+#define mitee_memlog_returned(x) ((void)0)
+#define optee_cq_wait_init(x,y,z) ((void)0)
+#define cond_resched() sched_yield()
+static _Thread_local int step;
+static _Thread_local bool bound;
+static atomic_uint owner;
+static _Thread_local unsigned ident;
+struct optee {struct optee_smc smc;};
+static struct optee instance;
+static void can_enter(void) {
+ if(!bound)return;
+ pthread_mutex_lock(&instance.smc.mitee_entry);
+ assert(!owner && !votes && !instance.smc.mitee_spi_active);
+ pthread_mutex_unlock(&instance.smc.mitee_entry);
+}
+#define optee_cq_wait_for_completion(a,b) can_enter()
+#define optee_handle_rpc(a,b,p,c) rpc(p)
+static void rpc(struct optee_rpc_param *p){
+ if(p->a0==105 && bound) {
+   assert(mask==64 && votes==1);
+   /* NOTIFY */
+ }
+ if(p->a0==104 && bound){assert(owner==ident);sched_yield();assert(owner==ident);}
+ p->a0=88;
+}
+static void mock(unsigned long a,unsigned long b,unsigned long c,unsigned long d,unsigned long e,unsigned long f,unsigned long g,unsigned long h,struct arm_smccc_res *res) {
+ assert(e==75 && f==76 && g==77 && h==78);
+ if(bound) {assert(votes==1);assert(t.nice==MIN_NICE); assert(atomic_fetch_add(&in_smc,1)==0);}
+ switch(step++){
+ case 0: assert(a==71&&d==74); if(bound)assert(mask==16);*res=(struct arm_smccc_res){99,0,0,0};break;
+ case 1: assert(a==71&&d==74); if(bound)assert(!atomic_exchange(&owner,ident));*res=(struct arm_smccc_res){104,73,72,6};break;
+ case 2: assert(a==88&&b==73&&c==72&&d==6); if(bound){assert(mask==64);assert(atomic_exchange(&owner,0)==ident);}*res=(struct arm_smccc_res){105,74,75,UINT_MAX};break;
+ case 3: assert(a==88&&b==74&&c==75&&d==UINT_MAX); if(bound)assert(mask==64);*res=(struct arm_smccc_res){17,0,0,0};break;
+ default:assert(0);
+ }
+ if(bound)assert(atomic_fetch_sub(&in_smc,1)==1);
+ atomic_fetch_add(&calls,1);
+}
+static void transaction(bool mitee) {
+ struct optee *optee=&instance;
+ struct mitee_caller caller={}; t=(struct task){0,3,&mask};mask=255;
+ struct optee_rpc_param param={71,72,73,74,75,76,77,78};
+ int rc;
+ phase=0;step=0;bound=mitee;
+/* CALL */
+if(fail_at>=0) {
+   assert(rc==-5 && mask==255 && t.nice==3 && !votes && !owner);
+   assert(!instance.smc.mitee_spi_active);
+   return;
+ }
+ assert(rc==17 && step==4 && mask==255 && t.nice==3);
+ assert(phase==(mitee?3:0));
+}
+static void *thread(void *p){
+ ident=(unsigned)(unsigned long)p;
+ for(unsigned i=0;i<1000;i++)transaction(true);
+ return NULL;
+}
+int main(void) {
+ for(unsigned online=1;online<=255;online++)for(int flags=0;flags<=1;flags++){
+   mask=online;t=(struct task){flags,0,&mask};
+   struct mitee_caller caller={};
+   mitee_begin(&caller);assert(mask==(flags || !(online&16)?online:16));
+   unsigned int last=mask;
+   mitee_select_cpu(&caller,5);assert(mask==last);
+   mitee_select_cpu(&caller,ULONG_MAX);assert(mask==last);
+   mitee_select_cpu(&caller,7);assert(mask==(flags || !(online&128)?last:128));
+   mitee_end(&caller);assert(mask==online&&t.nice==0);
+ }
+ puts("PASS 510 affinity/restore mask cases including offline, invalid, restricted and no-setaffinity");
+ instance.smc.invoke_fn=mock;
+ assert(!pthread_mutex_init(&instance.smc.mitee_entry,NULL));
+ ident=1;
+ for(fail_at=0;fail_at<3;fail_at++)transaction(true);
+ fail_at=-1;
+ calls=0;
+ transaction(false);
+ assert(!votes);
+ pthread_t t[8];
+ for(unsigned i=0;i<8;i++)assert(!pthread_create(&t[i],NULL,thread,(void*)(unsigned long)(i+1)));
+ for(unsigned i=0;i<8;i++)assert(!pthread_join(t[i],NULL));
+ assert(calls==32004 && !owner && !in_smc && !votes && !instance.smc.mitee_spi_active);
+ puts("PASS 3 injected clock failures, notification waits and balanced clock votes");
+ printf("PASS generic path; 8000 transactions, IRQ continuity, CPU routing, thread wait, blocking RPC and result propagation\n");
+}

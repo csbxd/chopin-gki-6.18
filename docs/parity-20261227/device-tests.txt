@@ -1,0 +1,307 @@
+
+ test/versions.log
+Build IDs changed: ['chopin_clk', 'chopin_scp', 'chopin_st54spi', 'chopin_vcodec', 'chopin_wdt', 'mtk_smi', 'optee', 'spi_mt65xx', 'wlan_drv_gen4m_6893']
+
+ test/post-merge.log
+b 21 readback hashes matched ac207b8a2d28dbdca075bcee86d996b5568e9f509aec5ddc10b3b37611061362
+a 21 readback hashes matched d29a3fb3320d9c295b7084ef2098569725beb73aa65a260ccd65d08b8f1d1de0
+
+ test/counts.log
+samples 92 uptime 30.36 129.39
+CPU 0 arch_timer delta 16328 zero intervals 0 min delta 65
+CPU 1 arch_timer delta 16196 zero intervals 0 min delta 53
+CPU 2 arch_timer delta 15747 zero intervals 0 min delta 43
+CPU 3 arch_timer delta 16081 zero intervals 0 min delta 45
+CPU 4 arch_timer delta 7133 zero intervals 0 min delta 5
+CPU 5 arch_timer delta 5198 zero intervals 0 min delta 2
+CPU 6 arch_timer delta 5587 zero intervals 0 min delta 1
+CPU 7 arch_timer delta 16878 zero intervals 0 min delta 5
+mt_wdt=0 chopin-goodix=3 chopin-touch=290 ufshcd=51688 438
+mt_wdt=0 chopin-goodix=3 chopin-touch=1158 ufshcd=58227 448
+
+ test/cycle.log
+64.01 316.23
+      showing=false
+      inputRestricted=false
+      screenState=SCREEN_STATE_OFF
+      interactiveState=INTERACTIVE_STATE_SLEEP
+ 11:      16566      14877      15219      24303      13249      12311      25302      26537    GICv3  30 Level     arch_timer
+ 15:          0          0          0          0          0          0          0          0    GICv3 465 Level     mt_wdt
+ 36:        512          0          0          0          0          0          0          0  mt-eint  19 Edge      chopin-touch
+67.14 336.05
+      showing=false
+      inputRestricted=false
+      screenState=SCREEN_STATE_ON
+      interactiveState=INTERACTIVE_STATE_AWAKE
+ 11:      17068      15241      16083      24760      13536      12454      25415      27076    GICv3  30 Level     arch_timer
+ 15:          0          0          0          0          0          0          0          0    GICv3 465 Level     mt_wdt
+ 36:        531          0          0          0          0          0          0          0  mt-eint  19 Edge      chopin-touch
+70.29 358.97
+      showing=false
+      inputRestricted=false
+      screenState=SCREEN_STATE_OFF
+      interactiveState=INTERACTIVE_STATE_SLEEP
+ 11:      17562      15770      17093      25201      13642      12792      25488      27239    GICv3  30 Level     arch_timer
+ 15:          0          0          0          0          0          0          0          0    GICv3 465 Level     mt_wdt
+ 36:        540          0          0          0          0          0          0          0  mt-eint  19 Edge      chopin-touch
+73.43 380.87
+      showing=false
+      inputRestricted=false
+      screenState=SCREEN_STATE_ON
+      interactiveState=INTERACTIVE_STATE_AWAKE
+ 11:      18393      17026      17627      25847      13817      13163      25586      27733    GICv3  30 Level     arch_timer
+ 15:          0          0          0          0          0          0          0          0    GICv3 465 Level     mt_wdt
+ 36:        559          0          0          0          0          0          0          0  mt-eint  19 Edge      chopin-touch
+
+ test/wifi.bytes
+67108864
+
+ test/avc-1.log
+configure c2.mtk.avc.encoder
+c2.mtk.avc.encoder out=12 eos=true lumaMatches=0
+configure c2.mtk.avc.decoder
+c2.mtk.avc.decoder out=12 eos=true lumaMatches=12
+PASS MTK AVC roundtrip
+
+ test/avc-2.log
+configure c2.mtk.avc.encoder
+c2.mtk.avc.encoder out=12 eos=true lumaMatches=0
+configure c2.mtk.avc.decoder
+c2.mtk.avc.decoder out=12 eos=true lumaMatches=12
+PASS MTK AVC roundtrip
+
+ test/avc-3.log
+configure c2.mtk.avc.encoder
+c2.mtk.avc.encoder out=12 eos=true lumaMatches=0
+configure c2.mtk.avc.decoder
+c2.mtk.avc.decoder out=12 eos=true lumaMatches=12
+PASS MTK AVC roundtrip
+
+ test/stable.log
+Sun Dec 27 16:16:49 CST 2026
+130.72 801.74
+1
+running
+Enforcing
+448
+98
+Discharging
+0
+ 11:      27202      24915      25223      33276      15719      14388      26453      33854    GICv3  30 Level     arch_timer
+ 15:          0          0          0          0          0          0          0          0    GICv3 465 Level     mt_wdt
+ 32:          3          0          0          0          0          0          0          0  mt-eint  15 Edge      chopin-goodix
+ 36:       1174          0          0          0          0          0          0          0  mt-eint  19 Edge      chopin-touch
+249:      58227          0          0          0          0          0          0          0    GICv3 137 Level     ufshcd
+279:       3072       1760       1770       1758       1296       1089        804       1743    GICv3 235 Level     mtk_cmdq
+280:          5         10          3          5          0          1          6          6    GICv3 237 Level     mtk_cmdq
+started=1 readers=2 found=4f present=3ffffef commands=50 errors=0 irq_faults=0 dropped=0 bad_time=0 synced=1
+zero_data=0 untimed_aux=2
+events=10 bytes=48 header_wp=71852 packet_wp=71852 records=1633 anchors=0 counter_syncs=248
+timeouts=0 late=0 rejected=0 retries=0 recovered=0 wake_errors=0
+0
+0
+
+ test/binding.log
+48.21 213.95
+spi-sel
+ 00 00 00 3a 00 00 00 6f
+ 00 00 00 3a
+drm
+wifi
+ 11:      13990      12186      12911      22041      11978      10896      23600      24299    GICv3  30 Level     arch_timer
+ 15:          0          0          0          0          0          0          0          0    GICv3 465 Level     mt_wdt
+ 32:          3          0          0          0          0          0          0          0  mt-eint  15 Edge      chopin-goodix
+ 36:        369          0          0          0          0          0          0          0  mt-eint  19 Edge      chopin-touch
+
+ test/clock-votes.log
+initial
+chopin_spi0 enable 22 disable 22 balance 0
+spi_sel enable 25 disable 25 balance 0
+overruns 0
+0
+0
+blank
+chopin_spi0 enable 34 disable 34 balance 0
+chopin_spi1 enable 1 disable 1 balance 0
+spi_sel enable 38 disable 38 balance 0
+overruns 0
+0
+0
+wake
+chopin_spi0 enable 69 disable 69 balance 0
+chopin_spi1 enable 2 disable 2 balance 0
+spi_sel enable 72 disable 72 balance 0
+overruns 0
+0
+0
+
+ test/sleep-repeat.log
+[none] core processors platform devices freezer
+[s2idle] deep
+freeze mem disk
+171.97 1097.64
+0
+0
+      screenState=SCREEN_STATE_OFF
+state_write=6 error=0 boottime_ms=4295 awake_ms=104 suspended_ms=4190
+350 CCIF_AP_DATA
+0.083682461 4.190742461
+state_write=6 error=0 boottime_ms=2021 awake_ms=109 suspended_ms=1912
+350 CCIF_AP_DATA
+0.089340077 1.912794075
+state_write=6 error=0 boottime_ms=2091 awake_ms=111 suspended_ms=1979
+350 CCIF_AP_DATA
+0.090202615 1.979941077
+205.00 1282.80
+      screenState=SCREEN_STATE_ON
+3
+0
+[  184.164934] PM: suspend entry (s2idle)
+[  184.269139] PM: suspend exit
+[  187.368161] PM: suspend entry (s2idle)
+[  187.477158] PM: suspend exit
+[  190.575554] PM: suspend entry (s2idle)
+[  190.687345] PM: suspend exit
+complete
+
+ test/radio-cycle.log
+140.15 869.25
+wifi=1
+mobile=0
+irqs=2
+356:      15499          0          0          0          0          0          0          0    GICv3 407 Level     wlan0
+357:          2          0          0          0          0          0          0          0    GICv3 410 Level     wlan0
+159.11 1005.54
+wifi=0
+mobile=0
+irqs=2
+356:      15601          0          0          0          0          0          0          0    GICv3 407 Level     wlan0
+357:          2          0          0          0          0          0          0          0    GICv3 410 Level     wlan0
+159.37 1007.15
+wifi=1
+mobile=0
+irqs=2
+356:      15624          0          0          0          0          0          0          0    GICv3 407 Level     wlan0
+357:          2          0          0          0          0          0          0          0    GICv3 410 Level     wlan0
+complete
+
+ repeat/versions.log
+Build IDs changed: ['chopin_clk', 'chopin_scp', 'chopin_st54spi', 'chopin_vcodec', 'chopin_wdt', 'mtk_smi', 'optee', 'spi_mt65xx', 'wlan_drv_gen4m_6893']
+
+ repeat/avc.log
+configure c2.mtk.avc.encoder
+c2.mtk.avc.encoder out=12 eos=true lumaMatches=0
+configure c2.mtk.avc.decoder
+c2.mtk.avc.decoder out=12 eos=true lumaMatches=12
+PASS MTK AVC roundtrip
+
+ repeat/cycle.log
+40.06 155.46
+      showing=false
+      inputRestricted=false
+      screenState=SCREEN_STATE_OFF
+      interactiveState=INTERACTIVE_STATE_SLEEP
+ 11:      13749      12528      20609      19529      12102      25136      11657      18596    GICv3  30 Level     arch_timer
+ 15:          0          0          0          0          0          0          0          0    GICv3 465 Level     mt_wdt
+ 36:        370          0          0          0          0          0          0          0  mt-eint  19 Edge      chopin-touch
+43.20 175.31
+      showing=false
+      inputRestricted=false
+      screenState=SCREEN_STATE_ON
+      interactiveState=INTERACTIVE_STATE_AWAKE
+ 11:      14277      13374      21100      19992      12360      25466      11873      19046    GICv3  30 Level     arch_timer
+ 15:          0          0          0          0          0          0          0          0    GICv3 465 Level     mt_wdt
+ 36:        389          0          0          0          0          0          0          0  mt-eint  19 Edge      chopin-touch
+46.32 197.48
+      showing=false
+      inputRestricted=false
+      screenState=SCREEN_STATE_OFF
+      interactiveState=INTERACTIVE_STATE_SLEEP
+ 11:      15307      13851      21559      21006      12448      25539      11988      19200    GICv3  30 Level     arch_timer
+ 15:          0          0          0          0          0          0          0          0    GICv3 465 Level     mt_wdt
+ 36:        398          0          0          0          0          0          0          0  mt-eint  19 Edge      chopin-touch
+49.42 218.54
+      showing=false
+      inputRestricted=false
+      screenState=SCREEN_STATE_ON
+      interactiveState=INTERACTIVE_STATE_AWAKE
+ 11:      17527      14363      22106      21467      12563      25645      12103      19527    GICv3  30 Level     arch_timer
+ 15:          0          0          0          0          0          0          0          0    GICv3 465 Level     mt_wdt
+ 36:        417          0          0          0          0          0          0          0  mt-eint  19 Edge      chopin-touch
+
+ repeat/sensors.log
+49.59 219.51
+started=1 readers=2 found=4f present=3ffffef commands=39 errors=0 irq_faults=0 dropped=0 bad_time=0 synced=1
+zero_data=0 untimed_aux=2
+events=10 bytes=48 header_wp=26972 packet_wp=26972 records=613 anchors=0 counter_syncs=151
+timeouts=0 late=0 rejected=0 retries=0 recovered=0 wake_errors=0
+ 11:      17555      14389      22132      21508      12590      25645      12115      19563    GICv3  30 Level     arch_timer
+ 15:          0          0          0          0          0          0          0          0    GICv3 465 Level     mt_wdt
+ 32:          3          0          0          0          0          0          0          0  mt-eint  15 Edge      chopin-goodix
+ 36:        419          0          0          0          0          0          0          0  mt-eint  19 Edge      chopin-touch
+running
+/sys/bus/spi/drivers/chopin_touch
+/sys/bus/spi/drivers/chopin-st54spi
+0
+0
+98
+444
+Not charging
+      showing=false
+      inputRestricted=false
+      screenState=SCREEN_STATE_ON
+      interactiveState=INTERACTIVE_STATE_AWAKE
+total 0
+-r--r----- 1 system log  25012 2026-12-27 16:19 console-ramoops-0
+-r--r--r-- 1 root   root  6689 2026-12-27 15:36 dmesg-ramoops-0
+-r--r--r-- 1 root   root  6788 2026-12-27 15:36 dmesg-ramoops-1
+-r--r----- 1 system log     48 2026-12-27 16:19 pmsg-ramoops-0
+
+ repeat/boot-reason.log
+_b
+lk_crash
+reboot,shell
+1
+66.60 336.20
+[  243.467163][    T1] init: Reboot ending, jumping to kernel
+[  243.927124][    T1] reboot: Restarting system with command 'shell'
+/sys/fs/pstore/dmesg-ramoops-0
+2026-12-27 15:36:34.438444000 +0800 6689
+/sys/fs/pstore/dmesg-ramoops-1
+2026-12-27 15:36:34.450381000 +0800 6788
+started=1 readers=2 found=4f present=3ffffef commands=48 errors=0 irq_faults=0 dropped=0 bad_time=0 synced=1
+zero_data=0 untimed_aux=2
+events=10 bytes=48 header_wp=31592 packet_wp=31592 records=718 anchors=0 counter_syncs=157
+timeouts=0 late=0 rejected=0 retries=0 recovered=0 wake_errors=0
+ 11:      19556      16635      23906      23468      14365      26561      12775      20538    GICv3  30 Level     arch_timer
+ 15:          0          0          0          0          0          0          0          0    GICv3 465 Level     mt_wdt
+ 36:        489          0          0          0          0          0          0          0  mt-eint  19 Edge      chopin-touch
+98
+447
+Discharging
+running
+0
+1
+[none] core processors platform devices freezer
+
+ repeat/clock-votes.log
+initial
+chopin_spi0 enable 22 disable 22 balance 0
+spi_sel enable 22 disable 22 balance 0
+overruns 0
+0
+0
+blank
+chopin_spi0 enable 33 disable 33 balance 0
+chopin_spi1 enable 1 disable 1 balance 0
+spi_sel enable 34 disable 34 balance 0
+overruns 0
+0
+0
+wake
+chopin_spi0 enable 78 disable 78 balance 0
+chopin_spi1 enable 2 disable 2 balance 0
+spi_sel enable 77 disable 77 balance 0
+overruns 0
+0
+0

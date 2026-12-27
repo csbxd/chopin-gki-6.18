@@ -1,0 +1,14 @@
+PASS Wi-Fi 256 CPU masks, 3 rollback positions, excess policies and repeated stop/start
+PASS SPI 1000 prepare/CS/unprepare sequences and clock/init failures
+PASS 1000 LARB5/8 probe, bind, synchronous resume and unbind sequences
+PASS Wi-Fi task minimum only, 202 success/failure cases and absent tasks
+PASS Wi-Fi AXI 2400 IRQ/wake cycles, rollback and repeated release
+PASS 510 affinity/restore mask cases including offline, invalid, restricted and no-setaffinity
+PASS 3 injected clock failures, notification waits and balanced clock votes
+PASS generic path; 8000 transactions, IRQ continuity, CPU routing, thread wait, blocking RPC and result propagation
+PASS 31 infrastructure clock votes matched by register bank and bit
+PASS 16384 NanoHub clock offsets including timeouts and 10 ms boundaries
+PASS capture SG validation, map rollback, bidirectional sync, duplicate planes and both DPB release orders
+PASS display-off discovery, DIS vote, suspend/fault, VENC rollback, PM failure, 64 queue cycles, IRQ ownership, reset, timeout, LAT and encoder
+Rust 477 passed 0 failed 0 ignored
+175 files, 806 numeric checks, 0 failed checks, 0 alignment warnings, 0 bindgen-duplicated handwritten mirrors

@@ -40,6 +40,39 @@ pub fn timeout(sec: u32) -> u32 {
     sec.clamp(MIN_TIMEOUT, MAX_TIMEOUT)
 }
 
+/// MT6893 has eight cores. Never count the same acknowledgement twice.
+#[derive(Default)]
+pub struct Kicker {
+    pending: u8,
+}
+
+impl Kicker {
+    /// Begin a round only after every remaining online CPU checked in.
+    pub fn begin(&mut self, online: u8) -> bool {
+        self.pending &= online;
+        if online == 0 || self.pending != 0 {
+            return false;
+        }
+        self.pending = online;
+        true
+    }
+
+    /// Only the final CPU is allowed to reload the counter.
+    pub fn ack(&mut self, cpu: u8) -> bool {
+        let bit = 1u8.checked_shl(cpu.into()).unwrap_or(0);
+        if self.pending & bit == 0 {
+            return false;
+        }
+        self.pending &= !bit;
+        self.pending == 0
+    }
+
+    /// CPUs that have not yet checked in.
+    pub fn pending(&self) -> u8 {
+        self.pending
+    }
+}
+
 /// Watchdog and software reset controller on an ordered register window.
 pub struct Wdt<M> {
     io: M,
@@ -49,6 +82,21 @@ impl<M: Mmio> Wdt<M> {
     /// Borrow or own a TOP-RGU mapping without accessing the hardware.
     pub fn new(io: M) -> Self {
         Self { io }
+    }
+
+    /// MT6893 4.14 sets 32 seconds, saturated to the 11-bit hardware
+    /// maximum. The first timeout raises the AP RGU IRQ, the second resets.
+    /// The caller must register the IRQ before arming this mode.
+    pub fn start_kicker(&mut self) -> HwResult {
+        self.io.write32(LENGTH, (0x7ff << 5) | LENGTH_KEY)?;
+        self.ping()?;
+        self.arm_bypass_pwr_key()?;
+        let mode = self.io.read32(MODE)? & !EXTERNAL_POL_HIGH;
+        // On TOP-RGU v2 bit 4 is EXTRA_CNT, not the v1 auto-restart flag.
+        self.io.write32(
+            MODE,
+            mode | MODE_KEY | ENABLE | EXTERNAL_RESET | IRQ_ENABLE | DUAL_ENABLE | AUTO_START,
+        )
     }
 
     /// Select single-stage external reset, with no unhandled bark IRQ.
@@ -123,6 +171,44 @@ mod tests {
 
     fn controller() -> Wdt<MockMmio> {
         Wdt::new(MockMmio::default())
+    }
+
+    #[test]
+    fn stock_dual_mode_uses_all_11_length_bits() {
+        let mut w = controller();
+        w.io.regs.insert(MODE, 0x402);
+        w.start_kicker().unwrap();
+        assert_eq!(w.io.regs[&LENGTH], 0xffe8);
+        assert_eq!(w.io.regs[&RELOAD], RELOAD_KEY);
+        assert_eq!(w.io.regs[&MODE], 0x2200_045d);
+        assert_eq!(w.io.regs[&NONRST2], NONRST2_BYPASS_PWR_KEY);
+    }
+
+    #[test]
+    fn stock_kicker_needs_each_online_cpu_once() {
+        for online in 1..=u8::MAX {
+            let mut k = Kicker::default();
+            assert!(k.begin(online));
+            let mut reloads = 0;
+            for cpu in 0..8 {
+                reloads += u32::from(k.ack(cpu));
+                assert!(!k.ack(cpu));
+                if k.pending() != 0 {
+                    assert!(!k.begin(online));
+                }
+            }
+            assert_eq!(reloads, 1);
+            assert!(k.begin(online));
+        }
+        let mut k = Kicker::default();
+        assert!(k.begin(0xff));
+        for cpu in 0..6 {
+            assert!(!k.ack(cpu));
+        }
+        assert!(!k.begin(0xff));
+        assert_eq!(k.pending(), 0xc0);
+        assert!(k.begin(0x3f));
+        assert!(!k.ack(7));
     }
 
     #[test]

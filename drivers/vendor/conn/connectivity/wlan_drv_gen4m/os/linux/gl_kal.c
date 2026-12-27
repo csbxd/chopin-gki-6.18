@@ -7752,8 +7752,8 @@ inline int32_t kalPerMonStop(IN struct GLUE_INFO *prGlueInfo)
 		prPerMonitor->u4CurrPerfLevel = 0;
 		prPerMonitor->u4TarPerfLevel = 0;
 		/*Cancel CPU performance mode request*/
-		kalBoostCpu(prGlueInfo->prAdapter, prPerMonitor->u4TarPerfLevel,
-			    prGlueInfo->prAdapter->rWifiVar.u4BoostCpuTh);
+		/* A configured threshold of zero must not re-enable a stopped vote. */
+		kalBoostCpu(prGlueInfo->prAdapter, 0, 1);
 	}
 	DBGLOG(SW4, INFO, "perf monitor stopped\n");
 	return 0;

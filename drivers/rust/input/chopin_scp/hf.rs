@@ -281,6 +281,9 @@ impl State {
                     } else {
                         wire::batch(ty, le64(&cmd[4..]) as i64, le64(&cmd[12..]) as i64)
                     };
+                    if old.rate == 0 && rate != 0 {
+                        (*p).requests[i].start_time = scp_boottime() as i64;
+                    }
                     (*p).requests[i].rate = rate;
                     (*p).requests[i].latency = latency;
                     let ret = self.apply(i, ty);
@@ -289,6 +292,7 @@ impl State {
                             .failed_request(i, &mut (*p).requests[i], old, cmd[1] == 1);
                         self.retry();
                     } else if rate == 0 {
+                        (*p).requests[i].start_time = 0;
                         (*p).requests[i].stamp = 0;
                     }
                     ret
@@ -384,7 +388,7 @@ pub(super) extern "C" fn scp_pm(_: *mut b::notifier_block, event: usize, _: *mut
         if s.started && !s.reset {
             let _ = s.mask(suspend);
             if !suspend {
-                s.hf.synced = false;
+                // Keep the last offset until a new post-resume notification.
                 let _ = s.transaction(|s| s.query(0, 8, 0));
                 s.hf.next_sync = deadline(10000);
             }

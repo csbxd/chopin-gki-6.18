@@ -123,12 +123,18 @@ pub struct Power {
     users: u32,
     hold: bool,
     on: bool,
+    comm: bool,
 }
 
 impl Power {
     /// True only after the GPIO and pinctrl sequence completed.
     pub fn powered(&self) -> bool {
         self.on
+    }
+
+    /// The HAL can hold power after close. Only an open session owns SPI5.
+    pub fn communicating(&self) -> bool {
+        self.comm
     }
 
     /// An explicit power-off may stop the caller's session but cannot
@@ -138,6 +144,7 @@ impl Power {
         request: Request,
         mut pins: impl FnMut(bool) -> i32,
         mut reset: impl FnMut(bool) -> i32,
+        mut clock: impl FnMut(bool) -> i32,
         d: &mut impl Delay,
     ) -> i32 {
         let (users, hold, on) = match request {
@@ -169,8 +176,20 @@ impl Power {
                 return rc;
             }
             d.delay_us(4000);
-            self.on = true;
         }
+        let comm = on && users != 0;
+        if comm != self.comm {
+            let rc = clock(comm);
+            if rc < 0 {
+                if on && !self.on {
+                    reset(false);
+                    pins(false);
+                }
+                return rc;
+            }
+            self.comm = comm;
+        }
+        self.on |= on;
         self.users = users;
         self.hold = hold;
         if !on && (self.on || matches!(request, Request::Remove)) {
@@ -331,6 +350,7 @@ mod tests {
                         reset.push(v);
                         0
                     },
+                    |_| 0,
                     &mut d
                 ),
                 0
@@ -340,6 +360,57 @@ mod tests {
         assert_eq!(pins, [true, false, true, false]);
         assert_eq!(reset, pins);
         assert_eq!(d.elapsed_us, 14000);
+    }
+
+    #[test]
+    fn spi_clock_tracks_communication_separately_from_power() {
+        use Request::*;
+        let mut p = Power::default();
+        let mut d = MockDelay::default();
+        let mut votes = Vec::new();
+        for (req, powered, comm) in [
+            (Open, true, true),
+            (Open, true, true),
+            (Close, true, true),
+            (Hold(true), true, true),
+            (Close, true, false),
+            (Open, true, true),
+            (Hold(false), false, false),
+            (Hold(true), true, true),
+            (Remove, false, false),
+        ] {
+            assert_eq!(
+                p.apply(
+                    req,
+                    |_| 0,
+                    |_| 0,
+                    |on| {
+                        votes.push(on);
+                        0
+                    },
+                    &mut d
+                ),
+                0
+            );
+            assert_eq!((p.powered(), p.communicating()), (powered, comm));
+        }
+        assert_eq!(votes, [true, false, true, false, true, false]);
+        let mut reset = Vec::new();
+        assert_eq!(
+            p.apply(
+                Open,
+                |_| 0,
+                |on| {
+                    reset.push(on);
+                    0
+                },
+                |_| -5,
+                &mut d
+            ),
+            -5
+        );
+        assert_eq!((p.users, p.powered(), p.communicating()), (0, false, false));
+        assert_eq!(reset, [true, false]);
     }
 
     #[test]
@@ -354,6 +425,7 @@ mod tests {
                     reset.push(v);
                     0
                 },
+                |_| 0,
                 &mut MockDelay::default()
             ),
             -110
@@ -362,7 +434,13 @@ mod tests {
         assert!(!p.powered());
         assert_eq!(p.users, 0);
         assert_eq!(
-            p.apply(Request::Open, |_| 0, |_| -5, &mut MockDelay::default()),
+            p.apply(
+                Request::Open,
+                |_| 0,
+                |_| -5,
+                |_| 0,
+                &mut MockDelay::default()
+            ),
             -5
         );
         assert_eq!(p.users, 0);

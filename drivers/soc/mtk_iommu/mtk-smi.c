@@ -177,6 +177,13 @@ mtk_smi_larb_bind(struct device *dev, struct device *master, void *data)
 			larb->larbid = i;
 			larb->mmu = &larb_mmu[i].mmu;
 			larb->bank = larb_mmu[i].bank;
+			/*
+			 * A bound platform driver is not yet an M4U component.
+			 * device_link_add() can resume a supplier synchronously
+			 * from a consumer probe. Publish runtime PM only after
+			 * the MMU bitmap and bank table are both installed.
+			 */
+			pm_runtime_enable(dev);
 			return 0;
 		}
 	}
@@ -186,7 +193,12 @@ mtk_smi_larb_bind(struct device *dev, struct device *master, void *data)
 static void
 mtk_smi_larb_unbind(struct device *dev, struct device *master, void *data)
 {
-	/* Do nothing as the iommu is always enabled. */
+	struct mtk_smi_larb *larb = dev_get_drvdata(dev);
+
+	/* Drain any in-flight resume before returning the component data. */
+	pm_runtime_disable(dev);
+	larb->mmu = NULL;
+	larb->bank = NULL;
 }
 
 static const struct component_ops mtk_smi_larb_component_ops = {
@@ -670,15 +682,11 @@ static int mtk_smi_larb_probe(struct platform_device *pdev)
 	if (ret < 0)
 		return ret;
 
-	pm_runtime_enable(dev);
 	platform_set_drvdata(pdev, larb);
 	ret = component_add(dev, &mtk_smi_larb_component_ops);
-	if (ret)
-		goto err_pm_disable;
-	return 0;
+	if (!ret)
+		return 0;
 
-err_pm_disable:
-	pm_runtime_disable(dev);
 	device_link_remove(dev, larb->smi_common_dev);
 	put_device(larb->smi_common_dev);
 	return ret;
@@ -688,9 +696,8 @@ static void mtk_smi_larb_remove(struct platform_device *pdev)
 {
 	struct mtk_smi_larb *larb = platform_get_drvdata(pdev);
 
-	device_link_remove(&pdev->dev, larb->smi_common_dev);
-	pm_runtime_disable(&pdev->dev);
 	component_del(&pdev->dev, &mtk_smi_larb_component_ops);
+	device_link_remove(&pdev->dev, larb->smi_common_dev);
 	put_device(larb->smi_common_dev);
 }
 
@@ -707,8 +714,13 @@ static int __maybe_unused mtk_smi_larb_resume(struct device *dev)
 	if (MTK_SMI_CAPS(larb->larb_gen->flags_general, MTK_SMI_FLAG_SLEEP_CTL))
 		mtk_smi_larb_sleep_ctrl_disable(larb);
 
-	/* Configure the basic setting for this larb */
-	return larb_gen->config_port(dev);
+	ret = larb_gen->config_port(dev);
+	if (ret) {
+		if (MTK_SMI_CAPS(larb_gen->flags_general, MTK_SMI_FLAG_SLEEP_CTL))
+			mtk_smi_larb_sleep_ctrl_enable(larb);
+		clk_bulk_disable_unprepare(larb->smi.clk_num, larb->smi.clks);
+	}
+	return ret;
 }
 
 static int __maybe_unused mtk_smi_larb_suspend(struct device *dev)
