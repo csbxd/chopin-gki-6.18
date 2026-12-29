@@ -675,7 +675,9 @@ int kbase_gpuprops_update_l2_features(struct kbase_device *kbdev)
 		kbase_pm_wait_for_desired_state(kbdev);
 
 		/* Need L2 to get powered to reflect to L2_FEATURES */
-		kbase_pm_context_active(kbdev);
+		err = kbase_pm_context_active(kbdev);
+		if (err)
+			goto exit;
 
 		/* Wait for the completion of L2 power transition */
 		kbase_pm_wait_for_l2_powered(kbdev);

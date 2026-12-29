@@ -327,19 +327,19 @@ static void kbase_pm_get_dvfs_utilisation_calc(struct kbase_device *kbdev,
 			(u32)(ktime_to_ns(diff) >> KBASE_PM_TIME_SHIFT);
 	}
 
-	kbdev->pm.backend.metrics.time_period_start = now;
+	/* Paired with the snapshot on a JM slot rescan. */
+	WRITE_ONCE(kbdev->pm.backend.metrics.time_period_start, now);
 }
 #endif  /* MALI_USE_CSF */
 
 #if defined(CONFIG_MALI_DEVFREQ) || defined(CONFIG_MALI_MIDGARD_DVFS)
-void kbase_pm_get_dvfs_metrics(struct kbase_device *kbdev,
-			       struct kbasep_pm_metrics *last,
-			       struct kbasep_pm_metrics *diff)
+void kbase_pm_get_dvfs_metrics_locked(struct kbase_device *kbdev,
+				      struct kbasep_pm_metrics *last,
+				      struct kbasep_pm_metrics *diff)
 {
 	struct kbasep_pm_metrics *cur = &kbdev->pm.backend.metrics.values;
-	unsigned long flags;
 
-	spin_lock_irqsave(&kbdev->pm.backend.metrics.lock, flags);
+	lockdep_assert_held(&kbdev->pm.backend.metrics.lock);
 #if MALI_USE_CSF
 	kbase_pm_get_dvfs_utilisation_calc(kbdev);
 #else
@@ -364,7 +364,16 @@ void kbase_pm_get_dvfs_metrics(struct kbase_device *kbdev,
 #endif
 
 	*last = *cur;
+}
 
+void kbase_pm_get_dvfs_metrics(struct kbase_device *kbdev,
+			       struct kbasep_pm_metrics *last,
+			       struct kbasep_pm_metrics *diff)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&kbdev->pm.backend.metrics.lock, flags);
+	kbase_pm_get_dvfs_metrics_locked(kbdev, last, diff);
 	spin_unlock_irqrestore(&kbdev->pm.backend.metrics.lock, flags);
 }
 KBASE_EXPORT_TEST_API(kbase_pm_get_dvfs_metrics);

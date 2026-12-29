@@ -2,7 +2,7 @@
 //! CPUFreq policy tables and the thermal bus callback.
 use crate::{
     chopin_bus,
-    cpufreq::{transient, Cluster},
+    cpufreq::{energy, transient, Cluster},
     ffi,
     hw_traits::{Delay, HwError, HwResult},
     kmi, status, with_live, with_transition, Controller,
@@ -48,13 +48,30 @@ pub(super) unsafe extern "C" fn init(policy: *mut b::cpufreq_policy) -> i32 {
             .load(core::sync::atomic::Ordering::Acquire)
             .cast();
         let slot = &mut (*TABLES.ptr())[cluster as usize];
-        *slot = table(cluster);
+        // A last-CPU offline drops policy->freq_table. The next ->init
+        // reuses the policy without another ->register_em, so retain
+        // Linux's in-place efficiency flags in our static per-cluster table.
+        if slot[0].frequency == 0 {
+            *slot = table(cluster);
+        }
+        (*policy).efficiencies_available = slot
+            .iter()
+            .any(|opp| opp.flags & b::CPUFREQ_INEFFICIENT_FREQ != 0);
         (*policy).freq_table = slot.as_mut_ptr();
         (*policy).cpuinfo.min_freq = cluster.table()[0].khz;
         (*policy).cpuinfo.max_freq = cluster.table()[15].khz;
-        // AP-side PMIF, PLL and DDR changes. Pace schedutil at half a 120 Hz frame.
+        // PMIF and PLL work serialize across policies. Leave room in
+        // each 120 Hz frame for a software transition while suppressing
+        // within-frame reversals. PRIME responds to shorter bursts.
         (*policy).cpuinfo.transition_latency = 200_000; // ns
-        (*policy).transition_delay_us = 4_000;
+        (*policy).transition_delay_us = if crate::tuning::characterized() {
+            match cluster {
+                Cluster::Little | Cluster::Big => 7_000,
+                Cluster::Prime => 4_000,
+            }
+        } else {
+            4_000
+        };
         // The slow path runs on a worker, and all policies share one controller.
         (*policy).dvfs_possible_from_any_cpu = true;
         // Snap inherited LK clocks here, where a persistent hardware error
@@ -185,7 +202,7 @@ fn apply_target(cluster: Cluster, index: usize, initial: bool) -> HwResult {
     let mut retries = 4;
     loop {
         let mut registering = false;
-        let result = with_transition(|ctl, running| {
+        let result = with_transition(None, |ctl, running| {
             registering = initial || !running;
             let result = ctl.target(cluster, index);
             report(ctl, cluster, result)
@@ -225,8 +242,8 @@ unsafe extern "C" fn set_cap(id: i32, max: i32) -> i32 {
         2 => Cluster::Prime,
         _ => return HwError::Invalid.to_errno(),
     };
-    let result = with_transition(|ctl, _| {
-        let result = ctl.set_cap(cluster, max);
+    let result = with_transition(Some((cluster, max)), |ctl, _| {
+        let result = ctl.enforce_cap(cluster);
         report(ctl, cluster, result)
     });
     // Refresh outside LOCK. Linux re-enters ->verify and possibly ->target_index.
@@ -240,14 +257,22 @@ pub(super) static OPS: chopin_bus::Cpu = chopin_bus::Cpu {
 
 // kernel::ffi uses usize for C unsigned long. The bindgen callback assignment
 // and the Clang/Rust kCFI oracle both check the exact pointer types.
-unsafe extern "C" fn active_power(dev: *mut b::device, power: *mut usize, freq: *mut usize) -> i32 {
+unsafe extern "C" fn active_power<const CHARACTERIZED: bool>(
+    dev: *mut b::device,
+    power: *mut usize,
+    freq: *mut usize,
+) -> i32 {
     if dev.is_null() || power.is_null() || freq.is_null() {
         return HwError::Invalid.to_errno();
     }
     // SAFETY: EM supplies the registered CPU device and two writable words.
     unsafe {
         status(Cluster::for_cpu((*dev).id as u32).and_then(|c| {
-            let (khz, uw) = c.active_power(*freq)?;
+            let (khz, uw) = if CHARACTERIZED {
+                energy::active_power(c, *freq)
+            } else {
+                c.active_power(*freq)
+            }?;
             *freq = khz as usize;
             *power = uw as usize;
             Ok(())
@@ -260,7 +285,14 @@ pub(super) unsafe extern "C" fn register_em(policy: *mut b::cpufreq_policy) {
     unsafe {
         let cpu = (*policy).cpu;
         let dev = b::get_cpu_device(cpu);
-        if dev.is_null() || !Cluster::for_cpu(cpu).is_ok_and(Cluster::valid_energy) {
+        // Keep one board selection for validation and all 16 callbacks.
+        let characterized = crate::tuning::characterized();
+        let valid = if characterized {
+            energy::valid_energy
+        } else {
+            Cluster::valid_energy
+        };
+        if dev.is_null() || !Cluster::for_cpu(cpu).is_ok_and(valid) {
             pr_err!("EM invalid CPU or energy table for CPU {}\n", cpu);
             return;
         }
@@ -268,10 +300,17 @@ pub(super) unsafe extern "C" fn register_em(policy: *mut b::cpufreq_policy) {
             return;
         }
         let cb = b::em_data_callback {
-            active_power: Some(active_power),
+            active_power: Some(if characterized {
+                active_power::<true>
+            } else {
+                active_power::<false>
+            }),
             get_cost: None,
         };
-        let rc = b::em_dev_register_perf_domain(dev, 16, &cb, (*policy).cpus.as_ptr(), true);
+        // Match cpufreq_register_em_with_opp(). A temporarily offline
+        // sibling belongs to the same domain even at initial registration.
+        let rc =
+            b::em_dev_register_perf_domain(dev, 16, &cb, (*policy).related_cpus.as_ptr(), true);
         if rc != 0 || b::em_pd_get(dev).is_null() {
             pr_err!("EM registration failed CPU {} rc={}\n", cpu, rc);
         }

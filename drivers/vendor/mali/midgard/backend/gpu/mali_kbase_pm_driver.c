@@ -1472,8 +1472,9 @@ static int kbase_pm_shaders_update_state(struct kbase_device *kbdev)
 			backend->shaders_desired_mask =
 				kbase_pm_ca_get_core_mask(kbdev);
 
-			if (!backend->hwcnt_disabled) {
-				/* Wait for being disabled */
+			if (!backend->hwcnt_disabled ||
+			    (stt->cancel_queued && !backend->shaders_desired)) {
+				/* Partial poweroff can leave a previous stop pending. */
 				;
 			} else if (!backend->shaders_desired) {
 				if (backend->pm_current_policy &&
@@ -1487,29 +1488,25 @@ static int kbase_pm_shaders_update_state(struct kbase_device *kbdev)
 						kbase_pm_is_suspending(kbdev) ||
 						kbase_pm_is_gpu_lost(kbdev) ||
 #endif /* CONFIG_MALI_ARBITER_SUPPORT */
-						!stt->configured_ticks ||
-						WARN_ON(stt->cancel_queued)) {
+						!stt->configured_ticks) {
 					backend->shaders_state = KBASE_SHADERS_WAIT_FINISHED_CORESTACK_ON;
 				} else {
-					stt->remaining_ticks = stt->configured_ticks;
-					stt->needed = true;
-
-					/* The shader hysteresis timer is not
-					 * done the obvious way, which would be
-					 * to start an hrtimer when the shader
-					 * power off is requested. Instead,
-					 * use a 'tick' timer, and set the
-					 * remaining number of ticks on a power
-					 * off request.  This avoids the
-					 * latency of starting, then
-					 * immediately cancelling an hrtimer
-					 * when the shaders are re-requested
-					 * before the timeout expires.
+					/* Keep the timer armed across hits. A new idle
+					 * request moves the deadline, so an earlier
+					 * callback can only rearm, never power down
+					 * shaders before the full delay has elapsed.
 					 */
-					if (!hrtimer_active(&stt->timer))
+					stt->idle_delay = stt->configured_interval *
+							 stt->configured_ticks;
+					stt->idle_deadline = ktime_add_safe(
+							ktime_get(), stt->idle_delay);
+					stt->needed = true;
+					if (!hrtimer_active(&stt->timer) ||
+					    ktime_before(stt->idle_deadline,
+							 hrtimer_get_expires(&stt->timer)))
 						hrtimer_start(&stt->timer,
-								stt->configured_interval,
-								HRTIMER_MODE_REL);
+								stt->idle_deadline,
+								HRTIMER_MODE_ABS);
 
 					backend->shaders_state = KBASE_SHADERS_WAIT_OFF_CORESTACK_ON;
 				}
@@ -1537,7 +1534,7 @@ static int kbase_pm_shaders_update_state(struct kbase_device *kbdev)
 
 		case KBASE_SHADERS_WAIT_OFF_CORESTACK_ON:
 			if (WARN_ON(!hrtimer_active(&stt->timer))) {
-				stt->remaining_ticks = 0;
+				stt->idle_deadline = 0;
 				backend->shaders_state = KBASE_SHADERS_WAIT_FINISHED_CORESTACK_ON;
 			}
 
@@ -1548,9 +1545,9 @@ static int kbase_pm_shaders_update_state(struct kbase_device *kbdev)
 						kbdev,
 						KBASE_PM_POLICY_EVENT_TIMER_HIT);
 
-				stt->remaining_ticks = 0;
+				stt->idle_deadline = 0;
 				backend->shaders_state = KBASE_SHADERS_ON_CORESTACK_ON_RECHECK;
-			} else if (stt->remaining_ticks == 0) {
+			} else if (!stt->idle_deadline) {
 				if (backend->pm_current_policy &&
 				    backend->pm_current_policy->handle_event)
 					backend->pm_current_policy->handle_event(
@@ -1840,19 +1837,24 @@ shader_tick_timer_callback(struct hrtimer *timer)
 
 	spin_lock_irqsave(&kbdev->hwaccess_lock, flags);
 
-	if (stt->remaining_ticks &&
-			backend->shaders_state == KBASE_SHADERS_WAIT_OFF_CORESTACK_ON) {
-		stt->remaining_ticks--;
-
-		/* If the remaining ticks just changed from 1 to 0, invoke the
-		 * PM state machine to power off the shader cores.
-		 */
-		if (!stt->remaining_ticks && !backend->shaders_desired)
+	if (stt->needed && stt->idle_deadline &&
+	    backend->shaders_state == KBASE_SHADERS_WAIT_OFF_CORESTACK_ON &&
+	    !ktime_before(ktime_get(), stt->idle_deadline)) {
+		stt->idle_deadline = 0;
+		if (!backend->shaders_desired)
 			kbase_pm_update_state(kbdev);
 	}
 
-	if (stt->needed) {
-		hrtimer_forward_now(timer, stt->configured_interval);
+	if (stt->needed && !hrtimer_is_queued(timer)) {
+		/* Keep the original cancellation handshake. Stopping here
+		 * on a timer hit would race a new request observing an active
+		 * callback, leaving WAIT_OFF without a pending timer.
+		 */
+		if (stt->idle_deadline &&
+		    backend->shaders_state == KBASE_SHADERS_WAIT_OFF_CORESTACK_ON)
+			hrtimer_set_expires(timer, stt->idle_deadline);
+		else
+			hrtimer_forward_now(timer, stt->idle_delay);
 		restart = HRTIMER_RESTART;
 	}
 
@@ -1872,7 +1874,8 @@ int kbase_pm_state_machine_init(struct kbase_device *kbdev)
 	INIT_WORK(&stt->work, shader_poweroff_timer_stop_callback);
 
 	stt->needed = false;
-	hrtimer_init(&stt->timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+	stt->idle_deadline = 0;
+	hrtimer_init(&stt->timer, CLOCK_MONOTONIC, HRTIMER_MODE_ABS);
 	stt->timer.function = shader_tick_timer_callback;
 	stt->configured_interval = HR_TIMER_DELAY_NSEC(DEFAULT_PM_GPU_POWEROFF_TICK_NS);
 	stt->default_ticks = DEFAULT_PM_POWEROFF_TICK_SHADER;
@@ -2190,6 +2193,13 @@ void kbase_pm_clock_on(struct kbase_device *kbdev, bool is_resume)
 	}
 #endif
 
+	/* A previous reset may have failed while a fault handler still
+	 * held the power-off reference. Complete that put before retrying.
+	 */
+	if (kbdev->pm.backend.gpu_powered && !kbdev->pm.backend.gpu_ready &&
+	    kbdev->poweroff_pending && !kbase_pm_clock_off(kbdev))
+		return;
+
 	if (kbdev->pm.backend.gpu_powered) {
 		/* Already turned on */
 		if (kbdev->poweroff_pending)
@@ -2207,7 +2217,12 @@ void kbase_pm_clock_on(struct kbase_device *kbdev, bool is_resume)
 		kbdev->pm.backend.callback_power_resume(kbdev);
 		return;
 	} else if (kbdev->pm.backend.callback_power_on) {
-		reset_required = kbdev->pm.backend.callback_power_on(kbdev);
+		int ret = kbdev->pm.backend.callback_power_on(kbdev);
+
+		/* Negative errno is not a request for a hardware reset. */
+		if (ret < 0)
+			return;
+		reset_required = ret != 0;
 	}
 
 	spin_lock_irqsave(&kbdev->hwaccess_lock, flags);
@@ -2223,7 +2238,13 @@ void kbase_pm_clock_on(struct kbase_device *kbdev, bool is_resume)
 		/* GPU state was lost, reset GPU to ensure it is in a
 		 * consistent state
 		 */
-		kbase_pm_init_hw(kbdev, PM_ENABLE_IRQS);
+		if (kbase_pm_init_hw(kbdev, PM_ENABLE_IRQS)) {
+			/* No MMU restore, dummy job or IRQ enable on a failed
+			 * reset. Balance the successful runtime get.
+			 */
+			kbase_pm_clock_off(kbdev);
+			return;
+		}
 	}
 #ifdef CONFIG_MALI_ARBITER_SUPPORT
 	else {
@@ -2756,9 +2777,12 @@ int kbase_pm_init_hw(struct kbase_device *kbdev, unsigned int flags)
 
 	/* Ensure the clock is on before attempting to access the hardware */
 	if (!kbdev->pm.backend.gpu_powered) {
-		if (kbdev->pm.backend.callback_power_on)
-			kbdev->pm.backend.callback_power_on(kbdev);
-
+		if (kbdev->pm.backend.callback_power_on) {
+			err = kbdev->pm.backend.callback_power_on(kbdev);
+			if (err < 0)
+				return err;
+			err = 0;
+		}
 		kbdev->pm.backend.gpu_powered = true;
 	}
 

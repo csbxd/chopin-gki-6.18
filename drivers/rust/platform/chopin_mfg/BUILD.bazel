@@ -12,6 +12,9 @@ ddk_module(
     name = "chopin_mfg",
     srcs = [
         "ffi.rs",
+        "efficiency.rs",
+        "//chopin/drivers/rust:tuning",
+        "controls.rs",
         "mtcmos.rs",
         "fhctl.rs",
         "opp.rs",
@@ -23,6 +26,6 @@ ddk_module(
     out = "chopin_mfg.ko",
     crate_root = "lib.rs",
     kernel_build = "//common:kernel_aarch64",
-    deps = [":chopin_mfg_headers"],
+    deps = [":chopin_mfg_headers", "//chopin/drivers/rust/platform/chopin_cpufreq"],
     visibility = ["//visibility:public"],
 )

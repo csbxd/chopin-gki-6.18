@@ -45,15 +45,18 @@ static int pm_callback_power_on(struct kbase_device *kbdev)
 		if (ret)
 			dev_err(kbdev->dev, "forced resume failed: %d\n", ret);
 	}
-	ret = pm_runtime_get_sync(kbdev->dev);
+	/* A failed force-resume leaves runtime PM enabled and suspended.
+	 * A normal get can retry it. Drop the usage count on every failure.
+	 */
+	ret = pm_runtime_resume_and_get(kbdev->dev);
 	if (ret < 0)
-		dev_err(kbdev->dev, "MFG runtime resume failed: %d\n", ret);
+		return ret;
 	return 1;
 }
 
 static void pm_callback_power_off(struct kbase_device *kbdev)
 {
-	pm_runtime_mark_last_busy(kbdev->dev);
+	/* Linux 6.18 marks last_busy inside the autosuspend put. */
 	pm_runtime_put_autosuspend(kbdev->dev);
 }
 
@@ -113,17 +116,20 @@ static int pm_callback_runtime_on(struct kbase_device *kbdev)
 {
 	int ret;
 
-	/* kbase_device_runtime_resume queues DEVFREQ_WORK_RESUME immediately
-	 * after this callback. The queue owns devfreq's suspend_count.
-	 * Retry a transient hardware timeout before returning to JM, whose
-	 * power_on return value can only express whether a reset is needed.
+	/* MFG publishes a reference only after confirming both rails,
+	 * all domains and the clock. Keep subsequent attempts possible:
+	 * runtime PM latches most other errors in dev->power.runtime_error.
 	 */
 	ret = chopin_mfg_power_on();
-	if (ret == -ETIMEDOUT || ret == -EBUSY) {
+	if (ret == -ETIMEDOUT || ret == -EBUSY || ret == -EAGAIN) {
 		usleep_range(100, 200);
 		ret = chopin_mfg_power_on();
 	}
-	return ret;
+	if (ret) {
+		dev_err_ratelimited(kbdev->dev, "MFG runtime resume failed: %d\n", ret);
+		return -EAGAIN;
+	}
+	return 0;
 }
 
 static void pm_callback_runtime_off(struct kbase_device *kbdev)

@@ -96,8 +96,10 @@ void kbase_pm_term(struct kbase_device *kbdev);
  * begins.
  *
  * @param kbdev     The kbase device structure for the device (must be a valid pointer)
+ *
+ * Return: Zero on success, a negative error code if activation failed.
  */
-void kbase_pm_context_active(struct kbase_device *kbdev);
+int kbase_pm_context_active(struct kbase_device *kbdev);
 
 
 /** Handler codes for doing kbase_pm_context_active_handle_suspend() */
@@ -136,7 +138,8 @@ enum kbase_pm_suspend_handler {
  * @param kbdev     The kbase device structure for the device (must be a valid pointer)
  * @param suspend_handler The handler code for how to handle a suspend that might occur
  * @return zero     Indicates success
- * @return non-zero Indicates failure due to the system being suspending/suspended.
+ * @return positive if system suspend prevented activation, negative on a
+ *         power error. Neither case acquires an active reference.
  */
 int kbase_pm_context_active_handle_suspend(struct kbase_device *kbdev, enum kbase_pm_suspend_handler suspend_handler);
 
@@ -177,8 +180,10 @@ void kbase_pm_suspend(struct kbase_device *kbdev);
  * kbase components to complete the resume.
  *
  * Also called when using VM arbiter, when GPU access has been granted.
+ *
+ * Return: Zero on success, a negative error code if activation failed.
  */
-void kbase_pm_resume(struct kbase_device *kbdev);
+int kbase_pm_resume(struct kbase_device *kbdev);
 
 /**
  * kbase_pm_vsync_callback - vsync callback
@@ -225,8 +230,10 @@ void kbase_pm_driver_suspend(struct kbase_device *kbdev);
  *
  * Despite kbase_pm_resume(), it will ignore to update Arbiter
  * status if MALI_ARBITER_SUPPORT is enabled.
+ *
+ * Return: Zero on success, a negative error code if activation failed.
  */
-void kbase_pm_driver_resume(struct kbase_device *kbdev,	bool arb_gpu_start);
+int kbase_pm_driver_resume(struct kbase_device *kbdev,	bool arb_gpu_start);
 
 #ifdef CONFIG_MALI_ARBITER_SUPPORT
 /**

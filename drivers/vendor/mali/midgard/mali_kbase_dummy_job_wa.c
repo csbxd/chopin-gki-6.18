@@ -444,7 +444,11 @@ int kbase_dummy_job_wa_load(struct kbase_device *kbdev)
 
 	if (firmware != &chopin_embedded_wa) release_firmware(firmware);
 
-	kbasep_js_schedule_privileged_ctx(kbdev, kctx);
+	err = kbasep_js_schedule_privileged_ctx(kbdev, kctx);
+	if (err) {
+		kbase_destroy_context(kctx);
+		return err;
+	}
 
 	kbdev->dummy_job_wa.ctx = kctx;
 

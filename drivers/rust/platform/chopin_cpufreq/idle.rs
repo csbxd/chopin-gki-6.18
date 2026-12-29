@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //! NOHZ can leave schedutil at the last busy OPP after the final tick.
-use crate::{cpufreq::IdleSample, kmi::work::FreezableWork, State, LIVE, LOCK};
+use crate::{cpufreq::A78Sample, kmi::work::FreezableWork, State, LIVE, LOCK};
 use core::{mem, ptr, sync::atomic::Ordering};
 use kernel::{bindings as b, prelude::*};
 
@@ -18,7 +18,7 @@ pub(super) unsafe fn queue(s: *mut State) {
     }
 }
 
-unsafe fn check(s: *mut State, first: u32, last: u32) -> bool {
+unsafe fn check(s: *mut State, first: u32, last: u32, busy: &mut u16) -> bool {
     // SAFETY: caller drains work before unregister. Hold a reference through
     // hotplug and the policy write semaphore while examining active CPUs.
     unsafe {
@@ -29,27 +29,37 @@ unsafe fn check(s: *mut State, first: u32, last: u32) -> bool {
                 break;
             }
         }
-        let mut retry = false;
+        let mut retry = None;
         if !p.is_null() {
             b::down_write(&raw mut (*p).rwsem);
-            retry = check_locked(s, p, first, last);
+            retry = check_locked(s, p, first, last, busy);
             b::up_write(&raw mut (*p).rwsem);
             b::cpufreq_cpu_put(p);
         }
-        // Never average a new burst with a long interval when this policy
-        // was offline, at its floor, or under a different governor.
-        if !retry {
+        // Offline and non-schedutil policies have no valid baseline. A
+        // temporary floor only disarms the stale-vote check.
+        if retry != Some(true) {
             for cpu in first..=last {
                 if let Some(sample) = (&mut (*s).samples).get_mut(cpu.saturating_sub(4) as usize) {
-                    *sample = IdleSample::default();
+                    if retry.is_none() {
+                        *sample = A78Sample::default();
+                    } else {
+                        sample.at_floor();
+                    }
                 }
             }
         }
-        retry
+        retry.unwrap_or(false)
     }
 }
 
-unsafe fn check_locked(s: *mut State, p: *mut b::cpufreq_policy, first: u32, last: u32) -> bool {
+unsafe fn check_locked(
+    s: *mut State,
+    p: *mut b::cpufreq_policy,
+    first: u32,
+    last: u32,
+    busy: &mut u16,
+) -> Option<bool> {
     // SAFETY: policy rwsem held. Only this work item owns the four samples.
     unsafe {
         let governor = (*p).governor;
@@ -58,22 +68,23 @@ unsafe fn check_locked(s: *mut State, p: *mut b::cpufreq_policy, first: u32, las
             || (*p).driver_data != s.cast()
             || governor.is_null()
             || !(*governor).name.starts_with(b"schedutil\0")
-            || ptr::read_volatile(&raw const (*p).cur) <= (*p).cpuinfo.min_freq
         {
-            return false;
+            return None;
         }
-        let mut idle = true;
+        let above_floor = ptr::read_volatile(&raw const (*p).cur) > (*p).cpuinfo.min_freq;
+        let mut idle = above_floor;
         for cpu in first..=last {
-            let Some(sample) = (&mut (*s).samples).get_mut(cpu.saturating_sub(4) as usize) else {
-                return false;
-            };
+            let sample = (&mut (*s).samples).get_mut(cpu.saturating_sub(4) as usize)?;
             if mask & (1usize << cpu) == 0 {
-                *sample = IdleSample::default();
+                *sample = A78Sample::default();
                 continue;
             }
             let mut wall = 0;
             let slept = b::get_cpu_idle_time(cpu, &mut wall, 1);
-            idle &= sample.update(wall, slept, b::available_idle_cpu(cpu as i32) != 0);
+            let available = above_floor && b::available_idle_cpu(cpu as i32) != 0;
+            let (load, quiet) = sample.observe(wall, slept, above_floor, available);
+            *busy = busy.saturating_add(load);
+            idle &= quiet;
         }
         if idle && ptr::read_volatile(&raw const (*p).cur) > (*p).min {
             // schedutil serializes limits with its own work_lock. Keep the
@@ -91,7 +102,7 @@ unsafe fn check_locked(s: *mut State, p: *mut b::cpufreq_policy, first: u32, las
                 b::refresh_frequency_limits(p);
             }
         }
-        ptr::read_volatile(&raw const (*p).cur) > (*p).cpuinfo.min_freq
+        Some(ptr::read_volatile(&raw const (*p).cur) > (*p).cpuinfo.min_freq)
     }
 }
 
@@ -102,21 +113,56 @@ pub(super) unsafe extern "C" fn sample(_: *mut b::work_struct) {
     }
     // SAFETY: stop prevents requeue under LOCK before draining this callback.
     unsafe {
-        let retry = check(s, 7, 7) | check(s, 4, 6);
-        LOCK.with(|| {
+        // Only this work item reads/writes the samples. Drop every
+        // pre-suspend baseline before re-enabling the multicore budget.
+        let resumed = LOCK.with(|| core::mem::take(&mut (*s).efficiency.reset_samples));
+        if resumed {
+            (*s).samples = [A78Sample::default(); 4];
+        }
+        let mut busy = 0;
+        let retry = check(s, 7, 7, &mut busy) | check(s, 4, 6, &mut busy);
+        if !retry {
+            // No A78 policy will keep this worker running. End the burst
+            // now, even if LITTLE activity or DDR recovery schedules a poll.
+            (*s).samples = [A78Sample::default(); 4];
+            busy = 0;
+        }
+        let at = crate::efficiency::now_ms();
+        let temps = if crate::tuning::boot_ready() && LOCK.with(|| (*s).efficiency.qualified) {
+            crate::efficiency::temperatures()
+        } else {
+            None
+        };
+        let refresh = LOCK.with(|| {
+            if !(*s).running {
+                return false;
+            }
+            let ctl = &mut (*s).controller;
+            let active = retry || (*s).efficiency.track_little(ctl.current()[0]);
+            let (refresh, pending) = (*s).efficiency.sample(ctl, busy, active, at, temps);
             if let Err(err) = (*s).ddr.check_peak() {
                 pr_warn!("DVFSRC peak DDR floor unconfirmed rc={}\n", err.to_errno());
             }
-            if retry || (*s).ddr.pending() {
+            if active || pending || (*s).ddr.pending() {
                 queue(s);
             }
+            refresh
         });
+        // cpufreq_update_policy may synchronously call ->target.
+        if refresh || resumed {
+            crate::efficiency::refresh();
+        }
     }
 }
 pub(super) unsafe fn stop(s: *mut State) {
     unsafe {
         LOCK.with(|| (*s).running = false);
         FreezableWork::drain(&raw mut (*s).idle);
+        LOCK.with(|| {
+            if let Err(e) = (*s).controller.set_trim(0) {
+                pr_err!("CPU nominal voltage recovery failed {}\n", e.to_errno());
+            }
+        });
     }
 }
 

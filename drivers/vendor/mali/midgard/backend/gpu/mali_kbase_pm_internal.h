@@ -471,8 +471,10 @@ void kbase_pm_runtime_term(struct kbase_device *kbdev);
  * kbase_pm_powerup()
  *
  * @kbdev: The kbase device structure for the device (must be a valid pointer)
+ *
+ * Return: Zero on success, a negative error code if activation failed.
  */
-void kbase_pm_register_access_enable(struct kbase_device *kbdev);
+int kbase_pm_register_access_enable(struct kbase_device *kbdev);
 
 /**
  * kbase_pm_register_access_disable - Disable early register access
@@ -530,6 +532,10 @@ void kbase_pm_do_poweron(struct kbase_device *kbdev, bool is_resume);
 void kbase_pm_do_poweroff(struct kbase_device *kbdev);
 
 #if defined(CONFIG_MALI_DEVFREQ) || defined(CONFIG_MALI_MIDGARD_DVFS)
+/* Caller holds pm.backend.metrics.lock across the cursor and its history. */
+void kbase_pm_get_dvfs_metrics_locked(struct kbase_device *kbdev,
+				      struct kbasep_pm_metrics *last,
+				      struct kbasep_pm_metrics *diff);
 void kbase_pm_get_dvfs_metrics(struct kbase_device *kbdev,
 			       struct kbasep_pm_metrics *last,
 			       struct kbasep_pm_metrics *diff);

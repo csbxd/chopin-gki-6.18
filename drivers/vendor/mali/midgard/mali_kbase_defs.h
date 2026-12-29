@@ -43,6 +43,7 @@
 #include <protected_mode_switcher.h>
 
 #include <linux/atomic.h>
+#include <linux/pm_qos.h>
 #include <linux/mempool.h>
 #include <linux/slab.h>
 #include <linux/file.h>
@@ -608,6 +609,10 @@ enum kbase_devfreq_work_type {
  *                                   the queued devfreq suspend/resume works.
  * @workq:                 Workqueue for devfreq suspend/resume requests
  * @work:                  Work item for devfreq suspend & resume
+ * @little_work:           Reconcile the temporary LITTLE minimum on workq
+ * @little_until:          Expiry in jiffies or zero, under hwaccess_lock
+ * @little_policy:         Policy retained by little_work while voting
+ * @little_min:            Its frequency QoS request
  * @req_type:              Requested work type to be performed by the devfreq
  *                         suspend/resume worker
  * @acted_type:            Work type has been acted on by the worker, i.e. the
@@ -616,6 +621,10 @@ enum kbase_devfreq_work_type {
 struct kbase_devfreq_queue_info {
 	struct workqueue_struct *workq;
 	struct work_struct work;
+	struct delayed_work little_work;
+	unsigned long little_until;
+	struct cpufreq_policy *little_policy;
+	struct freq_qos_request little_min;
 	enum kbase_devfreq_work_type req_type;
 	enum kbase_devfreq_work_type acted_type;
 };
@@ -826,6 +835,9 @@ struct kbase_process {
  *                         table in devicetree.
  * @num_opps:              Number of operating performance points available for the Mali
  *                         GPU device.
+ * @ondemand_cfg: Per-GPU settings for Linux simple_ondemand
+ * @peak_hold: Remaining near-peak samples protected from brief gaps
+ * @high_load_polls: Consecutive busy high OPP polls, saturated at two
  * @last_devfreq_metrics:  last PM metrics
  * @devfreq_queue:         Per device object for storing data that manages devfreq
  *                         suspend & resume request queue and the related items.
@@ -1067,6 +1079,10 @@ struct kbase_device {
 	u64 current_core_mask;
 	struct kbase_devfreq_opp *devfreq_table;
 	int num_opps;
+	struct devfreq_simple_ondemand_data ondemand_cfg;
+	/* Protected with the sampling cursor by pm.backend.metrics.lock. */
+	u8 peak_hold;
+	u8 high_load_polls;
 	struct kbasep_pm_metrics last_devfreq_metrics;
 	struct kbase_devfreq_queue_info devfreq_queue;
 

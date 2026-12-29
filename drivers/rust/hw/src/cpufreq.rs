@@ -5,6 +5,12 @@
 use crate::hw_traits::{Delay, HwError, HwResult, Mmio, Regmap};
 use core::ops::RangeInclusive;
 
+#[path = "cpufreq/curve.rs"]
+mod curve;
+#[path = "cpufreq/energy.rs"]
+pub mod energy;
+pub use curve::{nominal_selector, thermal_trim, Sustained, MAX_TRIM};
+
 /// Keep the CPU idle exit latency at zero during the first boot service
 /// bursts. A late bind or rebind must not start another full window.
 pub fn boot_latency_ms(boottime_ns: u64) -> u32 {
@@ -231,6 +237,19 @@ pub struct IdleSample {
     idle: u64,
 }
 impl IdleSample {
+    /// Busy percent from the previous short NOHZ interval. Exclude resets,
+    /// hotplug, and long gaps between bursts (including a suspend).
+    pub fn busy_percent(&self, wall: u64, idle: u64) -> Option<u16> {
+        let elapsed = wall.checked_sub(self.wall)?;
+        let slept = idle.checked_sub(self.idle)?;
+        if self.wall == 0 || !(200_000..=600_000).contains(&elapsed) {
+            return None;
+        }
+        (elapsed.saturating_sub(slept) * 100)
+            .checked_div(elapsed)
+            .map(|pct| pct as u16)
+    }
+
     /// Require at least 99% idle over 200 ms or more, allowing brief IRQ work.
     pub fn update(&mut self, wall: u64, idle: u64, available: bool) -> bool {
         let quiet = available && self.wall != 0 && wall > self.wall && idle >= self.idle && {
@@ -240,6 +259,38 @@ impl IdleSample {
         };
         *self = Self { wall, idle };
         quiet
+    }
+}
+
+/// A floor OPP is a valid point in the busy-time history while the other
+/// A78 policy is active. It cannot establish an above-floor NOHZ interval.
+#[derive(Clone, Copy, Default)]
+pub struct A78Sample {
+    counters: IdleSample,
+    above_floor: bool,
+}
+
+impl A78Sample {
+    /// Return the busy percentage and whether the policy may drain a stale
+    /// schedutil vote. The first interval after a floor only contributes load.
+    pub fn observe(
+        &mut self,
+        wall: u64,
+        idle: u64,
+        above_floor: bool,
+        available: bool,
+    ) -> (u16, bool) {
+        let busy = self.counters.busy_percent(wall, idle).unwrap_or(0);
+        let quiet = self
+            .counters
+            .update(wall, idle, above_floor && self.above_floor && available);
+        self.above_floor = above_floor;
+        (busy, quiet)
+    }
+
+    /// A successful idle QoS update can reach the floor after sampling.
+    pub fn at_floor(&mut self) {
+        self.above_floor = false;
     }
 }
 
@@ -446,6 +497,38 @@ impl<M: Mmio, D: Delay, L: MuxLock> PllBank<M, D, L> {
         self.lock.with(|| self.regs.rate(regs))
     }
 
+    // Snapshot every clock sharing a rail about to fall in one short
+    // synchronized read. Never hold the IRQ lock across PMIF or PWRAP.
+    fn check_users(
+        &mut self,
+        [ll, big, prime]: [u32; 3],
+        sp: bool,
+        pp: bool,
+        cci: Option<u32>,
+    ) -> HwResult {
+        self.lock.with(|| {
+            if sp && self.regs.rate(DOMAINS[0])? != ll {
+                return Err(HwError::Io);
+            }
+            if pp {
+                for domain in &DOMAINS[1..=3] {
+                    if self.regs.rate(*domain)? != big {
+                        return Err(HwError::Io);
+                    }
+                }
+                if self.regs.rate(DOMAINS[4])? != prime {
+                    return Err(HwError::Io);
+                }
+            }
+            if let Some(khz) = cci {
+                if self.regs.rate(DOMAINS[CCI_DOMAIN])? != khz {
+                    return Err(HwError::Io);
+                }
+            }
+            Ok(())
+        })
+    }
+
     /// Restore the waking CPU's PLL and the shared CCI after MCU system off.
     pub fn restore_cpu_mux(&mut self, cpu: u32) -> HwResult {
         if cpu >= 8 {
@@ -518,12 +601,17 @@ const VBUCK3_DBG4: u16 = 0x159d;
 pub struct PmifBus<M, D> {
     io: M,
     delay: D,
+    read_outstanding: bool,
 }
 
 impl<M: Mmio, D: Delay> PmifBus<M, D> {
     /// Use the bootloader configuration without resetting the interface.
     pub fn new(io: M, delay: D) -> Self {
-        Self { io, delay }
+        Self {
+            io,
+            delay,
+            read_outstanding: false,
+        }
     }
 
     fn wait(&mut self, state: u32, us: u32) -> HwResult {
@@ -537,9 +625,18 @@ impl<M: Mmio, D: Delay> PmifBus<M, D> {
             return Err(HwError::Invalid);
         }
         match self.wait(0, 50) {
-            Err(HwError::Timeout) => return Err(HwError::Busy),
+            Err(HwError::Timeout) => {
+                // Only acknowledge a late result from our own failed read.
+                // Discard it, then require the caller to retry from idle.
+                if self.read_outstanding && self.io.read32(STA)? & STATE == WAIT_VLD_CLR {
+                    self.io.write32(VLD_CLR, 1)?;
+                    self.read_outstanding = false;
+                }
+                return Err(HwError::Busy);
+            }
             result => result?,
         }
+        self.read_outstanding = false;
         Ok((3 << 30) | (u32::from(sid) << 24) | u32::from(reg))
     }
 
@@ -547,9 +644,11 @@ impl<M: Mmio, D: Delay> PmifBus<M, D> {
     pub fn read(&mut self, sid: u8, reg: u16) -> HwResult<u8> {
         let command = self.command(sid, reg)?;
         self.io.write32(ACC, command)?;
+        self.read_outstanding = true;
         self.wait(WAIT_VLD_CLR, 1000)?;
         let data = self.io.read32(RDATA);
         self.io.write32(VLD_CLR, 1)?;
+        self.read_outstanding = false;
         self.wait(0, 1000)?;
         Ok(data? as u8)
     }
@@ -663,6 +762,9 @@ pub struct RailPair {
     supply: Supply,
     live: Rails,
     pending: Option<Rails>,
+    // A timed-out transaction may have committed. Only an explicit
+    // recovery may accept the second endpoint, never an arbitrary voltage.
+    alternate: Option<Rails>,
 }
 
 impl RailPair {
@@ -676,6 +778,7 @@ impl RailPair {
             supply,
             live: supply.feedback(bus, map, boot)?,
             pending: None,
+            alternate: None,
         })
     }
 
@@ -698,7 +801,26 @@ impl RailPair {
         }
         self.live = actual;
         self.pending = None;
+        self.alternate = None;
         Ok(())
+    }
+
+    fn resolve(
+        &mut self,
+        bus: &mut PmifBus<impl Mmio, impl Delay>,
+        map: &mut impl Regmap,
+    ) -> HwResult {
+        let Some(expected) = self.pending else {
+            return Ok(());
+        };
+        let actual = self.supply.feedback(bus, map, false)?;
+        if actual != expected && Some(actual) != self.alternate {
+            return Err(HwError::Range);
+        }
+        self.pending = Some(actual);
+        self.alternate = None;
+        // Independently reconfirm the selected endpoint before continuing.
+        self.confirm(bus, map, false)
     }
 
     fn next(&self, target: u8, boot: bool) -> HwResult<Rails> {
@@ -727,7 +849,17 @@ impl RailPair {
         } else if cpu < target {
             let step = (cpu + MAX_MOVE).min(target).min(CPU_CEILING);
             if sram < target_sram(step) {
-                next.sram = target_sram(step);
+                // Cross the SRAM floor with a full bounded step when the
+                // final vote requires it. No extra partial write at 750 mV.
+                next.sram = if boot {
+                    target_sram(step)
+                } else {
+                    // Use the smallest first rise leaving only full steps
+                    // to the final SRAM vote, never below the next CPU step.
+                    let end = target_sram(target);
+                    let remaining = end.saturating_sub(sram).saturating_sub(1) / MAX_MOVE;
+                    target_sram(step).max(end.saturating_sub(remaining * MAX_MOVE))
+                };
             } else {
                 next.cpu = step;
             }
@@ -763,6 +895,7 @@ impl RailPair {
             // completion is known, require fresh feedback matching the old
             // pair before another request may trust the cached selectors.
             self.pending = Some(self.live);
+            self.alternate = Some(next);
             if next.sram != self.live.sram {
                 map.update_bits(
                     self.supply.sram_elr,
@@ -773,7 +906,20 @@ impl RailPair {
                 bus.write(self.supply.sid, self.supply.elr, next.cpu)?;
             }
             self.pending = Some(next);
-            bus.delay.delay_us(15);
+            self.alternate = None;
+            // MT6893 VPROC/VSRAM: allow the slower documented 10 mV/us
+            // upward slew, plus 5 us command latency and 2 us margin.
+            // Keep the original full delay on handoff and all falls.
+            let rise = next
+                .cpu
+                .saturating_sub(self.live.cpu)
+                .max(next.sram.saturating_sub(self.live.sram));
+            let wait = if boot || rise == 0 {
+                15
+            } else {
+                7 + (u32::from(rise) * UV_STEP).div_ceil(10_000)
+            };
+            bus.delay.delay_us(wait);
             self.confirm(bus, map, boot)?;
         }
         Err(HwError::Timeout)
@@ -788,14 +934,33 @@ const BUCK_TOP_CON0_CLR: u16 = 0x1442;
 pub struct VgpuRail;
 
 impl VgpuRail {
-    /// Read the requested enable state.
+    /// A requested enable is not proof of power. A disagreement also
+    /// prevents dropping SRAM beneath a potentially starting GPU buck.
     pub fn enabled(bus: &mut PmifBus<impl Mmio, impl Delay>) -> HwResult<bool> {
-        Ok(bus.read(SP, BUCK_TOP_CON0)? & 1 != 0)
+        let requested = bus.read(SP, BUCK_TOP_CON0)? & 1;
+        let actual = bus.read(SP, VBUCK1_DBG4)? & 1;
+        if requested != actual {
+            return Err(HwError::Again);
+        }
+        Ok(actual != 0)
     }
 
-    /// Use W1S/W1C aliases, then poll the actual enable state.
+    fn live(bus: &mut PmifBus<impl Mmio, impl Delay>) -> HwResult<bool> {
+        if bus.read(SP, VBUCK1_DBG4)? & 1 != 0 {
+            return Ok(true);
+        }
+        // Only a confirmed off state permits substituting ELR for DA.
+        if bus.read(SP, BUCK_TOP_CON0)? & 1 != 0 {
+            return Err(HwError::Again);
+        }
+        Ok(false)
+    }
+
+    /// W1S/W1C may have committed even when PMIF lost the completion.
+    /// Report success only after both the request and physical enable
+    /// agree. This also makes a second disable safe with a retained vote.
     pub fn switch(bus: &mut PmifBus<impl Mmio, impl Delay>, on: bool) -> HwResult {
-        bus.write(
+        let write = bus.write(
             SP,
             if on {
                 BUCK_TOP_CON0_SET
@@ -803,29 +968,97 @@ impl VgpuRail {
                 BUCK_TOP_CON0_CLR
             },
             1,
-        )?;
+        );
         for _ in 0..20 {
             bus.delay.delay_us(65);
-            if (bus.read(SP, VBUCK1_DBG4)? & 1 != 0) == on {
-                return Ok(());
+            match Self::enabled(bus) {
+                Ok(actual) if actual == on => return Ok(()),
+                Ok(_) if write.is_err() => return write,
+                Ok(_) | Err(HwError::Again) => (),
+                Err(e) => return Err(e),
             }
         }
-        Err(HwError::Timeout)
+        write.and(Err(HwError::Timeout))
     }
 
     /// Monitor live voltage while enabled; read the programmed target while off.
     pub fn get_sel(bus: &mut PmifBus<impl Mmio, impl Delay>) -> HwResult<u8> {
-        let on = bus.read(SP, VBUCK1_DBG4)? & 1 != 0;
+        let on = Self::live(bus)?;
         bus.read(SP, if on { VBUCK1_DBG0 } else { ELR0 })
     }
 
-    /// Program only the board's 550..750 mV range.
+    /// Program only the board's 550..750 mV range. MT6893 gpufreq uses
+    /// 12.5 mV/us rising and 5 mV/us falling plus 9 us. Round up and
+    /// confirm actual DA feedback before releasing the shared PMIF lock.
     pub fn set_sel(bus: &mut PmifBus<impl Mmio, impl Delay>, sel: u32) -> HwResult {
-        Self::voltage(sel)?;
+        let uv = Self::voltage(sel)?;
+        let live = Self::live(bus)?;
+        let settle = if live {
+            match Self::voltage(u32::from(bus.read(SP, VBUCK1_DBG0)?)) {
+                Ok(prev) => {
+                    let delta = uv.abs_diff(prev);
+                    9 + if uv > prev {
+                        delta.div_ceil(12_500)
+                    } else {
+                        delta.div_ceil(5_000)
+                    }
+                }
+                // Unknown LK selector: allow a return to the approved range.
+                Err(_) => 140,
+            }
+        } else {
+            // No valid starting point before enable. Preserve the full wait
+            // and check the programmed ELR, never substitute it for live DA.
+            140
+        };
         bus.write(SP, ELR0, sel as u8)?;
-        bus.delay.delay_us(140);
-        if u32::from(Self::get_sel(bus)?) != sel {
-            return Err(HwError::Io);
+        bus.delay.delay_us(settle);
+        if !live {
+            return if u32::from(Self::get_sel(bus)?) == sel {
+                Ok(())
+            } else {
+                Err(HwError::Io)
+            };
+        }
+        let mut left = 140u32.saturating_sub(settle);
+        loop {
+            if bus.read(SP, VBUCK1_DBG4)? & 1 == 0 {
+                return Err(HwError::Io);
+            }
+            if u32::from(bus.read(SP, VBUCK1_DBG0)?) == sel {
+                return Ok(());
+            }
+            if left == 0 {
+                return Err(HwError::Io);
+            }
+            let delay = left.min(10);
+            bus.delay.delay_us(delay);
+            left -= delay;
+        }
+    }
+
+    /// Confirm VGPU and VSRAM_OTHERS at their *actual* enabled voltages,
+    /// independently of regulator-core's cached request and ELR readback.
+    pub fn verify(
+        bus: &mut PmifBus<impl Mmio, impl Delay>,
+        map: &mut impl Regmap,
+        vgpu_uv: u32,
+        vsram_uv: u32,
+    ) -> HwResult {
+        let sel = vgpu_uv / UV_STEP;
+        if vsram_uv != 750_000 || Self::voltage(sel)? != vgpu_uv {
+            return Err(HwError::Invalid);
+        }
+        // MT6359P VSRAM_OTHERS_MON.DA_EN and VOSEL1.DA_VOSEL.
+        let sram_sel = vsram_uv / UV_STEP - u32::from(SRAM_ZERO);
+        if bus.read(SP, VBUCK1_DBG4)? & 1 == 0
+            || u32::from(bus.read(SP, VBUCK1_DBG0)?) != sel
+            || u32::from(bus.read(SP, ELR0)?) != sel
+            || map.read(0x1f0c)? & 1 == 0
+            || (map.read(0x1f10)? >> 8) & 0x7f != sram_sel
+            || map.read(0x1b48)? & 0x7f != sram_sel
+        {
+            return Err(HwError::Range);
         }
         Ok(())
     }
@@ -916,6 +1149,15 @@ fn retry<T>(mut operation: impl FnMut() -> HwResult<T>) -> HwResult<T> {
     operation()
 }
 
+// Probe reads are idempotent. Keep the same PMIF instance until an
+// outstanding read can be acknowledged, rather than orphan it on rebind.
+fn snapshot<T>(mut read: impl FnMut() -> HwResult<T>) -> HwResult<T> {
+    retry(|| match read() {
+        Err(HwError::Timeout) => Err(HwError::Busy),
+        other => other,
+    })
+}
+
 /// All votes and live rails are protected by one sleepable lock. The IRQ lock
 /// inside PllBank is released before any PMIF or regmap operation.
 pub struct Dvfs<M, D, L, P, R> {
@@ -928,7 +1170,11 @@ pub struct Dvfs<M, D, L, P, R> {
     pub modem: ModemPower,
     pp: RailPair,
     sp: RailPair,
+    // Keep raw votes so a profile change always accounts for both A78s.
     pp_votes: [u8; 2],
+    trim: u8,
+    recover: bool,
+    sustained: Sustained,
     current: [u32; 3],
     // Only DVFS changes the configured CCI rate. CPU_PM restores muxes only.
     // Invalidate before any change so failed transitions force a hardware read.
@@ -951,7 +1197,7 @@ impl<M: Mmio, D: Delay, L: MuxLock, P: Mmio, R: Regmap> Dvfs<M, D, L, P, R> {
         mut bus: PmifBus<P, D>,
         mut pmic: R,
     ) -> HwResult<Self> {
-        let modem = retry(|| ModemPower::snapshot(&mut bus, &mut pmic))?;
+        let modem = snapshot(|| ModemPower::snapshot(&mut bus, &mut pmic))?;
         let current = [
             clocks.rate_khz(0)?,
             clocks.rate_khz(1)?,
@@ -962,8 +1208,8 @@ impl<M: Mmio, D: Delay, L: MuxLock, P: Mmio, R: Regmap> Dvfs<M, D, L, P, R> {
         }
         let cci = clocks.rate_khz(CCI_DOMAIN)?;
         let boot = current[0] == BOOT_LITTLE && cci == BOOT_CCI;
-        let pp = retry(|| RailPair::probe(A78, &mut bus, &mut pmic, false))?;
-        let sp = retry(|| RailPair::probe(A55_CCI, &mut bus, &mut pmic, boot))?;
+        let pp = snapshot(|| RailPair::probe(A78, &mut bus, &mut pmic, false))?;
+        let sp = snapshot(|| RailPair::probe(A55_CCI, &mut bus, &mut pmic, boot))?;
         // Round intermediate LK rates up for the first firmware CCI lookup.
         // Keep a full inherited PP vote until each A78 policy has changed.
         let clusters = [Cluster::Little, Cluster::Big, Cluster::Prime];
@@ -986,6 +1232,9 @@ impl<M: Mmio, D: Delay, L: MuxLock, P: Mmio, R: Regmap> Dvfs<M, D, L, P, R> {
             perf: false,
             cap: clusters.map(|c| c.table()[15].khz),
             pp_votes: [pp.live.cpu; 2],
+            trim: 0,
+            recover: false,
+            sustained: Sustained::default(),
             pp,
             sp,
             faulty: false,
@@ -1006,7 +1255,30 @@ impl<M: Mmio, D: Delay, L: MuxLock, P: Mmio, R: Regmap> Dvfs<M, D, L, P, R> {
 
     /// Combine kernel and board limits in kHz before generic verification.
     pub fn limits(&self, c: Cluster, min: u32, max: u32) -> (u32, u32) {
-        self.ppm[c as usize].limits(c, min, max, self.cap(c))
+        let (floor, ceiling) = self.ppm[c as usize].limits(c, min, max, self.cap(c));
+        // A short interactive minimum outranks the sustained target. A
+        // thermal ceiling still outranks both via the limits above.
+        let soft = self.sustained.limit(c);
+        let high = if soft < floor {
+            c.table()
+                .iter()
+                .find(|o| o.khz >= floor)
+                .map_or(ceiling, |o| o.khz)
+        } else {
+            soft
+        };
+        (floor, ceiling.min(high))
+    }
+
+    /// Update the soft multicore budget. The shell refreshes the Linux
+    /// policy limits outside the sleeping DVFS lock only on a tier change.
+    pub fn sustained(&mut self, busy: u16, peak: Option<i32>) -> bool {
+        self.sustained.update(busy, peak)
+    }
+
+    /// Current soft limit, independent of thermal or user QoS requests.
+    pub fn sustained_limit(&self, c: Cluster) -> u32 {
+        self.sustained.limit(c)
     }
     /// Read the unmodified PowerHAL request.
     pub fn ppm(&self, c: Cluster, max: bool) -> i32 {
@@ -1041,6 +1313,7 @@ impl<M: Mmio, D: Delay, L: MuxLock, P: Mmio, R: Regmap> Dvfs<M, D, L, P, R> {
         if self.faulty {
             return Err(HwError::Io);
         }
+        self.recover_trim()?;
         let cci = cci_opp(self.opp_idx, perf)?;
         let little = LITTLE
             .get(
@@ -1049,7 +1322,7 @@ impl<M: Mmio, D: Delay, L: MuxLock, P: Mmio, R: Regmap> Dvfs<M, D, L, P, R> {
                     .ok_or(HwError::Invalid)?,
             )
             .ok_or(HwError::Invalid)?;
-        let need = little.selector.max(cci.selector);
+        let need = curve::vote(little.selector, self.trim).max(cci.selector);
         self.settled_cci = None;
         let old = self.clocks.rate_khz(CCI_DOMAIN)?;
         let boot = old == BOOT_CCI && self.clocks.rate_khz(0)? == BOOT_LITTLE;
@@ -1071,6 +1344,7 @@ impl<M: Mmio, D: Delay, L: MuxLock, P: Mmio, R: Regmap> Dvfs<M, D, L, P, R> {
         }
         self.perf = perf;
         if need < self.sp.live.cpu || self.sp.live.sram > target_sram(need) {
+            self.check_rates(true, false, Some(cci.khz))?;
             self.sp
                 .move_to(&mut self.bus, &mut self.pmic, need, false)?;
         }
@@ -1078,19 +1352,29 @@ impl<M: Mmio, D: Delay, L: MuxLock, P: Mmio, R: Regmap> Dvfs<M, D, L, P, R> {
         Ok(())
     }
 
-    /// Apply a thermal vote synchronously. A failed downshift retains the cap
-    /// so the next governor request (or repeated thermal vote) retries it.
-    pub fn set_cap(&mut self, cluster: Cluster, max: i32) -> HwResult {
+    /// Latch thermal ceilings before any fallible rail recovery.
+    pub fn record_cap(&mut self, cluster: Cluster, max: i32) -> HwResult {
         let limit = if max <= 0 { u32::MAX } else { max as u32 };
         let index = clamp_opp_index(cluster, 15, limit);
         let cap = cluster.table().get(index).ok_or(HwError::Invalid)?.khz;
         self.cap[cluster as usize] = cap;
-        if self.current[cluster as usize] > cap {
-            self.target(cluster, index)?;
+        Ok(())
+    }
+
+    /// Apply an already recorded cap and retain it on any failure.
+    pub fn enforce_cap(&mut self, cluster: Cluster) -> HwResult {
+        if self.current[cluster as usize] > self.cap(cluster) {
+            self.target(cluster, 15)?;
         } else {
             self.cleanup_error = None;
         }
         Ok(())
+    }
+
+    /// Apply a thermal vote synchronously, retaining the cap on failure.
+    pub fn set_cap(&mut self, cluster: Cluster, max: i32) -> HwResult {
+        self.record_cap(cluster, max)?;
+        self.enforce_cap(cluster)
     }
 
     /// Execute a Linux table request with the same ordering as a thermal vote.
@@ -1102,12 +1386,18 @@ impl<M: Mmio, D: Delay, L: MuxLock, P: Mmio, R: Regmap> Dvfs<M, D, L, P, R> {
         if request >= 16 {
             return Err(HwError::Invalid);
         }
+        self.recover_trim()?;
         let idx = clamp_opp_index(cluster, request, self.cap(cluster));
         let result = self.transition(cluster, idx);
         if let Some(err) = result.err().or(self.cleanup_error) {
             // A transient park failure leaves the PLL unchanged. PMIF busy
             // leaves a confirmed or pending step to recheck on the next call.
-            self.faulty = matches!(err.to_errno(), -5 | -19 | -110);
+            // A lost rail response can be revalidated against its exact
+            // endpoints. It must not permanently disable thermal downshifts.
+            // A lost clock reference still requires quarantine.
+            if self.pp.pending.is_none() && self.sp.pending.is_none() {
+                self.faulty |= matches!(err.to_errno(), -5 | -19 | -110);
+            }
             if transient(err) && result.is_err() {
                 return Err(HwError::Again);
             }
@@ -1123,14 +1413,14 @@ impl<M: Mmio, D: Delay, L: MuxLock, P: Mmio, R: Regmap> Dvfs<M, D, L, P, R> {
         let little = LITTLE
             .get(15usize.checked_sub(votes[0]).ok_or(HwError::Invalid)?)
             .ok_or(HwError::Invalid)?;
-        let sp_need = little.selector.max(cci.selector);
+        let sp_need = curve::vote(little.selector, self.trim).max(cci.selector);
         let mut pp_votes = self.pp_votes;
         match cluster {
             Cluster::Little => (),
             Cluster::Big => pp_votes[0] = opp.selector,
             Cluster::Prime => pp_votes[1] = opp.selector,
         }
-        let pp_need = pp_votes[0].max(pp_votes[1]);
+        let pp_need = curve::vote(pp_votes[0].max(pp_votes[1]), self.trim);
         let sp_touch = self.sp.live.cpu > CPU_CEILING || self.sp.needs_feedback(sp_need);
         let pp_touch = self.pp.needs_feedback(pp_need);
         // BOOT_CCI is not a table rate. A settled match excludes LK handoff
@@ -1206,6 +1496,7 @@ impl<M: Mmio, D: Delay, L: MuxLock, P: Mmio, R: Regmap> Dvfs<M, D, L, P, R> {
         }
         if pp < self.pp.live.cpu || self.pp.live.sram > target_sram(pp) {
             self.stage = "pp_down";
+            self.check_rates(false, true, None)?;
             self.pp.move_to(&mut self.bus, &mut self.pmic, pp, false)?;
         }
         if cci < old_cci {
@@ -1214,6 +1505,7 @@ impl<M: Mmio, D: Delay, L: MuxLock, P: Mmio, R: Regmap> Dvfs<M, D, L, P, R> {
         }
         if sp < self.sp.live.cpu || self.sp.live.sram > target_sram(sp) {
             self.stage = "sp_down";
+            self.check_rates(true, false, Some(cci))?;
             self.sp.move_to(&mut self.bus, &mut self.pmic, sp, false)?;
         }
         Ok(())
@@ -1520,6 +1812,7 @@ mod tests {
         busy: usize,
         freeze: bool,
         timeout_after_write: bool,
+        defer_one_read: bool,
     }
 
     impl Mmio for Bucks {
@@ -1550,6 +1843,10 @@ mod tests {
                     if val & (1 << 29) == 0 {
                         self.data = *self.regs.get(&(sid, reg)).unwrap_or(&0);
                         self.valid = true;
+                        if self.defer_one_read {
+                            self.defer_one_read = false;
+                            self.busy = 1001;
+                        }
                     } else {
                         if self.timeout_after_write {
                             self.timeout_after_write = false;
@@ -1776,6 +2073,7 @@ mod tests {
                             sram: target_sram(start),
                         },
                         pending: None,
+                        alternate: None,
                     };
                     for _ in 0..20 {
                         let next = pair.next(target, false).unwrap();
@@ -2016,6 +2314,50 @@ mod tests {
     }
 
     #[test]
+    fn floor_interval_keeps_a78_busy_time_during_parallel_compilation() {
+        let mut budget = Sustained::default();
+        for _ in 0..5 {
+            budget.update(400, Some(76_000));
+        }
+        let mut samples = [A78Sample::default(); 4];
+        // PRIME happens to be at its floor when sampled, then wakes while
+        // BIG keeps polling. Dropping its baseline would count 224%, not 304%.
+        for (i, s) in samples.iter_mut().enumerate() {
+            assert_eq!(s.observe(200_000, 0, i != 3, false), (0, false));
+        }
+        let slept = [50_000, 50_000, 52_000, 40_000];
+        let mut load = 0;
+        for (s, idle) in samples.iter_mut().zip(slept) {
+            load += s.observe(400_000, idle, true, false).0;
+        }
+        assert_eq!(load, 304);
+        assert!(!budget.update(load, Some(79_000)));
+        assert_eq!(budget.limit(Cluster::Prime), 1_820_000);
+
+        let mut single = 0;
+        for (i, s) in samples.iter_mut().enumerate() {
+            let idle = slept[i] + if i == 3 { 0 } else { 200_000 };
+            single += s.observe(600_000, idle, i == 3, i != 3).0;
+        }
+        assert_eq!(single, 100);
+        assert!(budget.update(single, Some(79_000)));
+        assert_eq!(budget.limit(Cluster::Prime), 2_600_000);
+    }
+
+    #[test]
+    fn floor_disarms_idle_qos_without_polling_across_a_long_gap() {
+        let mut s = A78Sample::default();
+        assert_eq!(s.observe(200_000, 0, true, true), (0, false));
+        assert_eq!(s.observe(400_000, 200_000, true, true), (0, true));
+        s.at_floor();
+        assert_eq!(s.observe(600_000, 400_000, true, true), (0, false));
+        assert_eq!(s.observe(800_000, 600_000, true, true), (0, true));
+        assert_eq!(s.observe(1_000_000, 600_000, false, true), (100, false));
+        assert_eq!(s.observe(1_200_000, 800_000, true, true), (0, false));
+        assert_eq!(s.observe(2_000_000, 800_000, true, false), (0, false));
+    }
+
+    #[test]
     fn shared_rail_votes_and_cci_firmware_order() {
         let mut ctl = policy();
         assert_eq!(ctl.opp_idx, [1, 13, 14]);
@@ -2253,5 +2595,494 @@ mod tests {
         defaults.restore(&mut bus, &mut map).unwrap();
         assert!(bus.io.writes.is_empty());
         assert!(!map.0 .0.regs.contains_key(&(VRFDIG as usize)));
+    }
+    #[test]
+    fn trimmed_votes_keep_cci_and_both_a78_users_and_restore_without_clock_changes() {
+        let mut ctl = idle_policy();
+        let clusters = [Cluster::Little, Cluster::Big, Cluster::Prime];
+        assert_eq!(ctl.set_trim(MAX_TRIM + 1), Err(HwError::Invalid));
+        for (c, i) in clusters.into_iter().zip([12, 10, 10]) {
+            ctl.target(c, i).unwrap();
+        }
+        let nominal = ctl.rail_selectors().unwrap();
+        for level in 1..=MAX_TRIM {
+            ctl.clocks.regs.pll.log.clear();
+            ctl.set_trim(level).unwrap();
+            assert_eq!(ctl.trim(), (level, false));
+            assert!(writes(&ctl.clocks.regs.pll).is_empty());
+            assert_eq!(ctl.pp.live.cpu, 120 - level);
+            assert_eq!(
+                ctl.sp.live.cpu,
+                (117 - level).max(cci_opp(ctl.opp_idx, false).unwrap().selector)
+            );
+            ctl.target(Cluster::Prime, 0).unwrap();
+            assert_eq!(ctl.pp.live.cpu, 115 - level);
+            ctl.target(Cluster::Prime, 10).unwrap();
+            ctl.set_cci_perf(true).unwrap();
+            assert!(ctl.sp.live.cpu >= cci_opp(ctl.opp_idx, true).unwrap().selector);
+            ctl.set_cci_perf(false).unwrap();
+        }
+        ctl.set_trim(0).unwrap();
+        assert_eq!(ctl.rail_selectors(), Some(nominal));
+        ctl.set_trim(MAX_TRIM).unwrap();
+        ctl.target(Cluster::Prime, 15).unwrap();
+        assert_eq!(ctl.pp.live.cpu, 142);
+        ctl.target(Cluster::Big, 15).unwrap();
+        ctl.target(Cluster::Prime, 1).unwrap();
+        assert_eq!(ctl.pp.live.cpu, 142);
+    }
+
+    #[test]
+    fn trim_refuses_boot_and_stale_rates_and_rechecks_pending_rail_before_new_pll() {
+        let mut ctl = policy();
+        assert_eq!(ctl.set_trim(1), Err(HwError::Again));
+        assert!(ctl.bus.io.writes.is_empty());
+        let mut ctl = idle_policy();
+        ctl.clocks
+            .regs
+            .pll
+            .regs
+            .insert(DOMAINS[2].0, encode_pcw(2, BIG[5].khz).unwrap());
+        assert_eq!(ctl.set_trim(1), Err(HwError::Io));
+        assert!(ctl.faulty && ctl.settled_cci.is_none());
+        assert_eq!(ctl.pp.live.cpu, CPU_CEILING);
+        let mut ctl = idle_policy();
+        ctl.target(Cluster::Little, 12).unwrap();
+        ctl.target(Cluster::Big, 10).unwrap();
+        ctl.clocks.regs.pll.log.clear();
+        // Fail PP after SP has already been lowered. Recovery is retried
+        // before another CPU or CCI operation may change even one clock.
+        let reg = A78.sram_monitor as usize;
+        let value = ctl.pmic.read(A78.sram_monitor).unwrap();
+        ctl.pmic.0 .0.script(
+            reg,
+            [
+                Ok(value),
+                Err(HwError::Busy),
+                Err(HwError::Busy),
+                Err(HwError::Busy),
+            ],
+        );
+        assert_eq!(ctl.set_trim(3), Err(HwError::Busy));
+        assert_eq!(ctl.rail_selectors(), None);
+        assert!(ctl.trim().1);
+        assert!(ctl.target(Cluster::Prime, 11).is_err());
+        assert!(writes(&ctl.clocks.regs.pll).is_empty());
+        ctl.target(Cluster::Prime, 11).unwrap();
+        assert_eq!(ctl.trim(), (0, false));
+        assert_eq!(ctl.pp.live.cpu, PRIME[11].selector);
+        assert!(ctl.sp.live.cpu >= LITTLE[12].selector);
+    }
+
+    #[test]
+    fn runtime_sram_floor_rise_uses_five_writes_for_pp_90_to_142() {
+        let mut ctl = idle_policy();
+        ctl.pp
+            .move_to(&mut ctl.bus, &mut ctl.pmic, 142, false)
+            .unwrap();
+        let steps = ctl
+            .pmic
+            .0
+             .0
+            .log
+            .iter()
+            .filter_map(|entry| match entry {
+                Access::Write(reg, value) if *reg == A78.sram_elr as usize => {
+                    Some((value & 0x7f) as u8 + SRAM_ZERO)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(steps, [126, 134, 142, 150, 158]);
+        assert_eq!(
+            ctl.pp.live,
+            Rails {
+                cpu: 142,
+                sram: 158
+            }
+        );
+    }
+
+    #[test]
+    fn voltage_profile_never_drops_a78_boost_or_inverts_an_opp() {
+        for c in [Cluster::Little, Cluster::Big, Cluster::Prime] {
+            for level in 0..=MAX_TRIM {
+                let mut last = 0;
+                for (i, opp) in c.table().iter().enumerate() {
+                    let v = curve::vote(opp.selector, level);
+                    assert!(v >= last && (CPU_MIN..=opp.selector).contains(&v));
+                    assert!(opp.selector - v <= level);
+                    assert_eq!(
+                        nominal_selector(c, i),
+                        opp.selector - u8::from(opp.selector != CPU_CEILING)
+                    );
+                    if opp.khz == 2_600_000 {
+                        assert_eq!(v, CPU_CEILING);
+                    }
+                    last = v;
+                }
+            }
+        }
+        for (old, low, hi, expected) in [
+            (0, 29_999, 40_000, 0),
+            (0, 30_000, 70_000, 4),
+            (4, 28_000, 72_000, 1),
+            (4, 30_000, 74_999, 4),
+            (4, 32_000, 75_000, 1),
+            (1, 32_000, 70_001, 1),
+            (1, 32_000, 80_000, 0),
+            (4, 25_000, 45_000, 0),
+            (1, 41_000, 40_000, 0),
+            (4, i32::MIN, i32::MIN, 0),
+        ] {
+            assert_eq!(thermal_trim(4, old, low, hi), expected);
+        }
+    }
+
+    #[test]
+    fn sustained_only_after_parallel_work_and_never_relaxes_external_limits() {
+        let mut ctl = idle_policy();
+        let c = Cluster::Big;
+        for _ in 0..50 {
+            assert!(!ctl.sustained(200, Some(88_000)));
+        }
+        for _ in 0..4 {
+            assert!(!ctl.sustained(399, Some(88_000)));
+        }
+        assert!(ctl.sustained(300, Some(75_000)));
+        assert_eq!(ctl.limits(c, 437000, 2600000), (437000, 1740000));
+        assert_eq!(ctl.limits(c, 2200000, 2600000), (2200000, 2200000));
+        assert!(!ctl.sustained(240, Some(70_000)));
+        assert!(ctl.sustained(300, Some(85_000)));
+        assert_eq!(ctl.sustained_limit(c), 1_740_000);
+        assert_eq!(ctl.sustained_limit(Cluster::Little), 1_625_000);
+        assert_eq!(ctl.sustained_limit(Cluster::Prime), 1_820_000);
+        ctl.set_cap(c, 1451000).unwrap();
+        assert_eq!(ctl.limits(c, 2200000, 2600000), (1451000, 1451000));
+        assert!(ctl.sustained(400, None));
+        assert_eq!(ctl.sustained_limit(c), 2600000);
+        assert_eq!(ctl.limits(c, 437000, 2600000), (437000, 1451000));
+        let sample = IdleSample {
+            wall: 1_000_000,
+            idle: 800_000,
+        };
+        assert_eq!(sample.busy_percent(1_200_000, 850_000), Some(75));
+        for (w, i) in [
+            (1_000_000, 800_000),
+            (1_200_000, 799_999),
+            (1_800_000, 1_200_000),
+        ] {
+            assert_eq!(sample.busy_percent(w, i), None);
+        }
+    }
+
+    #[test]
+    fn vgpu_check_needs_enabled_da_and_programmed_values_on_both_supplies() {
+        let (mut bus, mut map) = supplies();
+        bus.io.regs.insert((SP, VBUCK1_DBG4), 1);
+        bus.io.regs.insert((SP, VBUCK1_DBG0), 100);
+        bus.io.regs.insert((SP, ELR0), 100);
+        for (reg, value) in [(0x1f0c, 1), (0x1f10, 40 << 8), (0x1b48, 40)] {
+            map.write(reg, value).unwrap();
+        }
+        assert_eq!(VgpuRail::verify(&mut bus, &mut map, 625000, 750000), Ok(()));
+        for reg in [VBUCK1_DBG0, VBUCK1_DBG4, ELR0] {
+            let old = bus.io.regs.insert((SP, reg), 0).unwrap();
+            assert_eq!(
+                VgpuRail::verify(&mut bus, &mut map, 625000, 750000),
+                Err(HwError::Range)
+            );
+            bus.io.regs.insert((SP, reg), old);
+        }
+        for reg in [0x1f0c, 0x1f10, 0x1b48] {
+            let old = map.read(reg).unwrap();
+            map.write(reg, 0).unwrap();
+            assert_eq!(
+                VgpuRail::verify(&mut bus, &mut map, 625000, 750000),
+                Err(HwError::Range)
+            );
+            map.write(reg, old).unwrap();
+        }
+        assert_eq!(
+            VgpuRail::verify(&mut bus, &mut map, 625001, 750000),
+            Err(HwError::Invalid)
+        );
+        assert_eq!(
+            VgpuRail::verify(&mut bus, &mut map, 625000, 743750),
+            Err(HwError::Invalid)
+        );
+        assert!(bus.io.writes.is_empty());
+    }
+
+    #[test]
+    fn vgpu_settle_uses_slew_only_with_valid_start_and_never_accepts_a_frozen_da() {
+        let (mut bus, _) = supplies();
+        let start = bus.delay.elapsed_us;
+        VgpuRail::set_sel(&mut bus, 90).unwrap();
+        assert_eq!(bus.delay.elapsed_us - start, 142);
+        bus.io.regs.insert((SP, VBUCK1_DBG4), 1);
+        bus.io.regs.insert((SP, VBUCK1_DBG0), 0);
+        for (sel, wait) in [(88, 142), (120, 27), (88, 51), (89, 12)] {
+            let start = bus.delay.elapsed_us;
+            VgpuRail::set_sel(&mut bus, sel).unwrap();
+            assert_eq!(bus.delay.elapsed_us - start, wait);
+        }
+        bus.io.freeze = true;
+        let start = bus.delay.elapsed_us;
+        assert_eq!(VgpuRail::set_sel(&mut bus, 108), Err(HwError::Io));
+        assert_eq!(bus.delay.elapsed_us - start, 142);
+    }
+    #[test]
+    fn stale_cci_or_peer_clock_quarantines_both_votes_until_reprobe() {
+        for cci in [false, true] {
+            let mut ctl = idle_policy();
+            ctl.set_trim(1).unwrap();
+            if cci {
+                ctl.clocks.retune(CCI_DOMAIN, 770000).unwrap();
+            } else {
+                ctl.clocks.retune_a78(1..=3, 2200000).unwrap();
+            }
+            assert_eq!(ctl.set_trim(2), Err(HwError::Io));
+            assert_eq!(ctl.settled_cci, None);
+            assert!(ctl.faulty);
+            assert_eq!(ctl.trim(), (0, false));
+            let before = ctl.rail_selectors().unwrap();
+            assert_eq!(before, [136, 152, 142, 158]);
+            ctl.set_trim(0).unwrap();
+            assert_eq!(ctl.target(Cluster::Little, 0), Err(HwError::Io));
+            assert_eq!(ctl.set_cci_perf(false), Err(HwError::Io));
+            assert_eq!(ctl.rail_selectors(), Some(before));
+        }
+    }
+
+    #[test]
+    fn recovery_accepts_only_exact_confirmed_endpoints_of_timed_out_writes() {
+        let mut ctl = idle_policy();
+        ctl.target(Cluster::Little, 12).unwrap();
+        ctl.bus.io.timeout_after_write = true;
+        assert_eq!(ctl.set_trim(3), Err(HwError::Timeout));
+        assert_eq!(ctl.trim(), (0, false));
+        assert_eq!(
+            ctl.sp.live,
+            Rails {
+                cpu: 117,
+                sram: 133
+            }
+        );
+        assert_eq!(ctl.bus.io.regs[&(SP, A55_CCI.monitor)], 117);
+        assert!(!ctl.pending());
+
+        ctl.sp.pending = Some(ctl.sp.live);
+        ctl.sp.alternate = Some(Rails {
+            cpu: 114,
+            sram: 133,
+        });
+        ctl.bus.io.regs.insert((SP, A55_CCI.elr), 115);
+        ctl.bus.io.regs.insert((SP, A55_CCI.monitor), 115);
+        let n = ctl.bus.io.writes.len();
+        assert_eq!(ctl.finish_pending(), Err(HwError::Range));
+        assert!(ctl.pending());
+        assert_eq!(ctl.bus.io.writes.len(), n);
+    }
+
+    #[test]
+    fn unconfirmed_rail_and_cci_release_drained_even_without_a_new_cpu_request() {
+        let mut ctl = idle_policy();
+        ctl.pmic
+            .0
+             .0
+            .script(A78.sram_monitor as usize, [Ok(40 << 8), Err(HwError::Busy)]);
+        assert_eq!(ctl.target(Cluster::Big, 15), Err(HwError::Again));
+        assert!(ctl.pending());
+        ctl.finish_pending().unwrap();
+        assert!(!ctl.pending());
+        assert_eq!(ctl.rail_selectors(), Some([89, 120, 90, 120]));
+
+        ctl.target(Cluster::Prime, 15).unwrap();
+        ctl.set_trim(1).unwrap();
+        ctl.clocks.regs.mux.script(0x2e0, [Ok(LIVE_DIV); 307]);
+        ctl.target(Cluster::Prime, 0).unwrap();
+        assert_eq!(ctl.cleanup_error, Some(HwError::Again));
+        ctl.set_trim(0).unwrap();
+        assert!(ctl.pending());
+        ctl.finish_pending().unwrap();
+        assert!(!ctl.pending());
+        assert_eq!(ctl.settled_cci, Some(520_000));
+        assert_eq!(ctl.rail_selectors(), Some([89, 120, 90, 120]));
+    }
+
+    #[test]
+    fn thermal_cap_survives_expiry_recovery_failure_and_non_opp_floor() {
+        let mut ctl = idle_policy();
+        ctl.target(Cluster::Big, 10).unwrap();
+        ctl.set_trim(1).unwrap();
+        ctl.record_cap(Cluster::Big, 1_451_000).unwrap();
+        ctl.bus.io.busy = 51;
+        assert_eq!(ctl.set_trim(0), Err(HwError::Busy));
+        assert!(ctl.above_cap() && ctl.pending());
+        assert_eq!(ctl.limits(Cluster::Big, 0, u32::MAX).1, 1_451_000);
+        ctl.enforce_cap(Cluster::Big).unwrap();
+        assert!(!ctl.above_cap());
+        ctl.target(Cluster::Big, 15).unwrap();
+        assert_eq!(ctl.current[1], 1_451_000);
+        ctl.set_cap(Cluster::Big, -1).unwrap();
+        for _ in 0..5 {
+            ctl.sustained(350, Some(76_000));
+        }
+        ctl.set_ppm(Cluster::Big, false, 1_900_000).unwrap();
+        let (lo, hi) = ctl.limits(Cluster::Big, 437_000, 2_600_000);
+        assert!(lo <= 1_985_000 && hi == 1_985_000);
+    }
+
+    #[test]
+    fn pmif_only_discards_late_data_from_its_own_read() {
+        let mut bus = PmifBus::new(MockMmio::default(), MockDelay::default());
+        bus.io.regs.insert(STA, WAIT_VLD_CLR);
+        assert_eq!(bus.read(SP, ELR0), Err(HwError::Busy));
+        assert!(writes(&bus.io).is_empty());
+        bus.io.regs.insert(STA, 0);
+        assert_eq!(bus.read(SP, ELR0), Err(HwError::Timeout));
+        bus.io.regs.insert(STA, WAIT_VLD_CLR);
+        assert_eq!(bus.write(PP, ELR0, 100), Err(HwError::Busy));
+        assert_eq!(writes(&bus.io), [(ACC, 0xc7001449), (VLD_CLR, 1)]);
+        bus.io.script(STA, [Ok(0), Ok(12), Ok(0)]);
+        bus.io.regs.insert(RDATA, 99);
+        assert_eq!(bus.read(PP, ELR0), Ok(99));
+    }
+
+    #[test]
+    fn unconfirmed_gpu_enable_never_reports_its_programmed_selector_as_live() {
+        let (mut bus, _) = supplies();
+        bus.io.regs.insert((SP, BUCK_TOP_CON0), 1);
+        bus.io.regs.insert((SP, ELR0), 106);
+        assert_eq!(VgpuRail::enabled(&mut bus), Err(HwError::Again));
+        assert_eq!(VgpuRail::get_sel(&mut bus), Err(HwError::Again));
+        assert_eq!(VgpuRail::set_sel(&mut bus, 100), Err(HwError::Again));
+        assert!(bus.io.writes.is_empty());
+    }
+
+    #[test]
+    fn probe_retires_its_own_late_read_before_retry() {
+        let (mut bus, map) = supplies();
+        bus.io.defer_one_read = true;
+        let ctl = Dvfs::probe(clocks(), bus, map).unwrap();
+        assert!(!ctl.bus.io.valid && !ctl.bus.read_outstanding);
+        assert_eq!(ctl.current, [1_791_000, 730_000, 730_000]);
+    }
+
+    #[test]
+    fn late_rail_feedback_cannot_poison_a_thermal_downshift() {
+        for read in [false, true] {
+            let mut ctl = idle_policy();
+            ctl.target(Cluster::Big, 15).unwrap();
+            ctl.bus.io.defer_one_read = read;
+            ctl.bus.io.timeout_after_write = !read;
+            if read {
+                assert_eq!(ctl.set_cap(Cluster::Big, 1_451_000), Err(HwError::Timeout));
+                assert!(ctl.above_cap());
+                assert_eq!(ctl.finish_pending(), Err(HwError::Busy));
+            } else {
+                assert_eq!(ctl.target(Cluster::Little, 15), Err(HwError::Timeout));
+                ctl.record_cap(Cluster::Big, 1_451_000).unwrap();
+            }
+            assert!(!ctl.faulty && ctl.pending());
+            ctl.finish_pending().unwrap();
+            ctl.enforce_cap(Cluster::Big).unwrap();
+            assert_eq!(ctl.current[1], 1_451_000);
+            assert!(!ctl.above_cap() && !ctl.pending());
+        }
+    }
+
+    #[test]
+    fn failed_idle_release_retries_cci_and_both_supplies() {
+        let mut ctl = idle_policy();
+        ctl.target(Cluster::Prime, 15).unwrap();
+        ctl.bus.io.timeout_after_write = true;
+        ctl.target(Cluster::Prime, 0).unwrap();
+        assert_eq!(ctl.cleanup_error, Some(HwError::Timeout));
+        assert!(!ctl.faulty && ctl.pending());
+        ctl.finish_pending().unwrap();
+        assert_eq!(ctl.rail_selectors(), Some([89, 120, 90, 120]));
+        assert_eq!(ctl.clocks.rate_khz(CCI_DOMAIN), Ok(520000));
+        assert!(!ctl.pending());
+    }
+
+    #[test]
+    fn recheck_peer_before_release_even_when_the_active_trim_has_not_changed() {
+        let mut ctl = idle_policy();
+        ctl.target(Cluster::Prime, 15).unwrap();
+        ctl.set_trim(1).unwrap();
+        ctl.clocks.retune_a78(1..=3, 2_200_000).unwrap();
+        ctl.target(Cluster::Prime, 0).unwrap();
+        assert_eq!(ctl.cleanup_error, Some(HwError::Io));
+        assert!(ctl.faulty && ctl.settled_cci.is_none());
+        assert_eq!(ctl.pp.live.cpu, CPU_CEILING);
+    }
+
+    #[test]
+    fn shared_rail_plateaus_retain_the_lower_vote_through_hysteresis() {
+        let mut budget = Sustained::default();
+        let limits =
+            |s: &Sustained| [Cluster::Little, Cluster::Big, Cluster::Prime].map(|c| s.limit(c));
+        for _ in 0..4 {
+            assert!(!budget.update(395, Some(68_000)));
+            assert_eq!(limits(&budget), [2_000_000, 2_600_000, 2_600_000]);
+        }
+        for (busy, mc, rates) in [
+            (390, 74_999, [2_000_000, 1_740_000, 1_820_000]),
+            (391, 75_000, [1_800_000, 1_740_000, 1_820_000]),
+            (391, 79_999, [1_800_000, 1_740_000, 1_820_000]),
+            (392, 80_000, [1_625_000, 1_740_000, 1_820_000]),
+            (225, 70_000, [1_625_000, 1_740_000, 1_820_000]),
+            (330, 69_999, [1_800_000, 1_740_000, 1_820_000]),
+            (370, 65_000, [1_800_000, 1_740_000, 1_820_000]),
+            (370, 64_999, [2_000_000, 1_740_000, 1_820_000]),
+            (224, 85_000, [2_000_000, 2_600_000, 2_600_000]),
+        ] {
+            budget.update(busy, Some(mc));
+            assert_eq!(limits(&budget), rates);
+        }
+        assert_eq!(BIG[9].selector, PRIME[8].selector);
+        assert_eq!(BIG[9].selector, 110);
+        for (little, khz) in [(0, 1_021_000), (1, 949_000), (3, 949_000)] {
+            assert_eq!(cci_opp([little, 6, 7], false).unwrap().khz, khz);
+        }
+    }
+
+    #[test]
+    fn first_parallel_heat_spike_does_not_reboost_shared_a78_rail() {
+        let mut budget = Sustained::default();
+        for _ in 0..4 {
+            assert!(!budget.update(400, Some(78_000)));
+        }
+        assert!(budget.update(400, Some(80_200)));
+        for mc in [72_900, 74_800, 72_600, 76_200, 79_999, 80_500] {
+            assert!(!budget.update(380, Some(mc)));
+            assert_eq!(budget.limit(Cluster::Little), 1_625_000);
+            assert_eq!(budget.limit(Cluster::Big), 1_740_000);
+            assert_eq!(budget.limit(Cluster::Prime), 1_820_000);
+        }
+        assert!(budget.update(400, None));
+        assert_eq!(budget.limit(Cluster::Prime), 2_600_000);
+        assert!(!budget.update(400, Some(85_000)));
+        assert_eq!(budget.limit(Cluster::Big), 2_600_000);
+    }
+
+    #[test]
+    fn lost_gpu_enable_completion_requires_both_requested_and_live_state() {
+        let (mut bus, _) = supplies();
+        bus.io.regs.insert((SP, BUCK_TOP_CON0), 4);
+        for on in [true, false, false, true] {
+            bus.io.timeout_after_write = true;
+            VgpuRail::switch(&mut bus, on).unwrap();
+            assert_eq!(VgpuRail::enabled(&mut bus), Ok(on));
+            assert_eq!(bus.io.regs[&(SP, BUCK_TOP_CON0)], 4 | u8::from(on));
+        }
+        bus.io.freeze = true;
+        bus.io.timeout_after_write = true;
+        assert_eq!(VgpuRail::switch(&mut bus, false), Err(HwError::Timeout));
+        bus.io.regs.insert((SP, VBUCK1_DBG4), 0);
+        assert_eq!(VgpuRail::switch(&mut bus, false), Err(HwError::Timeout));
+        assert_eq!(VgpuRail::enabled(&mut bus), Err(HwError::Again));
     }
 }

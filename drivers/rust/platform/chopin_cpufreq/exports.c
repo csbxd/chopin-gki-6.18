@@ -5,6 +5,7 @@
 #include <linux/chopin_cpufreq.h>
 EXPORT_SYMBOL_GPL(chopin_vmd1_pmic_restore);
 EXPORT_SYMBOL_GPL(chopin_md_crystal_present);
+EXPORT_SYMBOL_GPL(chopin_cpufreq_verify_gpu);
 
 unsigned int chopin_cpufreq_smp_id(void);
 void chopin_cpufreq_spin_init(raw_spinlock_t *lock);

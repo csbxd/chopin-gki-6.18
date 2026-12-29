@@ -2,6 +2,7 @@
 //! MT6893 GPU clock provider and Mali runtime power references.
 #![deny(unsafe_op_in_unsafe_fn)]
 
+mod efficiency;
 mod ffi;
 mod fhctl;
 #[path = "../../hw/src/hw_traits.rs"]
@@ -12,15 +13,32 @@ mod kmi;
 pub mod mfg;
 mod mtcmos;
 mod opp;
+#[path = "../../hw/src/silicon.rs"]
+pub mod silicon;
+#[path = "../tuning.rs"]
+mod tuning;
 
 use core::{
     mem,
     sync::atomic::{AtomicU32, Ordering},
 };
+use efficiency::Policy;
 use hw_traits::HwResult;
 use kernel::{bindings as b, prelude::*};
 use kmi::{clk, platform as p, sync::InitMutex};
 use mtcmos::Controller;
+
+kmi::profile::select_profile! {
+    lab {
+        mod controls;
+    }
+    release {
+        mod controls {
+            pub(super) struct Files;
+            pub(super) fn register() -> Files { Files }
+        }
+    }
+}
 
 module! {
     type: ChopinMfg,
@@ -34,25 +52,41 @@ module! {
 struct ChopinMfg;
 static MATCHES: p::Matches<2> = p::Matches::new([c"xiaomi,chopin-mfg", c""]);
 static DRIVER: p::PlatformDriver = p::PlatformDriver::new();
-struct State(Option<Controller>);
+struct Device {
+    controller: Controller,
+    policy: Policy,
+    files: controls::Files,
+}
+
+struct State(Option<Device>);
 
 // SAFETY: MMIO mappings and regulator handles are device-owned, usable from
 // any task under LIVE, and removed under that lock before devres teardown.
 unsafe impl Send for State {}
 
 static LIVE: InitMutex<State> = InitMutex::new(State(None));
-static REQUESTED: AtomicU32 = AtomicU32::new(0);
+static CCF_KHZ: AtomicU32 = AtomicU32::new(0);
 static FREQ: AtomicU32 = AtomicU32::new(0);
 static VOLT: AtomicU32 = AtomicU32::new(0);
 
-fn with_controller(f: impl FnOnce(&mut Controller) -> HwResult) -> i32 {
+// Hold LIVE only long enough to tag a measurement. The thermal provider
+// may itself need a clock, so taking its locks under LIVE is unsafe.
+fn generation() -> Option<u64> {
+    LIVE.lock_with(|state| state.0.as_ref().map(|d| d.policy.generation()))
+        .ok()
+        .flatten()
+}
+
+fn with_controller(f: impl FnOnce(&mut Controller, &mut Policy) -> HwResult) -> i32 {
     LIVE.lock_with(|state| {
-        let Some(m) = state.0.as_mut() else {
+        let Some(device) = state.0.as_mut() else {
             return -(b::EPROBE_DEFER as i32);
         };
-        let result = f(m);
+        let m = &mut device.controller;
+        let result = f(m, &mut device.policy);
+        device.policy.schedule(m);
         let (khz, uv) = m.live();
-        REQUESTED.store(m.target_khz(), Ordering::Release);
+        CCF_KHZ.store(m.ccf_khz(), Ordering::Release);
         FREQ.store(khz, Ordering::Release);
         VOLT.store(uv, Ordering::Release);
         result.map_or_else(|e| e.to_errno(), |()| 0)
@@ -63,13 +97,26 @@ fn with_controller(f: impl FnOnce(&mut Controller) -> HwResult) -> i32 {
 /// Acquire one Mali power reference.
 #[no_mangle]
 pub extern "C" fn chopin_mfg_power_on() -> i32 {
-    with_controller(Controller::power_on)
+    with_controller(|m, policy| {
+        let resumed = !m.in_use();
+        m.power_on()?;
+        if resumed {
+            policy.resumed();
+        }
+        Ok(())
+    })
 }
 
 /// Release one Mali power reference.
 #[no_mangle]
 pub extern "C" fn chopin_mfg_power_off() -> i32 {
-    with_controller(Controller::power_off)
+    with_controller(|m, policy| {
+        let result = m.power_off();
+        if !m.in_use() {
+            policy.invalidate();
+        }
+        result
+    })
 }
 
 /// Active kHz. Mali reads this under a hardware spinlock.
@@ -94,10 +141,18 @@ unsafe fn bind(pd: *mut b::platform_device) -> Result {
             return Err(ENOMEM);
         }
         let m = mtcmos::bind(pd)?;
-        REQUESTED.store(m.target_khz(), Ordering::Release);
+        let policy = Policy::new();
+        let files = controls::register();
+        CCF_KHZ.store(m.ccf_khz(), Ordering::Release);
         fhctl::register(dev, hw)?;
-        LIVE.lock_with(|state| state.0 = Some(m))
-            .map_err(|_| EINVAL)?;
+        LIVE.lock_with(|state| {
+            state.0 = Some(Device {
+                controller: m,
+                policy,
+                files,
+            })
+        })
+        .map_err(|_| EINVAL)?;
     }
     Ok(())
 }
@@ -107,15 +162,24 @@ unsafe extern "C" fn probe(pd: *mut b::platform_device) -> i32 {
 }
 
 unsafe extern "C" fn remove(_: *mut b::platform_device) {
-    if let Err(rc) = LIVE.lock_with(|state| {
-        let Some(mut m) = state.0.take() else { return };
-        if let Err(err) = m.shutdown() {
-            pr_err!("chopin-mfg: failed to quiesce GPU: {}\n", err.to_errno());
-        }
+    // Unpublish before draining procfs and the sampler. Both callbacks
+    // take LIVE, so neither may be drained inside that mutex.
+    match LIVE.lock_with(|state| {
+        let device = state.0.take();
+        CCF_KHZ.store(0, Ordering::Release);
         FREQ.store(0, Ordering::Release);
         VOLT.store(0, Ordering::Release);
+        device
     }) {
-        pr_err!("chopin-mfg: remove before initialization: {}\n", rc);
+        Ok(Some(mut device)) => {
+            let _files = device.files;
+            efficiency::drain();
+            if let Err(err) = device.controller.shutdown() {
+                pr_err!("chopin-mfg: failed to quiesce GPU: {}\n", err.to_errno());
+            }
+        }
+        Ok(None) => (),
+        Err(rc) => pr_err!("chopin-mfg: remove before initialization: {}\n", rc),
     }
 }
 
@@ -123,6 +187,7 @@ impl kernel::Module for ChopinMfg {
     fn init(owner: &'static ThisModule) -> Result<Self> {
         unsafe {
             LIVE.init(c"chopin_mfg");
+            efficiency::init();
             kernel::error::to_result(DRIVER.register(
                 owner.as_ptr(),
                 c"chopin-mfg",

@@ -222,7 +222,8 @@ static int current_power_get(void *data, u64 *val)
 	struct devfreq *df = kbdev->devfreq;
 	u32 power;
 
-	kbase_pm_context_active(kbdev);
+	if (kbase_pm_context_active(kbdev))
+		return -EIO;
 	/* The current model assumes that there's no more than one voltage
 	 * regulator currently available in the system.
 	 */

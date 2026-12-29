@@ -151,6 +151,14 @@ static int kbase_dump_cpu_gpu_time(struct kbase_jd_atom *katom)
 	atomic_inc(&kctx->kbdev->pm.gpu_users_waiting);
 #endif /* CONFIG_MALI_ARBITER_SUPPORT */
 	pm_active_err = kbase_pm_context_active_handle_suspend(kctx->kbdev, KBASE_PM_SUSPEND_HANDLER_DONT_REACTIVATE);
+	if (pm_active_err < 0) {
+#ifdef CONFIG_MALI_ARBITER_SUPPORT
+		atomic_dec(&kctx->kbdev->pm.gpu_users_waiting);
+#endif
+		/* A runtime failure has no system resume to drain the list. */
+		katom->event_code = BASE_JD_EVENT_JOB_CANCELLED;
+		return 0;
+	}
 	if (pm_active_err) {
 		struct kbasep_js_device_data *js_devdata = &kctx->kbdev->js_data;
 

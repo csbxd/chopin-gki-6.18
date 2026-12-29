@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 //! Common Clock Framework interface to the serialized FHCTL provider.
-use crate::{kmi::clk, mfg, with_controller, REQUESTED};
+use crate::{kmi::clk, mfg, with_controller, CCF_KHZ};
 use core::{ffi::c_void, mem, ptr, sync::atomic::Ordering};
 use kernel::{
     bindings as b,
@@ -8,7 +8,7 @@ use kernel::{
 };
 
 unsafe extern "C" fn recalc(_: *mut clk::clk_hw, _: usize) -> usize {
-    REQUESTED.load(Ordering::Acquire) as usize * 1000
+    CCF_KHZ.load(Ordering::Acquire) as usize * 1000
 }
 
 unsafe extern "C" fn round(_: *mut clk::clk_hw, hz: usize, _: *mut usize) -> isize {
@@ -17,7 +17,10 @@ unsafe extern "C" fn round(_: *mut clk::clk_hw, hz: usize, _: *mut usize) -> isi
 
 #[no_mangle]
 unsafe extern "C" fn chopin_mfg_set_rate(_: *mut clk::clk_hw, hz: usize, _: usize) -> i32 {
-    with_controller(|m| m.set_rate(hz))
+    with_controller(|m, policy| {
+        policy.before_rate(m);
+        m.set_rate(hz)
+    })
 }
 
 unsafe extern "C" fn get(_: *mut b::of_phandle_args, data: *mut c_void) -> *mut clk::clk_hw {

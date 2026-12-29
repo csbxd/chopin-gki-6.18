@@ -352,7 +352,14 @@ void kbase_pm_set_policy(struct kbase_device *kbdev,
 	/* A suspend won't happen here, because we're in a syscall from a
 	 * userspace thread
 	 */
-	kbase_pm_context_active(kbdev);
+	if (kbase_pm_context_active(kbdev)) {
+#if MALI_USE_CSF
+		if (sched_suspend)
+			kbase_csf_scheduler_pm_resume(kbdev);
+		mutex_unlock(&kbdev->pm.backend.policy_change_lock);
+#endif
+		return;
+	}
 
 	kbase_pm_lock(kbdev);
 

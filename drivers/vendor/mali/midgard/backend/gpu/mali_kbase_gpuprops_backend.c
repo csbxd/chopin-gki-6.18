@@ -160,13 +160,16 @@ int kbase_backend_gpuprops_get_features(struct kbase_device *kbdev,
 		u32 coherency_features;
 
 		/* Ensure we can access the GPU registers */
-		kbase_pm_register_access_enable(kbdev);
+		if (kbase_pm_register_access_enable(kbdev))
+			return -EIO;
 
 		coherency_features = kbase_reg_read(kbdev,
 				GPU_CONTROL_REG(COHERENCY_FEATURES));
 
-		if (kbase_is_gpu_removed(kbdev))
+		if (kbase_is_gpu_removed(kbdev)) {
+			kbase_pm_register_access_disable(kbdev);
 			return -EIO;
+		}
 
 		regdump->coherency_features = coherency_features;
 

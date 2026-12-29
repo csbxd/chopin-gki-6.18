@@ -277,9 +277,7 @@ int kbase_device_misc_init(struct kbase_device * const kbdev)
 	 * is already allocated by the platform.
 	 */
 	if (kbdev->dev->dma_parms)
-		dma_set_max_seg_size(kbdev->dev, UINT_MAX); err = 0;
-	if (err)
-		goto dma_set_mask_failed;
+		dma_set_max_seg_size(kbdev->dev, UINT_MAX);
 
 	kbdev->nr_hw_address_spaces = kbdev->gpu_props.num_address_spaces;
 
@@ -479,7 +477,9 @@ int kbase_device_early_init(struct kbase_device *kbdev)
 		goto fail_runtime_pm;
 
 	/* Ensure we can access the GPU registers */
-	kbase_pm_register_access_enable(kbdev);
+	err = kbase_pm_register_access_enable(kbdev);
+	if (err)
+		goto fail_interrupts;
 
 	/* Find out GPU properties based on the GPU feature registers */
 	kbase_gpuprops_set(kbdev);

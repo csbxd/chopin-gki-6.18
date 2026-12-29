@@ -50,7 +50,9 @@ fn show(tag: u8, m: &mut Seq) -> i32 {
 fn write(tag: u8, input: &[u8]) -> i32 {
     status(integer(input).and_then(|value| match tag {
         DDR => crate::request_ddr(value),
-        CCI if matches!(value, 0 | 1) => with_live(|ctl| ctl.set_cci_perf(value == 1)),
+        CCI if matches!(value, 0 | 1) => {
+            crate::with_transition(None, |ctl, _| ctl.set_cci_perf(value == 1))
+        }
         CCI => Err(HwError::Invalid),
         _ => {
             let c = cluster(tag)?;
@@ -82,6 +84,10 @@ pub(super) fn register() -> Result<[Tree; 3], i32> {
     }
     let cpu = Tree::new(c"cpufreq")?;
     cpu.root().create(c"cpufreq_cci_mode", 0o644, &MODE)?;
+    // Optional lab diagnostics must never prevent registration.
+    if let Err(e) = crate::efficiency::register(&cpu) {
+        kernel::pr_warn!("CPU profile controls unavailable rc={}\n", e);
+    }
     let perf = Tree::new(c"perfmgr")?;
     perf.root()
         .mkdir(c"boost_ctrl")?

@@ -92,8 +92,10 @@ void kbase_hwaccess_pm_suspend(struct kbase_device *kbdev);
  * Perform any backend-specific actions to resume the GPU from a suspend
  *
  * @kbdev: The kbase device structure for the device (must be a valid pointer)
+ *
+ * Return: Zero on success, a negative error code if activation failed.
  */
-void kbase_hwaccess_pm_resume(struct kbase_device *kbdev);
+int kbase_hwaccess_pm_resume(struct kbase_device *kbdev);
 
 /**
  * Perform any required actions for activating the GPU. Called when the first

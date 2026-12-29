@@ -424,7 +424,9 @@ int kbasep_common_test_interrupt_handlers(
 	kbasep_irq_test_data.triggered = 0;
 
 	/* A suspend won't happen during startup/insmod */
-	kbase_pm_context_active(kbdev);
+	err = kbase_pm_context_active(kbdev);
+	if (err)
+		return err;
 
 	err = kbasep_common_test_interrupt(kbdev, JOB_IRQ_TAG);
 	if (err) {

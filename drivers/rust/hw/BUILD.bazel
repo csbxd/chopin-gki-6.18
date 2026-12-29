@@ -14,13 +14,17 @@ filegroup(name = "rpmb", srcs = ["src/rpmb.rs"])
 # Tier 1: Platform
 filegroup(name = "clk", srcs = ["src/clk.rs"])
 filegroup(name = "clk_afe", srcs = ["src/clk_afe.rs"])
-filegroup(name = "cpufreq", srcs = ["src/cpufreq.rs"])
+filegroup(
+    name = "cpufreq",
+    srcs = ["src/soc_thermal.rs", "src/cpufreq.rs", "src/cpufreq/energy.rs", "src/cpufreq/curve.rs"],
+)
 filegroup(name = "dvfsrc", srcs = ["src/dvfsrc.rs"])
 filegroup(name = "i2c_ap", srcs = ["src/i2c_ap.rs"])
 filegroup(name = "lm36273", srcs = ["src/lm36273.rs"])
 filegroup(name = "lpm", srcs = ["src/lpm.rs"])
 filegroup(name = "mfg", srcs = ["src/mfg.rs"])
 filegroup(name = "rtc", srcs = ["src/rtc.rs"])
+filegroup(name = "silicon", srcs = ["src/silicon.rs"])
 filegroup(name = "smi_bwc", srcs = ["src/smi_bwc.rs"])
 filegroup(name = "thermal", srcs = ["src/thermal.rs", "src/soc_thermal.rs"])
 filegroup(
@@ -71,6 +75,7 @@ filegroup(
         ":lpm",
         ":mfg",
         ":rtc",
+        ":silicon",
         ":smi_bwc",
         ":thermal",
         ":wdt",

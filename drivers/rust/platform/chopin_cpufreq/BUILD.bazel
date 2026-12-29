@@ -13,6 +13,8 @@ ddk_module(
     srcs = [
         "lib.rs",
         "ffi.rs",
+        "efficiency.rs",
+        "//chopin/drivers/rust:tuning",
         "opp.rs",
         "controls.rs",
         "idle.rs",

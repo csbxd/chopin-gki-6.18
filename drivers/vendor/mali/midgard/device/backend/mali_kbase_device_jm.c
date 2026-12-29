@@ -122,7 +122,9 @@ fail_interrupt_test:
 
 	kbase_backend_timer_term(kbdev);
 fail_timer:
-	kbase_pm_context_idle(kbdev);
+	/* The L2 feature query may have failed to reacquire its vote. */
+	if (kbdev->pm.active_count)
+		kbase_pm_context_idle(kbdev);
 	kbase_hwaccess_pm_halt(kbdev);
 fail_pm_powerup:
 	kbase_reset_gpu_term(kbdev);
@@ -237,6 +239,12 @@ static const struct kbase_device_init dev_init[] = {
 static void kbase_device_term_partial(struct kbase_device *kbdev,
 		unsigned int i)
 {
+	/* Quiesce retries before removing any of PM, IRQs or the job
+	 * scheduler. A failed probe may never have initialized JS.
+	 */
+	if (kbdev->js_data.pm_retry_initialized)
+		disable_delayed_work_sync(&kbdev->js_data.pm_retry);
+
 	while (i-- > 0) {
 		if (dev_init[i].term)
 			dev_init[i].term(kbdev);

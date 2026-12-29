@@ -272,6 +272,10 @@ struct kbasep_js_device_data {
 		s8 slot_affinity_refcount[BASE_JM_MAX_NR_SLOTS][64];
 	} runpool_irq;
 	struct semaphore schedule_sem;
+	/* PM retries own the device, never a context or atom. */
+	struct delayed_work pm_retry;
+	u8 pm_backoff;
+	bool pm_retry_initialized;
 	struct list_head ctx_list_pullable[BASE_JM_MAX_NR_SLOTS]
 					  [KBASE_JS_ATOM_SCHED_PRIO_COUNT];
 	struct list_head ctx_list_unpullable[BASE_JM_MAX_NR_SLOTS]

@@ -8,6 +8,8 @@ use crate::hw_traits::{Delay, HwError, HwResult, Mmio};
 pub trait Supply {
     /// Request an exact voltage.
     fn set_uv(&mut self, uv: u32) -> HwResult;
+    /// Reapply the last accepted request if the regulator core coalesced it.
+    fn sync_uv(&mut self) -> HwResult;
     /// Read back the buck voltage.
     fn uv(&mut self) -> HwResult<u32>;
     /// Take a regulator enable reference.
@@ -16,6 +18,159 @@ pub trait Supply {
     fn disable(&mut self) -> HwResult;
     /// Check for a live bootloader rail or an incomplete enable.
     fn enabled(&mut self) -> HwResult<bool>;
+    /// Check both physical enables and DA feedback, not just the requested
+    /// selectors. Called on the VGPU handle only with both supplies enabled.
+    fn verify_pair(&mut self, gpu_uv: u32, sram_uv: u32) -> HwResult;
+}
+
+const STEP_UV: u32 = 6_250;
+
+/// Number of selector steps below the measured OPP table. Zero is nominal.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Trim(u8);
+
+impl Trim {
+    /// Maximum lab trial, still bounded by the 550 mV hardware floor.
+    pub const MAX_STEPS: i32 = 6;
+
+    /// The original segment-1 curve.
+    pub const NOMINAL: Self = Self(0);
+
+    /// Reject out-of-range lab requests, including negative and wrapped ones.
+    pub fn new(steps: i32) -> HwResult<Self> {
+        match steps {
+            0..=Self::MAX_STEPS => Ok(Self(steps as u8)),
+            _ => Err(HwError::Range),
+        }
+    }
+
+    /// Requested step count. The 550 mV floor may limit the actual reduction.
+    pub fn steps(self) -> u8 {
+        self.0
+    }
+}
+
+/// Per-device eligibility. Times use CLOCK_BOOTTIME so suspend ages both
+/// the temperature sample and the lab lease. The caller serializes updates.
+#[derive(Default)]
+pub struct TrimWindow {
+    generation: u64,
+    request: Trim,
+    deadline: u64,
+    sample: Option<(u64, [i32; 2])>,
+    warm: bool,
+}
+
+impl TrimWindow {
+    /// Start with a nominal curve until a new dual-sensor sample arrives.
+    pub fn new(request: Trim, deadline_ms: u64) -> Self {
+        Self {
+            request,
+            deadline: deadline_ms,
+            ..Self::default()
+        }
+    }
+
+    /// Capture under the controller lock before dropping it to read LVTS.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Drop both the previous sample and any in-flight reading. Two power
+    /// transitions or request changes may have the same millisecond stamp.
+    pub fn invalidate(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.sample = None;
+        self.warm = false;
+    }
+
+    /// A new lease always starts with the original curve.
+    pub fn replace(&mut self, request: Trim, deadline_ms: u64) {
+        self.invalidate();
+        self.request = request;
+        self.deadline = deadline_ms;
+    }
+
+    /// Accept only readings obtained in this lease and power cycle.
+    pub fn observe(&mut self, generation: u64, at: u64, temps: Option<[i32; 2]>) -> bool {
+        if self.generation != generation {
+            return false;
+        }
+        // A failed read is a new observation too. Invalidate a writer
+        // that obtained both temperatures before this commit, even if
+        // CLOCK_BOOTTIME still has the same millisecond value.
+        self.generation = self.generation.wrapping_add(1);
+        self.sample(at, temps);
+        true
+    }
+
+    /// Remaining request lifetime, including time spent powered down.
+    pub fn remaining_ms(&self, now: u64) -> u64 {
+        if self.request == Trim::NOMINAL {
+            0
+        } else {
+            self.deadline.saturating_sub(now)
+        }
+    }
+
+    /// Last fresh sample in millidegrees Celsius, independent of eligibility.
+    pub fn temperatures(&self, now: u64) -> Option<[i32; 2]> {
+        self.sample
+            .and_then(|(at, pair)| (now.checked_sub(at)? <= 500).then_some(pair))
+    }
+
+    /// Both GPU sensors must be in range. EEMGPU starts cold compensation
+    /// at 25 C and treats 85 C as hot. Exit early on the hot side and
+    /// require 5 C of hysteresis before re-entering at either boundary.
+    fn sample(&mut self, at: u64, temps: Option<[i32; 2]>) {
+        let warm = self.warm && self.temperatures(at).is_some();
+        let allowed = if warm { 25_001..75_000 } else { 30_000..70_001 };
+        self.warm = temps.is_some_and(|pair| pair.iter().all(|mc| allowed.contains(mc)));
+        self.sample = temps.map(|pair| (at, pair));
+    }
+
+    /// Request before the temperature interlock.
+    pub fn requested(&self, now: u64) -> Trim {
+        if self.remaining_ms(now) == 0 {
+            Trim::NOMINAL
+        } else {
+            self.request
+        }
+    }
+
+    /// Only recent, valid measurements can permit a lower voltage.
+    pub fn allowed(&self, now: u64) -> Trim {
+        if self.warm && self.temperatures(now).is_some() {
+            self.requested(now)
+        } else {
+            Trim::NOMINAL
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Curve {
+    Active(Trim),
+    // Unknown clocks require the full 750 mV handoff voltage.
+    Restoring(HwError, u32),
+    Disabled(HwError),
+}
+
+#[derive(PartialEq, Eq)]
+enum Power {
+    Off,
+    // Both SPM status words confirmed off, but the regulator core may
+    // still own a reference after a failed W1C transaction.
+    RailsPending,
+    // A partially acknowledged start or stop. Neither assume that MFGCFG
+    // is accessible nor release a rail underneath an outstanding island.
+    Partial,
+    Running,
+    // A failed hop may complete late. Re-park before lowering VGPU.
+    Unconfirmed,
+    // Last put consumed. No domain write has started. A fresh PM get
+    // supersedes the deferred stop while holding the controller lock.
+    StopPending,
 }
 
 #[derive(Clone, Copy)]
@@ -34,6 +189,12 @@ impl Opp {
         // The only dividers in the segment-1 table are /4 and /8.
         let scale = if self.pos == 3 { 1 << 17 } else { 1 << 16 };
         ((u64::from(self.khz) * scale + 13000) / 26000) as u32
+    }
+
+    fn voltage(self, trim: Trim) -> u32 {
+        self.uv
+            .saturating_sub(u32::from(trim.0) * STEP_UV)
+            .max(OPPS[0].uv)
     }
 }
 
@@ -178,9 +339,10 @@ pub struct Mfg<M, R, D> {
     sram: R,
     delay: D,
     target: Opp,
+    curve: Curve,
     uv: u32,
     users: u32,
-    powered: bool,
+    power: Power,
     gpu_on: bool,
     sram_on: bool,
     first_boot: bool,
@@ -195,27 +357,81 @@ impl<M: Mmio, R: Supply, D: Delay> Mfg<M, R, D> {
             sram,
             delay,
             target: OPPS[0],
+            curve: Curve::Active(Trim::NOMINAL),
             uv: 0,
             users: 0,
-            powered: false,
+            power: Power::Off,
             gpu_on: false,
             sram_on: false,
             first_boot: true,
         }
     }
 
-    /// CCF keeps the selected rate while hardware is off.
-    pub fn target_khz(&self) -> u32 {
-        self.target.khz
+    /// CCF caches recalc_rate even when its set_rate callback failed. Never
+    /// let that cache suppress the retry of an unconfirmed clock or rail.
+    /// Off-state votes remain valid, to be applied at the next PM get.
+    pub fn ccf_khz(&self) -> u32 {
+        match self.power {
+            Power::RailsPending | Power::Partial | Power::Unconfirmed | Power::StopPending => 0,
+            Power::Running if self.restoring() || self.uv == 0 => 0,
+            _ => self.target.khz,
+        }
     }
 
     /// Live frequency and voltage for the lockless Mali counters.
     pub fn live(&self) -> (u32, u32) {
-        if self.powered {
-            (self.target.khz, self.uv)
-        } else {
-            (0, 0)
+        match self.power {
+            Power::Off | Power::RailsPending => (0, 0),
+            Power::Partial | Power::Unconfirmed | Power::StopPending => (0, self.uv),
+            Power::Running => (self.target.khz, self.uv),
         }
+    }
+
+    /// Only a successful PM get permits a new trial.
+    pub fn in_use(&self) -> bool {
+        self.users != 0 && self.power == Power::Running
+    }
+
+    /// Nominal voltage before any bounded reduction.
+    pub fn nominal_uv(&self) -> u32 {
+        self.target.uv
+    }
+
+    /// Confirmed operating curve. A failed trial remains disabled until rebind.
+    pub fn trim(&self) -> Trim {
+        match self.curve {
+            Curve::Active(trim) => trim,
+            _ => Trim::NOMINAL,
+        }
+    }
+
+    /// First trial fault, retained even after a successful voltage recovery.
+    pub fn fault(&self) -> Option<HwError> {
+        match self.curve {
+            Curve::Active(_) => None,
+            Curve::Disabled(err) | Curve::Restoring(err, _) => Some(err),
+        }
+    }
+
+    /// Retry a live recovery before any new transition. A fully powered-down
+    /// rail keeps its pending recovery for resume without scheduling a wake.
+    pub fn restoring(&self) -> bool {
+        self.gpu_on
+            && self.power != Power::RailsPending
+            && matches!(self.curve, Curve::Restoring(_, _))
+    }
+
+    /// Check the live clock and both PMICs on demand. Never access an off island.
+    pub fn verify_live(&mut self) -> HwResult {
+        if !self.in_use() {
+            return Err(HwError::Busy);
+        }
+        if self.trim() != Trim::NOMINAL {
+            // Latch a live feedback failure even if detected between polls.
+            return self.tune(self.trim());
+        }
+        self.check_trial_clock()?;
+        self.gpu.verify_pair(self.uv, SRAM_UV)
     }
 
     fn mux(&mut self, parent: u32) -> HwResult {
@@ -276,6 +492,31 @@ impl<M: Mmio, R: Supply, D: Delay> Mfg<M, R, D> {
         Ok(c)
     }
 
+    fn pll_matches(&mut self, opp: Opp) -> HwResult<bool> {
+        Ok(self.io.ap.read32(C0)? & 1 != 0
+            && self.live_con1()? & (PCW | POS) == (opp.pos << 24) | opp.pcw())
+    }
+
+    fn verify_clock(&mut self, opp: Opp) -> HwResult {
+        if self.io.top.read32(MUX_CFG)? & (SEL | PDN) != PLL
+            || self.io.ap.read32(C3)? & 3 != 1
+            || !self.pll_matches(opp)?
+        {
+            return Err(HwError::Io);
+        }
+        Ok(())
+    }
+
+    fn check_trial_clock(&mut self) -> HwResult {
+        self.verify_clock(self.target).inspect_err(|&err| {
+            // An unsolicited mux or DDS change invalidates even the original
+            // voltage assumption. Cover the full board range until re-park.
+            self.power = Power::Unconfirmed;
+            self.fail_trim(err, SRAM_UV);
+        })
+    }
+
+    #[cfg(test)]
     fn read_khz(&mut self) -> HwResult<u32> {
         let c = self.live_con1()?;
         let pos = (c & POS) >> 24;
@@ -308,56 +549,197 @@ impl<M: Mmio, R: Supply, D: Delay> Mfg<M, R, D> {
         let new = (old & !(PCW | POS)) | (opp.pos << 24) | opp.pcw();
         self.io.ap.write32(C1, new | TRIGGER)?;
         self.delay.delay_us(20);
-        if self.read_khz()? != opp.khz {
-            // After a power loss the old PCW may exceed the restored voltage.
-            if self.powered {
-                self.io.ap.write32(C1, old | TRIGGER)?;
-                self.delay.delay_us(20);
-                if self.read_khz()? == self.target.khz {
-                    self.mux(PLL)?;
-                }
-            }
+        if !self.pll_matches(opp)? {
+            // Leave the clock parked. A stale PCW must not be reconnected
+            // before the caller has restored the full handoff voltage.
             return Err(HwError::Io);
         }
         self.mux(PLL)
     }
 
     fn vgpu(&mut self, uv: u32) -> HwResult {
+        // A transport error can occur after the selector write. Never
+        // publish the previous voltage as a successful readback.
+        self.uv = 0;
         self.gpu.set_uv(uv)?;
-        self.uv = self.gpu.uv()?;
-        if self.uv != uv {
-            return Err(HwError::Io);
+        if self.gpu.uv()? != uv {
+            // The previous transfer may have reached the PMIC despite an
+            // error. The consumer can then cache the correct request while
+            // ELR (off) or DA (live) still holds a different selector.
+            self.gpu.sync_uv()?;
+            if self.gpu.uv()? != uv {
+                return Err(HwError::Io);
+            }
         }
+        self.uv = uv;
+        Ok(())
+    }
+
+    fn verified_vgpu(&mut self, uv: u32) -> HwResult {
+        self.uv = 0;
+        self.gpu.set_uv(uv)?;
+        self.gpu.verify_pair(uv, SRAM_UV)?;
+        self.uv = uv;
+        Ok(())
+    }
+
+    fn vote(&mut self, uv: u32, trim: Trim) -> HwResult {
+        if trim == Trim::NOMINAL {
+            self.vgpu(uv)
+        } else {
+            self.verified_vgpu(uv)
+        }
+    }
+
+    fn restore(&mut self) -> HwResult {
+        let Curve::Restoring(err, uv) = self.curve else {
+            return Ok(());
+        };
+        if !self.gpu_on || self.power == Power::RailsPending {
+            return Ok(());
+        }
+        let uv = if matches!(
+            self.power,
+            Power::Partial | Power::Unconfirmed | Power::StopPending
+        ) {
+            SRAM_UV
+        } else {
+            uv
+        };
+        self.uv = 0;
+        // Never sync after a rejected set: the cached vote could still be
+        // the lower one. A successful set establishes the exact safe vote.
+        self.gpu.set_uv(uv)?;
+        if self.gpu.verify_pair(uv, SRAM_UV).is_err() {
+            self.gpu.sync_uv()?;
+            self.gpu.verify_pair(uv, SRAM_UV)?;
+        }
+        self.uv = uv;
+        self.curve = Curve::Disabled(err);
+        Ok(())
+    }
+
+    fn fail_trim(&mut self, err: HwError, safe_uv: u32) {
+        self.curve = Curve::Restoring(err, safe_uv);
+        // The caller reports the initiating failure. The pending state
+        // blocks further clock changes if restoration also fails.
+        let _ = self.restore();
+    }
+
+    /// Apply or revoke a qualified curve without relying on a CCF rate
+    /// change. Never touch an off domain, and never trim an unknown clock.
+    pub fn tune(&mut self, trim: Trim) -> HwResult {
+        if self.power == Power::StopPending {
+            return self.complete_stop();
+        }
+        if matches!(self.power, Power::Off | Power::RailsPending) {
+            return Ok(());
+        }
+        self.restore()?;
+        if let Some(err) = self.fault() {
+            return if trim == Trim::NOMINAL {
+                Ok(())
+            } else {
+                Err(err)
+            };
+        }
+        let old = self.trim();
+        if trim == Trim::NOMINAL && old == Trim::NOMINAL {
+            return Ok(());
+        }
+        if !self.in_use() && trim != Trim::NOMINAL {
+            return Err(HwError::Busy);
+        }
+        let expected = self.target.voltage(old);
+        self.check_trial_clock()?;
+        if let Err(err) = self.gpu.verify_pair(expected, SRAM_UV) {
+            if old == Trim::NOMINAL {
+                // No optional write was attempted. A missing DA source must
+                // not break normal runtime resume on the original curve.
+                self.curve = Curve::Disabled(err);
+            } else {
+                self.fail_trim(err, self.target.uv);
+            }
+            return Err(err);
+        }
+        let uv = self.target.voltage(trim);
+        if uv != expected {
+            if let Err(err) = self.verified_vgpu(uv) {
+                self.fail_trim(err, self.target.uv);
+                return Err(err);
+            }
+        }
+        self.curve = Curve::Active(trim);
         Ok(())
     }
 
     /// Raise voltage first on the way up, lower it only after rate verification.
     pub fn set_rate(&mut self, hz: usize) -> HwResult {
         let opp = find(hz);
-        if !self.powered {
+        if self.power == Power::StopPending {
+            // Cache an off-state vote without racing voltage recovery.
             self.target = opp;
             return Ok(());
         }
-        self.uv = self.gpu.uv()?;
-        if self.uv == 0 {
-            return Err(HwError::Io);
+        if matches!(
+            self.power,
+            Power::Off | Power::Partial | Power::RailsPending
+        ) {
+            self.restore()?;
+            self.target = opp;
+            return Ok(());
         }
-        if opp.uv > self.uv {
-            self.vgpu(opp.uv)?;
+        self.restore()?;
+        let trim = self.trim();
+        let result = self.change_rate(opp, trim);
+        if let Err(err) = result {
+            if self.power == Power::Unconfirmed {
+                // MON can change again after a successful poll. Neither
+                // endpoint bounds an unconfirmed clock, even at stock volts.
+                self.fail_trim(err, SRAM_UV);
+            } else if trim != Trim::NOMINAL {
+                self.fail_trim(err, self.target.uv);
+            }
         }
-        if self.io.ap.read32(C1)? & POS != opp.pos << 24
-            || self.io.top.read32(MUX_CFG)? & (SEL | PDN) != PLL
-        {
+        result
+    }
+
+    fn change_rate(&mut self, opp: Opp, trim: Trim) -> HwResult {
+        let nominal = trim == Trim::NOMINAL;
+        let repark = self.power == Power::Unconfirmed;
+        if repark {
+            self.gpu.verify_pair(SRAM_UV, SRAM_UV)?;
+            self.uv = SRAM_UV;
+        } else if nominal {
+            self.uv = self.gpu.uv()?;
+            if self.uv == 0 {
+                return Err(HwError::Io);
+            }
+        } else {
+            let expected = self.target.voltage(trim);
+            self.gpu.verify_pair(expected, SRAM_UV)?;
+            self.uv = expected;
+        }
+        let uv = opp.voltage(trim);
+        if uv > self.uv {
+            self.vote(uv, trim)?;
+        }
+        self.power = Power::Unconfirmed;
+        let park = repark
+            || self.io.ap.read32(C1)? & POS != opp.pos << 24
+            || self.io.top.read32(MUX_CFG)? & (SEL | PDN) != PLL;
+        if park {
             self.parked(opp)?;
         } else {
             self.hop(opp.pcw())?;
         }
-        if self.read_khz()? != opp.khz {
-            return Err(HwError::Io);
-        }
+        // Gate, mux or DDS may have changed during the operation. Confirm
+        // the complete path before publishing or lowering either curve.
+        self.verify_clock(opp)?;
+        self.power = Power::Running;
         self.target = opp;
-        if opp.uv < self.uv {
-            self.vgpu(opp.uv)?;
+        if uv < self.uv {
+            self.vote(uv, trim)?;
         }
         Ok(())
     }
@@ -451,15 +833,20 @@ impl<M: Mmio, R: Supply, D: Delay> Mfg<M, R, D> {
         if (self.io.spm.read32(STATUS)? | self.io.spm.read32(STATUS2)?) & 0x1fc != 0 {
             return Err(HwError::Busy);
         }
+        self.power = Power::RailsPending;
         if self.gpu_on {
+            self.uv = 0;
+            // 7_vbuck1 is a single, uncoupled regulator with no parent.
+            // On a provider error Linux still owns one reference, even
+            // if W1C already reached the PMIC. Only success drops it.
             self.gpu.disable()?;
             self.gpu_on = false;
-            self.uv = 0;
         }
         if self.sram_on {
             self.sram.disable()?;
             self.sram_on = false;
         }
+        self.power = Power::Off;
         Ok(())
     }
 
@@ -469,10 +856,13 @@ impl<M: Mmio, R: Supply, D: Delay> Mfg<M, R, D> {
             self.sram.enable()?;
             self.sram_on = true;
         }
-        if self.sram.uv()? != SRAM_UV {
+        if !self.sram.enabled()? || self.sram.uv()? != SRAM_UV {
             return Err(HwError::Io);
         }
-        self.vgpu(if self.first_boot {
+        // A failed suspend or partial start can leave the old PLL and
+        // domains live. Do not lower their supply to a new off-state vote.
+        let recovering = matches!(self.curve, Curve::Restoring(_, _));
+        self.vgpu(if self.first_boot || self.gpu_on || recovering {
             SRAM_UV
         } else {
             self.target.uv
@@ -481,36 +871,119 @@ impl<M: Mmio, R: Supply, D: Delay> Mfg<M, R, D> {
             self.gpu.enable()?;
             self.gpu_on = true;
         }
+        // ELR is readable even on a disabled buck. Require the physical
+        // enable (request and DA_EN) before any mux, PLL or SPM write.
+        if !self.gpu.enabled()? {
+            return Err(HwError::Again);
+        }
         if self.gpu.uv()? != self.uv {
             return Err(HwError::Io);
         }
-        self.mux(PARK)
+        if recovering {
+            self.gpu.verify_pair(self.uv, SRAM_UV)?;
+        }
+        Ok(())
     }
 
     fn start(&mut self) -> HwResult {
+        self.power = Power::Partial;
         if let Err(err) = self.prepare() {
             if self.gpu_on || self.gpu.enabled() == Ok(false) {
                 let _ = self.disable_rails();
             }
             return Err(err);
         }
-        self.pll_power(true)?;
-        self.init_hopper()?;
+        if let Err(err) = self
+            .mux(PARK)
+            .and_then(|()| self.pll_power(true))
+            .and_then(|()| self.init_hopper())
+        {
+            self.fail_trim(err, SRAM_UV);
+            return Err(err);
+        }
         // Partial domain handshakes retain the PLL and both supplies.
         self.domains_on(0)?;
-        let finish = self.parked(self.target).and_then(|()| {
+        if let Err(err) = self
+            .parked(self.target)
+            .and_then(|()| self.verify_clock(self.target))
+        {
+            self.fail_trim(err, SRAM_UV);
+            if !self.restoring() {
+                self.stop()?;
+            }
+            return Err(err);
+        }
+        let finish = (|| {
             if self.uv != self.target.uv {
                 self.vgpu(self.target.uv)?;
             }
+            if let Curve::Restoring(err, _) = self.curve {
+                self.gpu.verify_pair(self.target.uv, SRAM_UV)?;
+                self.curve = Curve::Disabled(err);
+            }
             self.io.base.write32(0x130, 3)
-        });
+        })();
         if let Err(err) = finish {
             self.stop()?;
             return Err(err);
         }
-        self.powered = true;
+        self.power = Power::Running;
         self.first_boot = false;
         Ok(())
+    }
+
+    // After a failed hop, prove MFGCFG is still accessible using only the
+    // always-on status windows and PMICs. Never probe the island itself.
+    fn can_finish_stop(&mut self) -> HwResult<bool> {
+        if !self.gpu_on
+            || !self.sram_on
+            || self.uv != SRAM_UV
+            || !self.gpu.enabled()?
+            || !self.sram.enabled()?
+        {
+            return Ok(false);
+        }
+        self.gpu.verify_pair(SRAM_UV, SRAM_UV)?;
+        let spm = &mut self.io.spm;
+        if (spm.read32(STATUS)? & spm.read32(STATUS2)?) & 0x1fc != 0x1fc {
+            return Ok(false);
+        }
+        for id in 0..DOMAINS {
+            let state = spm.read32(PWR + 4 * id)?;
+            if state & (RST | ISO | ON | ON2 | CLK_DIS | SRAM_PDN | SRAM_ACK) != RST | ON | ON2 {
+                return Ok(false);
+            }
+        }
+        for (_, _, sta, mask) in FENCES {
+            if self.io.infra.read32(sta)? & mask != 0 {
+                return Ok(false);
+            }
+        }
+        let live = self.live_con1()? & (POS | PCW);
+        let Some(opp) = OPPS.iter().find(|opp| live == (opp.pos << 24) | opp.pcw()) else {
+            return Ok(false);
+        };
+        if self.io.fh.read32(FHCTL_HP_EN)? & ID != 0 && self.io.fh.read32(DVFS)? & PCW != opp.pcw()
+        {
+            return Ok(false);
+        }
+        self.verify_clock(*opp)?;
+        Ok(true)
+    }
+
+    fn complete_stop(&mut self) -> HwResult {
+        if self.users != 0 || self.power != Power::StopPending {
+            return Err(HwError::Busy);
+        }
+        // Retry only the safety vote. Consume the stop opportunity *before*
+        // checking the hardware. A failed check or stop leaves the supplies
+        // held for the next full PM get without requeueing another stop.
+        self.restore()?;
+        self.power = Power::Partial;
+        if !self.can_finish_stop()? {
+            return Err(HwError::Busy);
+        }
+        self.stop()
     }
 
     fn stop(&mut self) -> HwResult {
@@ -534,7 +1007,7 @@ impl<M: Mmio, R: Supply, D: Delay> Mfg<M, R, D> {
         if let Err(err) = result {
             if idle.is_ok() {
                 if self.domains_on(first).is_err() {
-                    self.powered = false;
+                    self.power = Power::Partial;
                     return Err(HwError::Io);
                 }
                 self.io.base.write32(0x130, 3)?;
@@ -543,7 +1016,7 @@ impl<M: Mmio, R: Supply, D: Delay> Mfg<M, R, D> {
             self.io.base.write32(0x170, debug)?;
             return Err(err);
         }
-        self.powered = false;
+        self.power = Power::Partial;
         // PDN is active-high: gate hf_fmfg_ck before touching MFGPLL.
         HF_FMFG_CK.gate(&mut self.io.top)?;
         self.io.top.write32(MUX_UPDATE, UPDATE)?;
@@ -553,8 +1026,19 @@ impl<M: Mmio, R: Supply, D: Delay> Mfg<M, R, D> {
 
     /// Acquire one runtime reference.
     pub fn power_on(&mut self) -> HwResult {
-        if !self.powered {
-            self.start()?;
+        // Complete the previous put before taking a new get. An extra
+        // enable on a retained consumer reference would not switch it on.
+        match self.power {
+            Power::RailsPending => {
+                self.disable_rails()?;
+                self.start()?;
+            }
+            Power::Off | Power::Partial | Power::StopPending => {
+                self.restore()?;
+                self.start()?;
+            }
+            Power::Unconfirmed => self.set_rate(self.target.khz as usize * 1000)?,
+            Power::Running => self.restore()?,
         }
         self.users = self.users.checked_add(1).ok_or(HwError::Range)?;
         Ok(())
@@ -563,16 +1047,54 @@ impl<M: Mmio, R: Supply, D: Delay> Mfg<M, R, D> {
     /// Stop only on the last reference.
     pub fn power_off(&mut self) -> HwResult {
         self.users = self.users.checked_sub(1).ok_or(HwError::Invalid)?;
-        if self.users == 0 {
-            self.stop()?;
+        if self.users != 0 {
+            return Ok(());
         }
-        Ok(())
+        if self.power == Power::Unconfirmed {
+            self.power = Power::StopPending;
+            return self.complete_stop();
+        }
+        let result = self.stop();
+        if let Err(err) = result {
+            // A failed island handshake can retain both rails even if the
+            // domain is no longer accessible. Restore before losing the vote.
+            if self.power == Power::RailsPending {
+                // The rail may already be physically off. Do not issue a
+                // voltage write or a background wake to a disabled PMIC.
+                self.curve = Curve::Restoring(self.fault().unwrap_or(err), SRAM_UV);
+            } else if self.gpu_on && (self.trim() != Trim::NOMINAL || self.restoring()) {
+                let uv = if self.power == Power::Running {
+                    self.target.uv
+                } else {
+                    SRAM_UV
+                };
+                self.fail_trim(self.fault().unwrap_or(err), uv);
+            }
+        }
+        if !self.gpu_on && self.fault().is_none() {
+            // Revoke successful trials across PM but retain failed rollback
+            // state until a new enable has rechecked both physical rails.
+            self.curve = Curve::Active(Trim::NOMINAL);
+        }
+        result
     }
 
     /// Quiesce the bound provider before its mappings go away.
     pub fn shutdown(&mut self) -> HwResult {
-        if self.powered {
+        if self.power == Power::StopPending {
+            return self.complete_stop();
+        }
+        if matches!(self.power, Power::Running | Power::Unconfirmed) {
+            // If quiescing fails, no worker survives unbind to restore VGPU.
+            let nominal = self.tune(Trim::NOMINAL);
+            if self.power == Power::Unconfirmed {
+                self.restore()?;
+            }
             self.stop()?;
+            nominal?;
+        } else if self.gpu_on || (self.sram_on && !self.gpu.enabled()?) {
+            self.restore()?;
+            self.disable_rails()?;
         }
         Ok(())
     }
@@ -582,7 +1104,7 @@ impl<M: Mmio, R: Supply, D: Delay> Mfg<M, R, D> {
 mod tests {
     use super::*;
     use crate::mock::{Access::*, MockDelay, MockMmio};
-    use std::{cell::RefCell, rc::Rc, vec::Vec};
+    use std::{cell::RefCell, collections::VecDeque, rc::Rc, vec::Vec};
 
     type Log = Rc<RefCell<Vec<(&'static str, usize, u32)>>>;
     struct Bank(&'static str, MockMmio, Log);
@@ -631,29 +1153,74 @@ mod tests {
         }
     }
 
-    struct Rail(&'static str, u32, bool, Log);
+    #[derive(Default)]
+    struct Faults {
+        accepted_uv: u32,
+        refs: u32,
+        enables: VecDeque<(bool, HwResult)>,
+        disables: VecDeque<(bool, HwResult)>,
+        feedback: VecDeque<HwResult>,
+        // (does the write reach the PMIC, result seen by the caller)
+        writes: VecDeque<(bool, HwResult)>,
+    }
+    struct Rail(&'static str, u32, bool, Log, Faults);
     impl Supply for Rail {
         fn set_uv(&mut self, uv: u32) -> HwResult {
             self.3.borrow_mut().push((self.0, 0, uv));
-            self.1 = uv;
-            Ok(())
+            let (applied, result) = self.4.writes.pop_front().unwrap_or((true, Ok(())));
+            if applied {
+                self.1 = uv;
+            }
+            if result.is_ok() {
+                self.4.accepted_uv = uv;
+            }
+            result
+        }
+        fn sync_uv(&mut self) -> HwResult {
+            let uv = self.4.accepted_uv;
+            self.3.borrow_mut().push((self.0, 2, uv));
+            let (applied, result) = self.4.writes.pop_front().unwrap_or((true, Ok(())));
+            if applied {
+                self.1 = uv;
+            }
+            result
         }
         fn uv(&mut self) -> HwResult<u32> {
             Ok(self.1)
         }
         fn enable(&mut self) -> HwResult {
-            assert!(!self.2);
-            self.2 = true;
-            Ok(())
+            assert_eq!(self.4.refs, 0, "duplicate regulator reference");
+            let (applied, result) = self.4.enables.pop_front().unwrap_or((true, Ok(())));
+            if applied {
+                self.2 = true;
+            }
+            if result.is_ok() {
+                self.4.refs += 1;
+            }
+            result
         }
         fn disable(&mut self) -> HwResult {
             self.3.borrow_mut().push((self.0, 1, 0));
-            assert!(self.2);
-            self.2 = false;
-            Ok(())
+            assert_eq!(self.4.refs, 1, "unbalanced regulator put");
+            let (applied, result) = self.4.disables.pop_front().unwrap_or((true, Ok(())));
+            if applied {
+                self.2 = false;
+            }
+            if result.is_ok() {
+                self.4.refs -= 1;
+            }
+            result
         }
         fn enabled(&mut self) -> HwResult<bool> {
             Ok(self.2)
+        }
+        fn verify_pair(&mut self, gpu_uv: u32, sram_uv: u32) -> HwResult {
+            assert_eq!(sram_uv, SRAM_UV);
+            assert_eq!(self.0, "gpu");
+            if !self.2 || self.1 != gpu_uv {
+                return Err(HwError::Io);
+            }
+            self.4.feedback.pop_front().unwrap_or(Ok(()))
         }
     }
 
@@ -671,8 +1238,8 @@ mod tests {
         io.base.1.regs.insert(0x178, 4);
         Mfg::new(
             io,
-            Rail("gpu", 0, false, log.clone()),
-            Rail("sram", 0, false, log),
+            Rail("gpu", 0, false, log.clone(), Faults::default()),
+            Rail("sram", 0, false, log, Faults::default()),
             MockDelay::default(),
         )
     }
@@ -719,7 +1286,18 @@ mod tests {
         let start = m.delay.elapsed_us;
         assert_eq!(m.set_rate(410000000), Err(HwError::Timeout));
         assert_eq!(m.delay.elapsed_us - start, 10000);
+        assert_eq!(m.live(), (0, SRAM_UV));
+        assert_eq!(m.ccf_khz(), 0);
+        assert_eq!(m.target.khz, 836000);
+        // If MON catches up after timeout, even a request for the old
+        // frequency must re-enter the provider and park before resuming.
+        m.io.fh.1.regs.insert(MON, OPPS[3].pcw());
+        m.set_rate(836000000).unwrap();
+        assert_eq!(m.ccf_khz(), 836000);
         assert_eq!(m.live(), (836000, 662500));
+        m.power_off().unwrap();
+        assert_eq!(m.ccf_khz(), 836000);
+        assert_eq!(m.live(), (0, 0));
     }
 
     #[test]
@@ -861,5 +1439,596 @@ mod tests {
             assert_eq!(m.read_khz(), Ok(opp.khz));
             assert_eq!(round_rate(opp.khz as usize * 1000), opp.khz as usize * 1000);
         }
+    }
+
+    #[test]
+    fn trim_requires_two_fresh_sensors_and_expires_across_suspend() {
+        assert_eq!(Trim::new(-1), Err(HwError::Range));
+        assert_eq!(Trim::new(Trim::MAX_STEPS + 1), Err(HwError::Range));
+        let trim = Trim::new(4).unwrap();
+        let mut w = TrimWindow::new(trim, 300_000);
+        assert_eq!(w.allowed(0), Trim::NOMINAL);
+        for (t, temps, enabled) in [
+            (1, Some([29_999, 50_000]), false),
+            (2, Some([50_000, 70_001]), false),
+            (3, Some([30_000, 70_000]), true),
+            (4, Some([25_001, 74_999]), true),
+            (5, Some([25_000, 50_000]), false),
+            (6, Some([28_000, 60_000]), false),
+            (7, Some([50_000, 50_000]), true),
+            (8, Some([50_000, 75_000]), false),
+            (9, Some([50_000, 72_000]), false),
+            (10, Some([50_000, 50_000]), true),
+            (11, None, false),
+            (12, Some([i32::MIN, 50_000]), false),
+            (13, Some([50_000, i32::MAX]), false),
+            (14, Some([50_000; 2]), true),
+        ] {
+            w.sample(t, temps);
+            assert_eq!(w.allowed(t) == trim, enabled);
+        }
+        assert_eq!(w.allowed(13), Trim::NOMINAL);
+        assert_eq!(w.allowed(514), trim);
+        assert_eq!(w.allowed(515), Trim::NOMINAL);
+        w.sample(515, Some([27_000; 2]));
+        assert_eq!(w.allowed(515), Trim::NOMINAL);
+        w.sample(299_999, Some([45_000; 2]));
+        assert_eq!(w.allowed(299_999), trim);
+        assert_eq!(w.remaining_ms(299_999), 1);
+        assert_eq!(w.allowed(300_000), Trim::NOMINAL);
+        assert_eq!(w.requested(300_000), Trim::NOMINAL);
+    }
+
+    #[test]
+    fn stale_sample_cannot_cross_a_request_or_power_cycle_in_the_same_millisecond() {
+        let mut w = TrimWindow::new(Trim::new(1).unwrap(), 300_000);
+        let previous = w.generation();
+        w.replace(Trim::new(4).unwrap(), 300_250);
+        let active = w.generation();
+        assert!(w.observe(active, 250, None));
+        assert!(!w.observe(previous, 250, Some([45_000, 46_000])));
+        assert_eq!(w.allowed(250), Trim::NOMINAL);
+        // A writer that read before the failed worker cannot commit
+        // its older successful measurement at the very same timestamp.
+        assert!(!w.observe(active, 250, Some([45_000, 46_000])));
+        assert_eq!(w.allowed(250), Trim::NOMINAL);
+        let fresh = w.generation();
+        assert!(w.observe(fresh, 250, Some([45_000, 46_000])));
+        assert!(!w.observe(fresh, 251, Some([45_000, 46_000])));
+        assert_eq!(w.allowed(250).steps(), 4);
+        w.invalidate();
+        assert!(!w.observe(active, 250, Some([45_000, 46_000])));
+        assert_eq!(w.allowed(250), Trim::NOMINAL);
+    }
+
+    #[test]
+    fn every_trim_and_opp_pair_preserves_voltage_order_and_floor() {
+        for steps in 0..=Trim::MAX_STEPS {
+            let trim = Trim::new(steps).unwrap();
+            for from in OPPS {
+                for to in OPPS {
+                    let mut m = provider();
+                    m.set_rate(from.khz as usize * 1000).unwrap();
+                    m.power_on().unwrap();
+                    m.tune(trim).unwrap();
+                    let before = from.voltage(trim);
+                    let after = to.voltage(trim);
+                    assert!(after >= 550_000 && after <= to.uv);
+                    assert!(to.khz < from.khz || after >= before);
+                    assert_eq!(m.live(), (from.khz, before));
+                    m.io.fh.1.regs.insert(MON, to.pcw());
+                    m.io.fh.2.borrow_mut().clear();
+                    m.set_rate(to.khz as usize * 1000).unwrap();
+                    assert_eq!(m.live(), (to.khz, after));
+                    assert_eq!(m.sram.1, SRAM_UV);
+                    m.verify_live().unwrap();
+                    let writes = m.io.fh.2.borrow();
+                    if after > before {
+                        assert_eq!(writes.first(), Some(&("gpu", 0, after)));
+                    } else if after < before {
+                        assert_eq!(writes.last(), Some(&("gpu", 0, after)));
+                    } else {
+                        assert!(!writes.iter().any(|&(bank, _, _)| bank == "gpu"));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fixed_rate_voltage_changes_are_synchronous_and_never_persist_across_power_off() {
+        let mut m = provider();
+        let step = Trim::new(1).unwrap();
+        m.set_rate(836_000_000).unwrap();
+        m.tune(step).unwrap();
+        assert!(m.io.fh.2.borrow().is_empty());
+        m.power_on().unwrap();
+        assert_eq!(m.live(), (836_000, 662_500));
+        m.io.fh.2.borrow_mut().clear();
+        m.tune(step).unwrap();
+        m.tune(step).unwrap();
+        m.tune(Trim::NOMINAL).unwrap();
+        assert_eq!(
+            *m.io.fh.2.borrow(),
+            [("gpu", 0, 656_250), ("gpu", 0, 662_500)]
+        );
+        m.tune(step).unwrap();
+        m.power_off().unwrap();
+        assert_eq!(m.trim(), Trim::NOMINAL);
+        assert_eq!(m.verify_live(), Err(HwError::Busy));
+        m.power_on().unwrap();
+        assert_eq!(m.live(), (836_000, 662_500));
+        assert_eq!(m.sram.1, SRAM_UV);
+    }
+
+    #[test]
+    fn missing_feedback_before_first_trial_never_writes_or_breaks_nominal_resume() {
+        let mut m = provider();
+        m.set_rate(836_000_000).unwrap();
+        m.power_on().unwrap();
+        m.io.fh.2.borrow_mut().clear();
+        m.gpu.4.feedback.push_back(Err(HwError::NoDev));
+        let trim = Trim::new(2).unwrap();
+        assert_eq!(m.tune(trim), Err(HwError::NoDev));
+        assert_eq!(m.fault(), Some(HwError::NoDev));
+        assert!(!m.restoring());
+        assert!(m.io.fh.2.borrow().is_empty());
+        m.power_off().unwrap();
+        m.power_on().unwrap();
+        assert_eq!(m.live(), (836_000, 662_500));
+        assert_eq!(m.tune(trim), Err(HwError::NoDev));
+        m.set_rate(350_000_000).unwrap();
+    }
+
+    #[test]
+    fn stale_clock_or_disabled_rail_rejects_a_new_trial() {
+        for fault in 0..4 {
+            let mut m = provider();
+            m.set_rate(836_000_000).unwrap();
+            m.power_on().unwrap();
+            let pcw = m.target.pcw();
+            match fault {
+                0 => m.gpu.2 = false,
+                // Both values would round to 836 MHz. Only one is correct.
+                1 => m.io.ap.1.regs.extend([(C1, (2 << 24) | (pcw + 1))]),
+                2 => m.io.fh.1.regs.extend([(FHCTL_HP_EN, ID), (MON, pcw + 1)]),
+                _ => m.io.top.1.regs.extend([(MUX_CFG, PLL | PDN)]),
+            }
+            m.io.fh.2.borrow_mut().clear();
+            assert_eq!(m.tune(Trim::new(1).unwrap()), Err(HwError::Io));
+            if fault == 0 {
+                assert!(m.io.fh.2.borrow().is_empty());
+            } else {
+                assert_eq!(*m.io.fh.2.borrow(), [("gpu", 0, SRAM_UV)]);
+                assert_eq!(m.ccf_khz(), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn post_write_failure_forces_cached_regulator_vote_to_be_reapplied() {
+        let mut m = provider();
+        m.set_rate(836_000_000).unwrap();
+        m.power_on().unwrap();
+        m.io.fh.2.borrow_mut().clear();
+        // PMIF committed, then timed out. The regulator core believes the
+        // old vote is still in force and coalesces the first rollback.
+        m.gpu
+            .4
+            .writes
+            .extend([(true, Err(HwError::Timeout)), (false, Ok(()))]);
+        assert_eq!(m.tune(Trim::new(4).unwrap()), Err(HwError::Timeout));
+        assert_eq!(m.live(), (836_000, 662_500));
+        assert_eq!(m.fault(), Some(HwError::Timeout));
+        assert!(!m.restoring());
+        assert_eq!(
+            *m.io.fh.2.borrow(),
+            [
+                ("gpu", 0, 637_500),
+                ("gpu", 0, 662_500),
+                ("gpu", 2, 662_500),
+            ]
+        );
+    }
+
+    #[test]
+    fn failed_rollback_blocks_clock_changes_until_both_rails_confirm() {
+        let mut m = provider();
+        m.set_rate(836_000_000).unwrap();
+        m.power_on().unwrap();
+        m.gpu.4.feedback.extend([
+            Ok(()),
+            Err(HwError::Io),
+            Err(HwError::Again),
+            Err(HwError::Again),
+            Err(HwError::Again),
+            Err(HwError::Again),
+        ]);
+        assert_eq!(m.tune(Trim::new(1).unwrap()), Err(HwError::Io));
+        assert!(m.restoring());
+        assert_eq!(m.ccf_khz(), 0);
+        assert_eq!(m.live(), (836_000, 0));
+        m.io.fh.2.borrow_mut().clear();
+        assert_eq!(m.set_rate(350_000_000), Err(HwError::Again));
+        assert_eq!(
+            *m.io.fh.2.borrow(),
+            [("gpu", 0, 662_500), ("gpu", 2, 662_500)]
+        );
+        m.set_rate(350_000_000).unwrap();
+        assert!(!m.restoring());
+        assert_eq!(m.ccf_khz(), 350_000);
+        assert_eq!(m.fault(), Some(HwError::Io));
+        assert_eq!(m.live(), (350_000, 550_000));
+    }
+
+    #[test]
+    fn real_feedback_failure_before_or_after_the_raise_cannot_start_a_hop() {
+        for after_raise in [false, true] {
+            let mut m = provider();
+            m.set_rate(410_000_000).unwrap();
+            m.power_on().unwrap();
+            m.tune(Trim::new(1).unwrap()).unwrap();
+            m.io.fh.2.borrow_mut().clear();
+            if after_raise {
+                m.gpu.4.feedback.push_back(Ok(()));
+            }
+            m.gpu.4.feedback.push_back(Err(HwError::Range));
+            assert_eq!(m.set_rate(836_000_000), Err(HwError::Range));
+            assert_eq!(m.fault(), Some(HwError::Range));
+            assert_eq!(m.live(), (410_000, 562_500));
+            assert_eq!(m.ccf_khz(), 410_000);
+            assert!(m.io.fh.2.borrow().iter().all(|w| w.0 == "gpu"));
+            m.io.fh.1.regs.insert(MON, OPPS[32].pcw());
+            m.set_rate(836_000_000).unwrap();
+            assert_eq!(m.ccf_khz(), 836_000);
+            assert_eq!(m.live(), (836_000, 662_500));
+        }
+    }
+
+    #[test]
+    fn nominal_path_never_polls_optional_feedback_and_status_catches_a_late_fault() {
+        let mut m = provider();
+        m.gpu.4.feedback.push_back(Err(HwError::Io));
+        m.power_on().unwrap();
+        m.set_rate(836_000_000).unwrap();
+        m.power_off().unwrap();
+        m.power_on().unwrap();
+        assert_eq!(m.gpu.4.feedback.pop_front(), Some(Err(HwError::Io)));
+        m.tune(Trim::new(2).unwrap()).unwrap();
+        m.gpu.4.feedback.push_back(Err(HwError::Io));
+        assert_eq!(m.verify_live(), Err(HwError::Io));
+        assert_eq!(m.live(), (836_000, 662_500));
+        assert_eq!(m.fault(), Some(HwError::Io));
+        assert_eq!(m.ccf_khz(), 836_000);
+    }
+
+    #[test]
+    fn partial_start_never_applies_a_lower_off_vote_before_parking() {
+        let mut m = provider();
+        m.set_rate(836_000_000).unwrap();
+        m.power_on().unwrap();
+        m.power_off().unwrap();
+        m.io.spm.1.script(STATUS, [Err(HwError::Io)]);
+        assert_eq!(m.power_on(), Err(HwError::Io));
+        assert!(m.gpu.2 && m.sram.2);
+        m.set_rate(350_000_000).unwrap();
+        m.io.fh.2.borrow_mut().clear();
+        m.power_on().unwrap();
+        assert_eq!(m.live(), (350_000, 550_000));
+        let writes = m.io.fh.2.borrow();
+        assert_eq!(writes.first(), Some(&("gpu", 0, SRAM_UV)));
+        let pll = writes
+            .iter()
+            .position(|w| w == &("top", HF_FMFG_CK.set, PLL))
+            .unwrap();
+        let low = writes
+            .iter()
+            .position(|w| w == &("gpu", 0, 550_000))
+            .unwrap();
+        assert!(low > pll);
+    }
+
+    #[test]
+    fn hop_timeout_covers_late_higher_rate_and_requires_park_before_lower_voltage() {
+        let mut m = provider();
+        m.set_rate(410_000_000).unwrap();
+        m.power_on().unwrap();
+        m.tune(Trim::new(1).unwrap()).unwrap();
+        assert_eq!(m.set_rate(836_000_000), Err(HwError::Timeout));
+        assert_eq!(m.fault(), Some(HwError::Timeout));
+        assert_eq!(m.live(), (0, SRAM_UV));
+        m.io.fh.1.regs.insert(MON, OPPS[32].pcw());
+        m.io.fh.2.borrow_mut().clear();
+        m.set_rate(410_000_000).unwrap();
+        assert_eq!(m.live(), (410_000, 562_500));
+        let writes = m.io.fh.2.borrow();
+        assert!(writes.contains(&("top", HF_FMFG_CK.set, PARK)));
+        assert_eq!(writes.last(), Some(&("gpu", 0, 562_500)));
+    }
+
+    #[test]
+    fn failed_idle_shutdown_revokes_trim_before_the_next_reference() {
+        let mut m = provider();
+        m.set_rate(836_000_000).unwrap();
+        m.power_on().unwrap();
+        m.tune(Trim::new(2).unwrap()).unwrap();
+        m.io.base.1.regs.insert(0x178, 0);
+        assert_eq!(m.power_off(), Err(HwError::Timeout));
+        assert_eq!(m.live(), (836_000, 662_500));
+        assert!(!m.in_use());
+        assert_eq!(m.fault(), Some(HwError::Timeout));
+        m.power_on().unwrap();
+        m.io.base.1.regs.insert(0x178, 4);
+        m.power_off().unwrap();
+        assert_eq!(m.live(), (0, 0));
+    }
+
+    #[test]
+    fn partial_off_retries_without_accessing_the_gpu_island() {
+        let mut m = provider();
+        m.set_rate(836_000_000).unwrap();
+        m.power_on().unwrap();
+        m.tune(Trim::new(4).unwrap()).unwrap();
+        m.io.spm
+            .1
+            .script(STATUS, [Err(HwError::Timeout), Err(HwError::Timeout)]);
+        m.gpu
+            .4
+            .writes
+            .extend([(false, Err(HwError::Busy)), (false, Err(HwError::Busy))]);
+        assert_eq!(m.power_off(), Err(HwError::Io));
+        assert!(m.gpu_on && m.sram_on && m.restoring());
+        assert_ne!(m.io.spm.1.regs[&STATUS], 0);
+        assert_eq!(m.gpu.1, 637_500);
+        assert_eq!(m.ccf_khz(), 0);
+        m.io.base.1.log.clear();
+        m.io.fh.2.borrow_mut().clear();
+        assert_eq!(m.tune(Trim::NOMINAL), Err(HwError::Busy));
+        assert!(m.restoring());
+        m.tune(Trim::NOMINAL).unwrap();
+        assert_eq!(m.gpu.1, SRAM_UV);
+        assert!(!m.restoring());
+        assert_eq!(m.ccf_khz(), 0);
+        assert!(m.io.base.1.log.is_empty());
+        assert_eq!(*m.io.fh.2.borrow(), [("gpu", 0, SRAM_UV); 2]);
+        m.power_on().unwrap();
+        assert_eq!(m.live(), (836_000, 662_500));
+        m.power_off().unwrap();
+    }
+
+    #[test]
+    fn failed_rollback_survives_power_off_and_rechecks_da_after_cached_votes() {
+        let mut m = provider();
+        m.set_rate(836_000_000).unwrap();
+        m.power_on().unwrap();
+        m.gpu.4.writes.extend([
+            (true, Err(HwError::Timeout)), // changed despite error
+            (false, Ok(())),               // rollback coalesced
+            (false, Err(HwError::Busy)),   // sync rejected
+            (false, Ok(())),               // resume coalesced
+            (false, Ok(())),               // sync succeeded without feedback
+        ]);
+        assert_eq!(m.tune(Trim::new(4).unwrap()), Err(HwError::Timeout));
+        assert!(m.restoring());
+        m.power_off().unwrap();
+        assert!(!m.restoring() && !m.gpu_on && !m.sram_on);
+        assert_eq!(m.power_on(), Err(HwError::Io));
+        assert!(!m.gpu_on && !m.sram_on);
+        m.gpu.4.writes.push_back((false, Ok(())));
+        m.io.fh.2.borrow_mut().clear();
+        m.power_on().unwrap();
+        assert_eq!(m.live(), (836_000, 662_500));
+        assert!(m.io.fh.2.borrow().contains(&("gpu", 2, SRAM_UV)));
+        assert_eq!(m.fault(), Some(HwError::Timeout));
+        assert!(!m.restoring());
+    }
+
+    #[test]
+    fn unexpected_clock_before_or_during_trim_uses_full_handoff_voltage() {
+        for active in [false, true] {
+            let mut m = provider();
+            let trim = Trim::new(1).unwrap();
+            m.set_rate(410_000_000).unwrap();
+            m.power_on().unwrap();
+            if active {
+                m.tune(trim).unwrap();
+            }
+            m.io.fh
+                .1
+                .regs
+                .extend([(FHCTL_HP_EN, ID), (MON, OPPS[32].pcw())]);
+            assert_eq!(m.tune(trim), Err(HwError::Io));
+            assert_eq!(m.live(), (0, SRAM_UV));
+            assert_eq!(m.ccf_khz(), 0);
+            assert_eq!(m.fault(), Some(HwError::Io));
+            m.set_rate(410_000_000).unwrap();
+            assert_eq!(m.live(), (410_000, 562_500));
+        }
+    }
+
+    #[test]
+    fn repeated_post_commit_disable_errors_drain_the_original_reference_before_enable() {
+        for steps in [0, 1, Trim::MAX_STEPS] {
+            let mut m = provider();
+            m.set_rate(836_000_000).unwrap();
+            m.power_on().unwrap();
+            m.tune(Trim::new(steps).unwrap()).unwrap();
+            m.gpu.4.disables.extend([(true, Err(HwError::Timeout)); 3]);
+            assert_eq!(m.power_off(), Err(HwError::Timeout));
+            assert!(!m.gpu.2 && m.gpu_on && m.sram_on);
+            assert_eq!((m.gpu.4.refs, m.sram.4.refs), (1, 1));
+            assert_eq!(m.live(), (0, 0));
+            assert_eq!(m.ccf_khz(), 0);
+            assert!(!m.restoring());
+            m.io.fh.2.borrow_mut().clear();
+            for _ in 0..2 {
+                assert_eq!(m.power_on(), Err(HwError::Timeout));
+                assert_eq!((m.gpu.4.refs, m.sram.4.refs), (1, 1));
+                assert_eq!(m.users, 0);
+            }
+            assert_eq!(*m.io.fh.2.borrow(), [("gpu", 1, 0); 2]);
+            m.power_on().unwrap();
+            assert!(m.gpu.2 && m.sram.2);
+            assert_eq!((m.gpu.4.refs, m.sram.4.refs), (1, 1));
+            assert_eq!(m.live(), (836_000, 662_500));
+            m.verify_live().unwrap();
+            m.power_off().unwrap();
+            assert_eq!((m.gpu.4.refs, m.sram.4.refs), (0, 0));
+        }
+    }
+
+    #[test]
+    fn failed_enable_or_programmed_elr_without_da_never_reaches_spm() {
+        let mut m = provider();
+        m.gpu
+            .4
+            .enables
+            .extend([(false, Ok(())), (true, Err(HwError::Timeout))]);
+        assert_eq!(m.power_on(), Err(HwError::Again));
+        assert_eq!((m.gpu.4.refs, m.sram.4.refs), (0, 0));
+        assert_eq!(m.power_on(), Err(HwError::Timeout));
+        assert!(m.gpu.2 && !m.gpu_on && m.sram_on);
+        assert_eq!((m.gpu.4.refs, m.sram.4.refs), (0, 1));
+        assert!(m
+            .io
+            .fh
+            .2
+            .borrow()
+            .iter()
+            .all(|w| matches!(w.0, "gpu" | "sram")));
+        m.power_on().unwrap();
+        assert_eq!((m.gpu.4.refs, m.sram.4.refs), (1, 1));
+        m.power_off().unwrap();
+        assert_eq!((m.gpu.4.refs, m.sram.4.refs), (0, 0));
+    }
+
+    #[test]
+    fn changed_mon_after_successful_poll_demands_full_voltage_on_every_curve() {
+        for steps in [0, 1, Trim::MAX_STEPS] {
+            let mut m = provider();
+            m.set_rate(410_000_000).unwrap();
+            m.power_on().unwrap();
+            m.tune(Trim::new(steps).unwrap()).unwrap();
+            m.io.fh.1.script(MON, [Ok(OPPS[4].pcw())]);
+            m.io.fh.1.regs.insert(MON, OPPS[32].pcw());
+            assert_eq!(m.set_rate(431_000_000), Err(HwError::Io));
+            assert_eq!(m.read_khz(), Ok(836_000));
+            assert_eq!((m.gpu.1, m.ccf_khz()), (SRAM_UV, 0));
+            assert_eq!(m.live(), (0, SRAM_UV));
+            m.set_rate(410_000_000).unwrap();
+            assert_eq!(m.live(), (410_000, 562_500));
+        }
+    }
+
+    #[test]
+    fn unconfirmed_clock_blocks_non_recovery_writes_across_repeated_faults() {
+        for steps in [0, Trim::MAX_STEPS] {
+            let mut m = provider();
+            m.set_rate(410_000_000).unwrap();
+            m.power_on().unwrap();
+            m.tune(Trim::new(steps).unwrap()).unwrap();
+            m.io.fh.1.script(MON, [Ok(OPPS[2].pcw())]);
+            m.io.fh.1.regs.insert(MON, OPPS[32].pcw());
+            m.gpu.4.writes.extend([(false, Err(HwError::Busy)); 4]);
+            assert_eq!(m.set_rate(390_000_000), Err(HwError::Io));
+            m.io.fh.2.borrow_mut().clear();
+            assert_eq!(m.set_rate(350_000_000), Err(HwError::Busy));
+            assert_eq!(m.power_off(), Err(HwError::Busy));
+            assert_eq!(m.power_on(), Err(HwError::Busy));
+            assert!(m.restoring());
+            assert_eq!(m.users, 0);
+            assert_eq!(*m.io.fh.2.borrow(), [("gpu", 0, SRAM_UV); 3]);
+            m.power_on().unwrap();
+            assert_eq!(m.users, 1);
+            assert_eq!(m.live(), (410_000, 562_500));
+            m.power_off().unwrap();
+        }
+    }
+
+    fn lost_clock_last_put() -> Mfg<Bank, Rail, MockDelay> {
+        let mut m = provider();
+        m.set_rate(410_000_000).unwrap();
+        m.power_on().unwrap();
+        m.io.fh.1.script(MON, [Ok(OPPS[2].pcw())]);
+        m.io.fh.1.regs.insert(MON, OPPS[32].pcw());
+        m.gpu.4.writes.extend([(false, Err(HwError::Busy)); 2]);
+        assert_eq!(m.set_rate(390_000_000), Err(HwError::Io));
+        assert_eq!(m.power_off(), Err(HwError::Busy));
+        assert!(m.restoring() && m.users == 0);
+        m.io.fh.1.regs.insert(MON, OPPS[2].pcw());
+        m.io.base.1.log.clear();
+        m.io.fh.2.borrow_mut().clear();
+        m
+    }
+
+    #[test]
+    fn deferred_last_put_completes_once_after_clock_and_voltage_settle() {
+        let mut m = lost_clock_last_put();
+        m.gpu.4.writes.push_back((false, Err(HwError::Busy)));
+        assert_eq!(m.tune(Trim::NOMINAL), Err(HwError::Busy));
+        assert!(m.io.base.1.log.is_empty());
+        m.tune(Trim::NOMINAL).unwrap();
+        assert_eq!(m.users, 0);
+        assert_eq!(m.live(), (0, 0));
+        assert_eq!((m.gpu.4.refs, m.sram.4.refs), (0, 0));
+        assert_eq!(m.io.spm.1.regs[&STATUS], 0);
+        assert_eq!(m.io.spm.1.regs[&STATUS2], 0);
+        m.io.fh.2.borrow_mut().clear();
+        m.tune(Trim::NOMINAL).unwrap();
+        assert!(m.io.fh.2.borrow().is_empty());
+        assert_eq!(m.power_off(), Err(HwError::Invalid));
+    }
+
+    #[test]
+    fn new_reference_supersedes_delayed_stop_under_the_controller_lock() {
+        let mut m = lost_clock_last_put();
+        m.power_on().unwrap();
+        m.power_on().unwrap();
+        m.io.fh.2.borrow_mut().clear();
+        m.tune(Trim::NOMINAL).unwrap();
+        assert_eq!(m.complete_stop(), Err(HwError::Busy));
+        assert_eq!(m.users, 2);
+        assert!(m.io.fh.2.borrow().is_empty());
+        m.power_off().unwrap();
+        assert_eq!(m.live(), (410_000, 562_500));
+        m.power_off().unwrap();
+    }
+
+    #[test]
+    fn deferred_stop_never_probes_an_uncertain_island_or_retries_a_failed_guard() {
+        for fault in 0..10 {
+            let mut m = lost_clock_last_put();
+            match fault {
+                0 => m.io.spm.1.regs.extend([(STATUS, 0)]),
+                1 => m.io.spm.1.regs.extend([(STATUS2, 0)]),
+                2 => m.io.spm.1.regs.extend([(PWR + 12, ON | ON2 | RST | ISO)]),
+                3 => m.io.infra.1.regs.extend([(FENCES[0].2, FENCES[0].3)]),
+                4 => m.io.top.1.regs.extend([(MUX_CFG, PARK)]),
+                5 => m.io.ap.1.regs.extend([(C0, 0)]),
+                6 => m.io.fh.1.regs.extend([(MON, OPPS[32].pcw())]),
+                7 => m.io.spm.1.script(STATUS2, [Err(HwError::Io)]),
+                8 => m.sram.2 = false,
+                _ => {
+                    m.io.fh
+                        .1
+                        .script(MON, [Ok(OPPS[2].pcw()), Ok(OPPS[32].pcw())])
+                }
+            }
+            assert!(m.tune(Trim::NOMINAL).is_err());
+            assert!(m.io.base.1.log.is_empty());
+            assert_eq!(m.live(), (0, SRAM_UV));
+            assert_eq!((m.gpu.4.refs, m.sram.4.refs), (1, 1));
+            assert!(!m.restoring());
+            m.tune(Trim::NOMINAL).unwrap();
+            assert!(m.io.base.1.log.is_empty());
+            assert_eq!(*m.io.fh.2.borrow(), [("gpu", 0, SRAM_UV)]);
+        }
+        let mut m = lost_clock_last_put();
+        m.io.base.1.regs.insert(0x178, 0);
+        assert_eq!(m.tune(Trim::NOMINAL), Err(HwError::Timeout));
+        m.io.base.1.log.clear();
+        m.tune(Trim::NOMINAL).unwrap();
+        assert!(m.io.base.1.log.is_empty());
+        assert_eq!(m.users, 0);
     }
 }

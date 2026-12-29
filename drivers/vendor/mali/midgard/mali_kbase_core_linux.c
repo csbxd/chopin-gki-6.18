@@ -996,7 +996,8 @@ static int kbase_api_get_cpu_gpu_timeinfo(struct kbase_context *kctx,
 	u64 timestamp;
 	u64 cycle_cnt;
 
-	kbase_pm_context_active(kctx->kbdev);
+	if (kbase_pm_context_active(kctx->kbdev))
+		return -EIO;
 
 	kbase_backend_get_gpu_time(kctx->kbdev,
 		(flags & BASE_TIMEINFO_CYCLE_COUNTER_FLAG) ? &cycle_cnt : NULL,
@@ -3271,6 +3272,7 @@ static ssize_t set_pm_poweroff(struct device *dev,
 	struct kbase_device *kbdev;
 	struct kbasep_pm_tick_timer_state *stt;
 	int items;
+	char **argv;
 	u64 gpu_poweroff_time;
 	unsigned int poweroff_shader_ticks, poweroff_gpu_ticks;
 	unsigned long flags;
@@ -3279,14 +3281,27 @@ static ssize_t set_pm_poweroff(struct device *dev,
 	if (!kbdev)
 		return -ENODEV;
 
-	items = sscanf(buf, "%llu %u %u", &gpu_poweroff_time,
-			&poweroff_shader_ticks,
-			&poweroff_gpu_ticks);
-	if (items != 3) {
+	argv = argv_split(GFP_KERNEL, buf, &items);
+	if (!argv)
+		return -ENOMEM;
+	if (items != 3 || kstrtou64(argv[0], 10, &gpu_poweroff_time) ||
+	    kstrtouint(argv[1], 10, &poweroff_shader_ticks) ||
+	    kstrtouint(argv[2], 10, &poweroff_gpu_ticks)) {
+		argv_free(argv);
 		dev_err(kbdev->dev, "Couldn't process pm_poweroff write operation.\n"
 				"Use format <gpu_poweroff_time_ns> <poweroff_shader_ticks> <poweroff_gpu_ticks>\n");
 		return -EINVAL;
 	}
+
+	argv_free(argv);
+
+	/* Zero ticks bypass the timer. Otherwise the full nanosecond
+	 * duration must be positive and representable as a ktime_t.
+	 */
+	if (poweroff_shader_ticks &&
+	    (!gpu_poweroff_time ||
+	     gpu_poweroff_time > div_u64(KTIME_MAX, poweroff_shader_ticks)))
+		return -EINVAL;
 
 	spin_lock_irqsave(&kbdev->hwaccess_lock, flags);
 
@@ -4399,7 +4414,11 @@ int kbase_device_pm_init(struct kbase_device *kbdev)
 			/* Check if Arbitration is running on
 			 * supported GPU platform
 			 */
-			kbase_pm_register_access_enable(kbdev);
+			err = kbase_pm_register_access_enable(kbdev);
+			if (err) {
+				kbase_arbiter_pm_early_term(kbdev);
+				return err;
+			}
 			gpu_id = kbase_reg_read(kbdev, GPU_CONTROL_REG(GPU_ID));
 			kbase_pm_register_access_disable(kbdev);
 			product_id = KBASE_UBFX32(gpu_id,
@@ -4592,7 +4611,8 @@ void power_control_term(struct kbase_device *kbdev)
 
 static void trigger_reset(struct kbase_device *kbdev)
 {
-	kbase_pm_context_active(kbdev);
+	if (kbase_pm_context_active(kbdev))
+		return;
 	if (kbase_prepare_to_reset_gpu(kbdev, RESET_FLAGS_NONE))
 		kbase_reset_gpu(kbdev);
 	kbase_pm_context_idle(kbdev);
@@ -4662,7 +4682,8 @@ static ssize_t debugfs_protected_debug_mode_read(struct file *file,
 	u32 gpu_status;
 	ssize_t ret_val;
 
-	kbase_pm_context_active(kbdev);
+	if (kbase_pm_context_active(kbdev))
+		return -EIO;
 	gpu_status = kbase_reg_read(kbdev, GPU_CONTROL_REG(GPU_STATUS));
 	kbase_pm_context_idle(kbdev);
 
@@ -5356,7 +5377,8 @@ static int kbase_device_resume(struct device *dev)
 	if (!kbdev)
 		return -ENODEV;
 
-	kbase_pm_resume(kbdev);
+	if (kbase_pm_resume(kbdev))
+		return -EIO;
 
 #ifdef CONFIG_MALI_MIDGARD_DVFS
 	kbase_pm_metrics_start(kbdev);
@@ -5435,6 +5457,8 @@ static int kbase_device_runtime_resume(struct device *dev)
 	dev_dbg(dev, "Callback %s\n", __func__);
 	if (kbdev->pm.backend.callback_power_runtime_on) {
 		ret = kbdev->pm.backend.callback_power_runtime_on(kbdev);
+		if (ret)
+			return ret;
 		dev_dbg(dev, "runtime resume\n");
 	}
 
@@ -5443,8 +5467,26 @@ static int kbase_device_runtime_resume(struct device *dev)
 #endif
 
 #ifdef CONFIG_MALI_DEVFREQ
-	if (kbdev->devfreq)
+	if (kbdev->devfreq) {
+#if !MALI_USE_CSF
+		/* The JM counters include runtime-suspended wall time. Rebase
+		 * before the first new job, without resetting shared totals.
+		 */
+		if (!ret) {
+			struct kbasep_pm_metrics discard;
+			unsigned long flags;
+
+			spin_lock_irqsave(&kbdev->pm.backend.metrics.lock, flags);
+			kbdev->peak_hold = 0;
+			kbdev->high_load_polls = 0;
+			kbase_pm_get_dvfs_metrics_locked(kbdev,
+							 &kbdev->last_devfreq_metrics,
+							 &discard);
+			spin_unlock_irqrestore(&kbdev->pm.backend.metrics.lock, flags);
+		}
+#endif
 		kbase_devfreq_enqueue_work(kbdev, DEVFREQ_WORK_RESUME);
+	}
 #endif
 
 	return ret;

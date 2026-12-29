@@ -185,7 +185,8 @@ struct kbasep_pm_metrics_state {
  *                    shader power down request is received before turning off
  *                    the cores. For simple power policies, this is equivalent
  *                    to @default_ticks.
- * @remaining_ticks: Number of remaining timer ticks until shaders are powered off
+ * @idle_delay: Hysteresis duration latched at the latest idle request
+ * @idle_deadline: Monotonic expiry of that request, or zero after a hit/miss
  * @cancel_queued: True if the cancellation work item has been queued. This is
  *                 required to ensure that it is not queued twice, e.g. after
  *                 a reset, which could cause the timer to be incorrectly
@@ -200,7 +201,8 @@ struct kbasep_pm_tick_timer_state {
 	ktime_t configured_interval;
 	unsigned int default_ticks;
 	unsigned int configured_ticks;
-	unsigned int remaining_ticks;
+	ktime_t idle_delay;
+	ktime_t idle_deadline;
 
 	bool cancel_queued;
 	bool needed;

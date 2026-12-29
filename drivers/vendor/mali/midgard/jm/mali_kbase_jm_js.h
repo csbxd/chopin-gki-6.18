@@ -370,8 +370,9 @@ void kbasep_js_runpool_release_ctx_nolock(struct kbase_device *kbdev,
  * * it must not hold kbasep_js_kctx_info::ctx::jsctx_mutex, because it will
  * be used internally.
  *
+ * Return: Zero if scheduled or an error before the context is queued.
  */
-void kbasep_js_schedule_privileged_ctx(struct kbase_device *kbdev,
+int kbasep_js_schedule_privileged_ctx(struct kbase_device *kbdev,
 		struct kbase_context *kctx);
 
 /**

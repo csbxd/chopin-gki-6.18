@@ -229,6 +229,7 @@ KBASE_EXPORT_SYMBOL(kbase_create_context);
 void kbase_destroy_context(struct kbase_context *kctx)
 {
 	struct kbase_device *kbdev;
+	int active;
 
 	if (WARN_ON(!kctx))
 		return;
@@ -245,8 +246,11 @@ void kbase_destroy_context(struct kbase_context *kctx)
 #ifdef CONFIG_MALI_ARBITER_SUPPORT
 	atomic_inc(&kbdev->pm.gpu_users_waiting);
 #endif /* CONFIG_MALI_ARBITER_SUPPORT */
-	while (kbase_pm_context_active_handle_suspend(
-		kbdev, KBASE_PM_SUSPEND_HANDLER_DONT_INCREASE)) {
+	/* Only a real suspend has a matching resume notification. An
+	 * offline GPU has no live scheduled context or register access.
+	 */
+	while ((active = kbase_pm_context_active_handle_suspend(
+		kbdev, KBASE_PM_SUSPEND_HANDLER_DONT_INCREASE)) > 0) {
 		dev_dbg(kbdev->dev,
 			 "Suspend in progress when destroying context");
 		wait_event(kbdev->pm.resume_wait,
@@ -260,6 +264,7 @@ void kbase_destroy_context(struct kbase_context *kctx)
 
 	kbase_context_term_partial(kctx, ARRAY_SIZE(context_init));
 
-	kbase_pm_context_idle(kbdev);
+	if (!active)
+		kbase_pm_context_idle(kbdev);
 }
 KBASE_EXPORT_SYMBOL(kbase_destroy_context);

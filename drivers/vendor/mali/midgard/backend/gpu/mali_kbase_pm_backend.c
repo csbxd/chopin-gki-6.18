@@ -23,6 +23,7 @@
  * GPU backend implementation of base kernel power management APIs
  */
 
+#include <linux/delay.h>
 #include <mali_kbase.h>
 #include <gpu/mali_kbase_gpu_regmap.h>
 #include <mali_kbase_config_defaults.h>
@@ -97,14 +98,18 @@ void kbase_pm_runtime_term(struct kbase_device *kbdev)
 	}
 }
 
-void kbase_pm_register_access_enable(struct kbase_device *kbdev)
+int kbase_pm_register_access_enable(struct kbase_device *kbdev)
 {
 	struct kbase_pm_callback_conf *callbacks;
 
 	callbacks = (struct kbase_pm_callback_conf *)POWER_MANAGEMENT_CALLBACKS;
 
-	if (callbacks)
-		callbacks->power_on_callback(kbdev);
+	if (callbacks) {
+		int ret = callbacks->power_on_callback(kbdev);
+
+		if (ret < 0)
+			return ret;
+	}
 
 #ifdef CONFIG_MALI_ARBITER_SUPPORT
 	if (WARN_ON(kbase_pm_is_gpu_lost(kbdev)))
@@ -112,6 +117,7 @@ void kbase_pm_register_access_enable(struct kbase_device *kbdev)
 #endif
 
 	kbdev->pm.backend.gpu_powered = true;
+	return 0;
 }
 
 void kbase_pm_register_access_disable(struct kbase_device *kbdev)
@@ -243,6 +249,18 @@ void kbase_pm_do_poweron(struct kbase_device *kbdev, bool is_resume)
 	 * kbase_pm_clock_off()
 	 */
 	kbase_pm_clock_on(kbdev, is_resume);
+	if (!kbdev->pm.backend.gpu_powered || !kbdev->pm.backend.gpu_ready) {
+		unsigned long flags;
+
+		/* Undo the policy's pre-vote without touching an unpowered
+		 * register window or entering the shader state machine.
+		 */
+		spin_lock_irqsave(&kbdev->hwaccess_lock, flags);
+		kbdev->pm.backend.l2_desired = false;
+		kbdev->pm.backend.gpu_ready = false;
+		spin_unlock_irqrestore(&kbdev->hwaccess_lock, flags);
+		return;
+	}
 
 	if (!is_resume) {
 		unsigned long flags;
@@ -586,6 +604,8 @@ int kbase_hwaccess_pm_powerup(struct kbase_device *kbdev,
 	 */
 	ret = kbase_pm_init_hw(kbdev, flags);
 	if (ret) {
+		if (kbdev->pm.backend.gpu_powered)
+			kbase_pm_clock_off(kbdev);
 		kbase_pm_unlock(kbdev);
 		return ret;
 	}
@@ -781,8 +801,11 @@ void kbase_hwaccess_pm_suspend(struct kbase_device *kbdev)
 		kbdev->pm.backend.callback_power_suspend(kbdev);
 }
 
-void kbase_hwaccess_pm_resume(struct kbase_device *kbdev)
+int kbase_hwaccess_pm_resume(struct kbase_device *kbdev)
 {
+	int attempt;
+	int ret = 0;
+
 	kbase_pm_lock(kbdev);
 
 	kbdev->pm.suspending = false;
@@ -790,17 +813,29 @@ void kbase_hwaccess_pm_resume(struct kbase_device *kbdev)
 	if (kbase_pm_is_gpu_lost(kbdev)) {
 		dev_dbg(kbdev->dev, "%s: GPU lost in progress\n", __func__);
 		kbase_pm_unlock(kbdev);
-		return;
+		return -ENODEV;
 	}
 #endif
-	kbase_pm_do_poweron(kbdev, true);
+	for (attempt = 0; attempt < 3; attempt++) {
+		if (attempt)
+			usleep_range(1000, 1500);
+		kbase_pm_do_poweron(kbdev, true);
+		if (kbdev->pm.backend.gpu_ready)
+			break;
+	}
+	if (!kbdev->pm.backend.gpu_ready)
+		ret = -EAGAIN;
 
 #if !MALI_USE_CSF
+	/* This clears the software suspend flag even when no contexts
+	 * could be powered. A later successful activation needs its timer.
+	 */
 	kbase_backend_timer_resume(kbdev);
 #endif /* !MALI_USE_CSF */
 
 	wake_up_all(&kbdev->pm.resume_wait);
 	kbase_pm_unlock(kbdev);
+	return ret;
 }
 
 #ifdef CONFIG_MALI_ARBITER_SUPPORT

@@ -66,12 +66,28 @@ with TemporaryDirectory() as tmp:
     # Run the idle worker's actual QoS request scope with a deferred notifier.
     idle = Path('drivers/rust/platform/chopin_cpufreq/idle.rs').read_text()
     sample = idle.split('fn sample(', 1)[1].split('fn stop(', 1)[0]
-    assert sample.index('check(s, 4, 6)') < sample.index('LOCK.with(')
+    # A completed snapshot of the resume flag may precede the policy checks.
+    # Never take a policy semaphore or trigger a notifier under the DVFS lock.
+    for cpus in ('7, 7', '4, 6'):
+        before = sample[:sample.index(f'check(s, {cpus}, &mut busy)')]
+        before = re.sub(r'^[ \t]*let \w+ = LOCK\.with\(\|\| [^;{}\n]+\);$', '', before, flags=re.M)
+        assert 'LOCK.with(' not in before
     assert 'LOCK.with(' not in idle.split('unsafe fn check(', 1)[1].split('fn sample(', 1)[0]
-    qos = idle[idle.index('            if b::freq_qos_add_request('):idle.index(
-        '        }\n        ptr::read_volatile(&raw const (*p).cur) >')]
+    start = idle.index('            if b::freq_qos_add_request(')
+    end = idle.index('\n        }', start)
+    qos = idle[start:end]
     (Path(tmp) / 'qos.rs').write_text('{' + qos + '}')
     exe = Path(tmp) / 'qos'
     run(['rustc', '--edition=2021', '--test', 'scripts/cpufreq_notifier.rs',
          '-o', exe], env=dict(os.environ, TRACE_DIR=tmp), check=True)
     run([exe], check=True)
+    # Use the actual sample history and governor settings from the JM driver.
+    mali = Path('drivers/vendor/mali/midgard/backend/gpu/mali_kbase_devfreq.c').read_text()
+    start = mali.index('static const struct devfreq_simple_ondemand_data chopin_ondemand')
+    end = mali.index('static int\nkbase_devfreq_status(', start)
+    (Path(tmp) / 'mali_ondemand.h').write_text(mali[start:end])
+    exe = Path(tmp) / 'mali_ondemand'
+    run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-I', tmp,
+         'scripts/mali_ondemand.c', '-o', exe], check=True)
+    run([exe], check=True)
+    print('PASS Mali governor history and LITTLE request thresholds')

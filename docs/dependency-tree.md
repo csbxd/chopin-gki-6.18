@@ -47,8 +47,8 @@ All loadable modules form a strict **Directed Acyclic Graph (DAG)** resting excl
 | `chopin_wl2866d.ko` | Rust | `chopin_i2c_ap`, `i2c-mt65xx` | Shared WL2866D1/D2 LDOs (display DVDD2 + camera rails) |
 | `chopin_rtc.ko` | Rust | `mt6397-core` | MT6359 1968-epoch RTC & one-shot alarm |
 | `chopin_wdt.ko` | Rust | GKI KMI only | MT6893 top-RGU watchdog |
-| `chopin_mfg.ko` | Rust | GKI KMI only | Mali MFG power domain & FHCTL clock/OPP |
 | `chopin_cpufreq.ko` | Rust | `chopin_bus`, `mt6397-core` | 3-cluster A55/A78 + CCI DVFS, rails, modem VMD1 restore |
+| `chopin_mfg.ko` | Rust | `chopin_cpufreq` | Mali power domains, FHCTL and OPP control with VGPU/VSRAM feedback from the shared PMIF controller |
 | `chopin_lpm.ko` | Rust | GKI KMI only | MT6893 SPM/DCM/SRCLKEN/AUXADC NTC + deep sleep |
 | `chopin_thermal.ko` | Rust | `chopin_bus` | Xiaomi `thermal_message` & scene cooling |
 

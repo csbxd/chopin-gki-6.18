@@ -50,6 +50,12 @@ config_setting(
     visibility = ["//visibility:public"],
 )
 
+filegroup(
+    name = "tuning",
+    srcs = ["platform/tuning.rs", "//chopin/drivers/rust/hw:silicon"],
+    visibility = ["//visibility:public"],
+)
+
 kernel_module_group(
     name = "rust_modules",
     srcs = [

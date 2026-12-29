@@ -47,10 +47,12 @@ void kbase_pm_halt(struct kbase_device *kbdev)
 	kbase_hwaccess_pm_halt(kbdev);
 }
 
-void kbase_pm_context_active(struct kbase_device *kbdev)
+int kbase_pm_context_active(struct kbase_device *kbdev)
 {
-	(void)kbase_pm_context_active_handle_suspend(kbdev,
+	int ret = kbase_pm_context_active_handle_suspend(kbdev,
 		KBASE_PM_SUSPEND_HANDLER_NOT_POSSIBLE);
+
+	return ret > 0 ? -EBUSY : ret;
 }
 
 int kbase_pm_context_active_handle_suspend(struct kbase_device *kbdev,
@@ -96,6 +98,15 @@ int kbase_pm_context_active_handle_suspend(struct kbase_device *kbdev,
 		 * any cores requested by the policy
 		 */
 		kbase_hwaccess_pm_gpu_active(kbdev);
+		if (!kbdev->pm.backend.gpu_powered || !kbdev->pm.backend.gpu_ready) {
+			/* Failed first get. No clock trace, hardware access
+			 * or matching idle is permitted without the reference.
+			 */
+			kbdev->pm.active_count--;
+			wake_up(&kbdev->pm.zero_active_count_wait);
+			kbase_pm_unlock(kbdev);
+			return -EIO;
+		}
 #ifdef CONFIG_MALI_ARBITER_SUPPORT
 		kbase_arbiter_pm_vm_event(kbdev, KBASE_VM_REF_EVENT);
 #endif /* CONFIG_MALI_ARBITER_SUPPORT */
@@ -218,12 +229,17 @@ void kbase_pm_driver_suspend(struct kbase_device *kbdev)
 #endif /* CONFIG_MALI_ARBITER_SUPPORT */
 }
 
-void kbase_pm_driver_resume(struct kbase_device *kbdev, bool arb_gpu_start)
+int kbase_pm_driver_resume(struct kbase_device *kbdev, bool arb_gpu_start)
 {
 	unsigned long flags;
+	int ret;
 
 	/* MUST happen before any pm_context_active calls occur */
-	kbase_hwaccess_pm_resume(kbdev);
+	ret = kbase_hwaccess_pm_resume(kbdev);
+#if MALI_USE_CSF || defined(CONFIG_MALI_ARBITER_SUPPORT)
+	if (ret)
+		return ret;
+#endif
 
 	/* Initial active call, to power on the GPU/cores if needed */
 #ifdef CONFIG_MALI_ARBITER_SUPPORT
@@ -231,12 +247,20 @@ void kbase_pm_driver_resume(struct kbase_device *kbdev, bool arb_gpu_start)
 			(arb_gpu_start ?
 				KBASE_PM_SUSPEND_HANDLER_VM_GPU_GRANTED :
 				KBASE_PM_SUSPEND_HANDLER_NOT_POSSIBLE)))
-		return;
+		return -EBUSY;
 #else
-	kbase_pm_context_active(kbdev);
+	if (!ret)
+		ret = kbase_pm_context_active(kbdev);
+#if MALI_USE_CSF
+	if (ret)
+		return ret;
+#endif
 #endif
 
 #if !MALI_USE_CSF
+	/* Also thaw the JM queues on a failed power-up. Each affected job
+	 * must acquire its own checked reference before accessing hardware.
+	 */
 	/* Resume any blocked atoms (which may cause contexts to be scheduled in
 	 * and dependent atoms to run)
 	 */
@@ -253,7 +277,8 @@ void kbase_pm_driver_resume(struct kbase_device *kbdev, bool arb_gpu_start)
 	/* Matching idle call, to power off the GPU/cores if we didn't actually
 	 * need it and the policy doesn't want it on
 	 */
-	kbase_pm_context_idle(kbdev);
+	if (!ret)
+		kbase_pm_context_idle(kbdev);
 
 	/* Re-enable GPU hardware counters */
 #if MALI_USE_CSF
@@ -262,12 +287,21 @@ void kbase_pm_driver_resume(struct kbase_device *kbdev, bool arb_gpu_start)
 	kbase_csf_scheduler_spin_unlock(kbdev, flags);
 #else
 	spin_lock_irqsave(&kbdev->hwaccess_lock, flags);
+	/* The powered-down state normally owns its own counter disable.
+	 * Keep that reference if an incomplete resume left only the system
+	 * suspend reference. The first real PM enable will release it.
+	 */
+	if (ret && !kbdev->pm.backend.gpu_ready &&
+	    !kbdev->pm.backend.hwcnt_disabled &&
+	    kbase_hwcnt_context_disable_atomic(kbdev->hwcnt_gpu_ctx))
+		kbdev->pm.backend.hwcnt_disabled = true;
 	kbase_hwcnt_context_enable(kbdev->hwcnt_gpu_ctx);
 	spin_unlock_irqrestore(&kbdev->hwaccess_lock, flags);
 #endif
 
 	/* Resume vinstr */
 	kbase_vinstr_resume(kbdev->vinstr_ctx);
+	return ret;
 }
 
 void kbase_pm_suspend(struct kbase_device *kbdev)
@@ -282,14 +316,13 @@ void kbase_pm_suspend(struct kbase_device *kbdev)
 #endif /* CONFIG_MALI_ARBITER_SUPPORT */
 }
 
-void kbase_pm_resume(struct kbase_device *kbdev)
+int kbase_pm_resume(struct kbase_device *kbdev)
 {
 #ifdef CONFIG_MALI_ARBITER_SUPPORT
-	if (kbdev->arb.arb_if)
+	if (kbdev->arb.arb_if) {
 		kbase_arbiter_pm_vm_event(kbdev, KBASE_VM_OS_RESUME_EVENT);
-	else
-		kbase_pm_driver_resume(kbdev, false);
-#else
-	kbase_pm_driver_resume(kbdev, false);
-#endif /* CONFIG_MALI_ARBITER_SUPPORT */
+		return 0;
+	}
+#endif
+	return kbase_pm_driver_resume(kbdev, false);
 }

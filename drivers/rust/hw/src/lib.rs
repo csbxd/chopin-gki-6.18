@@ -25,6 +25,7 @@ pub mod lm36273;
 pub mod lpm;
 pub mod mfg;
 pub mod rtc;
+pub mod silicon;
 pub mod smi_bwc;
 mod soc_thermal;
 const THERMAL_98C: bool = cfg!(feature = "thermal_98c");

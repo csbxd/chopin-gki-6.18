@@ -25,7 +25,9 @@
 
 #include <linux/of.h>
 #include <linux/clk.h>
+#include <linux/cpufreq.h>
 #include <linux/devfreq.h>
+#include <linux/jiffies.h>
 #if IS_ENABLED(CONFIG_DEVFREQ_THERMAL)
 #include <linux/devfreq_cooling.h>
 #endif
@@ -142,17 +144,33 @@ kbase_devfreq_target(struct device *dev, unsigned long *target_freq, u32 flags)
 	/* A regulator error can leave a clock at a new rate while the
 	 * nominal OPP still refers to the old one. Reconcile each pair then.
 	 */
-	if (kbdev->current_nominal_freq == nominal_freq
+	if (kbdev->nr_clocks == 1 && !kbdev->num_opps
 #if IS_ENABLED(CONFIG_REGULATOR)
 	    && !kbdev->nr_regulators
 #endif
 	   ) {
-		*target_freq = nominal_freq;
-		return 0;
+		/* Chopin's plain OPP table maps one-to-one to the MFG
+		 * provider. It owns both supplies. Avoid a second OPP lookup
+		 * just to retrieve a voltage that has no consumer here.
+		 */
+		if (kbdev->current_freqs[0] == nominal_freq &&
+		    kbdev->clocks[0]) {
+			/* MFG can withdraw its rate asynchronously if feedback
+			 * is lost. Its NOCACHE recalc reads an atomic snapshot.
+			 */
+			if (clk_get_rate(kbdev->clocks[0]) != nominal_freq)
+				kbdev->current_freqs[0] = 0;
+			else if (kbdev->current_nominal_freq == nominal_freq) {
+				*target_freq = nominal_freq;
+				return 0;
+			}
+		}
+		core_mask = kbdev->gpu_props.props.raw_props.shader_present;
+		freqs[0] = nominal_freq;
+	} else {
+		kbase_devfreq_opp_translate(kbdev, nominal_freq, &core_mask,
+					    freqs, volts);
 	}
-
-	kbase_devfreq_opp_translate(kbdev, nominal_freq, &core_mask,
-				    freqs, volts);
 
 #if IS_ENABLED(CONFIG_REGULATOR)
 	/* Regulators and clocks work in pairs: every clock has a regulator,
@@ -172,7 +190,8 @@ kbase_devfreq_target(struct device *dev, unsigned long *target_freq, u32 flags)
 		prev_freqs[i] = kbdev->current_freqs[i];
 		if (kbdev->regulators[i] &&
 				kbdev->current_voltages[i] != volts[i] &&
-				prev_freqs[i] < freqs[i]) {
+				(prev_freqs[i] ? prev_freqs[i] < freqs[i] :
+				 kbdev->current_voltages[i] < volts[i])) {
 			int err;
 
 			err = regulator_set_voltage(kbdev->regulators[i],
@@ -201,6 +220,11 @@ kbase_devfreq_target(struct device *dev, unsigned long *target_freq, u32 flags)
 			if (!err) {
 				kbdev->current_freqs[i] = freqs[i];
 			} else {
+				/* A failed FHCTL hop can leave the old rate
+				 * unconfirmed. Even a request for the old OPP
+				 * must then go through the provider again.
+				 */
+				kbdev->current_freqs[i] = 0;
 				dev_err(dev, "Failed to set clock %lu (target %lu)\n",
 					freqs[i], *target_freq);
 				return err;
@@ -213,7 +237,7 @@ kbase_devfreq_target(struct device *dev, unsigned long *target_freq, u32 flags)
 		if (kbdev->regulators[i] &&
 				kbdev->current_voltages[i] != volts[i] &&
 				(prev_freqs[i] > freqs[i] ||
-				 (prev_freqs[i] == freqs[i] &&
+				 ((!prev_freqs[i] || prev_freqs[i] == freqs[i]) &&
 				  kbdev->current_voltages[i] > volts[i]))) {
 			int err;
 
@@ -258,18 +282,181 @@ kbase_devfreq_cur_freq(struct device *dev, unsigned long *freq)
 	return 0;
 }
 
+/* Only the ordered devfreq queue owns the policy reference and request.
+ * The teardown path may release them after draining that queue.
+ */
+static void kbase_devfreq_put_little(struct kbase_devfreq_queue_info *info)
+{
+	if (info->little_policy) {
+		freq_qos_remove_request(&info->little_min);
+		cpufreq_cpu_put(info->little_policy);
+		info->little_policy = NULL;
+	}
+}
+
+static void kbase_devfreq_little_worker(struct work_struct *work)
+{
+	struct kbase_devfreq_queue_info *info = container_of(to_delayed_work(work),
+			struct kbase_devfreq_queue_info, little_work);
+	struct kbase_device *kbdev = container_of(info, struct kbase_device,
+						  devfreq_queue);
+	struct cpufreq_policy *policy = NULL;
+	unsigned long flags, now;
+	unsigned int cpu;
+	bool active;
+
+	spin_lock_irqsave(&kbdev->hwaccess_lock, flags);
+	now = jiffies;
+	active = info->workq && info->req_type != DEVFREQ_WORK_SUSPEND &&
+		 info->little_until && time_before(now, info->little_until);
+	if (active)
+		queue_delayed_work(info->workq, &info->little_work,
+				   info->little_until - now);
+	else
+		info->little_until = 0;
+	spin_unlock_irqrestore(&kbdev->hwaccess_lock, flags);
+
+	/* A continuous stream of frames must not pin a departing policy.
+	 * Recheck its mapping once per expiry, outside both spinlocks.
+	 */
+	if (active) {
+		for (cpu = 0; cpu < 4 && cpu < nr_cpu_ids; cpu++) {
+			policy = cpufreq_cpu_get(cpu);
+			if (policy)
+				break;
+		}
+	}
+	if (policy == info->little_policy) {
+		if (policy)
+			cpufreq_cpu_put(policy);
+		return;
+	}
+
+	kbase_devfreq_put_little(info);
+	if (!policy)
+		return;
+	if (freq_qos_add_request(&policy->constraints, &info->little_min,
+				 FREQ_QOS_MIN, 750000) < 0)
+		cpufreq_cpu_put(policy);
+	else
+		info->little_policy = policy;
+}
+
+/* At sustained peak load, CPU submission and completion latency can
+ * consume the remaining frame budget. Only vote for the A55 cluster.
+ * Refresh the deadline without moving the timer on every GPU sample.
+ */
+static void kbase_devfreq_feed_little(struct kbase_device *kbdev)
+{
+	struct kbase_devfreq_queue_info *info = &kbdev->devfreq_queue;
+	unsigned long flags;
+
+	spin_lock_irqsave(&kbdev->hwaccess_lock, flags);
+	if (info->workq && info->req_type != DEVFREQ_WORK_SUSPEND) {
+		/* Reserve zero for an inactive request, including at wrap. */
+		info->little_until = (jiffies + msecs_to_jiffies(200)) ?: 1;
+		if (!delayed_work_pending(&info->little_work))
+			queue_delayed_work(info->workq, &info->little_work, 0);
+	}
+	spin_unlock_irqrestore(&kbdev->hwaccess_lock, flags);
+}
+
+static const struct devfreq_simple_ondemand_data chopin_ondemand = {
+	.upthreshold = 54,
+	.downdifferential = 13,
+};
+
+/*
+ * Linux 6.18 reads the simple_ondemand settings after get_dev_status,
+ * under the devfreq lock. At high utilization near peak, a short gap
+ * between submissions used to drop 836 to 512 MHz in two polls and
+ * delay subsequent frames. Protect at most two sparse samples. A real
+ * idle window immediately lifts the hold. Leave the measured utilization
+ * and the core's thermal and QoS resolution untouched.
+ */
+static bool kbase_devfreq_hysteresis(struct kbase_device *kbdev,
+				     const struct devfreq_dev_status *stat,
+				     bool graphics)
+{
+	struct devfreq_simple_ondemand_data cfg = chopin_ondemand;
+	const unsigned int down = cfg.upthreshold - cfg.downdifferential;
+	const unsigned int divisor = cfg.upthreshold - cfg.downdifferential / 2;
+	u8 hold = kbdev->peak_hold;
+	bool near_peak = stat->current_frequency >= 800000000;
+	u64 busy = (u64)stat->busy_time * 100;
+	u64 total = stat->total_time;
+	/* OPP and QoS notifiers can sample back to back. Require at least
+	 * 10 ms of JM metrics (256 ns per tick) before counting a window.
+	 */
+	bool high_opp = graphics && total >= 39063 &&
+			stat->current_frequency >= 650000000;
+	bool loaded = near_peak && total && busy >= total * 48;
+	bool sustained = high_opp && loaded && hold == 2 && kbdev->high_load_polls;
+
+	lockdep_assert_held(&kbdev->pm.backend.metrics.lock);
+
+	if (!near_peak || !total || busy <= total * 15) {
+		hold = 0;
+	} else {
+		if (hold) {
+			cfg.upthreshold = 52;
+			cfg.downdifferential = cfg.upthreshold - 15;
+			hold--;
+		}
+		if (loaded)
+			hold = 2;
+	}
+
+	/*
+	 * Pace a sustained renderer through one short gap. At 90 fps,
+	 * single samples below 600 MHz often rebound to 836 MHz on the
+	 * next poll. The 6.18 proportional target is current MHz times
+	 * utilization in percent divided by divisor. 593 MHz is the
+	 * last OPP below 600. Do not extend a real idle or light window.
+	 */
+	if (high_opp && busy > total * down) {
+		if (kbdev->high_load_polls < 2)
+			kbdev->high_load_polls++;
+	} else {
+		if (high_opp && kbdev->high_load_polls == 2 &&
+		    busy > total * 25 &&
+		    busy * (stat->current_frequency / 1000000) <=
+			    total * 593 * divisor)
+			cfg.downdifferential = cfg.upthreshold - 15;
+		kbdev->high_load_polls = 0;
+	}
+
+	kbdev->peak_hold = hold;
+	kbdev->ondemand_cfg = cfg;
+	return sustained;
+}
+
 static int
 kbase_devfreq_status(struct device *dev, struct devfreq_dev_status *stat)
 {
 	struct kbase_device *kbdev = dev_get_drvdata(dev);
 	struct kbasep_pm_metrics diff;
+	unsigned long flags;
+	bool graphics = false;
+	bool sustained;
 
-	kbase_pm_get_dvfs_metrics(kbdev, &kbdev->last_devfreq_metrics, &diff);
+	/* Serialize both the cursor and its history with runtime resume. */
+	spin_lock_irqsave(&kbdev->pm.backend.metrics.lock, flags);
+	kbase_pm_get_dvfs_metrics_locked(kbdev, &kbdev->last_devfreq_metrics, &diff);
 
 	stat->busy_time = diff.time_busy;
 	stat->total_time = diff.time_busy + diff.time_idle;
 	stat->current_frequency = kbdev->current_nominal_freq;
 	stat->private_data = NULL;
+#if !MALI_USE_CSF
+	/* JM accounts graphics jobs from both GLES and Vulkan here. */
+	graphics = diff.busy_gl != 0;
+#endif
+	sustained = kbase_devfreq_hysteresis(kbdev, stat, graphics);
+	spin_unlock_irqrestore(&kbdev->pm.backend.metrics.lock, flags);
+
+	if (sustained)
+		kbase_devfreq_feed_little(kbdev);
 
 #if MALI_USE_CSF && defined CONFIG_DEVFREQ_THERMAL
 	kbase_ipa_reset_data(kbdev);
@@ -595,15 +782,22 @@ static void kbase_devfreq_suspend_resume_worker(struct work_struct *work)
 void kbase_devfreq_enqueue_work(struct kbase_device *kbdev,
 				       enum kbase_devfreq_work_type work_type)
 {
+	struct kbase_devfreq_queue_info *info = &kbdev->devfreq_queue;
 	unsigned long flags;
 
 	WARN_ON(work_type == DEVFREQ_WORK_NONE);
 	spin_lock_irqsave(&kbdev->hwaccess_lock, flags);
 	/* Skip enqueuing a work if workqueue has already been terminated. */
-	if (likely(kbdev->devfreq_queue.workq)) {
-		kbdev->devfreq_queue.req_type = work_type;
-		queue_work(kbdev->devfreq_queue.workq,
-			   &kbdev->devfreq_queue.work);
+	if (likely(info->workq)) {
+		info->req_type = work_type;
+		/* A queue flush does not include a future timer. Expire the
+		 * vote immediately, even if a resume coalesces with suspend.
+		 */
+		if (work_type == DEVFREQ_WORK_SUSPEND && info->little_until) {
+			info->little_until = 0;
+			mod_delayed_work(info->workq, &info->little_work, 0);
+		}
+		queue_work(info->workq, &info->work);
 	}
 	spin_unlock_irqrestore(&kbdev->hwaccess_lock, flags);
 	dev_dbg(kbdev->dev, "Enqueuing devfreq req: %s\n",
@@ -612,15 +806,22 @@ void kbase_devfreq_enqueue_work(struct kbase_device *kbdev,
 
 static int kbase_devfreq_work_init(struct kbase_device *kbdev)
 {
-	kbdev->devfreq_queue.req_type = DEVFREQ_WORK_NONE;
-	kbdev->devfreq_queue.acted_type = DEVFREQ_WORK_RESUME;
+	struct kbase_devfreq_queue_info *info = &kbdev->devfreq_queue;
+	struct workqueue_struct *workq;
+	unsigned long flags;
 
-	kbdev->devfreq_queue.workq = alloc_ordered_workqueue("devfreq_workq", 0);
-	if (!kbdev->devfreq_queue.workq)
+	workq = alloc_ordered_workqueue("devfreq_workq", 0);
+	if (!workq)
 		return -ENOMEM;
 
-	INIT_WORK(&kbdev->devfreq_queue.work,
-			kbase_devfreq_suspend_resume_worker);
+	INIT_WORK(&info->work, kbase_devfreq_suspend_resume_worker);
+	INIT_DELAYED_WORK(&info->little_work, kbase_devfreq_little_worker);
+	spin_lock_irqsave(&kbdev->hwaccess_lock, flags);
+	info->req_type = DEVFREQ_WORK_NONE;
+	info->acted_type = DEVFREQ_WORK_RESUME;
+	info->little_until = 0;
+	info->workq = workq;
+	spin_unlock_irqrestore(&kbdev->hwaccess_lock, flags);
 	return 0;
 }
 
@@ -634,7 +835,9 @@ static void kbase_devfreq_work_term(struct kbase_device *kbdev)
 	kbdev->devfreq_queue.workq = NULL;
 	spin_unlock_irqrestore(&kbdev->hwaccess_lock, flags);
 
+	cancel_delayed_work_sync(&kbdev->devfreq_queue.little_work);
 	destroy_workqueue(workq);
+	kbase_devfreq_put_little(&kbdev->devfreq_queue);
 }
 
 
@@ -684,14 +887,9 @@ int kbase_devfreq_init(struct kbase_device *kbdev)
 		return err;
 	}
 
-	{
-		static struct devfreq_simple_ondemand_data ondemand_cfg = {
-			.upthreshold = 45,
-			.downdifferential = 10,
-		};
-		kbdev->devfreq = devfreq_add_device(kbdev->dev, dp,
-				"simple_ondemand", &ondemand_cfg);
-	}
+	kbdev->ondemand_cfg = chopin_ondemand;
+	kbdev->devfreq = devfreq_add_device(kbdev->dev, dp, "simple_ondemand",
+					   &kbdev->ondemand_cfg);
 	if (IS_ERR(kbdev->devfreq)) {
 		err = PTR_ERR(kbdev->devfreq);
 		kbdev->devfreq = NULL;

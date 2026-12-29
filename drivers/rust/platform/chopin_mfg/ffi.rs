@@ -6,6 +6,11 @@ use crate::{
 };
 use kernel::bindings as b;
 
+unsafe extern "C" {
+    /// Serialized PMIF and PWRAP hardware feedback in chopin_cpufreq.
+    pub(super) fn chopin_cpufreq_verify_gpu(vgpu_uv: u32, vsram_uv: u32) -> i32;
+}
+
 pub(crate) struct Wait;
 
 impl Delay for Wait {

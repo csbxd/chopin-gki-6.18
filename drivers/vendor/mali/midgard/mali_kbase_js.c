@@ -437,6 +437,14 @@ static bool kbase_js_ctx_list_add_unpullable_nolock(struct kbase_device *kbdev,
 /*
  * Functions private to KBase ('Protected' functions)
  */
+static void kbase_js_retry_power(struct work_struct *work)
+{
+	struct kbase_device *kbdev = container_of(to_delayed_work(work),
+			struct kbase_device, js_data.pm_retry);
+
+	kbase_js_sched_all(kbdev);
+}
+
 int kbasep_js_devdata_init(struct kbase_device * const kbdev)
 {
 	struct kbasep_js_device_data *jsdd;
@@ -538,6 +546,8 @@ int kbasep_js_devdata_init(struct kbase_device * const kbdev)
 	mutex_init(&jsdd->runpool_mutex);
 	mutex_init(&jsdd->queue_mutex);
 	sema_init(&jsdd->schedule_sem, 1);
+	INIT_DELAYED_WORK(&jsdd->pm_retry, kbase_js_retry_power);
+	jsdd->pm_retry_initialized = true;
 
 	for (i = 0; i < kbdev->gpu_props.num_job_slots; ++i) {
 		for (j = KBASE_JS_ATOM_SCHED_PRIO_FIRST; j < KBASE_JS_ATOM_SCHED_PRIO_COUNT; ++j) {
@@ -2043,12 +2053,15 @@ static bool kbase_js_use_ctx(struct kbase_device *kbdev,
 	return kbasep_js_schedule_ctx(kbdev, kctx, js);
 }
 
-void kbasep_js_schedule_privileged_ctx(struct kbase_device *kbdev,
+int kbasep_js_schedule_privileged_ctx(struct kbase_device *kbdev,
 		struct kbase_context *kctx)
 {
 	struct kbasep_js_kctx_info *js_kctx_info;
 	struct kbasep_js_device_data *js_devdata;
 	bool is_scheduled;
+#ifndef CONFIG_MALI_ARBITER_SUPPORT
+	int err;
+#endif
 
 	KBASE_DEBUG_ASSERT(kbdev != NULL);
 	KBASE_DEBUG_ASSERT(kctx != NULL);
@@ -2070,15 +2083,16 @@ void kbasep_js_schedule_privileged_ctx(struct kbase_device *kbdev,
 	 */
 	if (kbdev->arb.arb_if == NULL)
 		if (WARN_ON(kbase_pm_is_suspending(kbdev)))
-			return;
+			return -EBUSY;
 #else
-	/* This should only happen in response to a system call
-	 * from a user-space thread.
-	 * In a non-arbitrated environment this can never happen
-	 * whilst suspending.
+	/* Reserve power before publishing a privileged context. The
+	 * caller may hold fw_load_lock while waiting for KCTX_SCHEDULED.
+	 * If MFG cannot start, fail before enqueueing anything.
 	 */
-	if (WARN_ON(kbase_pm_is_suspending(kbdev)))
-		return;
+	err = kbase_pm_context_active_handle_suspend(
+			kbdev, KBASE_PM_SUSPEND_HANDLER_DONT_INCREASE);
+	if (err)
+		return err < 0 ? err : -EBUSY;
 #endif
 
 	mutex_lock(&js_devdata->queue_mutex);
@@ -2113,6 +2127,10 @@ void kbasep_js_schedule_privileged_ctx(struct kbase_device *kbdev,
 		mutex_unlock(&js_kctx_info->ctx.jsctx_mutex);
 		mutex_unlock(&js_devdata->queue_mutex);
 	}
+#ifndef CONFIG_MALI_ARBITER_SUPPORT
+	kbase_pm_context_idle(kbdev);
+#endif
+	return 0;
 }
 KBASE_EXPORT_TEST_API(kbasep_js_schedule_privileged_ctx);
 
@@ -3438,19 +3456,19 @@ void kbase_js_sched(struct kbase_device *kbdev, int js_mask)
 			}
 
 			if (!kbase_ctx_flag(kctx, KCTX_ACTIVE)) {
+				int pm_ret;
+
 				context_idle = true;
 
 				dev_dbg(kbdev->dev,
 					"kctx %pK is not active (s:%d)\n",
 					(void *)kctx, js);
 
-				if (kbase_pm_context_active_handle_suspend(
-									kbdev,
-				      KBASE_PM_SUSPEND_HANDLER_DONT_INCREASE)) {
-					dev_dbg(kbdev->dev,
-						"Suspend pending (s:%d)\n", js);
-					/* Suspend pending - return context to
-					 * queue and stop scheduling
+				pm_ret = kbase_pm_context_active_handle_suspend(
+					kbdev, KBASE_PM_SUSPEND_HANDLER_DONT_INCREASE);
+				if (pm_ret) {
+					/* Requeue before dropping all scheduler locks.
+					 * A real suspend will be kicked by resume.
 					 */
 					mutex_lock(
 					&kctx->jctx.sched_info.ctx.jsctx_mutex);
@@ -3459,10 +3477,25 @@ void kbase_js_sched(struct kbase_device *kbdev, int js_mask)
 						kbase_js_sync_timers(kbdev);
 					mutex_unlock(
 					&kctx->jctx.sched_info.ctx.jsctx_mutex);
+					/* A lone submission has no later kick. Back
+					 * off to about one retry per second until a
+					 * get succeeds or the queue is empty. System
+					 * suspend has its own resume notification.
+					 */
+					if (pm_ret < 0) {
+						unsigned int ms = 4U << (2 * js_devdata->pm_backoff);
+
+						if (queue_delayed_work(system_freezable_wq,
+								&js_devdata->pm_retry,
+								msecs_to_jiffies(ms)) &&
+						    js_devdata->pm_backoff < 4)
+							js_devdata->pm_backoff++;
+					}
 					mutex_unlock(&js_devdata->queue_mutex);
 					up(&js_devdata->schedule_sem);
 					return;
 				}
+				js_devdata->pm_backoff = 0;
 				kbase_ctx_flag_set(kctx, KCTX_ACTIVE);
 			}
 
@@ -3602,6 +3635,9 @@ void kbase_js_sched(struct kbase_device *kbdev, int js_mask)
 			kbdev->hwaccess.active_kctx[js] = NULL;
 		}
 	}
+	/* A retry after context destruction can find no work at all. */
+	if (!js_devdata->nr_contexts_pullable)
+		js_devdata->pm_backoff = 0;
 
 	mutex_unlock(&js_devdata->queue_mutex);
 	up(&js_devdata->schedule_sem);

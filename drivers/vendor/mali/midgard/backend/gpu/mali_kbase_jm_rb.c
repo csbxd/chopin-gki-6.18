@@ -24,6 +24,7 @@
  */
 
 #include <mali_kbase.h>
+#include <mali_linux_trace.h>
 #include <gpu/mali_kbase_gpu_fault.h>
 #include <mali_kbase_hwaccess_jm.h>
 #include <mali_kbase_jm.h>
@@ -999,21 +1000,32 @@ void kbase_backend_slot_update(struct kbase_device *kbdev)
 				katom[idx]->gpu_rb_state =
 					KBASE_ATOM_GPU_RB_SUBMITTED;
 
-				/* ***TRANSITION TO HIGHER STATE*** */
-				/* fallthrough */
-			case KBASE_ATOM_GPU_RB_SUBMITTED:
-
-				/* Inform power management at start/finish of
-				 * atom so it can update its GPU utilisation
-				 * metrics.
-				 */
+				/* New submissions always change the slot state. */
 				kbase_pm_metrics_update(kbdev,
 						&katom[idx]->start_timestamp);
 
 				/* Inform platform at start/finish of atom */
 				kbasep_platform_event_atom_submit(katom[idx]);
-
 				break;
+
+			case KBASE_ATOM_GPU_RB_SUBMITTED: {
+				struct kbasep_pm_metrics_state *metrics =
+					&kbdev->pm.backend.metrics;
+
+				/* Only skip a rescan of an unchanged slot. The
+				 * IRQ path can advance the HEAD timestamp. A
+				 * stale sample of the monotonic cursor just
+				 * causes another locked update.
+				 */
+				if (!IS_ENABLED(CONFIG_64BIT) ||
+				    trace_sysgraph_enabled() ||
+				    ktime_after(katom[idx]->start_timestamp,
+						READ_ONCE(metrics->time_period_start)))
+					kbase_pm_metrics_update(kbdev,
+								&katom[idx]->start_timestamp);
+				kbasep_platform_event_atom_submit(katom[idx]);
+				break;
+			}
 
 			case KBASE_ATOM_GPU_RB_RETURN_TO_JS:
 				/* Only return if head atom or previous atom

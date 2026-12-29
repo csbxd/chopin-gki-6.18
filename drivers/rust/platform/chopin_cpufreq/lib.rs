@@ -9,6 +9,7 @@ mod controls;
 pub mod cpufreq;
 #[path = "../../hw/src/dvfsrc.rs"]
 pub mod dvfsrc;
+mod efficiency;
 mod ffi;
 #[path = "../../hw/src/hw_traits.rs"]
 pub mod hw_traits;
@@ -19,13 +20,20 @@ mod modem;
 mod opp;
 mod pll;
 mod rails;
+#[path = "../../hw/src/silicon.rs"]
+pub mod silicon;
+#[path = "../../hw/src/soc_thermal.rs"]
+#[allow(dead_code)]
+mod soc_thermal;
+#[path = "../tuning.rs"]
+mod tuning;
 
 use core::{
     ffi::c_void,
     mem, ptr,
     sync::atomic::{AtomicPtr, Ordering},
 };
-use cpufreq::{Dvfs, IdleSample, PmifBus};
+use cpufreq::{A78Sample, Dvfs, PmifBus};
 use dvfsrc::Dvfsrc;
 use hw_traits::{HwError, HwResult};
 use kernel::{bindings as b, prelude::*};
@@ -73,11 +81,12 @@ struct State {
     pll: Window,
     mux: Window,
     controller: Controller,
+    efficiency: efficiency::Policy,
     ddr: Dvfsrc<Window>,
     idle: FreezableWork,
     boot_latency: b::pm_qos_request,
     boot_expiry: FreezableWork,
-    samples: [IdleSample; 4],
+    samples: [A78Sample; 4],
     running: bool,
     controls: [Tree; 3],
 }
@@ -118,21 +127,45 @@ fn with_domains<T>(
 }
 
 unsafe extern "C" fn suspend(_dev: *mut b::device) -> i32 {
-    if let Err(err) = with_domains(|_, ddr| ddr.set_suspended(true)) {
-        if err != HwError::NoDev {
+    let result = with_domains(|ctl, ddr| {
+        // SAFETY: with_domains holds LOCK, and the worker is freezable.
+        let policy = unsafe { &mut (*LIVE.load(Ordering::Acquire)).efficiency };
+        policy.suspend(ctl)?;
+        if let Err(err) = ddr.set_suspended(true) {
             pr_err!("DDR suspend failed {}\n", err.to_errno());
         }
+        Ok(())
+    });
+    match result {
+        Ok(()) | Err(HwError::NoDev) => 0,
+        Err(err) => err.to_errno(),
     }
-    0
 }
 
 unsafe extern "C" fn resume(_dev: *mut b::device) -> i32 {
-    if let Err(err) = update_ddr(|ddr| ddr.set_suspended(false)) {
+    if let Err(err) = update_ddr(|ddr| {
+        // SAFETY: update_ddr pins LIVE under LOCK. Re-sample on CPU0
+        // after thaw before considering any new voltage reduction.
+        unsafe {
+            let s = LIVE.load(Ordering::Acquire);
+            (*s).efficiency.resume();
+            idle::queue(s);
+        }
+        ddr.set_suspended(false)
+    }) {
         if err != HwError::NoDev {
             pr_err!("DDR resume failed {}\n", err.to_errno());
         }
     }
     0
+}
+
+/// Verify the two GPU DA monitors under the PMIF/PWRAP transaction lock.
+#[no_mangle]
+pub extern "C" fn chopin_cpufreq_verify_gpu(vgpu_uv: u32, vsram_uv: u32) -> i32 {
+    status(with_live(|ctl| {
+        cpufreq::VgpuRail::verify(&mut ctl.bus, &mut ctl.pmic, vgpu_uv, vsram_uv)
+    }))
 }
 
 fn request_ddr(opp: i32) -> HwResult {
@@ -150,18 +183,29 @@ fn update_ddr(op: impl FnOnce(&mut Dvfsrc<Window>) -> HwResult) -> HwResult {
     })
 }
 
-fn with_transition(op: impl FnOnce(&mut Controller, bool) -> HwResult) -> HwResult {
+fn with_transition(
+    thermal: Option<(cpufreq::Cluster, i32)>,
+    op: impl FnOnce(&mut Controller, bool) -> HwResult,
+) -> HwResult {
     with_domains(|ctl, ddr| {
         // SAFETY: with_domains holds LOCK through the transition, vote and requeue.
         let s = LIVE.load(Ordering::Acquire);
         let running = unsafe { (*s).running };
-        let result = op(ctl, running);
+        if let Some((c, limit)) = thermal {
+            ctl.record_cap(c, limit)?;
+        }
+        let result = unsafe { (*s).efficiency.before(ctl) }.and_then(|()| op(ctl, running));
         unsafe {
             let rates = ctl.current();
             if let Err(e) = ddr.cpu(running, rates) {
                 pr_err!("DDR floor update failed {}\n", e.to_errno());
             }
-            if ddr.pending() || rates[1] > cpufreq::BIG[0].khz || rates[2] > cpufreq::PRIME[0].khz {
+            if ddr.pending()
+                || ctl.pending()
+                || (*s).efficiency.track_little(rates[0])
+                || rates[1] > cpufreq::BIG[0].khz
+                || rates[2] > cpufreq::PRIME[0].khz
+            {
                 idle::queue(s);
             }
         }
@@ -174,6 +218,7 @@ unsafe fn unpublish(state: *mut State) {
     // before allowing Linux to release the devres allocation.
     unsafe {
         LOCK.with(|| {
+            modem::set_crystal(true);
             LIVE.store(ptr::null_mut(), Ordering::Release);
             let _ = (*state).ddr.release();
         });
@@ -223,6 +268,7 @@ unsafe extern "C" fn probe(pd: *mut b::platform_device) -> i32 {
         };
         let [little, big, prime] = controller.current();
         (&raw mut (*s).controller).write(controller);
+        (&raw mut (*s).efficiency).write(efficiency::Policy::new());
         (*s).pm_nb.notifier_call = Some(pll::chopin_cpu_pm_notify);
         let d = &mut (*s).driver;
         d.name = *b"chopin\0\0\0\0\0\0\0\0\0\0";
@@ -253,6 +299,9 @@ unsafe extern "C" fn probe(pd: *mut b::platform_device) -> i32 {
             }
             let memory = Dvfsrc::start(ddr, &mut Firmware)?;
             (&raw mut (*s).ddr).write(memory);
+            modem::set_crystal(cpufreq::ModemPower::crystal_present(
+                &mut (*s).controller.pmic,
+            ));
             LIVE.store(s, Ordering::Release);
             Ok(())
         });

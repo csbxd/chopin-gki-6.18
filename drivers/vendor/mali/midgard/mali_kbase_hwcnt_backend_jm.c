@@ -614,7 +614,13 @@ static int kbasep_hwcnt_backend_jm_create(
 	if (!backend->kctx)
 		goto alloc_error;
 
-	kbasep_js_schedule_privileged_ctx(kbdev, backend->kctx);
+	errcode = kbasep_js_schedule_privileged_ctx(kbdev, backend->kctx);
+	if (errcode) {
+		/* No privileged reference exists for the normal teardown. */
+		kbase_destroy_context(backend->kctx);
+		kfree(backend);
+		return errcode;
+	}
 
 	errcode = kbasep_hwcnt_backend_jm_dump_alloc(
 		info, backend->kctx, &backend->gpu_dump_va);
