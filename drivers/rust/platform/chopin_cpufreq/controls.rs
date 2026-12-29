@@ -2,7 +2,6 @@
 //! Xiaomi PowerHAL procfs control files. The CPUFreq core owns policy updates.
 use crate::{
     cpufreq::Cluster,
-    ffi,
     hw_traits::{integer, HwError, HwResult},
     kmi::proc::{File, Seq, Tree},
     status, with_domains, with_live,
@@ -56,9 +55,7 @@ fn write(tag: u8, input: &[u8]) -> i32 {
         _ => {
             let c = cluster(tag)?;
             with_live(|ctl| ctl.set_ppm(c, tag & 4 != 0, value))?;
-            // SAFETY: proc_remove drains writers before unregister. This
-            // re-enters ->verify and possibly ->target_index outside LOCK.
-            unsafe { ffi::cpufreq_update_policy(c.first_cpu()) };
+            crate::opp::refresh(c);
             Ok(())
         }
     }))

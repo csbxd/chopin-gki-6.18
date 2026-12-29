@@ -4,7 +4,7 @@ use crate::{
     chopin_bus,
     cpufreq::{transient, Cluster},
     ffi,
-    hw_traits::{HwError, HwResult},
+    hw_traits::{Delay, HwError, HwResult},
     kmi, status, with_live, with_transition, Controller,
 };
 use kernel::{bindings as b, prelude::*};
@@ -52,9 +52,59 @@ pub(super) unsafe extern "C" fn init(policy: *mut b::cpufreq_policy) -> i32 {
         (*policy).freq_table = slot.as_mut_ptr();
         (*policy).cpuinfo.min_freq = cluster.table()[0].khz;
         (*policy).cpuinfo.max_freq = cluster.table()[15].khz;
-        (*policy).cpuinfo.transition_latency = 1000;
-        (*policy).transition_delay_us = 1000;
-        0
+        // AP-side PMIF, PLL and DDR changes. Pace schedutil at half a 120 Hz frame.
+        (*policy).cpuinfo.transition_latency = 200_000; // ns
+        (*policy).transition_delay_us = 4_000;
+        // The slow path runs on a worker, and all policies share one controller.
+        (*policy).dvfs_possible_from_any_cpu = true;
+        // Snap inherited LK clocks here, where a persistent hardware error
+        // can fail policy init normally. Linux BUG_ONs if its later initial
+        // frequency check has to correct an unknown rate and that fails.
+        let cpu = (*policy).cpu;
+        let rate = crate::pll::get(cpu);
+        match cluster.initial_index(rate) {
+            Err(e) => e.to_errno(),
+            Ok(None) => 0,
+            Ok(Some(index)) => {
+                let result = apply_target(cluster, index, true);
+                if let Err(err) = result {
+                    return err.to_errno();
+                }
+                let actual = crate::pll::get(cpu);
+                if cluster.table().iter().any(|o| o.khz == actual) {
+                    0
+                } else {
+                    HwError::Io.to_errno()
+                }
+            }
+        }
+    }
+}
+
+pub(super) unsafe extern "C" fn exit(policy: *mut b::cpufreq_policy) {
+    // SAFETY: Linux serializes the last CPU's offline callback under the
+    // policy write lock, after stopping the governor and before CPU poweroff.
+    // Use the core transition path to keep statistics and arch scale in sync.
+    unsafe {
+        if (*policy).cpus[0].bits[0] != 0 || (*policy).freq_table.is_null() {
+            return;
+        }
+        // Avoid changing hardware on registration unwind or driver removal.
+        let running = with_live(|_| {
+            let s = crate::LIVE.load(core::sync::atomic::Ordering::Acquire);
+            Ok((*s).running)
+        });
+        if running != Ok(true) {
+            return;
+        }
+        let rc = b::__cpufreq_driver_target(policy, (*policy).min, b::CPUFREQ_RELATION_L);
+        if rc != 0 {
+            pr_warn!(
+                "offline CPU {} retained DVFS vote rc={}\n",
+                (*policy).cpu,
+                rc
+            );
+        }
     }
 }
 
@@ -124,11 +174,48 @@ fn report(ctl: &Controller, cluster: Cluster, result: HwResult) -> HwResult {
 pub(super) unsafe extern "C" fn target(policy: *mut b::cpufreq_policy, index: u32) -> i32 {
     // SAFETY: ->target_index is a sleepable callback on a live policy.
     let cpu = unsafe { (*policy).cpu };
-    status(with_transition(|ctl| {
-        let cluster = Cluster::for_cpu(cpu)?;
-        let result = ctl.target(cluster, index as usize);
-        report(ctl, cluster, result)
-    }))
+    let Ok(cluster) = Cluster::for_cpu(cpu) else {
+        return HwError::Invalid.to_errno();
+    };
+    status(apply_target(cluster, index as usize, false))
+}
+
+fn apply_target(cluster: Cluster, index: usize, initial: bool) -> HwResult {
+    // Give PMIF and PLL parking contention time to clear outside LOCK.
+    let mut retries = 4;
+    loop {
+        let mut registering = false;
+        let result = with_transition(|ctl, running| {
+            registering = initial || !running;
+            let result = ctl.target(cluster, index);
+            report(ctl, cluster, result)
+        });
+        if !registering || result != Err(HwError::Again) || retries == 0 {
+            return result;
+        }
+        retries -= 1;
+        crate::DelayUs.delay_us(50);
+    }
+}
+
+/// Refresh through an online member, even when hotplug moved the policy.
+pub(super) fn refresh(cluster: Cluster) {
+    // SAFETY: these sleepable bus and procfs callbacks run outside LOCK.
+    // Pin the online mask through cpufreq_update_policy's own policy lookup.
+    unsafe {
+        b::cpus_read_lock();
+        let online = b::__cpu_online_mask.bits[0];
+        for cpu in cluster.first_cpu()..8 {
+            if Cluster::for_cpu(cpu) != Ok(cluster) {
+                break;
+            }
+            if online & (1usize << cpu) != 0 {
+                ffi::cpufreq_update_policy(cpu);
+                break;
+            }
+        }
+        b::cpus_read_unlock();
+    }
 }
 
 unsafe extern "C" fn set_cap(id: i32, max: i32) -> i32 {
@@ -138,14 +225,12 @@ unsafe extern "C" fn set_cap(id: i32, max: i32) -> i32 {
         2 => Cluster::Prime,
         _ => return HwError::Invalid.to_errno(),
     };
-    let result = with_transition(|ctl| {
+    let result = with_transition(|ctl, _| {
         let result = ctl.set_cap(cluster, max);
         report(ctl, cluster, result)
     });
-    // SAFETY: the bus drains calls before CPUFreq unregister. Refresh outside
-    // LOCK: Linux reads ->get and re-enters ->verify and possibly ->target_index.
-    // This also lifts the governor's limit when the thermal vote is removed.
-    unsafe { ffi::cpufreq_update_policy(cluster.first_cpu()) };
+    // Refresh outside LOCK. Linux re-enters ->verify and possibly ->target_index.
+    refresh(cluster);
     status(result)
 }
 

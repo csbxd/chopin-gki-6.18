@@ -42,6 +42,15 @@ module! {
     alias: ["of:N*T*Cxiaomi,chopin-cpu-observe", "of:N*T*Cxiaomi,chopin-cpu-observeC*"],
 }
 
+// Linux 6.18 include/linux/cpufreq.h driver flags (BIT macros omitted by bindgen).
+// A temporary max under schedutil can change policy->cur without changing
+// sg_policy->next_freq. Reapply the first request after limits are lifted.
+// __target_index() already filters requests that match policy->cur.
+const CPUFREQ_NEED_UPDATE_LIMITS: u16 = 1 << 0;
+const CPUFREQ_CONST_LOOPS: u16 = 1 << 1;
+const CPUFREQ_HAVE_GOVERNOR_PER_POLICY: u16 = 1 << 3;
+const CPUFREQ_NEED_INITIAL_FREQ_CHECK: u16 = 1 << 5;
+
 struct ChopinCpufreq;
 static MATCHES: p::Matches<2> = p::Matches::new([c"xiaomi,chopin-cpu-observe", c""]);
 static DRIVER: sync::Storage<b::platform_driver> = sync::Storage::zeroed();
@@ -141,14 +150,15 @@ fn update_ddr(op: impl FnOnce(&mut Dvfsrc<Window>) -> HwResult) -> HwResult {
     })
 }
 
-fn with_transition(op: impl FnOnce(&mut Controller) -> HwResult) -> HwResult {
+fn with_transition(op: impl FnOnce(&mut Controller, bool) -> HwResult) -> HwResult {
     with_domains(|ctl, ddr| {
-        let result = op(ctl);
-        // SAFETY: with_domains holds LOCK through the vote and requeue.
+        // SAFETY: with_domains holds LOCK through the transition, vote and requeue.
+        let s = LIVE.load(Ordering::Acquire);
+        let running = unsafe { (*s).running };
+        let result = op(ctl, running);
         unsafe {
-            let s = LIVE.load(Ordering::Acquire);
             let rates = ctl.current();
-            if let Err(e) = ddr.cpu((*s).running, rates) {
+            if let Err(e) = ddr.cpu(running, rates) {
                 pr_err!("DDR floor update failed {}\n", e.to_errno());
             }
             if ddr.pending() || rates[1] > cpufreq::BIG[0].khz || rates[2] > cpufreq::PRIME[0].khz {
@@ -216,8 +226,12 @@ unsafe extern "C" fn probe(pd: *mut b::platform_device) -> i32 {
         (*s).pm_nb.notifier_call = Some(pll::chopin_cpu_pm_notify);
         let d = &mut (*s).driver;
         d.name = *b"chopin\0\0\0\0\0\0\0\0\0\0";
-        d.flags = 0x1 | 0x2 | 0x8;
+        d.flags = CPUFREQ_NEED_UPDATE_LIMITS
+            | CPUFREQ_CONST_LOOPS
+            | CPUFREQ_HAVE_GOVERNOR_PER_POLICY
+            | CPUFREQ_NEED_INITIAL_FREQ_CHECK;
         d.init = Some(opp::init);
+        d.exit = Some(opp::exit);
         d.verify = Some(opp::verify);
         d.get = Some(pll::get);
         d.target_index = Some(opp::target);

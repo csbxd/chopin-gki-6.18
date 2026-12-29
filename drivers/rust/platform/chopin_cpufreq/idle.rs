@@ -29,13 +29,22 @@ unsafe fn check(s: *mut State, first: u32, last: u32) -> bool {
                 break;
             }
         }
-        if p.is_null() {
-            return false;
+        let mut retry = false;
+        if !p.is_null() {
+            b::down_write(&raw mut (*p).rwsem);
+            retry = check_locked(s, p, first, last);
+            b::up_write(&raw mut (*p).rwsem);
+            b::cpufreq_cpu_put(p);
         }
-        b::down_write(&raw mut (*p).rwsem);
-        let retry = check_locked(s, p, first, last);
-        b::up_write(&raw mut (*p).rwsem);
-        b::cpufreq_cpu_put(p);
+        // Never average a new burst with a long interval when this policy
+        // was offline, at its floor, or under a different governor.
+        if !retry {
+            for cpu in first..=last {
+                if let Some(sample) = (&mut (*s).samples).get_mut(cpu.saturating_sub(4) as usize) {
+                    *sample = IdleSample::default();
+                }
+            }
+        }
         retry
     }
 }

@@ -63,7 +63,7 @@ pub const CCI: [Opp; 16] = [
     opp(770, 99), opp(716, 97), opp(627, 94), opp(520, 89),
 ];
 
-/// Stock CCI_26G26G[normal/perf][min(BIG, PRIME)][LITTLE], fastest index 0.
+/// Stock CCI_26G26G[normal/perf][LITTLE][min(BIG, PRIME)], fastest index 0.
 #[rustfmt::skip]
 pub const CCI_MAP: [[[u8; 16]; 16]; 2] = [
     [
@@ -129,6 +129,17 @@ impl Cluster {
     /// First logical CPU of the policy.
     pub fn first_cpu(self) -> u32 {
         [0, 4, 7][self as usize]
+    }
+
+    /// Match Linux's boot-time upward rounding before publishing a policy.
+    pub fn initial_index(self, rate: u32) -> HwResult<Option<usize>> {
+        if rate == 0 {
+            return Err(HwError::Io);
+        }
+        match self.table().binary_search_by_key(&rate, |o| o.khz) {
+            Ok(_) => Ok(None),
+            Err(index) => Ok(Some(index.min(15))),
+        }
     }
 
     /// CPUFreq table in ascending order.
@@ -220,12 +231,13 @@ pub struct IdleSample {
     idle: u64,
 }
 impl IdleSample {
-    /// Return true for a full 200 ms idle interval, allowing 1 us of rounding.
+    /// Require at least 99% idle over 200 ms or more, allowing brief IRQ work.
     pub fn update(&mut self, wall: u64, idle: u64, available: bool) -> bool {
-        let elapsed = wall.saturating_sub(self.wall);
-        let slept = idle.saturating_sub(self.idle);
-        let quiet =
-            available && self.wall != 0 && elapsed >= 200_000 && elapsed.abs_diff(slept) <= 1;
+        let quiet = available && self.wall != 0 && wall > self.wall && idle >= self.idle && {
+            let elapsed = wall - self.wall;
+            let busy = elapsed.saturating_sub(idle - self.idle);
+            elapsed >= 200_000 && busy <= elapsed / 100
+        };
         *self = Self { wall, idle };
         quiet
     }
@@ -246,17 +258,8 @@ fn cci_opp([little, big, prime]: [usize; 3], perf: bool) -> HwResult<Opp> {
     if little >= 16 || big >= 16 || prime >= 16 {
         return Err(HwError::Invalid);
     }
-    // Mode 1 pins CCI. In automatic mode a single fast A78 can saturate
-    // memory even when LITTLE is idle. Keep the stock map at lower rates.
-    let a78 = big.min(prime);
-    let index = match a78 {
-        _ if perf => 0,
-        0..=1 => 0,           // >= 2500 MHz
-        2..=3 => 1,           // >= 2200 MHz
-        4 => 2,               // BIG 1985 or PRIME 2127 MHz
-        5 if prime == 5 => 2, // PRIME 2032 MHz
-        _ => CCI_MAP[0][a78][little],
-    };
+    // Firmware uses LITTLE rows and A78 columns, fastest index first.
+    let index = CCI_MAP[perf as usize][little][big.min(prime)];
     CCI.get(index as usize).copied().ok_or(HwError::Invalid)
 }
 
@@ -676,14 +679,21 @@ impl RailPair {
         })
     }
 
+    fn needs_feedback(&self, cpu: u8) -> bool {
+        self.pending.is_some() || self.live.cpu != cpu || self.live.sram != target_sram(cpu)
+    }
+
     fn confirm(
         &mut self,
         bus: &mut PmifBus<impl Mmio, impl Delay>,
         map: &mut impl Regmap,
         boot: bool,
     ) -> HwResult {
+        // A failed preflight read invalidates cached feedback just like an
+        // unconfirmed write. Even a same-voltage request must retry it.
+        let expected = *self.pending.get_or_insert(self.live);
         let actual = self.supply.feedback(bus, map, boot)?;
-        if actual != self.pending.unwrap_or(self.live) {
+        if actual != expected {
             return Err(HwError::Range);
         }
         self.live = actual;
@@ -749,6 +759,10 @@ impl RailPair {
             if next == self.live {
                 return Ok(());
             }
+            // A transfer can fail after the PMIC accepted it. Until command
+            // completion is known, require fresh feedback matching the old
+            // pair before another request may trust the cached selectors.
+            self.pending = Some(self.live);
             if next.sram != self.live.sram {
                 map.update_bits(
                     self.supply.sram_elr,
@@ -916,6 +930,9 @@ pub struct Dvfs<M, D, L, P, R> {
     sp: RailPair,
     pp_votes: [u8; 2],
     current: [u32; 3],
+    // Only DVFS changes the configured CCI rate. CPU_PM restores muxes only.
+    // Invalidate before any change so failed transitions force a hardware read.
+    settled_cci: Option<u32>,
     opp_idx: [usize; 3],
     cap: [u32; 3],
     ppm: [Ppm; 3],
@@ -963,6 +980,7 @@ impl<M: Mmio, D: Delay, L: MuxLock, P: Mmio, R: Regmap> Dvfs<M, D, L, P, R> {
             pmic,
             modem,
             current,
+            settled_cci: Some(cci),
             opp_idx,
             ppm: [Ppm { min: -1, max: -1 }; 3],
             perf: false,
@@ -1012,7 +1030,7 @@ impl<M: Mmio, D: Delay, L: MuxLock, P: Mmio, R: Regmap> Dvfs<M, D, L, P, R> {
         }
         Ok(())
     }
-    /// Whether the interconnect is pinned at its fastest point.
+    /// Whether CCI uses the performance map instead of the normal map.
     pub fn cci_perf(&self) -> bool {
         self.perf
     }
@@ -1032,9 +1050,13 @@ impl<M: Mmio, D: Delay, L: MuxLock, P: Mmio, R: Regmap> Dvfs<M, D, L, P, R> {
             )
             .ok_or(HwError::Invalid)?;
         let need = little.selector.max(cci.selector);
+        self.settled_cci = None;
         let old = self.clocks.rate_khz(CCI_DOMAIN)?;
         let boot = old == BOOT_CCI && self.clocks.rate_khz(0)? == BOOT_LITTLE;
         retry(|| self.sp.confirm(&mut self.bus, &mut self.pmic, boot))?;
+        if self.pp.pending.is_some() {
+            retry(|| self.pp.confirm(&mut self.bus, &mut self.pmic, false))?;
+        }
         // LK's equal CPU/SRAM selectors are valid only at the boot clocks.
         if self.sp.live.cpu > CPU_CEILING {
             self.sp
@@ -1052,6 +1074,7 @@ impl<M: Mmio, D: Delay, L: MuxLock, P: Mmio, R: Regmap> Dvfs<M, D, L, P, R> {
             self.sp
                 .move_to(&mut self.bus, &mut self.pmic, need, false)?;
         }
+        self.settled_cci = Some(cci.khz);
         Ok(())
     }
 
@@ -1108,11 +1131,31 @@ impl<M: Mmio, D: Delay, L: MuxLock, P: Mmio, R: Regmap> Dvfs<M, D, L, P, R> {
             Cluster::Prime => pp_votes[1] = opp.selector,
         }
         let pp_need = pp_votes[0].max(pp_votes[1]);
+        let sp_touch = self.sp.live.cpu > CPU_CEILING || self.sp.needs_feedback(sp_need);
+        let pp_touch = self.pp.needs_feedback(pp_need);
+        // BOOT_CCI is not a table rate. A settled match excludes LK handoff
+        // and avoids even the IRQ-off rate read for a repeated request.
+        if opp.khz == self.current[cluster as usize]
+            && !sp_touch
+            && !pp_touch
+            && self.settled_cci == Some(cci.khz)
+        {
+            self.stage = "unchanged";
+            self.opp_idx = votes;
+            self.pp_votes = pp_votes;
+            return Ok(());
+        }
+
+        self.settled_cci = None;
         self.stage = "feedback";
         let old_cci = self.clocks.rate_khz(CCI_DOMAIN)?;
         let boot = old_cci == BOOT_CCI && self.clocks.rate_khz(0)? == BOOT_LITTLE;
-        retry(|| self.sp.confirm(&mut self.bus, &mut self.pmic, boot))?;
-        retry(|| self.pp.confirm(&mut self.bus, &mut self.pmic, false))?;
+        if boot || sp_touch {
+            retry(|| self.sp.confirm(&mut self.bus, &mut self.pmic, boot))?;
+        }
+        if pp_touch {
+            retry(|| self.pp.confirm(&mut self.bus, &mut self.pmic, false))?;
+        }
         if self.sp.live.cpu > CPU_CEILING {
             self.stage = "handoff";
             self.sp
@@ -1143,11 +1186,24 @@ impl<M: Mmio, D: Delay, L: MuxLock, P: Mmio, R: Regmap> Dvfs<M, D, L, P, R> {
         self.pp_votes = pp_votes;
         // Linux must see a successful CPU transition even if surplus voltage
         // cannot be released. Never lower SP until CCI is confirmed.
-        self.cleanup_error = self.release(pp_need, old_cci, cci.khz, sp_need).err();
+        // At the policy floor there may be no next request to drain a
+        // transient PMIF or parking failure. Only retry the release phase.
+        self.cleanup_error = retry(|| self.release(pp_need, old_cci, cci.khz, sp_need)).err();
+        if self.cleanup_error.is_none() {
+            self.settled_cci = Some(cci.khz);
+        }
         Ok(())
     }
 
     fn release(&mut self, pp: u8, old_cci: u32, cci: u32, sp: u8) -> HwResult {
+        // A previous release attempt may have written a selector before
+        // losing feedback. Resolve it before changing another rail or clock.
+        if self.pp.pending.is_some() {
+            self.pp.confirm(&mut self.bus, &mut self.pmic, false)?;
+        }
+        if self.sp.pending.is_some() {
+            self.sp.confirm(&mut self.bus, &mut self.pmic, false)?;
+        }
         if pp < self.pp.live.cpu || self.pp.live.sram > target_sram(pp) {
             self.stage = "pp_down";
             self.pp.move_to(&mut self.bus, &mut self.pmic, pp, false)?;
@@ -1205,9 +1261,11 @@ mod tests {
         }
         assert_eq!(lines, [2; 3]);
     }
-    struct TestLock;
+    #[derive(Default)]
+    struct TestLock(core::cell::Cell<usize>);
     impl MuxLock for TestLock {
         fn with<T>(&self, op: impl FnOnce() -> T) -> T {
+            self.0.set(self.0.get() + 1);
             assert!(!LOCKED.replace(true));
             let result = op();
             assert!(LOCKED.replace(false));
@@ -1232,7 +1290,7 @@ mod tests {
             pll.regs.insert(con1 - 4, 1);
             mux.regs.insert(div, LIVE_DIV);
         }
-        PllBank::new(pll, mux, MockDelay::default(), TestLock)
+        PllBank::new(pll, mux, MockDelay::default(), TestLock::default())
     }
 
     #[test]
@@ -1454,16 +1512,20 @@ mod tests {
     #[derive(Default)]
     struct Bucks {
         regs: BTreeMap<(u8, u16), u8>,
+        accesses: usize,
+        commands: Vec<u8>,
         writes: Vec<(u8, u16, u8)>,
         valid: bool,
         data: u8,
         busy: usize,
         freeze: bool,
+        timeout_after_write: bool,
     }
 
     impl Mmio for Bucks {
         fn read32(&mut self, off: usize) -> HwResult<u32> {
             assert!(!LOCKED.get());
+            self.accesses += 1;
             match off {
                 STA if self.busy > 0 => {
                     self.busy -= 1;
@@ -1477,16 +1539,22 @@ mod tests {
 
         fn write32(&mut self, off: usize, val: u32) -> HwResult {
             assert!(!LOCKED.get());
+            self.accesses += 1;
             match off {
                 WDATA => self.data = val as u8,
                 VLD_CLR if self.valid && val == 1 => self.valid = false,
                 ACC if !self.valid && val >> 30 == 3 => {
                     let sid = ((val >> 24) & 15) as u8;
+                    self.commands.push(sid);
                     let reg = val as u16;
                     if val & (1 << 29) == 0 {
                         self.data = *self.regs.get(&(sid, reg)).unwrap_or(&0);
                         self.valid = true;
                     } else {
+                        if self.timeout_after_write {
+                            self.timeout_after_write = false;
+                            self.busy = 1001;
+                        }
                         self.writes.push((sid, reg, self.data));
                         self.regs.insert((sid, reg), self.data);
                         if !self.freeze {
@@ -1560,6 +1628,140 @@ mod tests {
     fn policy() -> Policy {
         let (bus, map) = supplies();
         Dvfs::probe(clocks(), bus, map).unwrap()
+    }
+
+    fn idle_policy() -> Policy {
+        let mut ctl = policy();
+        for cluster in [Cluster::Little, Cluster::Big, Cluster::Prime] {
+            ctl.target(cluster, 0).unwrap();
+        }
+        ctl.bus.io.accesses = 0;
+        ctl.bus.io.commands.clear();
+        ctl.pmic.0 .0.log.clear();
+        ctl.clocks.regs.pll.log.clear();
+        ctl.clocks.regs.mux.log.clear();
+        ctl.clocks.lock.0.set(0);
+        ctl
+    }
+
+    #[test]
+    fn lk_rates_snap_up_in_every_policy_registration_order() {
+        let clusters = [Cluster::Little, Cluster::Big, Cluster::Prime];
+        for [a, b, c] in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            let mut ctl = policy();
+            for i in [a, b, c] {
+                let cluster = clusters[i];
+                let index = cluster.initial_index(ctl.current[i]).unwrap().unwrap();
+                ctl.target(cluster, index).unwrap();
+                assert_eq!(ctl.cleanup_error, None);
+                assert_eq!(cluster.initial_index(ctl.current[i]), Ok(None));
+            }
+            assert_eq!(ctl.current, [1_800_000, 902_000, 921_000]);
+            assert!(ctl.pp.pending.is_none() && ctl.sp.pending.is_none());
+        }
+        assert_eq!(Cluster::Prime.initial_index(0), Err(HwError::Io));
+        assert_eq!(Cluster::Little.initial_index(2_100_000), Ok(Some(15)));
+    }
+
+    #[test]
+    fn failed_preflight_cannot_be_skipped_on_a_same_voltage_step() {
+        for supply in [A78, A55_CCI] {
+            let mut ctl = idle_policy();
+            ctl.bus.io.regs.insert((supply.sid, supply.enable), 0);
+            let result = if supply.sid == PP {
+                ctl.target(Cluster::Big, 15)
+            } else {
+                ctl.set_cci_perf(true)
+            };
+            assert_eq!(result, Err(HwError::Range));
+            assert_eq!(ctl.target(Cluster::Big, 1), Err(HwError::Range));
+            assert_eq!(ctl.current[1], BIG[0].khz);
+            assert!(writes(&ctl.clocks.regs.pll).is_empty());
+            ctl.bus.io.regs.insert((supply.sid, supply.enable), 1);
+            ctl.target(Cluster::Big, 1).unwrap();
+            assert!(ctl.pp.pending.is_none() && ctl.sp.pending.is_none());
+        }
+    }
+
+    #[test]
+    fn ambiguous_cci_voltage_write_blocks_same_selector_upclock() {
+        let mut ctl = idle_policy();
+        ctl.target(Cluster::Big, 6).unwrap();
+        ctl.set_cci_perf(true).unwrap();
+        assert_eq!(ctl.sp.live.cpu, LITTLE[11].selector);
+        ctl.bus.io.timeout_after_write = true;
+        assert_eq!(ctl.set_cci_perf(false), Err(HwError::Timeout));
+        assert!(ctl.bus.io.regs[&(SP, A55_CCI.monitor)] < LITTLE[11].selector);
+        assert_eq!(ctl.target(Cluster::Little, 11), Err(HwError::Range));
+        assert_eq!(ctl.current[0], LITTLE[0].khz);
+        assert!(ctl.sp.pending.is_some());
+    }
+
+    #[test]
+    fn same_voltage_big_step_skips_both_buses() {
+        let mut ctl = idle_policy();
+        assert_eq!(ctl.current[1], 437_000);
+        ctl.target(Cluster::Big, 1).unwrap();
+        assert_eq!(ctl.current[1], 700_000);
+        assert_eq!(ctl.opp_idx[1], 14);
+        assert_eq!(ctl.bus.io.accesses, 0);
+        assert!(ctl.pmic.0 .0.log.is_empty());
+        assert!(!writes(&ctl.clocks.regs.pll).is_empty());
+    }
+
+    #[test]
+    fn little_step_leaves_pp_untouched() {
+        let mut ctl = idle_policy();
+        ctl.target(Cluster::Little, 15).unwrap();
+        assert!(ctl.bus.io.commands.contains(&SP));
+        assert!(!ctl.bus.io.commands.contains(&PP));
+        for access in &ctl.pmic.0 .0.log {
+            let (Access::Read(reg, _) | Access::Write(reg, _)) = access;
+            assert_ne!(*reg, A78.sram_elr as usize);
+            assert_ne!(*reg, A78.sram_monitor as usize);
+        }
+    }
+
+    #[test]
+    fn pending_pp_blocks_unrelated_clock_change_until_confirmed() {
+        let mut ctl = idle_policy();
+        // Lose feedback after the first PP write. The old vote still matches
+        // the cached live pair, so only pending can force the next PP check.
+        ctl.pmic
+            .0
+             .0
+            .script(A78.sram_monitor as usize, [Ok(40 << 8), Err(HwError::Busy)]);
+        assert_eq!(ctl.target(Cluster::Big, 15), Err(HwError::Again));
+        assert!(ctl.pp.pending.is_some());
+        ctl.pmic
+            .0
+             .0
+            .script(A78.sram_monitor as usize, [Err(HwError::Busy); 3]);
+        ctl.clocks.regs.pll.log.clear();
+        assert_eq!(ctl.target(Cluster::Little, 1), Err(HwError::Again));
+        assert!(writes(&ctl.clocks.regs.pll).is_empty());
+        assert!(ctl.pp.pending.is_some());
+        ctl.target(Cluster::Little, 1).unwrap();
+        assert_eq!(ctl.pp.pending, None);
+        assert_eq!(ctl.pp.live.cpu, 90);
+    }
+
+    #[test]
+    fn unchanged_target_skips_buses_and_mux_lock() {
+        let mut ctl = idle_policy();
+        ctl.target(Cluster::Prime, 0).unwrap();
+        assert_eq!(ctl.bus.io.accesses, 0);
+        assert!(ctl.pmic.0 .0.log.is_empty());
+        assert_eq!(ctl.clocks.lock.0.get(), 0);
+        assert!(ctl.clocks.regs.pll.log.is_empty());
+        assert!(ctl.clocks.regs.mux.log.is_empty());
     }
 
     #[test]
@@ -1762,23 +1964,55 @@ mod tests {
         let boot = ctl.current();
         ctl.set_cci_perf(true).unwrap();
         assert_eq!(ctl.current(), boot);
-        assert_eq!(ctl.clocks.rate_khz(5), Ok(1_700_000));
+        assert_eq!(ctl.clocks.rate_khz(5), Ok(1_255_000));
         ctl.set_cci_perf(false).unwrap();
         ctl.target(Cluster::Little, 0).unwrap();
         let before = ctl.current();
         ctl.set_cci_perf(true).unwrap();
         assert_eq!(ctl.current(), before);
-        ctl.target(Cluster::Prime, 0).unwrap();
+        ctl.target(Cluster::Prime, 15).unwrap();
         assert_eq!(ctl.clocks.rate_khz(5), Ok(1_700_000));
         assert_eq!(ctl.sp.live.cpu, 136);
         ctl.set_cci_perf(false).unwrap();
+        assert_eq!(ctl.clocks.rate_khz(5), Ok(1_288_000));
+        ctl.target(Cluster::Prime, 0).unwrap();
         assert_eq!(ctl.clocks.rate_khz(5), Ok(520_000));
         let mut sample = IdleSample::default();
-        assert!(!sample.update(300000, 300000, true));
-        assert!(sample.update(500000, 499999, true));
-        assert!(!sample.update(700000, 699997, true));
-        assert!(!sample.update(900000, 899997, false));
+        assert!(!sample.update(300_000, 300_000, true));
+        assert!(sample.update(500_000, 499_500, true));
+        assert!(!sample.update(700_000, 694_500, true));
+        assert!(!sample.update(900_000, 894_500, false));
         assert!(!sample.update(1, 1, true));
+    }
+
+    #[test]
+    fn idle_sampler_requires_monotonic_counters_and_available_cpu() {
+        let sample = IdleSample {
+            wall: 300_000,
+            idle: 250_000,
+        };
+        for (wall, idle, available) in [
+            (300_000, 250_000, true),
+            (299_999, 250_000, true),
+            (500_000, 249_999, true),
+            (500_000, 450_000, false),
+            (499_999, 449_999, true),
+        ] {
+            let mut s = sample;
+            assert!(!s.update(wall, idle, available));
+        }
+    }
+
+    #[test]
+    fn idle_sampler_allows_one_percent_busy_and_rounding() {
+        let mut sample = IdleSample::default();
+        assert!(!sample.update(200_000, 200_000, true));
+        assert!(sample.update(400_000, 399_500, true));
+        assert!(sample.update(600_000, 597_500, true));
+        assert!(!sample.update(800_000, 795_499, true));
+        assert!(!sample.update(1_000_000, 990_499, true));
+        assert!(sample.update(1_400_000, 1_386_499, true));
+        assert!(sample.update(1_600_000, 1_586_500, true));
     }
 
     #[test]
@@ -1789,11 +2023,11 @@ mod tests {
             ctl.target(cluster, 15).unwrap();
         }
         assert_eq!(ctl.opp_idx, [0; 3]);
-        assert_eq!(ctl.clocks.rate_khz(5), Ok(1_700_000));
-        assert_eq!(ctl.sp.live.cpu, 136);
+        assert_eq!(ctl.clocks.rate_khz(5), Ok(1_288_000));
+        assert_eq!(ctl.sp.live.cpu, 132);
         assert_eq!(ctl.pp.live.cpu, 142);
         ctl.target(Cluster::Little, 0).unwrap();
-        assert_eq!(ctl.sp.live.cpu, 136);
+        assert_eq!(ctl.sp.live.cpu, 122);
         ctl.target(Cluster::Big, 0).unwrap();
         assert_eq!(ctl.pp.live.cpu, 142);
         ctl.target(Cluster::Prime, 0).unwrap();
@@ -1806,21 +2040,13 @@ mod tests {
     #[test]
     fn every_cci_vote_matches_cpu_rates_and_shared_rail_limits() {
         for (l, little) in LITTLE.iter().rev().enumerate() {
-            for (b, big) in BIG.iter().rev().enumerate() {
-                for (p, prime) in PRIME.iter().rev().enumerate() {
+            for b in 0..16 {
+                for p in 0..16 {
                     for perf in [false, true] {
-                        let peak = big.khz.max(prime.khz);
-                        let want = if perf || peak >= 2_500_000 {
-                            CCI[0]
-                        } else if peak >= 2_200_000 {
-                            CCI[1]
-                        } else if big.khz >= 1_985_000 || prime.khz >= 2_032_000 {
-                            CCI[2]
-                        } else {
-                            CCI[CCI_MAP[0][b.min(p)][l] as usize]
-                        };
                         let cci = cci_opp([l, b, p], perf).unwrap();
-                        assert_eq!(cci, want);
+                        let index = CCI_MAP[perf as usize][l][b.min(p)] as usize;
+                        assert_eq!(cci, CCI[index]);
+                        assert!(cci.khz >= cci_opp([l, b, p], false).unwrap().khz);
                         let cpu = little.selector.max(cci.selector);
                         let sram = target_sram(cpu);
                         assert!(A55_CCI.valid(Rails { cpu, sram }, false));
@@ -1838,9 +2064,9 @@ mod tests {
                 ctl.target(c, 0).unwrap();
             }
             for (idx, khz, cpu, sram) in [
-                (11, 1_400_000, 131, 147),
-                (12, 1_540_000, 133, 149),
-                (15, 1_700_000, 136, 152),
+                (11, 1_092_000, 111, 127),
+                (12, 1_182_000, 114, 130),
+                (15, 1_288_000, 122, 138),
                 (0, 520_000, 89, 120),
             ] {
                 ctl.target(cluster, idx).unwrap();
@@ -1852,12 +2078,28 @@ mod tests {
     }
 
     #[test]
+    fn final_downshift_retries_missing_feedback_without_another_governor_request() {
+        let mut ctl = idle_policy();
+        ctl.target(Cluster::Prime, 15).unwrap();
+        ctl.pmic
+            .0
+             .0
+            .script(A78.sram_monitor as usize, [Ok(78 << 8), Err(HwError::Busy)]);
+        ctl.target(Cluster::Prime, 0).unwrap();
+        assert_eq!(ctl.cleanup_error, None);
+        assert_eq!(ctl.pp.pending, None);
+        assert_eq!(ctl.pp.live.cpu, 90);
+        assert_eq!(ctl.sp.live.cpu, 89);
+        assert_eq!(ctl.clocks.rate_khz(CCI_DOMAIN), Ok(520_000));
+    }
+
+    #[test]
     fn failed_cci_downshift_keeps_sp_and_committed_cpu_vote_until_retry() {
         let mut ctl = policy();
         ctl.target(Cluster::Little, 15).unwrap();
         let old = ctl.sp.live;
-        // Reading old CCI consumes one sample before the three park attempts.
-        ctl.clocks.regs.mux.script(0x2e0, [Ok(LIVE_DIV); 103]);
+        // One initial read, then three release attempts of three parks each.
+        ctl.clocks.regs.mux.script(0x2e0, [Ok(LIVE_DIV); 307]);
         ctl.target(Cluster::Little, 0).unwrap();
         assert_eq!(ctl.cleanup_error, Some(HwError::Again));
         assert_eq!(ctl.current[0], 500_000);
