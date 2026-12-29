@@ -632,10 +632,17 @@ static const struct mtk_mux top_mtk_muxes[] = {
 				   0x010, 0x014, 0x018, 24, 3, 31, 0x04, 3,
 				   CLK_IS_CRITICAL | CLK_SET_RATE_PARENT),
 	/* CLK_CFG_1 */
-	MUX_GATE_CLR_SET_UPD(CLK_TOP_DISP_SEL, "disp_sel",
-			     disp_parents, 0x020, 0x024, 0x028, 0, 4, 7, 0x04, 4),
-	MUX_GATE_CLR_SET_UPD(CLK_TOP_MDP_SEL, "mdp_sel",
-			     mdp_parents, 0x020, 0x024, 0x028, 8, 4, 15, 0x04, 5),
+	/*
+	 * LK hands off live scanout before DRM binds. DRM and camera manage
+	 * local MMSYS/MDP gates directly, with no CCF parent votes. Keep both
+	 * sources through handoff. SPM still powers down idle islands in sleep.
+	 */
+	MUX_GATE_CLR_SET_UPD_FLAGS(CLK_TOP_DISP_SEL, "disp_sel",
+				   disp_parents, 0x020, 0x024, 0x028, 0, 4, 7, 0x04, 4,
+				   CLK_IS_CRITICAL | CLK_SET_RATE_PARENT),
+	MUX_GATE_CLR_SET_UPD_FLAGS(CLK_TOP_MDP_SEL, "mdp_sel",
+				   mdp_parents, 0x020, 0x024, 0x028, 8, 4, 15, 0x04, 5,
+				   CLK_IS_CRITICAL | CLK_SET_RATE_PARENT),
 	MUX_GATE_CLR_SET_UPD(CLK_TOP_IMG1_SEL, "img1_sel",
 			     img_parents, 0x020, 0x024, 0x028, 16, 4, 23, 0x04, 6),
 	MUX_GATE_CLR_SET_UPD(CLK_TOP_IMG2_SEL, "img2_sel",
@@ -697,8 +704,10 @@ static const struct mtk_mux top_mtk_muxes[] = {
 	/* CLK_CFG_8 */
 	MUX_GATE_CLR_SET_UPD(CLK_TOP_AUD_INTBUS_SEL, "aud_intbus_sel",
 			     aud_intbus_parents, 0x090, 0x094, 0x098, 0, 2, 7, 0x08, 1),
-	MUX_GATE_CLR_SET_UPD(CLK_TOP_PWRAP_ULPOSC_SEL, "pwrap_ulposc_sel",
-			     pwrap_ulposc_parents, 0x090, 0x094, 0x098, 8, 3, 15, 0x08, 2),
+	/* Firmware owns the Chopin PMIC wrapper clocks even before probe. */
+	MUX_GATE_CLR_SET_UPD_FLAGS(CLK_TOP_PWRAP_ULPOSC_SEL, "pwrap_ulposc_sel",
+				   pwrap_ulposc_parents, 0x090, 0x094, 0x098, 8, 3, 15, 0x08, 2,
+				   CLK_IS_CRITICAL | CLK_SET_RATE_PARENT),
 	MUX_GATE_CLR_SET_UPD(CLK_TOP_ATB_SEL, "atb_sel",
 			     atb_parents, 0x090, 0x094, 0x098, 16, 2, 23, 0x08, 3),
 	MUX_GATE_CLR_SET_UPD_FLAGS(CLK_TOP_SSPM_SEL, "sspm_sel", sspm_parents,

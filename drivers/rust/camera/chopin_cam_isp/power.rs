@@ -4,7 +4,13 @@
 use super::*;
 use kmi::clk::*;
 
+// These muxes feed the islands directly, before any LARB can be resumed.
+const SOURCES: [&CStr; 10] = [
+    c"img1", c"img2", c"ipe", c"dpe", c"cam", c"ccu", c"seninf", c"seninf1", c"seninf2", c"seninf3",
+];
+
 struct Registers {
+    sources: [*mut b::clk; SOURCES.len()],
     spm: Reg,
     infra: Reg,
     top: Reg,
@@ -37,6 +43,31 @@ impl Io {
     }
 }
 impl Fabric for Io {
+    fn enable_sources(&self) -> hw_traits::HwResult {
+        // SAFETY: setup acquires all devm handles before publication. Power
+        // transitions run under the camera mutex in sleepable context.
+        unsafe {
+            let sources = &(*HW.ptr()).sources;
+            for (i, &clk) in sources.iter().enumerate() {
+                let rc = clk_prepare_enable(clk);
+                if rc < 0 {
+                    for &prev in sources[..i].iter().rev() {
+                        clk_disable_unprepare(prev);
+                    }
+                    return Err(hw_traits::HwError::Errno(rc));
+                }
+            }
+        }
+        Ok(())
+    }
+    fn disable_sources(&self) {
+        // SAFETY: the last session or idle handoff owns one complete vote.
+        unsafe {
+            for &clk in (*HW.ptr()).sources.iter().rev() {
+                clk_disable_unprepare(clk);
+            }
+        }
+    }
     fn read(&self, bank: Bank, off: usize) -> u32 {
         self.reg(bank)
             .map_or(u32::MAX, |reg| unsafe { reg.read(off) })
@@ -294,7 +325,9 @@ const CLOCK_NAMES: [&CStr; 24] = [
 struct Gate {
     hw: clk_hw,
     id: usize,
-    restore: u32,
+    // CCF calls prepare only on the first user. Track the MDP bits we
+    // changed, or one admission vote for a camera gate. DISP owns 14..18.
+    restore: AtomicU32,
 }
 static OPS: Storage<clk_ops> = Storage::zeroed();
 static CELLS: Storage<OneCell<{ CLOCK_NAMES.len() }>> = Storage::zeroed();
@@ -315,7 +348,10 @@ unsafe extern "C" fn prepare(hw: *mut clk_hw) -> i32 {
                     None
                 }
             }) {
-                Ok(_) => 0,
+                Ok(_) => {
+                    (*g).restore.store(1, Release);
+                    0
+                }
                 Err(_) => -112,
             };
         }
@@ -325,36 +361,55 @@ unsafe extern "C" fn prepare(hw: *mut clk_hw) -> i32 {
         let Some(gate) = SMI.get(i) else {
             return INVALID;
         };
-        (*g).restore = gate.snapshot(&Io);
-        if let Err(e) = gate.ungate(&Io, (*g).restore) {
-            let _ = gate.gate(&Io, (*g).restore);
+        let restore = gate.snapshot(&Io);
+        if let Err(e) = gate.ungate(&Io, restore) {
+            let _ = gate.gate(&Io, restore);
             return e.to_errno();
         }
+        (*g).restore.store(restore, Release);
         0
     }
+}
+unsafe extern "C" fn is_prepared(hw: *mut clk_hw) -> i32 {
+    // SAFETY: hw is the first field of a registered, pinned Gate.
+    unsafe { ((*hw.cast::<Gate>()).restore.load(Acquire) != 0) as i32 }
 }
 unsafe extern "C" fn unprepare(hw: *mut clk_hw) {
     unsafe {
         let g = hw.cast::<Gate>();
         let i = (*g).id;
+        let restore = (*g).restore.swap(0, AcqRel);
+        if restore == 0 {
+            return;
+        }
         if i >= 4 {
-            if !(14..18).contains(&i) {
-                CLOCKS.fetch_sub(1, AcqRel);
-            }
-        } else if (*g).restore != 0 && mdp_ready(&Io) {
-            if SMI
-                .get(i)
-                .is_none_or(|gate| gate.gate(&Io, (*g).restore).is_err())
+            if CLOCKS
+                .fetch_update(AcqRel, Acquire, |v| {
+                    if v > 0 && v < CLOSED {
+                        Some(v - 1)
+                    } else {
+                        None
+                    }
+                })
+                .is_err()
             {
-                pr_warn!("MDP clock restore timed out\n");
+                pr_warn!("camera clock vote mismatch\n");
             }
-            (*g).restore = 0;
+        } else if mdp_ready(&Io)
+            && SMI
+                .get(i)
+                .is_none_or(|gate| gate.gate(&Io, restore).is_err())
+        {
+            pr_warn!("MDP clock restore timed out\n");
         }
     }
 }
 pub(super) unsafe fn setup(dev: *mut b::device) -> Ret {
     unsafe {
         let h = HW.ptr();
+        for (i, name) in SOURCES.iter().enumerate() {
+            (*h).sources[i] = checked(devm_clk_get(dev, name.as_ptr()))?;
+        }
         (*h).spm = Reg::map(dev, 0x10006000, 4096)?;
         (*h).infra = Reg::map(dev, 0x10001000, 4096)?;
         (*h).top = Reg::map(dev, 0x10000000, 4096)?;
@@ -369,6 +424,7 @@ pub(super) unsafe fn setup(dev: *mut b::device) -> Ret {
             (*h).gate[i] = Reg::map(dev, addr, 4096)?;
         }
         (*OPS.ptr()).prepare = Some(prepare);
+        (*OPS.ptr()).is_prepared = Some(is_prepared);
         (*OPS.ptr()).unprepare = Some(unprepare);
         CELLS.ptr().write(OneCell::new());
         for (i, name) in CLOCK_NAMES.iter().enumerate() {

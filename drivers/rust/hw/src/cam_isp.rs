@@ -28,6 +28,9 @@ pub enum Bank {
 
 /// The adapter supplies the monotonic deadline and the mapped register banks.
 pub trait Fabric {
+    /// Vote the TOPCKGEN sources as a group before changing any island.
+    fn enable_sources(&self) -> HwResult;
+    fn disable_sources(&self);
     fn read(&self, bank: Bank, offset: usize) -> u32;
     fn write(&self, bank: Bank, offset: usize, value: u32);
     fn poll(&self, bank: Bank, offset: usize, mask: u32, want: u32, us: u64) -> HwResult;
@@ -465,12 +468,15 @@ impl Power {
         } else {
             [IPE, ISP2, ISP1]
         };
+        io.enable_sources()?;
         let mut session = Session::default();
         for island in [CAM].into_iter().chain(raw).chain(img) {
             if let Err(e) = island.power_on(io, &mut session) {
                 self.0 = if session.end(io).is_err() || island.powered(io).is_err() {
+                    // Do not cut a source with unresolved bus protection.
                     Phase::Fault
                 } else {
+                    io.disable_sources();
                     Phase::Idle
                 };
                 return Err(e);
@@ -498,6 +504,7 @@ impl Power {
         self.0 = if result.is_err() {
             Phase::Fault
         } else {
+            io.disable_sources();
             Phase::Idle
         };
         result
@@ -528,6 +535,9 @@ impl Power {
             if on & (7 << 24) != 0 && on & CAM_MAIN == 0 {
                 return Err(HwError::Busy);
             }
+            // A firmware-owned island can survive the last file close.
+            // Its SMI protection handshake also needs the parent clocks.
+            io.enable_sources()?;
             self.0 = Phase::Fault;
             for island in DOWN {
                 if on & island.status != 0 {
@@ -537,6 +547,7 @@ impl Power {
             if !status(io, ALL, 0) {
                 return Err(HwError::Io);
             }
+            io.disable_sources();
         }
         self.0 = Phase::Prepared(Isolation::sample(io));
         Ok(())
@@ -1598,6 +1609,7 @@ mod tests {
     struct Board {
         spm: RefCell<[u32; 1024]>,
         infra: RefCell<[u32; 1024]>,
+        sources: Cell<bool>,
         clocks: RefCell<[u32; 8]>,
         writes: RefCell<Vec<(Bank, usize, u32)>>,
         fail: Cell<Option<(Bank, usize)>>,
@@ -1616,6 +1628,7 @@ mod tests {
             Self {
                 spm: RefCell::new(spm),
                 infra: RefCell::new([0; 1024]),
+                sources: Cell::new(false),
                 clocks: RefCell::new([u32::MAX; 8]),
                 writes: RefCell::new(Vec::new()),
                 fail: Cell::new(None),
@@ -1623,6 +1636,15 @@ mod tests {
         }
     }
     impl Fabric for Board {
+        fn enable_sources(&self) -> HwResult {
+            if self.sources.replace(true) {
+                return Err(HwError::Busy);
+            }
+            Ok(())
+        }
+        fn disable_sources(&self) {
+            assert!(self.sources.replace(false));
+        }
         fn read(&self, bank: Bank, o: usize) -> u32 {
             match bank {
                 Bank::Spm => self.spm.borrow()[o / 4],
@@ -1759,6 +1781,27 @@ mod tests {
             &[(0x714, 2), (0x2d4, 0x15), (0x2a8, 1 << 22), (0x2d4, 0x2a)]
         );
         assert_eq!(p.get(&io), Err(HwError::Again));
+    }
+    #[test]
+    fn source_votes_follow_sessions_and_idle_handoff() {
+        let io = Board::new(CAM_MAIN);
+        let mut power = Power::default();
+        io.sources.set(true);
+        assert_eq!(power.get(&io), Err(HwError::Busy));
+        assert!(io.writes.borrow().is_empty());
+        io.sources.set(false);
+        power.get(&io).unwrap();
+        power.get(&io).unwrap();
+        power.put(&io).unwrap();
+        power.retain_last().unwrap();
+        assert!(io.sources.get());
+        power.get(&io).unwrap();
+        power.put(&io).unwrap();
+        assert!(!io.sources.get());
+        assert!(status(&io, ALL, CAM_MAIN));
+        power.prepare(&io, Users::default()).unwrap();
+        assert!(!io.sources.get());
+        assert!(status(&io, ALL, 0));
     }
     #[test]
     fn suspend_guards_all_users_and_power_leases() {

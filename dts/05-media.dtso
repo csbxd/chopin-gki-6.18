@@ -368,6 +368,12 @@
 	interrupt-names = "cam1", "cam2", "cam3", "camsv1", "camsv2", "camsv3",
 			  "camsv4", "camsv5", "camsv6", "camsv7", "camsv8", "ccu", "rsc";
 	#clock-cells = <1>;
+	/* TOPCKGEN sources for the ISP power session, independent of SMI. */
+	clocks = <&topckgen 90>, <&topckgen 91>, <&topckgen 92>, <&topckgen 93>,
+		 <&topckgen 94>, <&topckgen 95>, <&topckgen 126>, <&topckgen 127>,
+		 <&topckgen 128>, <&topckgen 129>;
+	clock-names = "img1", "img2", "ipe", "dpe", "cam", "ccu",
+		      "seninf", "seninf1", "seninf2", "seninf3";
 	xiaomi,k10a-camera-mdp;
 	/* These pairs have their own 64 MiB apertures. Do not fold them
 	 * into the RAW clients on the same LARB or use pseudo IDs here.

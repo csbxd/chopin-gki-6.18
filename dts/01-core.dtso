@@ -4,32 +4,14 @@
 
 
 /* Source: chopin/io.dtso */
-/*
- * Merge into the LK template before the vendor DTBO. Keep the firmware's
- * memory, panel, chosen, interrupts and CPU topology. Regulators below are
- * already enabled by LK. No GPIO/PMIC voltage programming in this probe.
- */
+/* LK supplies root and loop.max_part. Drop the vendor kernel's debug options. */
+&{/chosen} {
+	bootargs = "console=tty0 console=ttyS0,921600n1 vmalloc=400M swiotlb=noforce firmware_class.path=/vendor/firmware";
+};
+
 &{/} {
 	#address-cells = <2>;
 	#size-cells = <2>;
-
-	boot_ufs_vcc: regulator-boot-ufs {
-		compatible = "regulator-fixed";
-		regulator-name = "boot-ufs-vcc";
-		regulator-always-on;
-		regulator-boot-on;
-		regulator-min-microvolt = <3000000>;
-		regulator-max-microvolt = <3000000>;
-	};
-
-	boot_vusb: regulator-boot-vusb {
-		compatible = "regulator-fixed";
-		regulator-name = "boot-vusb33";
-		regulator-always-on;
-		regulator-boot-on;
-		regulator-min-microvolt = <3300000>;
-		regulator-max-microvolt = <3300000>;
-	};
 
 	/* MTU3 and xHCI request a supply even during initial host setup.
 	 * This fixed supply has no GPIO. Only the TCPC may drive real VBUS.
@@ -68,9 +50,10 @@
 		/* IPPC starts at offset 0x2e00. Keep it outside the MAC window. */
 		reg = <0 0x11201000 0 0x2e00>, <0 0x11203e00 0 0x100>;
 		interrupt-names = "device";
-		clocks = <&infracfg_ao 3>, <&infracfg_ao 4>;
-		clock-names = "ref_ck", "mcu_ck";
-		vusb33-supply = <&boot_vusb>;
+		/* USB_TOP is independent of the AXI and xHCI infrastructure gates. */
+		clocks = <&topckgen 123>, <&infracfg_ao 3>, <&infracfg_ao 4>;
+		clock-names = "sys_ck", "ref_ck", "mcu_ck";
+		vusb33-supply = <&mt6359_vusb>;
 		phys = <&boot_usb_phy 3>;
 		phy-names = "usb2";
 		maximum-speed = "high-speed";
@@ -93,7 +76,7 @@
 			interrupt-names = "host";
 			clocks = <&infracfg_ao 4>;
 			clock-names = "sys_ck";
-			vusb33-supply = <&boot_vusb>;
+			vusb33-supply = <&mt6359_vusb>;
 			vbus-supply = <&usb_host_supply>;
 			mediatek,u3p-dis-msk = <1>;
 		};
@@ -124,7 +107,9 @@
 	clock-names = "ufs", "crypt_mux", "crypt_lp", "crypt_perf";
 	freq-table-hz = <0 0>, <0 0>, <0 0>, <0 0>;
 	phys = <&boot_ufs_phy>;
-	vcc-supply = <&boot_ufs_vcc>;
+	vcc-supply = <&mt6359_vemc>;
+	/* VA09 stays on. Do not opt into the optional VA09 power-control SMC. */
+	va09-supply = <&mt6359_va09>;
 	status = "okay";
 };
 
@@ -184,6 +169,128 @@
 &main_pmic {
 	compatible = "mediatek,mt6359";
 	xiaomi,keep-pmic-irq-enables;
+
+	regulators {
+		/* Keep the PMIC cascades and SoC rails enabled. Leave the
+		 * firmware's operating points within the MT6359P selector ranges.
+		 */
+		buck_vs1 {
+			regulator-name = "vs1";
+			regulator-min-microvolt = <800000>;
+			regulator-max-microvolt = <2200000>;
+			regulator-always-on;
+		};
+		buck_vs2 {
+			regulator-name = "vs2";
+			regulator-min-microvolt = <800000>;
+			regulator-max-microvolt = <1600000>;
+			regulator-always-on;
+		};
+		/* MT6893 routes SoC VCORE to the VGPU11 buck. */
+		buck_vgpu11 {
+			regulator-name = "vgpu11";
+			regulator-min-microvolt = <400000>;
+			regulator-max-microvolt = <1193750>;
+			regulator-always-on;
+		};
+		buck_vpu {
+			regulator-name = "vpu";
+			regulator-min-microvolt = <400000>;
+			regulator-max-microvolt = <1193750>;
+			regulator-always-on;
+		};
+		ldo_vsram_proc2 {
+			regulator-name = "vsram_proc2";
+			regulator-min-microvolt = <500000>;
+			regulator-max-microvolt = <1293750>;
+			regulator-always-on;
+		};
+		ldo_vio18 {
+			regulator-name = "vio18";
+			regulator-min-microvolt = <1700000>;
+			regulator-max-microvolt = <1900000>;
+			regulator-always-on;
+		};
+		ldo_vio28 {
+			regulator-name = "vio28";
+			regulator-min-microvolt = <2800000>;
+			regulator-max-microvolt = <3300000>;
+			regulator-always-on;
+		};
+		ldo_vaux18 {
+			regulator-name = "vaux18";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-always-on;
+		};
+		ldo_vxo22 {
+			regulator-name = "vxo22";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <2200000>;
+			regulator-always-on;
+		};
+		ldo_vbif28 {
+			regulator-name = "vbif28";
+			regulator-min-microvolt = <2800000>;
+			regulator-max-microvolt = <2800000>;
+			regulator-always-on;
+		};
+		ldo_vm18 {
+			regulator-name = "vm18";
+			regulator-min-microvolt = <1700000>;
+			regulator-max-microvolt = <1900000>;
+			regulator-always-on;
+		};
+		ldo_va12 {
+			regulator-name = "va12";
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1300000>;
+			regulator-always-on;
+		};
+
+		/* UFS PHY and device supplies at the board operating voltages. */
+		mt6359_va09: ldo_va09 {
+			regulator-name = "va09";
+			regulator-min-microvolt = <800000>;
+			regulator-max-microvolt = <800000>;
+			regulator-always-on;
+		};
+		ldo_vufs {
+			regulator-name = "vufs";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-always-on;
+		};
+		mt6359_vemc: ldo_vemc_1 {
+			regulator-name = "vemc";
+			regulator-min-microvolt = <2500000>;
+			regulator-max-microvolt = <2500000>;
+			regulator-always-on;
+		};
+
+		/* MTU3 and its xHCI child share the 3.0 V PHY supply. */
+		mt6359_vusb: ldo_vusb {
+			regulator-name = "vusb";
+			regulator-min-microvolt = <3000000>;
+			regulator-max-microvolt = <3000000>;
+			regulator-enable-ramp-delay = <960>;
+		};
+
+		/* MD1 selects the SIM voltage and powers only occupied slots. */
+		ldo_vrf12 {
+			regulator-name = "vrf12";
+			mediatek,modem-managed;
+		};
+		ldo_vsim1 {
+			regulator-name = "vsim1";
+			mediatek,modem-managed;
+		};
+		ldo_vsim2 {
+			regulator-name = "vsim2";
+			mediatek,modem-managed;
+		};
+	};
+
 	keys {
 		compatible = "mediatek,mt6359-keys";
 		xiaomi,keep-long-press-reset;

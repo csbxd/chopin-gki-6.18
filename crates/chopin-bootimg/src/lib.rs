@@ -1,4 +1,5 @@
 //! Pure Rust Android boot image v2 encoding and device-tree overlay helpers.
+pub mod cmdline;
 pub mod dtbo;
 mod sha1;
 

@@ -13,7 +13,9 @@ use gates::{GateSpec, AUD_GATES, CLK_AUD_NR_CLK};
 use kernel::{bindings as b, error, prelude::*};
 use kmi::{
     clk::{self, clk_hw, clk_init_data, clk_ops},
-    platform as p, regmap,
+    ffi::Borrowed,
+    of::devm_of_platform_populate,
+    platform as p, pm_runtime, regmap,
 };
 
 module! {
@@ -28,11 +30,7 @@ module! {
     ],
 }
 
-// TODO(C1-wire): fold these shared C1 imports into the group above after integration.
-mod kmi_ext {
-    pub(super) use super::kmi::{of::devm_of_platform_populate, regmap::device_node_to_regmap};
-    pub(super) type OneCell = super::clk::OneCell<{ super::CLK_AUD_NR_CLK }>;
-}
+type OneCell = clk::OneCell<CLK_AUD_NR_CLK>;
 
 struct Mt6893Afe;
 
@@ -106,25 +104,35 @@ unsafe extern "C" fn is_enabled(hw: *mut clk_hw) -> i32 {
 
 unsafe extern "C" fn probe(pdev: *mut b::platform_device) -> i32 {
     // SAFETY: platform core owns pdev throughout probe. Both allocations
-    // precede all devm registrations, so callbacks cannot outlive storage.
+    // precede all clock registrations, so callbacks cannot outlive storage.
     unsafe {
         let dev = &raw mut (*pdev).dev;
         let node = (*dev).of_node;
         if node.is_null() {
             return -(b::ENODEV as i32);
         }
-        let map = match error::from_err_ptr(kmi_ext::device_node_to_regmap(node)) {
+        // CCF snapshots runtime PM enablement at registration. Resume outside
+        // its prepare lock since powering AUDIO itself needs parent clocks.
+        let rc = pm_runtime::devm_pm_runtime_enable(dev);
+        if rc < 0 {
+            return rc;
+        }
+        let _active = match pm_runtime::ResumeGuard::get(Borrowed::new(dev)) {
+            Ok(guard) => guard,
+            Err(rc) => return rc,
+        };
+        let map = match error::from_err_ptr(regmap::device_node_to_regmap(node)) {
             Ok(map) => map,
             Err(e) => return e.to_errno(),
         };
-        let provider = p::devm_kzalloc(dev, mem::size_of::<kmi_ext::OneCell>(), b::GFP_KERNEL)
-            .cast::<kmi_ext::OneCell>();
+        let provider =
+            p::devm_kzalloc(dev, mem::size_of::<OneCell>(), b::GFP_KERNEL).cast::<OneCell>();
         let gates = p::devm_kzalloc(dev, mem::size_of::<[Gate; CLK_AUD_NR_CLK]>(), b::GFP_KERNEL)
             .cast::<Gate>();
         if provider.is_null() || gates.is_null() {
             return -(b::ENOMEM as i32);
         }
-        provider.write(kmi_ext::OneCell::new());
+        provider.write(OneCell::new());
         for (i, spec) in AUD_GATES.iter().enumerate() {
             // The allocation has exactly AUD_GATES.len() gate objects.
             let gate = gates.add(i);
@@ -162,7 +170,7 @@ unsafe extern "C" fn probe(pdev: *mut b::platform_device) -> i32 {
         }
         // Last in, first out: devres depopulates children before removing
         // the provider and gates. No separate remove callback is required.
-        kmi_ext::devm_of_platform_populate(dev)
+        devm_of_platform_populate(dev)
     }
 }
 

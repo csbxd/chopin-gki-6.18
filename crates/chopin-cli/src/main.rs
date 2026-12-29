@@ -23,6 +23,9 @@ const USAGE: &str = "Usage: chopin <command> [options]
             [--cmdline STRING] [--base-boot FILE] [--page-size N]
             [--os-version A.B.C] [--os-patch-level YYYY-MM]
             [--allow-unverified-modules] (synthetic tests only, skips module signer checks)
+            Default without --cmdline or --base-boot: bootopt=64S3,32N2,64N2 androidboot.serialconsole=0
+            Optional flags require the matching Cargo feature or debug-cmdline:
+            --debug-panic SEC (1 to 600), --debug-kmsg, --bringup-ignore-unused, --bringup-s2idle
   ccodec assemble POOL.S OUT_DIR | apply POOL.S INPUT_SO OUTPUT_SO | verify POOL.S PATCHED_SO
   gki-build --workspace DIR --dist DIR [--repo DIR] [--ksu-src DIR] [--jobs N] [--dry-run]
   drivers-build --workspace DIR --dist DIR [--target LABEL] [--jobs N] [--lab] [--thermal-98c] [--dry-run]";
@@ -84,6 +87,14 @@ fn run() -> Result {
             "--os-version",
             "--os-patch-level",
             "--allow-unverified-modules",
+            #[cfg(any(feature = "debug-panic", feature = "debug-cmdline"))]
+            "--debug-panic",
+            #[cfg(any(feature = "debug-kmsg", feature = "debug-cmdline"))]
+            "--debug-kmsg",
+            #[cfg(any(feature = "bringup-ignore-unused", feature = "debug-cmdline"))]
+            "--bringup-ignore-unused",
+            #[cfg(any(feature = "bringup-s2idle", feature = "debug-cmdline"))]
+            "--bringup-s2idle",
         ],
         "gki-build" => &[
             "--workspace",
@@ -131,11 +142,16 @@ impl<'a> Args<'a> {
                     | "--require-signed"
                     | "--allow-missing-firmware"
                     | "--allow-unverified-modules"
-            ) {
+            ) || pack::BOOT_SWITCHES.iter().any(|&(flag, _)| key == flag)
+            {
                 ""
             } else {
                 iter.next()
-                    .filter(|value| !value.starts_with("--"))
+                    .filter(|value| {
+                        !value.starts_with("--")
+                            || (key == "--cmdline"
+                                && value.split_ascii_whitespace().next() == Some("--"))
+                    })
                     .ok_or_else(|| format!("missing value for {key}"))?
             };
             values.push(value);

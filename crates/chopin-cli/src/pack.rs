@@ -1,7 +1,11 @@
 mod signatures;
 
 use chopin_bootimg::{
-    BootImageV2, decode_os_version, dtbo::assemble_boot_image, encode_os_version,
+    BootImageV2,
+    cmdline::{CmdlinePolicy, RETAIL_DEFAULT_CMDLINE, compose_cmdline, extract_chosen_bootargs},
+    decode_os_version,
+    dtbo::assemble_boot_image,
+    encode_os_version,
 };
 use chopin_cpio::{
     Entry,
@@ -238,17 +242,30 @@ fn os_version(base: u32, version: Option<&str>, level: Option<&str>) -> Result<u
     Ok(encode_os_version(parts[0], parts[1], parts[2], year, month))
 }
 
+pub const BOOT_SWITCHES: &[(&str, &str)] = &[
+    #[cfg(any(feature = "debug-kmsg", feature = "debug-cmdline"))]
+    ("--debug-kmsg", "printk.devkmsg=on"),
+    #[cfg(any(feature = "bringup-ignore-unused", feature = "debug-cmdline"))]
+    (
+        "--bringup-ignore-unused",
+        "pd_ignore_unused clk_ignore_unused regulator_ignore_unused",
+    ),
+    #[cfg(any(feature = "bringup-s2idle", feature = "debug-cmdline"))]
+    ("--bringup-s2idle", "mem_sleep_default=s2idle"),
+];
+
 pub fn boot(args: &Args) -> Result {
     let output = args.path("--output")?;
     let mut template = if let Some(path) = args.get("--base-boot") {
         BootImageV2::parse(&read(Path::new(path))?)?
     } else {
         BootImageV2 {
-            kernel_addr: 0x1000_8000,
-            ramdisk_addr: 0x1100_0000,
-            second_addr: 0x10f0_0000,
-            tags_addr: 0x1000_0100,
-            dtb_addr: 0x11f0_0000,
+            kernel_addr: 0x4008_0000,
+            ramdisk_addr: 0x5110_0000,
+            second_addr: 0,
+            tags_addr: 0x47c8_0000,
+            dtb_addr: 0x47c8_0000,
+            page_size: 2048,
             ..BootImageV2::default()
         }
     };
@@ -260,23 +277,27 @@ pub fn boot(args: &Args) -> Result {
         args.get("--os-version"),
         args.get("--os-patch-level"),
     )?;
-    let cmdline = args
-        .get("--cmdline")
-        .map_or_else(|| template.cmdline_str(), str::to_owned);
-    // Android init opens /dev/kmsg for netbpfload. Disabling the device
-    // makes that open return EPERM and triggers reboot,bpfloader-failed.
-    // Check the effective line, including one inherited from --base-boot.
-    if cmdline
-        .split_ascii_whitespace()
-        .take_while(|arg| *arg != "--")
-        .any(|arg| {
-            arg.trim_matches('"')
-                .strip_prefix("printk.devkmsg=")
-                .is_some_and(|value| value.trim_matches('"') == "off")
-        })
-    {
-        return Err("printk.devkmsg=off blocks Android bpfloader access to /dev/kmsg. Use loglevel=3 for a quiet console.".into());
+    let base = match args.get("--cmdline") {
+        Some(line) => line.to_owned(),
+        None if args.get("--base-boot").is_some() => template.cmdline_str(),
+        None => RETAIL_DEFAULT_CMDLINE.to_owned(),
+    };
+    let mut extras = Vec::new();
+    #[cfg(any(feature = "debug-panic", feature = "debug-cmdline"))]
+    if let Some(value) = args.get("--debug-panic") {
+        let seconds = value
+            .parse::<u16>()
+            .ok()
+            .filter(|s| (1..=600).contains(s))
+            .ok_or("--debug-panic requires an integer from 1 to 600 seconds")?;
+        extras.push(format!("panic={seconds}"));
     }
+    for &(flag, option) in BOOT_SWITCHES {
+        if args.get(flag).is_some() {
+            extras.push(option.to_owned());
+        }
+    }
+    let cmdline = compose_cmdline(&base, &extras);
     let overlays = args.all("--dtbo").iter().map(Path::new).collect::<Vec<_>>();
     let image = assemble_boot_image(
         template,
@@ -287,6 +308,10 @@ pub fn boot(args: &Args) -> Result {
         &cmdline,
         &[],
     )?;
+    let chosen = extract_chosen_bootargs(&image.dtb)?;
+    CmdlinePolicy::compiled()
+        .validate_boot_cmdline(&cmdline, chosen.as_deref())
+        .map_err(|errors| format!("invalid boot command line:\n  {}", errors.join("\n  ")))?;
     if args.get("--allow-unverified-modules").is_none() {
         signatures::verify(&image.kernel, &image.ramdisk)?;
     }

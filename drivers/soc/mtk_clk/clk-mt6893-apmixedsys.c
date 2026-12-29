@@ -61,9 +61,9 @@ static const struct mtk_pll_data plls[] = {
 	PLL(CLK_APMIXED_MAINPLL, "mainpll", 0x340, 0x34c, GENMASK(31, 24),
 	    HAVE_RST_BAR | PLL_AO, BIT(23), 22, 0x0344, 0, 0, 0, 0x344),
 	/*
-	 * Keep univpll and mmpll critical in CCF: Chopin leaf consumers
-	 * (ufs_sel, usb, i2c, display, mdp, vdec/venc, camera) run outside
-	 * CCF parent chains, while SPM hardware gates PLLs in s2idle.
+	 * Keep UNIVPLL and MMPLL for direct mux users and the display handoff.
+	 * LPM handles sleep gating. UFS votes MSDCPLL only when ufs_sel uses
+	 * msdcpll_d2. MDP and IMG likewise vote TVDPLL through their muxes.
 	 */
 	PLL(CLK_APMIXED_UNIVPLL, "univpll", 0x308, 0x314, GENMASK(31, 24),
 	    HAVE_RST_BAR | PLL_AO, BIT(23), 22, 0x030c, 0, 0, 0, 0x30c),

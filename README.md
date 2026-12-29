@@ -40,3 +40,26 @@ tools/bazel build --config=release --user_kmi_symbol_lists=//chopin/gki:csbxd_km
 # 4. Pure-Rust KMI & dependency DAG verification
 cargo run -p chopin-cli -- depgraph --modules-dir <dist> --symvers <Module.symvers> --kmi-list <abi_symbollist.raw>
 ```
+
+## Retail boot images
+
+`chopin pack-boot` uses `--cmdline` when supplied, otherwise inherits the
+`--base-boot` command line. With neither option it uses
+`bootopt=64S3,32N2,64N2 androidboot.serialconsole=0`. Before writing an image,
+it checks that line together with `/chosen/bootargs` from the merged DTB.
+Distinct `console=` values are allowed. All builds reject duplicates, LK's
+`root=/dev/ram` and `loop.max_part=7`, `printk.devkmsg=off`, and overrides of
+`slub_debug`, `page_owner` or `kvm-arm.mode`.
+
+The default Cargo feature set is empty. For development, build with
+`cargo build -p chopin-cli --features debug-panic` or select another feature
+below. Each feature permits the corresponding parameters in either input and
+enables a CLI flag. Only passing the flag adds parameters automatically.
+`debug-cmdline` enables all four features.
+
+| Cargo feature | `pack-boot` flag | Added kernel parameters |
+|---|---|---|
+| `debug-panic` | `--debug-panic SEC` (1–600) | `panic=SEC` |
+| `debug-kmsg` | `--debug-kmsg` | `printk.devkmsg=on` |
+| `bringup-ignore-unused` | `--bringup-ignore-unused` | `pd_ignore_unused clk_ignore_unused regulator_ignore_unused` |
+| `bringup-s2idle` | `--bringup-s2idle` | `mem_sleep_default=s2idle` |

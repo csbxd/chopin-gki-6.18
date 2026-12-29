@@ -78,6 +78,7 @@ static const struct mtk_gate aud_clks[] = {
 };
 
 static const struct mtk_clk_desc aud_desc = {
+	.need_runtime_pm = true,
 	.clks = aud_clks,
 	.num_clks = ARRAY_SIZE(aud_clks),
 };

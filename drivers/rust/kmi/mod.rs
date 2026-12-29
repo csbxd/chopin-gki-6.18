@@ -44,6 +44,7 @@ pub(crate) mod mm;
 pub(crate) mod notifier;
 pub(crate) mod of;
 pub(crate) mod platform;
+pub(crate) mod pm_runtime;
 pub(crate) mod power_supply;
 pub(crate) mod proc;
 // Only Bazel's selected source tree has a unique module path.

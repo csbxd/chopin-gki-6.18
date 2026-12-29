@@ -945,9 +945,38 @@ static struct mt6359_regulator_info mt6359p_regulators[] = {
 			  MT6359_RG_LDO_VSRAM_OTHERS_SSHUB_VOSEL_SHIFT),
 };
 
+/*
+ * Keep MD1-owned rails observable without writing their enable bits or
+ * voltage selectors. With no enable op or GPIO the core treats the rail
+ * as uncontrollable and skips late cleanup, even for an empty SIM slot.
+ * Use a per-device descriptor so the shared variant tables stay unchanged.
+ */
+static const struct regulator_desc *
+mt6359_modem_desc(struct device *dev, const struct regulator_desc *desc)
+{
+	struct regulator_desc *ro;
+	struct regulator_ops *ops;
+
+	ro = devm_kmemdup(dev, desc, sizeof(*desc), GFP_KERNEL);
+	if (!ro)
+		return ERR_PTR(-ENOMEM);
+
+	ops = devm_kzalloc(dev, sizeof(*ops), GFP_KERNEL);
+	if (!ops)
+		return ERR_PTR(-ENOMEM);
+
+	ops->list_voltage = desc->ops->list_voltage;
+	ops->get_voltage_sel = desc->ops->get_voltage_sel;
+	ops->is_enabled = desc->ops->is_enabled;
+	ops->get_status = desc->ops->get_status;
+	ro->ops = ops;
+	return ro;
+}
+
 static int mt6359_regulator_probe(struct platform_device *pdev)
 {
 	struct mt6397_chip *mt6397 = dev_get_drvdata(pdev->dev.parent);
+	struct device_node *regulators __free(device_node) = NULL;
 	struct regulator_config config = {};
 	struct regulator_dev *rdev;
 	struct mt6359_regulator_info *mt6359_info;
@@ -962,11 +991,22 @@ static int mt6359_regulator_probe(struct platform_device *pdev)
 	else
 		mt6359_info = mt6359_regulators;
 
+	regulators = of_get_child_by_name(mt6397->dev->of_node, "regulators");
 	config.dev = mt6397->dev;
 	config.regmap = mt6397->regmap;
 	for (i = 0; i < MT6359_MAX_REGULATOR; i++, mt6359_info++) {
+		const struct regulator_desc *desc = &mt6359_info->desc;
+		struct device_node *np __free(device_node) =
+			of_get_child_by_name(regulators, desc->of_match);
+
+		if (np && of_property_read_bool(np, "mediatek,modem-managed")) {
+			desc = mt6359_modem_desc(&pdev->dev, desc);
+			if (IS_ERR(desc))
+				return PTR_ERR(desc);
+		}
+
 		config.driver_data = mt6359_info;
-		rdev = devm_regulator_register(&pdev->dev, &mt6359_info->desc, &config);
+		rdev = devm_regulator_register(&pdev->dev, desc, &config);
 		if (IS_ERR(rdev)) {
 			dev_err(&pdev->dev, "failed to register %s\n", mt6359_info->desc.name);
 			return PTR_ERR(rdev);

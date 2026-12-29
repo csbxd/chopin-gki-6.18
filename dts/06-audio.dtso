@@ -36,6 +36,7 @@
 };
 
 &audio {
+	power-domains = <&chopin_audio_domains 17>;
 	compatible = "mediatek,mt6893-audsys", "syscon";
 	status = "okay";
 };

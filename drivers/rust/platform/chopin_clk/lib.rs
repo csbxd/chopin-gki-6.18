@@ -139,6 +139,8 @@ unsafe fn register_iic_source(dev: *mut b::device) -> i32 {
             parent_data: ptr::null(),
             parent_hws: ptr::null_mut(),
             num_parents: 1,
+            // FixedClk has no hardware gate or .is_enabled callback. CCF
+            // uses enable_count, which holds chopin_i2c0 and i2c_sel on.
             flags: 0,
         };
         (*fixed).hw = clk_hw {
@@ -216,7 +218,7 @@ unsafe fn register_gates<const N: usize>(
                 parent_data: ptr::null(),
                 parent_hws: ptr::null_mut(),
                 num_parents,
-                flags: 0,
+                flags: spec.flags,
             };
             g.hw = clk_hw {
                 core: ptr::null_mut(),

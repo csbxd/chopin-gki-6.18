@@ -4,12 +4,17 @@
 
 use core::ffi::CStr;
 
+/// Require an active parent before CCF reads gate status.
+pub const CLK_OPS_PARENT_ENABLE: usize = 1 << 12;
+
 /// One DT clock cell and its write-only set/clear aliases.
 pub struct GateSpec {
     /// Linux clock name.
     pub name: &'static CStr,
     /// Parent clock, if the gate participates in a clock hierarchy.
     pub parent: Option<&'static CStr>,
+    /// Common clock framework registration flags.
+    pub flags: usize,
     set_ofs: u32,
     clr_ofs: u32,
     sta_ofs: u32,
@@ -27,6 +32,7 @@ const fn gate(
     GateSpec {
         name,
         parent,
+        flags: 0,
         set_ofs,
         clr_ofs,
         sta_ofs,
@@ -50,8 +56,14 @@ const fn b3(name: &'static CStr, parent: Option<&'static CStr>, bit: u8) -> Gate
 const fn apdma(name: &'static CStr, parent: Option<&'static CStr>, bit: u8) -> GateSpec {
     gate(name, parent, 0xd0, 0xd4, 0xd8, bit)
 }
+// Unclocked wrapper MMIO raises an SError. Check i2c_sel too, since LK
+// can leave chopin_i2c0 ungated while its source is off.
+const fn guarded(mut spec: GateSpec) -> GateSpec {
+    spec.flags |= CLK_OPS_PARENT_ENABLE;
+    spec
+}
 const fn wrap(name: &'static CStr, parent: &'static CStr, bit: u8) -> GateSpec {
-    gate(name, Some(parent), 0xe08, 0xe04, 0xe00, bit)
+    guarded(gate(name, Some(parent), 0xe08, 0xe04, 0xe00, bit))
 }
 
 // Keep the MT6885 parent selected by register bank and bit, independent of
@@ -65,7 +77,7 @@ pub const INFRA_GATES: [GateSpec; 31] = [
     b2(c"chopin_ssusb", Some(c"axi_sel"), 1),                // 3
     b2(c"chopin_ssusb_xhci", Some(c"ssusb_xhci_sel"), 31),   // 4
     b0(c"chopin_therm", Some(c"axi_sel"), 10),               // 5
-    b0(c"chopin_i2c0", Some(c"i2c_sel"), 11),                // 6
+    guarded(b0(c"chopin_i2c0", Some(c"i2c_sel"), 11)),       // 6
     b1(c"chopin_spi0", Some(c"spi_sel"), 1),                 // 7
     b0(c"chopin_btif", Some(c"axi_sel"), 31),                // 8
     b1(c"chopin_apdma_ps", Some(c"axi_sel"), 18),            // 9
@@ -137,6 +149,24 @@ impl GateSpec {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn i2c_parent_enable_flags() {
+        assert_eq!(CLK_OPS_PARENT_ENABLE, 1 << 12);
+        for gate in WRAP_C_GATES
+            .iter()
+            .chain(&WRAP_N_GATES)
+            .chain(&WRAP_S_GATES)
+            .chain(&WRAP_E_GATES)
+        {
+            assert_eq!(gate.flags, CLK_OPS_PARENT_ENABLE, "{:?}", gate.name);
+        }
+        assert_eq!(INFRA_GATES[6].name, c"chopin_i2c0");
+        for (index, gate) in INFRA_GATES.iter().enumerate() {
+            let expected = if index == 6 { CLK_OPS_PARENT_ENABLE } else { 0 };
+            assert_eq!(gate.flags, expected, "{:?}", gate.name);
+        }
+    }
 
     #[test]
     fn dt_cells_and_polarity() {

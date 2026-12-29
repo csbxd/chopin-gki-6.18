@@ -202,62 +202,291 @@ fn depgraph_and_pack_ramdisk_use_modinfo_order() {
     assert_eq!(dep.data, b"consumer.ko: provider.ko\nprovider.ko:\n");
 }
 
+const RETAIL_LINE: &str = "bootopt=64S3,32N2,64N2 androidboot.serialconsole=0";
+
+fn boot_fixture() -> Temp {
+    let temp = Temp::new();
+    fs::write(temp.path("blob"), b"test").unwrap();
+    fs::write(temp.path("tree.dtb"), b"dtb").unwrap();
+    temp
+}
+
+fn pack_boot(temp: &Temp, options: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_chopin"))
+        .current_dir(&temp.0)
+        .args([
+            "pack-boot",
+            "--kernel",
+            "blob",
+            "--ramdisk",
+            "blob",
+            "--dtb",
+            "tree.dtb",
+            "--output",
+            "out.img",
+            "--allow-unverified-modules",
+        ])
+        .args(options)
+        .output()
+        .unwrap()
+}
+
+fn with_template(temp: &Temp, cmdline: &str) {
+    let mut template = chopin_bootimg::BootImageV2::default();
+    template.set_cmdline(cmdline).unwrap();
+    fs::write(temp.path("base.img"), template.to_bytes().unwrap()).unwrap();
+}
+
+fn expect_line(temp: &Temp, options: &[&str], expected: &str) {
+    let result = pack_boot(temp, options);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let path = temp.path("out.img");
+    let image = chopin_bootimg::BootImageV2::parse(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(image.cmdline_str(), expected);
+    fs::remove_file(path).unwrap();
+}
+
 #[test]
 fn pack_boot_rejects_disabled_kmsg_in_template_or_override() {
-    let temp = Temp::new();
-    let base = temp.path("base.img");
-    let output = temp.path("out.img");
-    let blob = temp.path("blob");
-    fs::write(&blob, b"test").unwrap();
-    let mut template = chopin_bootimg::BootImageV2::default();
-    template
-        .set_cmdline("quiet printk.devkmsg=off loglevel=3")
-        .unwrap();
-    fs::write(&base, template.to_bytes().unwrap()).unwrap();
-    let pack = |override_line: Option<&str>| {
-        let blob = blob.to_str().unwrap();
-        let mut args = vec![
-            "pack-boot",
-            "--base-boot",
-            base.to_str().unwrap(),
-            "--kernel",
-            blob,
-            "--dtb",
-            blob,
-            "--ramdisk",
-            blob,
-            "--output",
-            output.to_str().unwrap(),
-            "--allow-unverified-modules",
-        ];
-        if let Some(line) = override_line {
-            args.extend(["--cmdline", line]);
-        }
-        cli(&args)
-    };
-    for line in [
-        None,
-        Some("printk.devkmsg=off"),
-        Some(r#"quiet printk.devkmsg="off""#),
-    ] {
-        let result = pack(line);
-        assert!(!result.status.success());
-        assert!(String::from_utf8_lossy(&result.stderr).contains("/dev/kmsg"));
-        assert!(!output.exists());
-    }
-    for line in [
-        "loglevel=3",
-        "printk.devkmsg=on loglevel=3",
-        "printk.devkmsg=ratelimit",
-        "quiet -- printk.devkmsg=off",
-    ] {
-        let result = pack(Some(line));
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
+    let temp = boot_fixture();
+    with_template(&temp, "quiet printk.devkmsg=off loglevel=3");
+    rejection(&pack_boot(&temp, &["--base-boot", "base.img"]), "/dev/kmsg");
+    for line in ["printk.devkmsg=off", r#"quiet printk.devkmsg="off""#] {
+        rejection(
+            &pack_boot(&temp, &["--base-boot", "base.img", "--cmdline", line]),
+            "/dev/kmsg",
         );
     }
+    let on = "printk.devkmsg=on loglevel=3";
+    let args = ["--base-boot", "base.img", "--cmdline", on];
+    #[cfg(not(any(feature = "debug-kmsg", feature = "debug-cmdline")))]
+    rejection(&pack_boot(&temp, &args), "--features debug-kmsg");
+    #[cfg(any(feature = "debug-kmsg", feature = "debug-cmdline"))]
+    expect_line(&temp, &args, on);
+    assert!(!temp.path("out.img").exists());
+    for line in [
+        "loglevel=3",
+        "printk.devkmsg=ratelimit",
+        "quiet -- printk.devkmsg=off",
+        "-- printk.devkmsg=off",
+    ] {
+        expect_line(&temp, &["--base-boot", "base.img", "--cmdline", line], line);
+    }
+}
+
+#[test]
+fn pack_boot_uses_stock_chopin_header_without_base() {
+    let temp = boot_fixture();
+    for (options, page_size) in [(&[][..], 2048), (&["--page-size", "4096"][..], 4096)] {
+        let result = pack_boot(&temp, options);
+        assert!(result.status.success(), "{result:?}");
+        let bytes = fs::read(temp.path("out.img")).unwrap();
+        let image = chopin_bootimg::BootImageV2::parse(&bytes).unwrap();
+        assert_eq!(image.kernel_addr, 0x4008_0000);
+        assert_eq!(image.ramdisk_addr, 0x5110_0000);
+        assert_eq!(image.second_addr, 0);
+        assert_eq!(image.tags_addr, 0x47c8_0000);
+        assert_eq!(image.dtb_addr, 0x47c8_0000);
+        assert_eq!(image.page_size, page_size);
+    }
+}
+
+#[test]
+fn pack_boot_selects_retail_template_or_override_and_reports_all_violations() {
+    let temp = boot_fixture();
+    expect_line(&temp, &[], RETAIL_LINE);
+    let base = ["--base-boot", "base.img"];
+    with_template(&temp, "quiet  loglevel=3");
+    expect_line(&temp, &base, "quiet loglevel=3");
+    with_template(
+        &temp,
+        "panic=4 printk.devkmsg=on mem_sleep_default=s2idle pd_ignore_unused clk_ignore_unused slub_debug=- page_owner=off kvm-arm.mode=nvhe regulator_ignore_unused",
+    );
+    let result = pack_boot(&temp, &base);
+    for reason in ["slub_debug", "page_owner", "kvm-arm.mode"] {
+        rejection(&result, reason);
+    }
+    #[cfg(not(any(
+        feature = "debug-cmdline",
+        feature = "debug-panic",
+        feature = "debug-kmsg",
+        feature = "bringup-s2idle",
+        feature = "bringup-ignore-unused"
+    )))]
+    for reason in [
+        "debug-panic",
+        "debug-kmsg",
+        "bringup-s2idle",
+        "bringup-ignore-unused",
+    ] {
+        rejection(&result, reason);
+    }
+    assert!(!temp.path("out.img").exists());
+    expect_line(
+        &temp,
+        &["--base-boot", "base.img", "--cmdline", "quiet"],
+        "quiet",
+    );
+}
+
+#[test]
+fn pack_boot_rejects_bare_slub_debug_without_overwriting_output() {
+    let temp = boot_fixture();
+    let output = temp.path("out.img");
+    fs::write(&output, b"untouched").unwrap();
+    let args = ["--cmdline", "bootopt=64S3,32N2,64N2 slub_debug"];
+    rejection(&pack_boot(&temp, &args), "slub_debug");
+    assert_eq!(fs::read(output).unwrap(), b"untouched");
+}
+
+#[test]
+fn pack_boot_validates_the_final_device_tree() {
+    if Command::new("dtc")
+        .arg("--version")
+        .output()
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    {
+        return;
+    }
+    let temp = boot_fixture();
+    fs::write(temp.path("tree.dtb"), 0xd00d_feed_u32.to_be_bytes()).unwrap();
+    rejection(&pack_boot(&temp, &[]), "truncated FDT header");
+    assert!(!temp.path("out.img").exists());
+    let dirty = "slub_debug=OFZPU page_owner=on root=/dev/ram loop.max_part=7";
+    let clean = "console=tty0 console=ttyS0,921600n1 vmalloc=400M swiotlb=noforce firmware_class.path=/vendor/firmware";
+    let compile = |line| {
+        let src = temp.path("tree.dts");
+        fs::write(
+            &src,
+            format!(r#"/dts-v1/; / {{ chosen {{ bootargs = "{line}"; }}; }};"#),
+        )
+        .unwrap();
+        chopin_bootimg::dtbo::compile_dtso(&src, &temp.path("tree.dtb"), &[]).unwrap();
+    };
+    compile(dirty);
+    let result = pack_boot(&temp, &[]);
+    for reason in [
+        "DTB /chosen/bootargs",
+        "slub_debug",
+        "page_owner",
+        "root=/dev/ram",
+        "loop.max_part=7",
+    ] {
+        rejection(&result, reason);
+    }
+    assert!(!temp.path("out.img").exists());
+    compile(clean);
+    expect_line(&temp, &[], RETAIL_LINE);
+    rejection(
+        &pack_boot(&temp, &["--cmdline", "vmalloc=800M"]),
+        "duplicate singleton key vmalloc",
+    );
+    assert!(!temp.path("out.img").exists());
+    if Command::new("fdtoverlay")
+        .arg("--version")
+        .output()
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    {
+        return;
+    }
+    let overlay = |line| {
+        fs::write(
+            temp.path("change.dtso"),
+            format!(r#"/dts-v1/; /plugin/; &{{/chosen}} {{ bootargs = "{line}"; }};"#),
+        )
+        .unwrap();
+    };
+    let args = ["--dtbo", "change.dtso"];
+    overlay(dirty);
+    fs::write(temp.path("out.img"), b"untouched").unwrap();
+    rejection(&pack_boot(&temp, &args), "slub_debug");
+    assert_eq!(fs::read(temp.path("out.img")).unwrap(), b"untouched");
+    compile(dirty);
+    overlay(clean);
+    expect_line(&temp, &args, RETAIL_LINE);
+}
+
+#[test]
+fn pack_boot_feature_switches_and_manual_arguments() {
+    let temp = boot_fixture();
+    let switches: &[(&[&str], &str, bool)] = &[
+        (
+            &["--debug-panic", "4"],
+            "panic=4",
+            cfg!(feature = "debug-panic"),
+        ),
+        (
+            &["--debug-kmsg"],
+            "printk.devkmsg=on",
+            cfg!(feature = "debug-kmsg"),
+        ),
+        (
+            &["--bringup-ignore-unused"],
+            "pd_ignore_unused clk_ignore_unused regulator_ignore_unused",
+            cfg!(feature = "bringup-ignore-unused"),
+        ),
+        (
+            &["--bringup-s2idle"],
+            "mem_sleep_default=s2idle",
+            cfg!(feature = "bringup-s2idle"),
+        ),
+    ];
+    for &(options, added, enabled) in switches {
+        let manual = ["--cmdline", added];
+        if enabled || cfg!(feature = "debug-cmdline") {
+            expect_line(&temp, options, &format!("{RETAIL_LINE} {added}"));
+            expect_line(&temp, &manual, added);
+            let duplicate = [manual.as_slice(), options].concat();
+            rejection(&pack_boot(&temp, &duplicate), "duplicate argument");
+        } else {
+            rejection(
+                &pack_boot(&temp, options),
+                &format!("unexpected argument {}", options[0]),
+            );
+            rejection(&pack_boot(&temp, &manual), "--features");
+        }
+        assert!(!temp.path("out.img").exists());
+    }
+}
+
+#[cfg(any(feature = "debug-panic", feature = "debug-cmdline"))]
+#[test]
+fn pack_boot_debug_panic_checks_seconds() {
+    let temp = boot_fixture();
+    for value in ["-1", "0", "601", "65536", "x", "1.5"] {
+        rejection(&pack_boot(&temp, &["--debug-panic", value]), "1 to 600");
+        assert!(!temp.path("out.img").exists());
+    }
+    for value in ["1", "600"] {
+        expect_line(
+            &temp,
+            &["--debug-panic", value],
+            &format!("{RETAIL_LINE} panic={value}"),
+        );
+    }
+}
+
+#[cfg(feature = "debug-cmdline")]
+#[test]
+fn pack_boot_umbrella_combines_all_switches_before_init() {
+    let temp = boot_fixture();
+    expect_line(
+        &temp,
+        &[
+            "--cmdline",
+            "quiet -- init",
+            "--debug-panic",
+            "4",
+            "--debug-kmsg",
+            "--bringup-ignore-unused",
+            "--bringup-s2idle",
+        ],
+        "quiet panic=4 printk.devkmsg=on pd_ignore_unused clk_ignore_unused regulator_ignore_unused mem_sleep_default=s2idle -- init",
+    );
 }
 
 #[test]

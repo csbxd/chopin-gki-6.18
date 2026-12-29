@@ -458,25 +458,56 @@ int chopin_vcodec_smi_disable(int larb_id, const char *user)
 struct vc_larb_clk {
 	struct clk_hw hw;
 	int larb_id;
+	bool ccf_vote;
 };
 
 static int vc_larb_clk_prepare(struct clk_hw *hw)
 {
 	struct vc_larb_clk *c = container_of(hw, struct vc_larb_clk, hw);
+	int ret;
 
-	return chopin_vcodec_smi_enable(c->larb_id, "smi-clk");
+	ret = chopin_vcodec_smi_enable(c->larb_id, "smi-clk");
+	if (!ret)
+		c->ccf_vote = true;
+	return ret;
 }
 
 static void vc_larb_clk_unprepare(struct clk_hw *hw)
 {
 	struct vc_larb_clk *c = container_of(hw, struct vc_larb_clk, hw);
 
-	chopin_vcodec_smi_disable(c->larb_id, "smi-clk");
+	/* CCF serializes prepare/unprepare. A direct codec vote can make
+	 * is_prepared true during cleanup but belongs to the codec alone.
+	 */
+	if (c->ccf_vote) {
+		c->ccf_vote = false;
+		chopin_vcodec_smi_disable(c->larb_id, "smi-clk");
+	}
+}
+
+static int vc_larb_clk_is_prepared(struct clk_hw *hw)
+{
+	struct vc_larb_clk *c = container_of(hw, struct vc_larb_clk, hw);
+
+	guard(mutex)(&vcodec_pwr_lock);
+	switch (c->larb_id) {
+	case SMI_LARB4:
+		return core_ref != 0;
+	case SMI_LARB5:
+		return lat_ref != 0;
+	case SMI_LARB7:
+		return ven_ref != 0;
+	case SMI_LARB8:
+		return ven1_ref != 0;
+	default:
+		return 0;
+	}
 }
 
 static const struct clk_ops vc_larb_clk_ops = {
 	.prepare = vc_larb_clk_prepare,
 	.unprepare = vc_larb_clk_unprepare,
+	.is_prepared = vc_larb_clk_is_prepared,
 };
 
 static int chopin_vcodec_clk_probe(struct platform_device *pdev)

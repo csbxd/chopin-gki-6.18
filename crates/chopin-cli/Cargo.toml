@@ -14,5 +14,13 @@ chopin-ccodec-tool = { path = "../chopin-ccodec-tool" }
 chopin-cpio = { path = "../chopin-cpio" }
 chopin-kmi = { path = "../chopin-kmi" }
 
+[features]
+default = []
+debug-panic = ["chopin-bootimg/debug-panic"]
+debug-kmsg = ["chopin-bootimg/debug-kmsg"]
+bringup-ignore-unused = ["chopin-bootimg/bringup-ignore-unused"]
+bringup-s2idle = ["chopin-bootimg/bringup-s2idle"]
+debug-cmdline = ["chopin-bootimg/debug-cmdline"]
+
 [lints]
 workspace = true

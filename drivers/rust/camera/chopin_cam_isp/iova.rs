@@ -4,7 +4,7 @@
 #![allow(improper_ctypes)]
 use super::*;
 use b::{fd_install, get_file_active, get_unused_fd_flags, put_unused_fd};
-use kmi::{dma::*, iommu::iommu_get_domain_for_dev};
+use kmi::{dma::*, iommu::iommu_get_domain_for_dev, pm_runtime};
 
 const PORTS: [&CStr; 13] = [
     c"xiaomi,k10a-camera-port416",
@@ -23,11 +23,6 @@ const PORTS: [&CStr; 13] = [
 ];
 static MATCHES: p::Matches<13> = p::Matches::new(PORTS);
 static DRIVER: Storage<b::platform_driver> = Storage::zeroed();
-unsafe extern "C" {
-    fn devm_pm_runtime_enable(dev: *mut b::device) -> i32;
-    fn __pm_runtime_resume(dev: *mut b::device, flags: i32) -> i32;
-    fn __pm_runtime_suspend(dev: *mut b::device, flags: i32) -> i32;
-}
 unsafe extern "C" fn probe(pd: *mut b::platform_device) -> i32 {
     unsafe {
         let dev = &raw mut (*pd).dev;
@@ -44,7 +39,7 @@ unsafe extern "C" fn probe(pd: *mut b::platform_device) -> i32 {
             if !parms.is_null() {
                 (*parms).max_segment_size = 64 << 20;
             }
-            rc = devm_pm_runtime_enable(dev)
+            rc = pm_runtime::devm_pm_runtime_enable(dev)
         }
         rc
     }
@@ -105,9 +100,7 @@ unsafe fn device(ep: usize, usage: DmaUse) -> Ret<*mut b::device> {
         if !usage.votes(ep) {
             return Ok(dev);
         }
-        let rc = __pm_runtime_resume(dev, 4);
-        if rc < 0 {
-            __pm_runtime_suspend(dev, 4);
+        if let Err(rc) = pm_runtime::resume_and_get(dev) {
             b::put_device(dev);
             return Err(rc);
         }
@@ -148,7 +141,7 @@ unsafe fn routes(st: &mut Locked, node: usize, on: bool) -> Ret {
             for &ep in ports.iter().rev() {
                 let dev = mem::replace(st.dma.routes[node].get_mut(ep).ok_or(INVALID)?, null_mut());
                 if !dev.is_null() {
-                    __pm_runtime_suspend(dev, 4);
+                    pm_runtime::put_sync_suspend(dev);
                     b::put_device(dev)
                 }
             }
