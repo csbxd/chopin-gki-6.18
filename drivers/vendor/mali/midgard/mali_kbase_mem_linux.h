@@ -222,6 +222,7 @@ struct kbase_vmap_struct {
 	void *addr;
 	size_t size;
 	bool sync_needed;
+	bool is_vmap;
 };
 
 

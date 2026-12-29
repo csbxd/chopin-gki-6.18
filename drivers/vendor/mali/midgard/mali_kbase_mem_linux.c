@@ -3077,10 +3077,7 @@ static int kbase_vmap_phy_pages(struct kbase_context *kctx,
 	unsigned int offset_in_page = offset_bytes & ~PAGE_MASK;
 	size_t page_count = PFN_UP(offset_in_page + size);
 	struct tagged_addr *page_array;
-	struct page **pages;
-	void *cpu_addr = NULL;
-	pgprot_t prot;
-	size_t i;
+	void *cpu_addr;
 
 	if (!size || !map || !reg->cpu_alloc || !reg->gpu_alloc)
 		return -EINVAL;
@@ -3101,30 +3098,37 @@ static int kbase_vmap_phy_pages(struct kbase_context *kctx,
 	if (reg->flags & KBASE_REG_DONT_NEED)
 		return -EINVAL;
 
-	prot = PAGE_KERNEL;
-	if (!(reg->flags & KBASE_REG_CPU_CACHED)) {
-		/* Map uncached */
-		prot = pgprot_writecombine(prot);
-	}
-
 	page_array = kbase_get_cpu_phy_pages(reg);
 	if (!page_array)
 		return -ENOMEM;
 
-	pages = kmalloc_array(page_count, sizeof(struct page *), GFP_KERNEL);
-	if (!pages)
-		return -ENOMEM;
+	if (page_count == 1 && (reg->flags & KBASE_REG_CPU_CACHED) &&
+			!IS_ENABLED(CONFIG_HIGHMEM)) {
+		/* The linear mapping already has the required cache attributes. */
+		cpu_addr = page_address(as_page(page_array[page_index]));
+		map->is_vmap = false;
+	} else {
+		struct page **pages;
+		pgprot_t prot = PAGE_KERNEL;
+		size_t i;
 
-	for (i = 0; i < page_count; i++)
-		pages[i] = as_page(page_array[page_index + i]);
+		if (!(reg->flags & KBASE_REG_CPU_CACHED))
+			prot = pgprot_writecombine(prot);
 
-	/* Note: enforcing a RO prot_request onto prot is not done, since:
-	 * - CPU-arch-specific integration required
-	 * - kbase_vmap() requires no access checks to be made/enforced
-	 */
-	cpu_addr = vmap(pages, page_count, VM_MAP, prot);
+		pages = kmalloc_array(page_count, sizeof(*pages), GFP_KERNEL);
+		if (!pages)
+			return -ENOMEM;
 
-	kfree(pages);
+		for (i = 0; i < page_count; i++)
+			pages[i] = as_page(page_array[page_index + i]);
+
+		/* As with the linear mapping, prot_request is checked against
+		 * region permissions, not enforced by a read-only kernel mapping.
+		 */
+		cpu_addr = vmap(pages, page_count, VM_MAP, prot);
+		kfree(pages);
+		map->is_vmap = true;
+	}
 
 	if (!cpu_addr)
 		return -ENOMEM;
@@ -3210,8 +3214,11 @@ KBASE_EXPORT_TEST_API(kbase_vmap);
 static void kbase_vunmap_phy_pages(struct kbase_context *kctx,
 		struct kbase_vmap_struct *map)
 {
-	void *addr = (void *)((uintptr_t)map->addr & PAGE_MASK);
-	vunmap(addr);
+	if (map->is_vmap) {
+		void *addr = (void *)((uintptr_t)map->addr & PAGE_MASK);
+
+		vunmap(addr);
+	}
 
 	if (map->sync_needed)
 		kbase_sync_mem_regions(kctx, map, KBASE_SYNC_TO_DEVICE);
@@ -3223,6 +3230,7 @@ static void kbase_vunmap_phy_pages(struct kbase_context *kctx,
 	map->addr = NULL;
 	map->size = 0;
 	map->sync_needed = false;
+	map->is_vmap = false;
 }
 
 void kbase_vunmap(struct kbase_context *kctx, struct kbase_vmap_struct *map)

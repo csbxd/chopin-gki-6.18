@@ -114,6 +114,9 @@ kbase_devfreq_target(struct device *dev, unsigned long *target_freq, u32 flags)
 	struct kbase_device *kbdev = dev_get_drvdata(dev);
 	struct dev_pm_opp *opp;
 	unsigned long nominal_freq;
+#if IS_ENABLED(CONFIG_REGULATOR)
+	unsigned long prev_freqs[BASE_MAX_NR_CLOCKS_REGULATORS];
+#endif
 	unsigned long freqs[BASE_MAX_NR_CLOCKS_REGULATORS] = {0};
 	unsigned long volts[BASE_MAX_NR_CLOCKS_REGULATORS] = {0};
 	unsigned int i;
@@ -136,10 +139,14 @@ kbase_devfreq_target(struct device *dev, unsigned long *target_freq, u32 flags)
 	dev_pm_opp_put(opp);
 #endif
 
-	/*
-	 * Only update if there is a change of frequency
+	/* A regulator error can leave a clock at a new rate while the
+	 * nominal OPP still refers to the old one. Reconcile each pair then.
 	 */
-	if (kbdev->current_nominal_freq == nominal_freq) {
+	if (kbdev->current_nominal_freq == nominal_freq
+#if IS_ENABLED(CONFIG_REGULATOR)
+	    && !kbdev->nr_regulators
+#endif
+	   ) {
 		*target_freq = nominal_freq;
 		return 0;
 	}
@@ -162,9 +169,10 @@ kbase_devfreq_target(struct device *dev, unsigned long *target_freq, u32 flags)
 	 * transition interval).
 	 */
 	for (i = 0; i < kbdev->nr_clocks; i++) {
+		prev_freqs[i] = kbdev->current_freqs[i];
 		if (kbdev->regulators[i] &&
 				kbdev->current_voltages[i] != volts[i] &&
-				kbdev->current_freqs[i] < freqs[i]) {
+				prev_freqs[i] < freqs[i]) {
 			int err;
 
 			err = regulator_set_voltage(kbdev->regulators[i],
@@ -181,10 +189,15 @@ kbase_devfreq_target(struct device *dev, unsigned long *target_freq, u32 flags)
 #endif
 
 	for (i = 0; i < kbdev->nr_clocks; i++) {
-		if (kbdev->clocks[i]) {
+		if (kbdev->clocks[i] && kbdev->current_freqs[i] != freqs[i]) {
 			int err;
 
 			err = clk_set_rate(kbdev->clocks[i], freqs[i]);
+			/* CCF may return success after a failed provider update.
+			 * Confirm the exact MFG OPP before lowering voltage.
+			 */
+			if (!err && clk_get_rate(kbdev->clocks[i]) != freqs[i])
+				err = -EIO;
 			if (!err) {
 				kbdev->current_freqs[i] = freqs[i];
 			} else {
@@ -199,7 +212,9 @@ kbase_devfreq_target(struct device *dev, unsigned long *target_freq, u32 flags)
 	for (i = 0; i < kbdev->nr_clocks; i++) {
 		if (kbdev->regulators[i] &&
 				kbdev->current_voltages[i] != volts[i] &&
-				kbdev->current_freqs[i] > freqs[i]) {
+				(prev_freqs[i] > freqs[i] ||
+				 (prev_freqs[i] == freqs[i] &&
+				  kbdev->current_voltages[i] > volts[i]))) {
 			int err;
 
 			err = regulator_set_voltage(kbdev->regulators[i],
@@ -215,11 +230,11 @@ kbase_devfreq_target(struct device *dev, unsigned long *target_freq, u32 flags)
 	}
 #endif
 
-	kbase_devfreq_set_core_mask(kbdev, core_mask);
+	if (core_mask != kbdev->current_core_mask)
+		kbase_devfreq_set_core_mask(kbdev, core_mask);
 
 	*target_freq = nominal_freq;
 	kbdev->current_nominal_freq = nominal_freq;
-	kbdev->current_core_mask = core_mask;
 
 	KBASE_TLSTREAM_AUX_DEVFREQ_TARGET(kbdev, (u64)nominal_freq);
 
@@ -642,6 +657,8 @@ int kbase_devfreq_init(struct kbase_device *kbdev)
 			kbdev->current_freqs[i] = 0;
 	}
 	kbdev->current_nominal_freq = kbdev->current_freqs[0];
+	/* PM initialized core availability before devfreq can publish ->target. */
+	kbdev->current_core_mask = kbdev->pm.backend.ca_cores_enabled;
 
 	dp = &kbdev->devfreq_profile;
 

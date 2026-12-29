@@ -52,38 +52,41 @@ void kbase_devfreq_set_core_mask(struct kbase_device *kbdev, u64 core_mask)
 {
 	struct kbase_pm_backend_data *pm_backend = &kbdev->pm.backend;
 	unsigned long flags;
+	u64 debug_mask;
+	bool dummy_job_wa = false;
 
 	spin_lock_irqsave(&kbdev->hwaccess_lock, flags);
+	if (core_mask == pm_backend->ca_cores_enabled) {
+		spin_unlock_irqrestore(&kbdev->hwaccess_lock, flags);
+		return;
+	}
 
 #if MALI_USE_CSF
-	if (!(core_mask & kbdev->pm.debug_core_mask)) {
-		dev_err(kbdev->dev,
-			"OPP core mask 0x%llX does not intersect with debug mask 0x%llX\n",
-			core_mask, kbdev->pm.debug_core_mask);
-		goto unlock;
-	}
+	debug_mask = kbdev->pm.debug_core_mask;
 #else
-	if (!(core_mask & kbdev->pm.debug_core_mask_all)) {
+	debug_mask = kbdev->pm.debug_core_mask_all;
+#endif
+	if (!(core_mask & debug_mask)) {
+		spin_unlock_irqrestore(&kbdev->hwaccess_lock, flags);
 		dev_err(kbdev->dev, "OPP core mask 0x%llX does not intersect with debug mask 0x%llX\n",
-				core_mask, kbdev->pm.debug_core_mask_all);
-		goto unlock;
+			core_mask, debug_mask);
+		return;
 	}
 
-	if (kbase_dummy_job_wa_enabled(kbdev)) {
-		dev_err(kbdev->dev, "Dynamic core scaling not supported as dummy job WA is enabled");
-		goto unlock;
+#if !MALI_USE_CSF
+	dummy_job_wa = kbase_dummy_job_wa_enabled(kbdev);
+#endif
+	if (!dummy_job_wa) {
+		pm_backend->ca_cores_enabled = core_mask;
+		kbdev->current_core_mask = core_mask;
+		kbase_pm_update_state(kbdev);
 	}
-#endif /* MALI_USE_CSF */
-
-	pm_backend->ca_cores_enabled = core_mask;
-
-	kbase_pm_update_state(kbdev);
-
-unlock:
 	spin_unlock_irqrestore(&kbdev->hwaccess_lock, flags);
 
-	dev_dbg(kbdev->dev, "Devfreq policy : new core mask=%llX\n",
-			pm_backend->ca_cores_enabled);
+	if (dummy_job_wa)
+		dev_err_once(kbdev->dev, "Dynamic core scaling not supported as dummy job WA is enabled\n");
+	else
+		dev_dbg(kbdev->dev, "Devfreq policy : new core mask=%llX\n", core_mask);
 }
 KBASE_EXPORT_TEST_API(kbase_devfreq_set_core_mask);
 #endif
