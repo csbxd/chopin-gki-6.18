@@ -1,0 +1,270 @@
+diff --git a/init/Android.bp b/init/Android.bp
+index 0e52784..49a9819 100644
+--- a/init/Android.bp
++++ b/init/Android.bp
+@@ -54,7 +54,10 @@ prebuilt_etc {
+
+ prebuilt_etc {
+     name: "init.mt6893.power.rc",
+-    src: "init.mt6893.power.rc",
++    src: select(soong_config_variable("xiaomi_mt6893", "chopin_gki_618"), {
++        true: "init.mt6893.power.gki.rc",
++        default: "init.mt6893.power.rc",
++    }),
+     sub_dir: "init/hw",
+     vendor: true,
+ }
+diff --git a/mt6893.mk b/mt6893.mk
+index c32f24a..64c0577 100644
+--- a/mt6893.mk
++++ b/mt6893.mk
+@@ -96,11 +96,6 @@ PRODUCT_PACKAGES += \
+ PRODUCT_PACKAGES += \
+     android.hardware.ir-service.example
+
+-# Cgroup
+-PRODUCT_COPY_FILES += \
+-    system/core/libprocessgroup/profiles/cgroups_30.json:$(TARGET_COPY_OUT_VENDOR)/etc/cgroups.json \
+-    system/core/libprocessgroup/profiles/task_profiles_30.json:$(TARGET_COPY_OUT_VENDOR)/etc/task_profiles.json
+-
+ # DebugFS
+ PRODUCT_SET_DEBUGFS_RESTRICTIONS := true
+
+@@ -240,8 +235,28 @@ PRODUCT_PACKAGES += \
+     libmtkperf_client \
+     libmtkperf_client_vendor
+
++# CHOPIN_GKI_618=true selects the Android 17 scheduler and HWUI defaults
++# only for Chopin images paired with GKI. Other builds still boot Linux 4.14.
++ifneq ($(and $(filter true,$(CHOPIN_GKI_618)),$(filter custom_chopin custom_chopin_rn10pro,$(TARGET_PRODUCT))),)
++$(call soong_config_set_bool,xiaomi_mt6893,chopin_gki_618,true)
++TARGET_USES_VULKAN := true
++
++# Keep the higher interaction boost brief after the last input event.
++PRODUCT_VENDOR_PROPERTIES += \
++    vendor.powerhal.interaction.min=700 \
++    vendor.powerhal.interaction.offset=200
++
++# First API level 30 causes libprocessgroup to load task_profiles_30.json
++# after the system defaults. Restore the platform cpu profiles at vendor priority.
+ PRODUCT_COPY_FILES += \
++    system/core/libprocessgroup/profiles/task_profiles.json:$(TARGET_COPY_OUT_VENDOR)/etc/task_profiles.json \
++    $(LOCAL_PATH)/configs/powerhint-gki.json:$(TARGET_COPY_OUT_VENDOR)/etc/powerhint.json
++else
++PRODUCT_COPY_FILES += \
++    system/core/libprocessgroup/profiles/cgroups_30.json:$(TARGET_COPY_OUT_VENDOR)/etc/cgroups.json \
++    system/core/libprocessgroup/profiles/task_profiles_30.json:$(TARGET_COPY_OUT_VENDOR)/etc/task_profiles.json \
+     $(LOCAL_PATH)/configs/powerhint.json:$(TARGET_COPY_OUT_VENDOR)/etc/powerhint.json
++endif
+
+ $(call soong_config_set,power_libperfmgr,mode_extension_lib,//$(LOCAL_PATH):libperfmgr-ext-xiaomi)
+
+diff --git a/configs/powerhint-gki.json b/configs/powerhint-gki.json
+new file mode 100644
+index 0000000..2ce3010
+--- /dev/null
++++ b/configs/powerhint-gki.json
+@@ -0,0 +1,136 @@
++{
++  "Nodes": [
++    {
++      "Name": "TopAppUClampMin",
++      "Path": "/dev/cpuctl/top-app/cpu.uclamp.min",
++      "Values": [
++        "80",
++        "60",
++        "0"
++      ],
++      "DefaultIndex": 2,
++      "ResetOnInit": true,
++      "Truncate": false,
++      "WriteOnly": true
++    },
++    {
++      "Name": "ForegroundUClampMin",
++      "Path": "/dev/cpuctl/foreground/cpu.uclamp.min",
++      "Values": [
++        "20",
++        "0"
++      ],
++      "DefaultIndex": 1,
++      "ResetOnInit": true,
++      "Truncate": false,
++      "WriteOnly": true
++    },
++    {
++      "Name": "GPUSchedMode",
++      "Path": "/sys/devices/platform/13000000.mali/js_ctx_scheduling_mode",
++      "Values": [
++        "0",
++        "1"
++      ],
++      "DefaultIndex": 0,
++      "ResetOnInit": true
++    },
++    {
++      "Name": "GPUSchedPeriod",
++      "Path": "/sys/devices/platform/13000000.mali/js_scheduling_period",
++      "Values": [
++        "100",
++        "75",
++        "50",
++        "0"
++      ],
++      "ResetOnInit": true,
++      "DefaultIndex": 0
++    },
++    {
++      "Name": "GPUDVFSInterval",
++      "Path": "/sys/devices/platform/13000000.mali/dvfs_period",
++      "Values": [
++        "100",
++        "75",
++        "50"
++      ],
++      "ResetOnInit": true,
++      "DefaultIndex": 0
++    },
++    {
++      "Name": "DRAMOppMin",
++      "Path": "/proc/perfmgr/boost_ctrl/dram_ctrl/ddr",
++      "Values": [
++        "1",
++        "-1"
++      ],
++      "ResetOnInit": true
++    },
++    {
++      "Name": "PowerHALRenderingState",
++      "Path": "vendor.powerhal.rendering",
++      "Values": [
++        "EXPENSIVE_RENDERING",
++        ""
++      ],
++      "Type": "Property"
++    }
++  ],
++  "Actions": [
++    {
++      "PowerHint": "INTERACTION",
++      "Node": "TopAppUClampMin",
++      "Duration": 0,
++      "Value": "80"
++    },
++    {
++      "PowerHint": "INTERACTION",
++      "Node": "ForegroundUClampMin",
++      "Duration": 0,
++      "Value": "20"
++    },
++    {
++      "PowerHint": "LAUNCH",
++      "Node": "TopAppUClampMin",
++      "Duration": 2000,
++      "Value": "60"
++    },
++    {
++      "PowerHint": "LAUNCH",
++      "Node": "ForegroundUClampMin",
++      "Duration": 2000,
++      "Value": "20"
++    },
++    {
++      "PowerHint": "LAUNCH",
++      "Node": "DRAMOppMin",
++      "Duration": 2000,
++      "Value": "1"
++    },
++    {
++      "PowerHint": "EXPENSIVE_RENDERING",
++      "Node": "PowerHALRenderingState",
++      "Duration": 0,
++      "Value": "EXPENSIVE_RENDERING"
++    },
++    {
++      "PowerHint": "EXPENSIVE_RENDERING",
++      "Node": "GPUSchedPeriod",
++      "Duration": 0,
++      "Value": "100"
++    },
++    {
++      "PowerHint": "EXPENSIVE_RENDERING",
++      "Node": "GPUDVFSInterval",
++      "Duration": 0,
++      "Value": "75"
++    },
++    {
++      "PowerHint": "EXPENSIVE_RENDERING",
++      "Node": "GPUSchedMode",
++      "Duration": 0,
++      "Value": "1"
++    }
++  ]
++}
+diff --git a/init/init.mt6893.power.gki.rc b/init/init.mt6893.power.gki.rc
+new file mode 100644
+index 0000000..234eaba
+--- /dev/null
++++ b/init/init.mt6893.power.gki.rc
+@@ -0,0 +1,61 @@
++on init
++    # update cpus for cpuset cgroup
++    write /dev/cpuset/background/cpus 0-3
++    write /dev/cpuset/camera-daemon/cpus 0-7
++    write /dev/cpuset/foreground/cpus 0-6
++    write /dev/cpuset/restricted/cpus 0-3
++    write /dev/cpuset/system-background/cpus 0-3
++    write /dev/cpuset/top-app/cpus 0-7
++
++on post-fs-data
++    # zram
++    write /sys/block/zram0/comp_algorithm zstd
++    write /proc/sys/vm/page-cluster 0
++    write /proc/sys/vm/swappiness 100
++    write /sys/kernel/mm/swap/vma_ra_enabled false
++
++    # boot time fs tune
++    write /sys/block/sdc/queue/iostats 0
++    write /sys/block/sdc/queue/nr_requests 256
++
++    # RCU and threaded IRQs have RT priority even for very short bursts.
++    # Let utilization drive DVFS. Explicit task and top-app clamps still apply.
++    write /proc/sys/kernel/sched_util_clamp_min_rt_default 0
++
++    # Each cluster has its own schedutil policy and driver-provided rate limit.
++    write /sys/devices/system/cpu/cpufreq/policy0/scaling_governor "schedutil"
++    write /sys/devices/system/cpu/cpufreq/policy4/scaling_governor "schedutil"
++    write /sys/devices/system/cpu/cpufreq/policy7/scaling_governor "schedutil"
++
++    # Set thermal mode to default
++    write /sys/devices/virtual/thermal/thermal_message/sconfig 0
++
++on property:sys.boot_completed=1
++    # Enable ZRAM on boot_complete
++    swapon_all /vendor/etc/fstab.mt6893
++
++    # end boot time fs tune
++    write /sys/block/sdc/queue/iostats 1
++    write /sys/block/sdc/queue/nr_requests 128
++
++    # Enable PowerHAL hint processing
++    setprop vendor.powerhal.init 1
++
++service vendor.gralloc-4-0 /vendor/bin/hw/android.hardware.graphics.allocator@4.0-service-mediatek
++    class hal animation
++    interface android.hardware.graphics.allocator@4.0::IAllocator default
++    user system
++    group graphics drmrpc
++    capabilities SYS_NICE
++    onrestart restart surfaceflinger
++    task_profiles ProcessCapacityHigh HighPerformance
++    override
++
++service vendor.hwcomposer-2-3 /vendor/bin/hw/android.hardware.graphics.composer@2.3-service
++    override
++    class hal animation
++    user system
++    group graphics drmrpc
++    capabilities SYS_NICE
++    onrestart restart surfaceflinger
++    task_profiles HighPerformance

@@ -18,7 +18,7 @@ Pure Android 17 GKI (`android17-6.18-lts`, 6.18.67) + out-of-tree Kleaf DDK driv
 | **2b. Upstream SoC DDK** | [`drivers/soc/`](drivers/soc/) | 24 upstream Linux 6.18 out-of-tree DDK modules (`cfg80211`, MTK clocks, pinctrl, PMIC/MT6359, UFS, USB/MTU3, SPI, I2C, LVTS, IOMMU/SMI, TEE/OP-TEE/MiTEE) |
 | **2c. Vendor DDK** | [`drivers/vendor/`](drivers/vendor/) | 16 decoupled vendor modules (`mtk_cmdq` split out of `chopin_vcodec`, `chopin_drm`, `chopin_vcodec`, `chopin_mali`, `chopin_audio`, `chopin_modem`, `chopin_apusys`, 9 connectivity modules) |
 | **3. Device Tree Overlays** | [`dts/`](dts/) | 8 modular hardware overlays (`01-core.dtso` .. `08-conn.dtso`) |
-| **4. Android Userspace** | [`android/`](android/) | Android 17 `frameworks/av` Codec2 patch + `pool.S` module, Rust `chopin-handset` KSU module, [Recovery guard and policy](android/handset/README.md#recovery-entry) |
+| **4. Android Userspace** | [`android/`](android/) | [PixelOS 17 CPU scheduling and HWUI](android/mt6893-common/README.md), Android 17 `frameworks/av` Codec2 patch + `pool.S` module, Rust `chopin-handset` KSU module, [Recovery guard and policy](android/handset/README.md#recovery-entry) |
 | **5. Rust Tooling Workspace** | [`crates/`](crates/) | Pure-Rust zero-dependency Cargo workspace (`chopin-cli`, `chopin-kmi`, `chopin-cpio`, `chopin-bootimg`, `chopin-ccodec-tool`, `chopin-handset`) |
 | **Documentation** | [`docs/`](docs/) | [`architecture.md`](docs/architecture.md), [`dependency-tree.md`](docs/dependency-tree.md), [`parity-4.14.md`](docs/parity-4.14.md) |
 
