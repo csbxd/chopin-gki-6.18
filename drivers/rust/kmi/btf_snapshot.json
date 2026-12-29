@@ -36,6 +36,37 @@
    },
    "pub struct attribute_group {\n    pub name: *const ffi::c_char,\n    pub is_visible: ::core::option::Option<\n        unsafe extern \"C\" fn(arg1: *mut kobject, arg2: *mut attribute, arg3: ffi::c_int) -> umode_t,\n    >,\n    pub is_bin_visible: ::core::option::Option<\n        unsafe extern \"C\" fn(\n            arg1: *mut kobject,\n            arg2: *const bin_attribute,\n            arg3: ffi::c_int,\n        ) -> umode_t,\n    >,\n    pub bin_size: ::core::option::Option<\n        unsafe extern \"C\" fn(\n            arg1: *mut kobject,\n            arg2: *const bin_attribute,\n            arg3: ffi::c_int,\n        ) -> usize,\n    >,\n    pub attrs: *mut *mut attribute,\n    pub bin_attrs: *const *const bin_attribute,\n}"
   ],
+  "block_device": [
+   "fields",
+   {
+    "": 1152,
+    "@": 8,
+    "__bd_flags": 48,
+    "bd_claiming": 72,
+    "bd_dev": 52,
+    "bd_device": 224,
+    "bd_disk": 16,
+    "bd_fsfreeze_count": 152,
+    "bd_fsfreeze_mutex": 160,
+    "bd_holder": 80,
+    "bd_holder_dir": 144,
+    "bd_holder_lock": 96,
+    "bd_holder_ops": 88,
+    "bd_holders": 136,
+    "bd_mapping": 56,
+    "bd_meta_info": 200,
+    "bd_nr_sectors": 8,
+    "bd_openers": 64,
+    "bd_queue": 24,
+    "bd_security": 216,
+    "bd_size_lock": 68,
+    "bd_stamp": 40,
+    "bd_start_sect": 0,
+    "bd_stats": 32,
+    "bd_writers": 208
+   },
+   "pub struct block_device {\n    pub bd_start_sect: sector_t,\n    pub bd_nr_sectors: sector_t,\n    pub bd_disk: *mut gendisk,\n    pub bd_queue: *mut request_queue,\n    pub bd_stats: *mut disk_stats,\n    pub bd_stamp: ffi::c_ulong,\n    pub __bd_flags: atomic_t,\n    pub bd_dev: dev_t,\n    pub bd_mapping: *mut address_space,\n    pub bd_openers: atomic_t,\n    pub bd_size_lock: spinlock_t,\n    pub bd_claiming: *mut ffi::c_void,\n    pub bd_holder: *mut ffi::c_void,\n    pub bd_holder_ops: *const blk_holder_ops,\n    pub bd_holder_lock: mutex,\n    pub bd_holders: ffi::c_int,\n    pub bd_holder_dir: *mut kobject,\n    pub bd_fsfreeze_count: atomic_t,\n    pub bd_fsfreeze_mutex: mutex,\n    pub bd_meta_info: *mut partition_meta_info,\n    pub bd_writers: ffi::c_int,\n    pub bd_security: *mut ffi::c_void,\n    pub bd_device: device,\n}"
+  ],
   "blocking_notifier_head": [
    "fields",
    {
@@ -2148,6 +2179,196 @@
      8,
      "const const struct bin_attribute **",
      "const const struct bin_attribute **"
+    ]
+   ]
+  ],
+  "block_device": [
+   "STRUCT",
+   1152,
+   [
+    [
+     "bd_start_sect",
+     0,
+     0,
+     8,
+     "sector_t",
+     "unsigned long long"
+    ],
+    [
+     "bd_nr_sectors",
+     64,
+     0,
+     8,
+     "sector_t",
+     "unsigned long long"
+    ],
+    [
+     "bd_disk",
+     128,
+     0,
+     8,
+     "struct gendisk *",
+     "struct gendisk *"
+    ],
+    [
+     "bd_queue",
+     192,
+     0,
+     8,
+     "struct request_queue *",
+     "struct request_queue *"
+    ],
+    [
+     "bd_stats",
+     256,
+     0,
+     8,
+     "type_tag struct disk_stats *",
+     "type_tag struct disk_stats *"
+    ],
+    [
+     "bd_stamp",
+     320,
+     0,
+     8,
+     "unsigned long",
+     "unsigned long"
+    ],
+    [
+     "__bd_flags",
+     384,
+     0,
+     4,
+     "atomic_t",
+     "struct (anon)"
+    ],
+    [
+     "bd_dev",
+     416,
+     0,
+     4,
+     "dev_t",
+     "unsigned int"
+    ],
+    [
+     "bd_mapping",
+     448,
+     0,
+     8,
+     "struct address_space *",
+     "struct address_space *"
+    ],
+    [
+     "bd_openers",
+     512,
+     0,
+     4,
+     "atomic_t",
+     "struct (anon)"
+    ],
+    [
+     "bd_size_lock",
+     544,
+     0,
+     4,
+     "spinlock_t",
+     "struct spinlock"
+    ],
+    [
+     "bd_claiming",
+     576,
+     0,
+     8,
+     "void *",
+     "void *"
+    ],
+    [
+     "bd_holder",
+     640,
+     0,
+     8,
+     "void *",
+     "void *"
+    ],
+    [
+     "bd_holder_ops",
+     704,
+     0,
+     8,
+     "const struct blk_holder_ops *",
+     "const struct blk_holder_ops *"
+    ],
+    [
+     "bd_holder_lock",
+     768,
+     0,
+     40,
+     "struct mutex",
+     "struct mutex"
+    ],
+    [
+     "bd_holders",
+     1088,
+     0,
+     4,
+     "int",
+     "int"
+    ],
+    [
+     "bd_holder_dir",
+     1152,
+     0,
+     8,
+     "struct kobject *",
+     "struct kobject *"
+    ],
+    [
+     "bd_fsfreeze_count",
+     1216,
+     0,
+     4,
+     "atomic_t",
+     "struct (anon)"
+    ],
+    [
+     "bd_fsfreeze_mutex",
+     1280,
+     0,
+     40,
+     "struct mutex",
+     "struct mutex"
+    ],
+    [
+     "bd_meta_info",
+     1600,
+     0,
+     8,
+     "struct partition_meta_info *",
+     "struct partition_meta_info *"
+    ],
+    [
+     "bd_writers",
+     1664,
+     0,
+     4,
+     "int",
+     "int"
+    ],
+    [
+     "bd_security",
+     1728,
+     0,
+     8,
+     "void *",
+     "void *"
+    ],
+    [
+     "bd_device",
+     1792,
+     0,
+     928,
+     "struct device",
+     "struct device"
     ]
    ]
   ],
