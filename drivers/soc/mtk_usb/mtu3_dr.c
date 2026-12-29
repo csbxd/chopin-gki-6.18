@@ -131,7 +131,7 @@ static void ssusb_mode_sw_work(struct work_struct *work)
 		container_of(work, struct otg_switch_mtk, dr_work);
 	struct ssusb_mtk *ssusb = otg_sx_to_ssusb(otg_sx);
 	struct mtu3 *mtu = ssusb->u3d;
-	enum usb_role desired_role = otg_sx->desired_role;
+	enum usb_role desired_role = READ_ONCE(otg_sx->desired_role);
 	enum usb_role current_role;
 
 	current_role = ssusb->is_host ? USB_ROLE_HOST : USB_ROLE_DEVICE;
@@ -175,11 +175,23 @@ static void ssusb_mode_sw_work(struct work_struct *work)
 static void ssusb_set_mode(struct otg_switch_mtk *otg_sx, enum usb_role role)
 {
 	struct ssusb_mtk *ssusb = otg_sx_to_ssusb(otg_sx);
+	struct mtu3 *mtu = ssusb->u3d;
+	unsigned long flags;
 
 	if (ssusb->dr_mode != USB_DR_MODE_OTG)
 		return;
 
-	otg_sx->desired_role = role;
+	/* Observe NONE before the worker maps it to the default peripheral.
+	 * A late DEVICE notification may follow endpoint configuration.
+	 */
+	if (mtu && mtu->data_ws) {
+		spin_lock_irqsave(&mtu->lock, flags);
+		WRITE_ONCE(otg_sx->desired_role, role);
+		mtu3_set_data_session(mtu, role == USB_ROLE_DEVICE && mtu->data_configured);
+		spin_unlock_irqrestore(&mtu->lock, flags);
+	} else {
+		WRITE_ONCE(otg_sx->desired_role, role);
+	}
 	queue_work(system_freezable_wq, &otg_sx->dr_work);
 }
 

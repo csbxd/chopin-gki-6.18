@@ -185,6 +185,10 @@ static int mtu3_gadget_ep_enable(struct usb_ep *ep,
 	}
 
 	spin_lock_irqsave(&mtu->lock, flags);
+	if (mtu->system_suspending) {
+		ret = -ESHUTDOWN;
+		goto error;
+	}
 	mep->desc = desc;
 	mep->comp_desc = ep->comp_desc;
 
@@ -194,6 +198,8 @@ static int mtu3_gadget_ep_enable(struct usb_ep *ep,
 
 	mep->flags = MTU3_EP_ENABLED;
 	mtu->active_ep++;
+	if (mtu->active_ep == 1)
+		mtu3_set_data_session(mtu, true);
 
 error:
 	spin_unlock_irqrestore(&mtu->lock, flags);
@@ -222,6 +228,8 @@ static int mtu3_gadget_ep_disable(struct usb_ep *ep)
 	mtu3_ep_disable(mep);
 	mep->flags = 0;
 	mtu->active_ep--;
+	if (!mtu->active_ep)
+		mtu3_set_data_session(mtu, false);
 	spin_unlock_irqrestore(&(mtu->lock), flags);
 
 	dev_dbg(mtu->dev, "%s active_ep=%d, mtu3 is_active=%d\n",
@@ -303,8 +311,8 @@ static int mtu3_gadget_queue(struct usb_ep *ep,
 
 	spin_lock_irqsave(&mtu->lock, flags);
 
-	if (mtu3_prepare_transfer(mep)) {
-		ret = -EAGAIN;
+	if (mtu->system_suspending || mtu3_prepare_transfer(mep)) {
+		ret = mtu->system_suspending ? -ESHUTDOWN : -EAGAIN;
 		usb_gadget_unmap_request(&mtu->g, req, mep->is_in);
 		goto error;
 	}
@@ -500,6 +508,8 @@ static int mtu3_gadget_pullup(struct usb_gadget *gadget, int is_on)
 	spin_lock_irqsave(&mtu->lock, flags);
 
 	is_on = !!is_on;
+	if (!is_on)
+		mtu3_set_data_session(mtu, false);
 	if (!mtu->is_active) {
 		/* save it for mtu3_start() to process the request */
 		mtu->softconnect = is_on;
@@ -588,6 +598,7 @@ static int mtu3_gadget_stop(struct usb_gadget *g)
 
 	stop_activity(mtu);
 	mtu->gadget_driver = NULL;
+	mtu3_set_data_session(mtu, false);
 
 	if (mtu->ssusb->dr_mode == USB_DR_MODE_PERIPHERAL)
 		mtu3_stop(mtu);
@@ -796,6 +807,7 @@ void mtu3_gadget_suspend(struct mtu3 *mtu)
 void mtu3_gadget_disconnect(struct mtu3 *mtu)
 {
 	dev_dbg(mtu->dev, "gadget DISCONNECT\n");
+	mtu3_set_data_session(mtu, false);
 	if (mtu->async_callbacks && mtu->gadget_driver && mtu->gadget_driver->disconnect) {
 		spin_unlock(&mtu->lock);
 		mtu->gadget_driver->disconnect(&mtu->g);

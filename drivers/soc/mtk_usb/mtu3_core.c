@@ -919,6 +919,44 @@ static int mtu3_set_dma_mask(struct mtu3 *mtu)
 	return ret;
 }
 
+static void mtu3_unregister_data_ws(void *data)
+{
+	wakeup_source_unregister(data);
+}
+
+static bool mtu3_data_active(struct mtu3 *mtu)
+{
+	struct ssusb_mtk *ssusb = mtu->ssusb;
+
+	lockdep_assert_held(&mtu->lock);
+	return mtu->data_configured &&
+		(ssusb->dr_mode == USB_DR_MODE_PERIPHERAL ||
+		 (ssusb->dr_mode == USB_DR_MODE_OTG &&
+		  ssusb->otg_switch.desired_role == USB_ROLE_DEVICE));
+}
+
+/*
+ * Stock keeps the device awake for a USB data session. On Chopin DEVICE
+ * is also the default without a cable. Require a real USB2 link and a
+ * non-control endpoint. Bus suspend alone does not end the configuration.
+ */
+void mtu3_set_data_session(struct mtu3 *mtu, bool configured)
+{
+	if (!mtu->data_ws)
+		return;
+
+	lockdep_assert_held(&mtu->lock);
+	mtu->data_configured = configured && mtu->gadget_driver &&
+		mtu->is_active && mtu->softconnect && mtu->connected &&
+		mtu->active_ep > 0 && (mtu->g.speed == USB_SPEED_FULL ||
+				       mtu->g.speed == USB_SPEED_HIGH);
+
+	if (mtu3_data_active(mtu))
+		__pm_stay_awake(mtu->data_ws);
+	else
+		__pm_relax(mtu->data_ws);
+}
+
 int ssusb_gadget_init(struct ssusb_mtk *ssusb)
 {
 	struct device *dev = ssusb->dev;
@@ -958,6 +996,20 @@ int ssusb_gadget_init(struct ssusb_mtk *ssusb)
 
 	dev_dbg(dev, "mac_base=0x%p, ippc_base=0x%p\n",
 		mtu->mac_base, mtu->ippc_base);
+
+	/* A dedicated source cannot be relaxed by unrelated device events.
+	 * Register before the IRQ so devres drains it before freeing the source.
+	 */
+	if (IS_ENABLED(CONFIG_PM_SLEEP) &&
+	    of_device_is_compatible(dev->of_node, "xiaomi,chopin-mtu3") &&
+	    of_property_read_bool(dev->of_node, "xiaomi,retain-usb2-s2idle")) {
+		mtu->data_ws = wakeup_source_register(dev, "chopin-usb2-data");
+		if (!mtu->data_ws)
+			return -ENOMEM;
+		ret = devm_add_action_or_reset(dev, mtu3_unregister_data_ws, mtu->data_ws);
+		if (ret)
+			return ret;
+	}
 
 	ret = mtu3_hw_init(mtu);
 	if (ret) {
@@ -1034,6 +1086,22 @@ int ssusb_gadget_suspend(struct ssusb_mtk *ssusb, pm_message_t msg)
 {
 	struct mtu3 *mtu = ssusb->u3d;
 
+	/* Close the race with SET_CONFIGURATION after the PM wakeup check.
+	 * Never tear down a live QMU/IRQ/PHY to force a system suspend.
+	 */
+	if (mtu->data_ws && !PMSG_IS_AUTO(msg)) {
+		unsigned long flags;
+
+		spin_lock_irqsave(&mtu->lock, flags);
+		if (mtu3_data_active(mtu)) {
+			spin_unlock_irqrestore(&mtu->lock, flags);
+			return -EBUSY;
+		}
+		mtu->data_configured = false;
+		mtu->system_suspending = true;
+		spin_unlock_irqrestore(&mtu->lock, flags);
+	}
+
 	if (!mtu->gadget_driver)
 		return 0;
 
@@ -1055,13 +1123,19 @@ int ssusb_gadget_resume(struct ssusb_mtk *ssusb, pm_message_t msg)
 {
 	struct mtu3 *mtu = ssusb->u3d;
 
-	if (!mtu->gadget_driver)
-		return 0;
+	if (mtu->gadget_driver)
+		mtu3_dev_resume(mtu);
 
-	mtu3_dev_resume(mtu);
+	if (mtu->data_ws && !PMSG_IS_AUTO(msg)) {
+		unsigned long flags;
+
+		spin_lock_irqsave(&mtu->lock, flags);
+		mtu->system_suspending = false;
+		spin_unlock_irqrestore(&mtu->lock, flags);
+	}
 
 	/* Restore soft connect for system resume */
-	if (mtu->softconnect && !PMSG_IS_AUTO(msg))
+	if (mtu->gadget_driver && mtu->softconnect && !PMSG_IS_AUTO(msg))
 		mtu3_dev_on_off(mtu, 1);
 
 	return 0;

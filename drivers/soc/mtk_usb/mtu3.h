@@ -340,6 +340,11 @@ struct mtu3 {
 	int slot;
 	int active_ep;
 
+	/* Chopin USB2 data session. Mutable state is protected by lock. */
+	struct wakeup_source *data_ws;
+	bool data_configured;
+	bool system_suspending;
+
 	struct dma_pool	*qmu_gpd_pool;
 	enum mtu3_g_ep0_state ep0_state;
 	struct usb_gadget g;	/* the gadget */
@@ -435,6 +440,7 @@ void mtu3_gadget_reset(struct mtu3 *mtu);
 void mtu3_gadget_suspend(struct mtu3 *mtu);
 void mtu3_gadget_resume(struct mtu3 *mtu);
 void mtu3_gadget_disconnect(struct mtu3 *mtu);
+void mtu3_set_data_session(struct mtu3 *mtu, bool configured);
 
 irqreturn_t mtu3_ep0_isr(struct mtu3 *mtu);
 extern const struct usb_ep_ops mtu3_ep0_ops;
