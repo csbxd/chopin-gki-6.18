@@ -37,6 +37,112 @@ const STAGE_MASK: u32 = 7 << 29;
 const STAGE_KERNEL: u32 = 3 << 29;
 const RPMBP: u32 = 1 << 3;
 
+/// Size in bytes of LK's `/chosen/ram_console` property (four LE `u32` words).
+pub const RAM_CONSOLE_PROP_BYTES: usize = 16;
+/// Size in bytes of the MediaTek `expdb` `ipanic_header` prefix inspected before clearing.
+pub const EXPDB_HDR_BYTES: usize = 8;
+const AEE_IPANIC_MAGIC: u32 = 0xaee0_dead;
+const AEE_IPANIC_MIN_VERSION: u32 = 0x10;
+const RAM_CONSOLE_DEF_SRAM: u32 = 1;
+const RAM_CONSOLE_MIN_SIZE: usize = 0x44;
+const RAM_CONSOLE_MAX_SIZE: usize = 0x10_000;
+const RAM_CONSOLE_SIG: u32 = 0x4347_4244; // "DBGC"
+const RAM_CONSOLE_OFF_PL: u32 = 0x40;
+const RAM_CONSOLE_EXP_MAGIC: u32 = 0xaeed_ead0;
+const RAM_CONSOLE_EXP_TYPE_MAX: u32 = 0x0f;
+const RC_HDR_SIG: usize = 0x00;
+const RC_HDR_OFF_PL: usize = 0x04;
+const RC_HDR_OFF_LLK: usize = 0x14;
+const RC_HDR_SZ_LK: usize = 0x18;
+const RC_HDR_OFF_LINUX: usize = 0x2c;
+
+/// MediaTek SRAM `ram_console` window parsed from `/chosen/ram_console`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RamConsoleDesc {
+    /// Physical base address of the Non-Secure SRAM `ram_console` region.
+    pub addr: u64,
+    /// Size in bytes of the SRAM `ram_console` window.
+    pub size: usize,
+}
+
+/// Decode LK's `/chosen/ram_console` property (`[sram_addr, sram_size, def_type, mem_info_off]`).
+/// LK writes native little-endian `u32` words rather than big-endian FDT cells.
+pub fn parse_ram_console_prop(raw: &[u8]) -> Option<RamConsoleDesc> {
+    if raw.len() < RAM_CONSOLE_PROP_BYTES {
+        return None;
+    }
+    let addr = u32::from_le_bytes(raw[0..4].try_into().ok()?);
+    let size = u32::from_le_bytes(raw[4..8].try_into().ok()?) as usize;
+    let def_type = u32::from_le_bytes(raw[8..12].try_into().ok()?);
+    if def_type != RAM_CONSOLE_DEF_SRAM
+        || addr == 0
+        || addr & 3 != 0
+        || !(RAM_CONSOLE_MIN_SIZE..=RAM_CONSOLE_MAX_SIZE).contains(&size)
+        || size & 3 != 0
+    {
+        return None;
+    }
+    Some(RamConsoleDesc {
+        addr: u64::from(addr),
+        size,
+    })
+}
+
+/// Clear a latched MediaTek SRAM `ram_console` abnormal-boot marker once Linux
+/// has reached watchdog probe, matching stock `mtk_ram_console` and LK's
+/// `ram_console_set_exp_type(0)` / `ram_console_is_abnormal_boot()` invariants.
+///
+/// Returns `Ok(Some(exp_type))` if a latched `AEE_EXP_TYPE_*` (`1..=15`) was
+/// cleared back to `0xaeed_ead0`, or `Ok(None)` if already clean or invalid.
+pub fn clear_ram_console_boot_reason<M: Mmio>(io: &mut M, size: usize) -> HwResult<Option<u32>> {
+    if size < RAM_CONSOLE_MIN_SIZE || size & 3 != 0 {
+        return Ok(None);
+    }
+    if io.read32(RC_HDR_SIG)? != RAM_CONSOLE_SIG || io.read32(RC_HDR_OFF_PL)? != RAM_CONSOLE_OFF_PL
+    {
+        return Ok(None);
+    }
+    let off_llk = io.read32(RC_HDR_OFF_LLK)?;
+    let sz_lk = io.read32(RC_HDR_SZ_LK)?;
+    let off_linux = io.read32(RC_HDR_OFF_LINUX)?;
+    let expected = sz_lk
+        .checked_add(0x3f)
+        .map(|v| v & !0x3f)
+        .and_then(|aligned| off_llk.checked_add(aligned));
+    if off_linux == 0 || off_linux & 3 != 0 || expected != Some(off_linux) {
+        return Ok(None);
+    }
+    let linux_off = off_linux as usize;
+    if linux_off.checked_add(8).is_none_or(|end| end > size) {
+        return Ok(None);
+    }
+
+    let fiq_step = io.read32(linux_off)?;
+    let exp_raw = io.read32(linux_off + 4)?;
+    if fiq_step != 0 {
+        io.write32(linux_off, 0)?;
+    }
+    let exp_type = exp_raw ^ RAM_CONSOLE_EXP_MAGIC;
+    if exp_type != 0 && exp_type <= RAM_CONSOLE_EXP_TYPE_MAX {
+        io.write32(linux_off + 4, RAM_CONSOLE_EXP_MAGIC)?;
+        return Ok(Some(exp_type));
+    }
+    Ok(None)
+}
+
+/// Return `true` when the first 8 bytes of `expdb` carry an unconsumed MediaTek
+/// `ipanic_header` (`magic == 0xaee0_dead && version >= 0x10`), matching LK's
+/// `kedump_restore_mem()` check that otherwise copies stale `SYS_RAMCONSOLE_RAW`
+/// back over SRAM `ram_console` on subsequent normal reboots.
+pub fn expdb_has_pending_dump(hdr: &[u8]) -> bool {
+    if hdr.len() < EXPDB_HDR_BYTES {
+        return false;
+    }
+    let magic = u32::from_le_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]);
+    let version = u32::from_le_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]);
+    magic == AEE_IPANIC_MAGIC && version >= AEE_IPANIC_MIN_VERSION
+}
+
 /// Bound the watchdog interval before encoding it or reporting it to Linux.
 pub fn timeout(sec: u32) -> u32 {
     sec.clamp(MIN_TIMEOUT, MAX_TIMEOUT)
@@ -336,6 +442,138 @@ mod tests {
         w.io.script(STATUS, [Err(HwError::Io)]);
         assert_eq!(w.prepare_restart(b""), Err(HwError::Io));
         assert_eq!(w.io.log, [Read(STATUS, Err(HwError::Io))]);
+    }
+
+    fn ram_console_sram(fiq_step: u32, exp_raw: u32) -> MockMmio {
+        let mut io = MockMmio::default();
+        io.regs.extend([
+            (RC_HDR_SIG, RAM_CONSOLE_SIG),
+            (RC_HDR_OFF_PL, RAM_CONSOLE_OFF_PL),
+            (RC_HDR_OFF_LLK, 0x100),
+            (RC_HDR_SZ_LK, 0x40),
+            (RC_HDR_OFF_LINUX, 0x140),
+            (0x140, fiq_step),
+            (0x144, exp_raw),
+        ]);
+        io
+    }
+
+    #[test]
+    fn parses_little_endian_chosen_ram_console_property() {
+        // Exact 16 bytes observed on chopin `/proc/device-tree/chosen/ram_console`.
+        let prop = [
+            0x00, 0xd0, 0x11, 0x00, 0x00, 0x08, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0xc0, 0x0e,
+            0x00, 0x00,
+        ];
+        assert_eq!(
+            parse_ram_console_prop(&prop),
+            Some(RamConsoleDesc {
+                addr: 0x0011_d000,
+                size: 0x800,
+            })
+        );
+        assert_eq!(parse_ram_console_prop(&prop[..15]), None);
+        // Non-SRAM def_type (DRAM = 2) is rejected.
+        let mut dram = prop;
+        dram[8] = 2;
+        assert_eq!(parse_ram_console_prop(&dram), None);
+        // Unaligned or zero base, or out-of-range size is rejected.
+        let mut bad_addr = prop;
+        bad_addr[0] = 1;
+        assert_eq!(parse_ram_console_prop(&bad_addr), None);
+        let mut zero_addr = prop;
+        zero_addr[0..4].fill(0);
+        assert_eq!(parse_ram_console_prop(&zero_addr), None);
+        let mut tiny_size = prop;
+        tiny_size[4..8].copy_from_slice(&0x40u32.to_le_bytes());
+        assert_eq!(parse_ram_console_prop(&tiny_size), None);
+        let mut huge_size = prop;
+        huge_size[4..8].copy_from_slice(&0x20_000u32.to_le_bytes());
+        assert_eq!(parse_ram_console_prop(&huge_size), None);
+    }
+
+    #[test]
+    fn clears_latched_lk_crash_and_every_valid_exp_type() {
+        for exp_type in 1..=15 {
+            let mut io = ram_console_sram(0, RAM_CONSOLE_EXP_MAGIC ^ exp_type);
+            assert_eq!(
+                clear_ram_console_boot_reason(&mut io, 0x800),
+                Ok(Some(exp_type))
+            );
+            assert_eq!(io.regs[&0x144], RAM_CONSOLE_EXP_MAGIC);
+            assert_eq!(io.log.last(), Some(&Write(0x144, RAM_CONSOLE_EXP_MAGIC)));
+            assert!(!io.log.iter().any(|a| matches!(a, Write(0x140, _))));
+        }
+    }
+
+    #[test]
+    fn clears_stale_fiq_step_alongside_or_without_exp_type() {
+        let mut both = ram_console_sram(0xdead, 0xaeed_ead6);
+        assert_eq!(clear_ram_console_boot_reason(&mut both, 0x800), Ok(Some(6)));
+        assert_eq!(both.regs[&0x140], 0);
+        assert_eq!(both.regs[&0x144], RAM_CONSOLE_EXP_MAGIC);
+
+        let mut fiq_only = ram_console_sram(1, RAM_CONSOLE_EXP_MAGIC);
+        assert_eq!(
+            clear_ram_console_boot_reason(&mut fiq_only, 0x800),
+            Ok(None)
+        );
+        assert_eq!(fiq_only.regs[&0x140], 0);
+        assert_eq!(fiq_only.regs[&0x144], RAM_CONSOLE_EXP_MAGIC);
+        assert!(!fiq_only.log.iter().any(|a| matches!(a, Write(0x144, _))));
+    }
+
+    #[test]
+    fn leaves_clean_zero_and_invalid_ram_console_untouched() {
+        for exp_raw in [RAM_CONSOLE_EXP_MAGIC, 0, 0xdead_beef, 0xaeed_eae0] {
+            let mut io = ram_console_sram(0, exp_raw);
+            assert_eq!(clear_ram_console_boot_reason(&mut io, 0x800), Ok(None));
+            assert!(!io.log.iter().any(|a| matches!(a, Write(_, _))));
+        }
+
+        // Bad magic, bad off_pl, misaligned/mismatched off_linux, or OOB window.
+        for (reg, val, size) in [
+            (RC_HDR_SIG, 0x1234_5678, 0x800),
+            (RC_HDR_OFF_PL, 0x80, 0x800),
+            (RC_HDR_OFF_LINUX, 0x180, 0x800),
+            (RC_HDR_OFF_LINUX, 0, 0x800),
+            (RC_HDR_OFF_LINUX, 0x140, 0x144),
+        ] {
+            let mut io = ram_console_sram(1, 0xaeed_ead6);
+            io.regs.insert(reg, val);
+            assert_eq!(clear_ram_console_boot_reason(&mut io, size), Ok(None));
+            assert!(!io.log.iter().any(|a| matches!(a, Write(_, _))));
+        }
+    }
+
+    #[test]
+    fn ram_console_read_error_aborts_before_write() {
+        let mut io = ram_console_sram(0, 0xaeed_ead6);
+        io.script(0x144, [Err(HwError::Io)]);
+        assert_eq!(
+            clear_ram_console_boot_reason(&mut io, 0x800),
+            Err(HwError::Io)
+        );
+        assert!(!io.log.iter().any(|a| matches!(a, Write(_, _))));
+    }
+
+    #[test]
+    fn expdb_pending_dump_matches_lk_kedump_header_gate() {
+        let mut valid = [0u8; EXPDB_HDR_BYTES];
+        valid[0..4].copy_from_slice(&AEE_IPANIC_MAGIC.to_le_bytes());
+        valid[4..8].copy_from_slice(&0x10u32.to_le_bytes());
+        assert!(expdb_has_pending_dump(&valid));
+
+        valid[4..8].copy_from_slice(&0x11u32.to_le_bytes());
+        assert!(expdb_has_pending_dump(&valid));
+
+        // Version <= 0xf is ignored by LK's kedump_restore_mem().
+        valid[4..8].copy_from_slice(&0x0fu32.to_le_bytes());
+        assert!(!expdb_has_pending_dump(&valid));
+
+        // Zeroed or non-AEE header, and short slices, are ignored.
+        assert!(!expdb_has_pending_dump(&[0u8; EXPDB_HDR_BYTES]));
+        assert!(!expdb_has_pending_dump(&valid[..7]));
     }
 
     #[cfg(feature = "lab")]
