@@ -9,7 +9,6 @@
 #include <linux/arm-smccc.h>
 #include <linux/bitfield.h>
 #include <linux/clk.h>
-#include <linux/cpufreq.h>
 #include <linux/delay.h>
 #include <linux/module.h>
 #include <linux/of.h>
@@ -774,69 +773,6 @@ static void ufs_mtk_mcq_enable_irq(struct ufs_hba *hba)
 	host->is_mcq_intr_enabled = true;
 }
 
-static void ufs_mtk_freq_qos_update(struct ufs_mtk_host *host, bool on)
-{
-	static const unsigned int cpus[] = { 0, 4, 7 };
-	unsigned int i;
-
-	static_assert(ARRAY_SIZE(cpus) == ARRAY_SIZE(host->freq_qos));
-
-	guard(mutex)(&host->freq_qos_lock);
-	if (!host->cpufreq_nb_registered)
-		return;
-	for (i = 0; i < ARRAY_SIZE(cpus); i++) {
-		struct ufs_mtk_freq_qos *qos = &host->freq_qos[i];
-		struct cpufreq_policy *policy = qos->policy;
-		int ret;
-
-		if (policy) {
-			s32 floor = on ? policy->cpuinfo.max_freq : FREQ_QOS_MIN_DEFAULT_VALUE;
-
-			freq_qos_update_request(&qos->req, floor);
-			continue;
-		}
-
-		/* Chopin registers CPUFreq after UFS. Retry on each ungate. */
-		if (!on || cpus[i] >= nr_cpu_ids)
-			continue;
-		policy = cpufreq_cpu_get(cpus[i]);
-		if (!policy)
-			continue;
-
-		/* Keep the policy alive until CPUFREQ_REMOVE_POLICY or UFS removal. */
-		ret = freq_qos_add_request(&policy->constraints, &qos->req,
-					   FREQ_QOS_MIN, policy->cpuinfo.max_freq);
-		if (ret < 0)
-			cpufreq_cpu_put(policy);
-		else
-			qos->policy = policy;
-	}
-}
-
-static int ufs_mtk_cpufreq_notify(struct notifier_block *nb,
-				  unsigned long val, void *data)
-{
-	struct ufs_mtk_host *host = container_of(nb, struct ufs_mtk_host, cpufreq_nb);
-	struct cpufreq_policy *policy = data;
-	unsigned int i;
-
-	if (val != CPUFREQ_REMOVE_POLICY)
-		return NOTIFY_OK;
-
-	guard(mutex)(&host->freq_qos_lock);
-	for (i = 0; i < ARRAY_SIZE(host->freq_qos); i++) {
-		struct ufs_mtk_freq_qos *qos = &host->freq_qos[i];
-
-		if (qos->policy != policy)
-			continue;
-		freq_qos_remove_request(&qos->req);
-		cpufreq_cpu_put(qos->policy);
-		qos->policy = NULL;
-	}
-
-	return NOTIFY_OK;
-}
-
 /**
  * ufs_mtk_setup_clocks - enables/disable clocks
  * @hba: host controller instance
@@ -881,15 +817,11 @@ static int ufs_mtk_setup_clocks(struct ufs_hba *hba, bool on,
 		if (clk_pwr_off) {
 			int pwr_ret = ufs_mtk_pwr_ctrl(hba, false);
 
-			if (pwr_ret) {
-				ufs_mtk_freq_qos_update(host, false);
+			if (pwr_ret)
 				dev_err(hba->dev, "ufs_mtk_pwr_ctrl(off) failed: %d\n", pwr_ret);
-			}
 		} else {
 			/* The core can gate the mux while retaining the refclk. */
 			ufs_mtk_scale_perf(hba, false);
-			if (ret)
-				ufs_mtk_freq_qos_update(host, false);
 			dev_warn(hba->dev, "Clock is not turned off, hba->ahit = 0x%x, AHIT = 0x%x\n",
 				hba->ahit,
 				ufshcd_readl(hba,
@@ -899,7 +831,6 @@ static int ufs_mtk_setup_clocks(struct ufs_hba *hba, bool on,
 	} else if (on && status == POST_CHANGE) {
 		int pwr_ret = ufs_mtk_pwr_ctrl(hba, true);
 
-		ufs_mtk_freq_qos_update(host, !pwr_ret);
 		if (pwr_ret) {
 			ufs_mtk_scale_perf(hba, false);
 			dev_err(hba->dev, "ufs_mtk_pwr_ctrl(on) failed: %d, triggering recovery\n",
@@ -912,16 +843,16 @@ static int ufs_mtk_setup_clocks(struct ufs_hba *hba, bool on,
 			else
 				ret = pwr_ret;
 		} else {
-			/* Match stock 4.14 ufs-mtk.c: hold CPU DMA latency = 0 only
-			 * after UFS clocks and PHY/refclk are up, preventing MCUSYS
-			 * power-down during active UFS DMA without leaking on clk fail.
+			/*
+			 * As on MT6893 4.14, prevent MCUSYS power-down during
+			 * active DMA once the clocks and PHY are up. Leave CPU
+			 * frequency selection to the governor.
 			 */
 			if (cpu_latency_qos_request_active(&host->req_cpu_dma_latency))
 				cpu_latency_qos_update_request(&host->req_cpu_dma_latency, 0);
 			ufs_mtk_mcq_enable_irq(hba);
 		}
 	} else if (!on && status == POST_CHANGE) {
-		ufs_mtk_freq_qos_update(host, false);
 		if (cpu_latency_qos_request_active(&host->req_cpu_dma_latency))
 			cpu_latency_qos_update_request(&host->req_cpu_dma_latency,
 						       PM_QOS_DEFAULT_VALUE);
@@ -1308,6 +1239,14 @@ failed:
 	host->mcq_nr_intr = 0;
 }
 
+static void ufs_mtk_remove_qos(void *data)
+{
+	struct ufs_mtk_host *host = data;
+
+	if (cpu_latency_qos_request_active(&host->req_cpu_dma_latency))
+		cpu_latency_qos_remove_request(&host->req_cpu_dma_latency);
+}
+
 /**
  * ufs_mtk_init - find other essential mmio bases
  * @hba: host controller instance
@@ -1318,41 +1257,6 @@ failed:
  * Return: -EPROBE_DEFER if binding fails, returns negative error
  * on phy power up failure and returns zero on success.
  */
-static void ufs_mtk_remove_qos(void *data)
-{
-	struct ufs_mtk_host *host = data;
-	bool unregister = false;
-	unsigned int i;
-
-	scoped_guard(mutex, &host->freq_qos_lock) {
-		unregister = host->cpufreq_nb_registered;
-		host->cpufreq_nb_registered = false;
-	}
-
-	/*
-	 * Unregister outside freq_qos_lock to preserve lock order
-	 * (cpufreq_policy_notifier_list -> freq_qos_lock) and drain callbacks.
-	 */
-	if (unregister)
-		cpufreq_unregister_notifier(&host->cpufreq_nb,
-					    CPUFREQ_POLICY_NOTIFIER);
-
-	scoped_guard(mutex, &host->freq_qos_lock) {
-		for (i = 0; i < ARRAY_SIZE(host->freq_qos); i++) {
-			struct ufs_mtk_freq_qos *qos = &host->freq_qos[i];
-
-			if (!qos->policy)
-				continue;
-			freq_qos_remove_request(&qos->req);
-			cpufreq_cpu_put(qos->policy);
-			qos->policy = NULL;
-		}
-	}
-
-	if (cpu_latency_qos_request_active(&host->req_cpu_dma_latency))
-		cpu_latency_qos_remove_request(&host->req_cpu_dma_latency);
-}
-
 static int ufs_mtk_init(struct ufs_hba *hba)
 {
 	const struct of_device_id *id;
@@ -1370,15 +1274,10 @@ static int ufs_mtk_init(struct ufs_hba *hba)
 	}
 
 	host->hba = hba;
-	mutex_init(&host->freq_qos_lock);
-	host->cpufreq_nb.notifier_call = ufs_mtk_cpufreq_notify;
 	ufshcd_set_variant(hba, host);
 
 	cpu_latency_qos_add_request(&host->req_cpu_dma_latency,
 				    PM_QOS_DEFAULT_VALUE);
-	if (!cpufreq_register_notifier(&host->cpufreq_nb,
-				       CPUFREQ_POLICY_NOTIFIER))
-		host->cpufreq_nb_registered = true;
 	err = devm_add_action_or_reset(dev, ufs_mtk_remove_qos, host);
 	if (err)
 		goto out_variant_clear;
@@ -1481,7 +1380,6 @@ static void ufs_mtk_exit(struct ufs_hba *hba)
 	 * The core calls setup_clocks(false) again after variant exit.
 	 */
 	ufs_mtk_mcq_disable_irq(hba);
-	ufs_mtk_freq_qos_update(ufshcd_get_variant(hba), false);
 	ufs_mtk_pwr_ctrl(hba, false);
 	ufs_mtk_mphy_power_on(hba, false);
 	ufshcd_set_variant(hba, NULL);
@@ -1929,7 +1827,6 @@ static int ufs_mtk_suspend(struct ufs_hba *hba, enum ufs_pm_op pm_op,
 		return 0;
 	}
 
-	ufs_mtk_freq_qos_update(ufshcd_get_variant(hba), false);
 	ufs_mtk_scale_perf(hba, false);
 
 	if (ufshcd_is_link_hibern8(hba)) {
@@ -1996,10 +1893,8 @@ fail:
 	if (err) {
 		struct ufs_mtk_host *host = ufshcd_get_variant(hba);
 
-		if (host) {
-			ufs_mtk_freq_qos_update(host, false);
+		if (host)
 			ufs_mtk_scale_perf(hba, false);
-		}
 		if (host && cpu_latency_qos_request_active(&host->req_cpu_dma_latency))
 			cpu_latency_qos_update_request(&host->req_cpu_dma_latency,
 						       PM_QOS_DEFAULT_VALUE);
