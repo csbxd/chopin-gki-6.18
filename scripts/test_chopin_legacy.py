@@ -24,7 +24,7 @@ def check_gates(drivers):
     current = (HW / "clk.rs").read_text()
     checked = set()
     for bank, name, parent, bit in re.findall(
-            r'^    (b\d|apdma)\(c"([^"]+)", (None|Some\(c"[^"]+"\)), (\d+)\)',
+            r'^    (?:guarded\()?(b\d|apdma)\(c"([^"]+)", (None|Some\(c"[^"]+"\)), (\d+)\)',
             current, re.M):
         key = ("4" if bank == "apdma" else bank[1], bit)
         ref, expected = legacy[key]
